@@ -3,8 +3,10 @@
 
 import { describeChatError } from '@nemo/common/src/components/AssistantChat/describeChatError';
 import type { AgentConfig } from '@nemo/common/src/utils/agents';
+import { handleGenericError } from '@nemo/common/src/utils/logger';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { Banner, Block, Stack } from '@nvidia/foundations-react-core';
+import { useAgentChatSession } from '@studio/api/agents/useAgentChatSession';
 import { useMcpStatus } from '@studio/api/agents/useMcpStatus';
 import { ModelChat } from '@studio/components/ModelChat';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
@@ -60,6 +62,15 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
   const downServers = mcpStatus?.servers.filter(
     ({ state }) => state === 'failed' || state === 'unresolved'
   );
+  const {
+    extraHeaders,
+    isPending: isSessionPending,
+    recoverFromError,
+  } = useAgentChatSession(workspace, chatDeployment);
+
+  const handleChatError = (error: Error) => {
+    if (!recoverFromError(error)) handleGenericError(error);
+  };
 
   return (
     <Stack ref={chatAreaRef} className="h-full min-h-0 w-full">
@@ -91,7 +102,14 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
               ? `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/${workspace}/deployments/${chatDeployment.name}/-/v1`
               : undefined
           }
-          disabled={isDeploymentsLoading || !chatDeployment || Boolean(modelUnavailableMessage)}
+          extraHeaders={extraHeaders}
+          onError={handleChatError}
+          disabled={
+            isDeploymentsLoading ||
+            !chatDeployment ||
+            isSessionPending ||
+            Boolean(modelUnavailableMessage)
+          }
           emptyState={chatEmptyState(showBanner ? unavailableMessage : modelUnavailableMessage)}
           unavailableReason={modelUnavailableMessage}
           describeError={describeChatError}
