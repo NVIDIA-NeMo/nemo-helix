@@ -13,6 +13,9 @@ export const NEW_AGENT_TABS = ['upload', 'git', 'imported-traces', 'coding-agent
 export const isNewAgentTab = (value: string | null): value is NewAgentTab =>
   NEW_AGENT_TABS.some((tab) => tab === value);
 
+// Fileset custom field naming the directory that holds agent.yaml; matches AGENT_SPEC_DIR_FIELD in the agents plugin.
+export const AGENT_SPEC_DIR_FIELD = 'agent_spec_dir';
+
 // Container staging skips this file, so its bytes never reach a deployment.
 export const AGENT_SPEC_FILENAME = 'AGENT-SPEC.md';
 

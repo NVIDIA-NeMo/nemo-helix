@@ -531,11 +531,17 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         if (!repoSource || !repoReady) {
           return;
         }
-        const { storage, sourceLabel } =
+        // An SSH fileset is rooted at the repository so the agent can include files beside it.
+        const { storage, sourceLabel, specDir } =
           repoSource.kind === 'ssh'
             ? {
-                storage: gitStorageConfig(repoSource.source, formData.sshKeySecret, knownHosts),
+                storage: gitStorageConfig(
+                  { ...repoSource.source, path: '' },
+                  formData.sshKeySecret,
+                  knownHosts
+                ),
                 sourceLabel: formatGitSource(repoSource.source),
+                specDir: repoSource.source.path || undefined,
               }
             : {
                 storage: githubStorageConfig(
@@ -543,6 +549,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   formData.secretKey?.trim() || undefined
                 ),
                 sourceLabel: formatGitHubSource(repoSource.source),
+                specDir: undefined,
               };
         await createAgentFromRepo({
           workspace,
@@ -551,6 +558,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           sourceLabel,
           configPath: chosenDirectory?.configFile,
           defaultModel,
+          specDir,
           replaceOrphanedFileset: replaceOrphan,
         });
         return;
