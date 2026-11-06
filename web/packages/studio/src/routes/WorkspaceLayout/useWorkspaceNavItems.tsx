@@ -7,9 +7,11 @@ import type {
   NavItem as NavItemData,
 } from '@studio/components/Layouts/NavigationDrawer/types';
 import { isGroup } from '@studio/components/Layouts/NavigationDrawer/utils';
+import { ROUTES } from '@studio/constants/routes';
 import { LazyPluginNavIcon } from '@studio/plugins/LazyPluginNavIcon';
 import {
   usePluginInstalled,
+  usePluginLoadFailures,
   usePlugins,
   usePluginsError,
   usePluginsLoaded,
@@ -17,6 +19,7 @@ import {
 import { iconColorClass } from '@studio/routes/constants';
 import { getWorkspaceNavSections } from '@studio/routes/WorkspaceLayout/workspaceNavSections';
 import { useMemo } from 'react';
+import { generatePath } from 'react-router';
 
 /**
  * The workspace's full navigation: core sections with plugin groups merged in. The side nav renders
@@ -24,6 +27,7 @@ import { useMemo } from 'react';
  */
 export const useWorkspaceNavItems = (workspace: string): NavInputItem[] => {
   const plugins = usePlugins();
+  const failedPlugins = usePluginLoadFailures();
   const agentsInstalled = usePluginInstalled('agents');
   const pluginsLoaded = usePluginsLoaded();
   const pluginsError = usePluginsError();
@@ -36,8 +40,8 @@ export const useWorkspaceNavItems = (workspace: string): NavInputItem[] => {
   );
 
   const pluginNavGroups = useMemo(
-    () =>
-      plugins.flatMap((plugin) => {
+    () => [
+      ...plugins.flatMap((plugin) => {
         try {
           return plugin.navItems(workspace).map((group) => ({
             group: group.group,
@@ -55,7 +59,16 @@ export const useWorkspaceNavItems = (workspace: string): NavInputItem[] => {
           return [];
         }
       }),
-    [plugins, workspace]
+      ...(failedPlugins.length
+        ? [{ group: 'FAILED PLUGINS', items: failedPlugins.map(({ name, issues }) => ({
+            id: `failed:${name}`,
+            slotIcon: <LazyPluginNavIcon iconName="warning" className={iconColorClass} />,
+            slotLabel: `${name} [${issues[0].code}]`,
+            href: generatePath(ROUTES.workspace.plugin, { workspace, pluginName: name }),
+          })) }]
+        : []),
+    ],
+    [plugins, failedPlugins, workspace]
   );
 
   // A plugin naming an existing group joins it rather than rendering a second
