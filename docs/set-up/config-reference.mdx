@@ -1037,7 +1037,7 @@ studio:
   telemetry_enabled: false
   # Model Studio preselects when a registered agent config uses ${NEMO_DEFAULT_MODEL}, as a `workspace/name` model reference. Defaults to the NEMO_DEFAULT_MODEL environment variable.
   default_model: ''
-  # Accept plugin load-failure reports from Studio and write them to the platform log. When unset, reports are accepted only while platform auth is disabled (local use).
+  # Accept plugin load-failure reports from Studio and write them to the platform log. When unset, reports are accepted only while platform auth is disabled (local use). Setting it to true while platform auth is enabled exposes an unauthenticated log-writing endpoint (everything under /studio bypasses the auth middleware).
   plugin_error_reports_enabled:
   # Studio UI OpenTelemetry settings.
   otel:
