@@ -56,6 +56,16 @@ def _count_by_workspace_and_user(steps: Iterable[HelixJobStepWithContext]) -> St
     return dict(counts)
 
 
+# Statuses that promise no running work. Neither controller syncs a step in one of these,
+# so a workload started for it would run on unobserved.
+_STOPPED_STATUSES = (
+    HelixJobStatus.CANCELLED,
+    HelixJobStatus.ERROR,
+    HelixJobStatus.COMPLETED,
+    HelixJobStatus.PAUSED,
+)
+
+
 class JobScheduler(HeartbeatMixin, Controller):
     def __init__(
         self,
@@ -441,4 +451,12 @@ class JobScheduler(HeartbeatMixin, Controller):
         ).data()
         original_status = HelixJobStatus(step.status)
         current_status = HelixJobStatus(current_step.status)
+        if current_status in _STOPPED_STATUSES:
+            # The step was cancelled, paused or failed while the backend was starting it.
+            # Nothing syncs a stopped step again, so stop the workload the way the reconciler
+            # stops a cancelling one. The stopped status stands; the PENDING write is dropped.
+            provider, profile = extract_provider_profile(step)
+            backend = self._backend_registry.get_backend(profile=profile, provider=provider)
+            backend.sync(step.model_copy(update={"status": HelixJobStatus.CANCELLING}))
+            return True
         return current_status != original_status and original_status.can_transition_to(current_status)
