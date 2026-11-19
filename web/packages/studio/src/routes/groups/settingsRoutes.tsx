@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
-import { Cog } from '@nemo/icons/icons';
+import { Cog, Plugin } from '@nemo/icons/icons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { lazyRoute } from '@studio/routes/lazyRoute';
-import { getWorkspaceSettingsRoute } from '@studio/routes/utils';
+import { getCommunityPluginsRoute, getWorkspaceSettingsRoute } from '@studio/routes/utils';
 import type { RouteObject } from 'react-router';
 
 const WorkspaceSettingsRoute = lazyRoute(() =>
@@ -30,5 +30,11 @@ export const getSettingsSideNavItems = (workspace: string) => [
     slotLabel: 'Settings',
     href: getWorkspaceSettingsRoute(workspace),
     prefetch: WorkspaceSettingsRoute.preload,
+  },
+  {
+    id: 'community-plugins',
+    slotIcon: <Plugin className={iconColorClass} />,
+    slotLabel: 'Community Plugins',
+    href: getCommunityPluginsRoute(workspace),
   },
 ];
