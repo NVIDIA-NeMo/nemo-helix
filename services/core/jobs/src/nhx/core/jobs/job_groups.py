@@ -152,13 +152,14 @@ class JobGroupMemberState(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     job_id: str | None = None
+    previous_attempt_id: str | None = None
     progress: Annotated[
         _Pending | _Preparing | _Tracking | _Admitted | _Completed | _Unsuccessful, Field(discriminator="phase")
     ] = Field(default_factory=_Pending)
 
     @model_validator(mode="after")
     def validate_job_identity(self) -> Self:
-        if self.attempt_id is not None and self.job_id is None:
+        if (self.attempt_id is not None or self.previous_attempt_id is not None) and self.job_id is None:
             raise ValueError("A recorded Attempt needs a Job ID")
         return self
 
@@ -274,7 +275,9 @@ class JobGroupControllerState(BaseModel):
             update={"progress": member.progress.model_copy(update={"reason": member.reason or reason})}
         )
 
-    def record_abandoned_creation(self, job_id: str, *, job_name: str, group_id: str) -> bool:
+    def _find_setup_member(
+        self, job_id: str, *, job_name: str, group_id: str
+    ) -> tuple[int, JobGroupMemberState] | None:
         entry = self._find_member_by_job_id(job_id)
         if entry is None:
             entry = next(
@@ -287,6 +290,19 @@ class JobGroupControllerState(BaseModel):
                 ),
                 None,
             )
+        return entry
+
+    def can_resume_job_setup(self, job_id: str, *, job_name: str, group_id: str) -> bool:
+        if self.status not in {JobGroupStatus.PENDING, JobGroupStatus.ACTIVE}:
+            return False
+        entry = self._find_setup_member(job_id, job_name=job_name, group_id=group_id)
+        if entry is None:
+            return False
+        _, member = entry
+        return isinstance(member.progress, (_Preparing, _Tracking)) and member.reason is None
+
+    def record_abandoned_creation(self, job_id: str, *, job_name: str, group_id: str) -> bool:
+        entry = self._find_setup_member(job_id, job_name=job_name, group_id=group_id)
         if entry is None:
             return False
         index, member = entry
@@ -298,7 +314,7 @@ class JobGroupControllerState(BaseModel):
     def finish_missing_job(self, index: int, outcome: JobGroupMemberOutcome, reason: str | None = None) -> None:
         self.finish_member(index, outcome, reason)
         member = self.member(index)
-        if member.attempt_id is None:
+        if member.attempt_id is None and member.previous_attempt_id is None:
             self.members[index] = member.model_copy(update={"job_id": None})
 
     def record_attempt(self, index: int, job_id: str, attempt_id: str) -> None:
@@ -310,7 +326,9 @@ class JobGroupControllerState(BaseModel):
             return
         if not isinstance(member.progress, _Preparing) or member.job_id != job_id:
             raise JobGroupTransitionError("Only the recorded Job can record a new Attempt")
-        self.members[index] = member.model_copy(update={"job_id": job_id, "progress": _Tracking(attempt_id=attempt_id)})
+        self.members[index] = member.model_copy(
+            update={"previous_attempt_id": None, "progress": _Tracking(attempt_id=attempt_id)}
+        )
 
     def admit_attempt(self, job_id: str, attempt_id: str, limit: int | None) -> bool:
         entry = self._find_member_by_job_id(job_id)
@@ -370,7 +388,10 @@ class JobGroupControllerState(BaseModel):
             raise JobGroupTransitionError("JobGroup has no unsuccessful members to retry")
         self.retry_revision += 1
         for index in selected:
-            self.members[index] = self.members[index].model_copy(update={"progress": _Pending()})
+            member = self.members[index]
+            self.members[index] = member.model_copy(
+                update={"previous_attempt_id": member.attempt_id or member.previous_attempt_id, "progress": _Pending()}
+            )
         self.status = JobGroupStatus.PENDING
         return True
 
