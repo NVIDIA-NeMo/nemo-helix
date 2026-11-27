@@ -169,7 +169,10 @@ user lacks.
 Internal storage operations check the service actor's storage permission. Access
 to control entities such as role bindings and access keys additionally requires
 the represented user's IAM permission. Secret value access requires both actor
-`secrets.access` and represented-user `secrets.read`. Direct callers retain their
+`secrets.access` and represented-user `secrets.read`. The represented principal
+must be a user or service account, not another service. A service that sends no
+represented principal is denied unless it is listed in the Secrets service's
+`services_reading_secrets_without_delegation` setting. Other direct callers retain their
 declared actor requirements. Scopes, caller restrictions and mandatory denials
 still apply.
 

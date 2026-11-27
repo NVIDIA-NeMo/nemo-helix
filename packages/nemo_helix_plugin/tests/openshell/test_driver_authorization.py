@@ -108,7 +108,13 @@ async def test_service_bearer_requires_signed_creator_permission(
             async with AsyncSecretsClient(
                 base_url=str(context.test_client.base_url), http_client=http, auth=StaticToken(token)
             ) as client:
-                driver = CredentialDriver(registry, client)
+
+                async def delegated_token(principal_id: str) -> str:
+                    return await issue_service_workload_access_token_async(
+                        auth, service_name="deployments", on_behalf_of=principal_id
+                    )
+
+                driver = CredentialDriver(registry, client, delegated_token=delegated_token)
 
                 def request(identifier: str) -> dict[str, Any]:
                     return {
