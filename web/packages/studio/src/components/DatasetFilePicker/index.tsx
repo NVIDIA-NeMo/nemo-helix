@@ -19,7 +19,6 @@ export type DatasetFilePickerProps = Omit<
   'purpose' | 'noun' | 'onRequestNew'
 >;
 
-/** Picks a dataset and a file in it. "New dataset" opens the Create Dataset panel and selects the result. */
 export const DatasetFilePicker: FC<DatasetFilePickerProps> = ({
   workspace,
   onChange,

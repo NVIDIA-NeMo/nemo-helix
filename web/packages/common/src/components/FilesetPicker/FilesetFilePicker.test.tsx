@@ -1,11 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ControlledFilesetFilePicker } from '@nemo/common/src/components/FilesetPicker/ControlledFilesetFilePicker';
+import type {
+  ListFilesetFiles,
+  ListFilesets,
+  RetrieveFileset,
+} from '@nemo/common/src/api/filesets/filesetPages';
+import { FilesetFilePicker } from '@nemo/common/src/components/FilesetPicker/FilesetFilePicker';
 import {
-  FilesetFilePicker,
-  type FilesetFileValue,
-} from '@nemo/common/src/components/FilesetPicker/FilesetFilePicker';
+  FilesetFilePickerCore,
+  type FilesetFilePickerCoreProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetFilePickerCore';
+import type { FilesetFileValue } from '@nemo/common/src/components/FilesetPicker/types';
 import {
   filesListFilesetFiles,
   filesListFilesets,
@@ -20,7 +26,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { type ReactNode, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useController, useForm } from 'react-hook-form';
 
 vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nemo/sdk/generated/platform/files')>()),
@@ -61,8 +67,9 @@ const file = (path: string, size = 2048): FilesetFileOutput => ({
   file_url: path,
 });
 
-const mockFiles = (files: FilesetFileOutput[]) =>
-  vi.mocked(filesListFilesetFiles).mockResolvedValue({ data: files });
+const listFilesets = vi.fn<ListFilesets>();
+const retrieveFileset = vi.fn<RetrieveFileset>();
+const listFilesetFiles = vi.fn<ListFilesetFiles>();
 
 const withQueryClient = (ui: ReactNode) => (
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -70,20 +77,28 @@ const withQueryClient = (ui: ReactNode) => (
   </QueryClientProvider>
 );
 
-interface HarnessProps {
+interface HarnessProps extends Pick<FilesetFilePickerCoreProps, 'onBlur'> {
   initial?: FilesetFileValue;
   onValue?: (value: FilesetFileValue) => void;
 }
 
-const Harness = ({ initial = { filesetRef: null, filePath: null }, onValue }: HarnessProps) => {
+const Harness = ({
+  initial = { filesetRef: null, filePath: null },
+  onValue,
+  onBlur,
+}: HarnessProps) => {
   const [value, setValue] = useState<FilesetFileValue>(initial);
   return (
-    <FilesetFilePicker
+    <FilesetFilePickerCore
       workspace="default"
       label="Dataset"
       noun={{ one: 'dataset', many: 'datasets' }}
       acceptedFileExtensions={['.csv', '.parquet']}
+      listFilesets={listFilesets}
+      retrieveFileset={retrieveFileset}
+      listFilesetFiles={listFilesetFiles}
       value={value}
+      onBlur={onBlur}
       onChange={(next) => {
         setValue(next);
         onValue?.(next);
@@ -97,14 +112,14 @@ const pickFileset = async (name: string) => {
   await userEvent.click(await screen.findByRole('option', { name: new RegExp(name) }));
 };
 
-describe('FilesetFilePicker', () => {
+describe('FilesetFilePickerCore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(filesRetrieveFileset).mockImplementation(async (_workspace, name) => fileset(name));
-    vi.mocked(filesListFilesets).mockResolvedValue(
-      filesetsPage([fileset('eval-a'), fileset('eval-b')])
-    );
-    mockFiles([file('b.parquet'), file('a.csv'), file('notes.jsonl')]);
+    retrieveFileset.mockImplementation(async (_workspace, name) => fileset(name));
+    listFilesets.mockResolvedValue(filesetsPage([fileset('eval-a'), fileset('eval-b')]));
+    listFilesetFiles.mockResolvedValue({
+      data: [file('b.parquet'), file('a.csv'), file('notes.jsonl')],
+    });
   });
 
   it('asks for a file only after a fileset is picked', async () => {
@@ -115,6 +130,20 @@ describe('FilesetFilePicker', () => {
 
     expect(await screen.findByRole('combobox', { name: 'File' })).toBeInTheDocument();
     expect(screen.getByText('Select a .csv or .parquet file')).toBeInTheDocument();
+  });
+
+  it('lists the files of the picked fileset through the fetcher it is given', async () => {
+    render(withQueryClient(<Harness initial={{ filesetRef: 'default/eval-a', filePath: null }} />));
+
+    await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
+
+    expect(await screen.findByRole('option', { name: /a\.csv/ })).toBeInTheDocument();
+    expect(listFilesetFiles).toHaveBeenCalledWith(
+      'default',
+      'eval-a',
+      undefined,
+      expect.any(AbortSignal)
+    );
   });
 
   it('lists ineligible files but never selects them', async () => {
@@ -134,7 +163,7 @@ describe('FilesetFilePicker', () => {
   });
 
   it('says when no file in the fileset can be used', async () => {
-    mockFiles([file('notes.jsonl')]);
+    listFilesetFiles.mockResolvedValue({ data: [file('notes.jsonl')] });
     render(withQueryClient(<Harness initial={{ filesetRef: 'default/eval-a', filePath: null }} />));
 
     expect(
@@ -144,7 +173,7 @@ describe('FilesetFilePicker', () => {
   });
 
   it('says when the fileset is empty', async () => {
-    mockFiles([]);
+    listFilesetFiles.mockResolvedValue({ data: [] });
     render(withQueryClient(<Harness initial={{ filesetRef: 'default/eval-a', filePath: null }} />));
 
     expect(await screen.findByText('This dataset has no files')).toBeInTheDocument();
@@ -162,7 +191,7 @@ describe('FilesetFilePicker', () => {
   });
 
   it('reports a failed file listing on the field even with a saved file', async () => {
-    vi.mocked(filesListFilesetFiles).mockRejectedValue(new Error('boom'));
+    listFilesetFiles.mockRejectedValue(new Error('boom'));
     render(
       withQueryClient(<Harness initial={{ filesetRef: 'default/eval-a', filePath: 'a.csv' }} />)
     );
@@ -185,121 +214,60 @@ describe('FilesetFilePicker', () => {
 
     expect(onValue).toHaveBeenLastCalledWith({ filesetRef: 'default/eval-b', filePath: null });
   });
+
+  it('reports blur only from the File field once a fileset is picked', async () => {
+    const onBlur = vi.fn();
+    render(withQueryClient(<Harness onBlur={onBlur} />));
+    await pickFileset('eval-a');
+    onBlur.mockClear();
+
+    await userEvent.tab();
+    expect(onBlur).not.toHaveBeenCalled();
+
+    await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
+    await userEvent.tab();
+    expect(onBlur).toHaveBeenCalled();
+  });
 });
 
 interface Form {
-  source: string | null;
+  source: FilesetFileValue;
 }
 
-interface ControlledHarnessProps {
-  defaultSource?: string | null;
-  onValue: (value: Form) => void;
-  required?: boolean;
-}
-
-const ControlledHarness = ({ defaultSource = null, onValue, required }: ControlledHarnessProps) => {
-  const { control, watch, reset, setValue } = useForm<Form>({
-    defaultValues: { source: defaultSource },
-    mode: 'onTouched',
+const FormHarness = () => {
+  const { control, reset } = useForm<Form>({
+    defaultValues: { source: { filesetRef: null, filePath: null } },
   });
-  onValue(watch());
+  const { field } = useController({ name: 'source', control });
   return (
     <>
-      <ControlledFilesetFilePicker
+      <FilesetFilePickerCore
         workspace="default"
         label="Dataset"
-        useControllerProps={{
-          name: 'source',
-          control,
-          rules: required ? { required: 'Pick a file' } : undefined,
-        }}
+        listFilesets={listFilesets}
+        retrieveFileset={retrieveFileset}
+        listFilesetFiles={listFilesetFiles}
+        value={field.value}
+        onChange={field.onChange}
+        onBlur={field.onBlur}
       />
-      <button type="button" onClick={() => reset({ source: null })}>
+      <button type="button" onClick={() => reset()}>
         Reset
-      </button>
-      <button type="button" onClick={() => setValue('source', 'default/eval-b#a.csv')}>
-        Set eval-b
-      </button>
-      <button type="button" onClick={() => setValue('source', null)}>
-        Set null
       </button>
     </>
   );
 };
 
-describe('ControlledFilesetFilePicker', () => {
+describe('FilesetFilePickerCore in a form', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(filesRetrieveFileset).mockImplementation(async (_workspace, name) => fileset(name));
-    vi.mocked(filesListFilesets).mockResolvedValue(
-      filesetsPage([fileset('eval-a'), fileset('eval-b')])
-    );
-    mockFiles([file('a.csv')]);
-  });
-
-  it('keeps the field empty until a file is picked, then writes workspace/name#path', async () => {
-    let latest: Form = { source: null };
-    render(withQueryClient(<ControlledHarness onValue={(value) => (latest = value)} />));
-
-    await pickFileset('eval-a');
-    expect(latest.source).toBeNull();
-
-    await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
-    await userEvent.click(await screen.findByRole('option', { name: /a\.csv/ }));
-
-    await waitFor(() => expect(latest.source).toBe('default/eval-a#a.csv'));
-  });
-
-  it('shows the fileset and file path from an existing field value', async () => {
-    render(
-      withQueryClient(<ControlledHarness defaultSource="default/eval-a#a.csv" onValue={() => {}} />)
-    );
-
-    await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('a.csv')
-    );
-    await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: 'Dataset' })).toHaveValue('eval-a')
-    );
-  });
-
-  it('drops a picked fileset when the form resets', async () => {
-    render(withQueryClient(<ControlledHarness onValue={() => {}} />));
-    await pickFileset('eval-a');
-    await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
-    await userEvent.click(await screen.findByRole('option', { name: /a\.csv/ }));
-
-    await userEvent.click(screen.getByRole('button', { name: 'Reset' }));
-
-    await waitFor(() =>
-      expect(screen.queryByRole('combobox', { name: 'File' })).not.toBeInTheDocument()
-    );
-    expect(screen.getByRole('combobox', { name: 'Dataset' })).toHaveValue('');
-  });
-
-  it('reports the field touched only once the File field is left', async () => {
-    render(withQueryClient(<ControlledHarness onValue={() => {}} required />));
-    await pickFileset('eval-a');
-
-    await userEvent.tab();
-    expect(screen.queryByText('Pick a file')).not.toBeInTheDocument();
-
-    await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
-    await userEvent.tab();
-    expect(await screen.findByText('Pick a file')).toBeInTheDocument();
-  });
-
-  it("reads a stored value without a workspace as one in the picker's workspace", async () => {
-    render(withQueryClient(<ControlledHarness defaultSource="eval-a#a.csv" onValue={() => {}} />));
-
-    await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: 'Dataset' })).toHaveValue('eval-a')
-    );
-    expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('a.csv');
+    retrieveFileset.mockImplementation(async (_workspace, name) => fileset(name));
+    listFilesets.mockResolvedValue(filesetsPage([fileset('eval-a')]));
+    listFilesetFiles.mockResolvedValue({ data: [file('a.csv')] });
   });
 
   it('drops a fileset picked without a file when the form resets', async () => {
-    render(withQueryClient(<ControlledHarness onValue={() => {}} />));
+    render(withQueryClient(<FormHarness />));
     await pickFileset('eval-a');
     expect(await screen.findByRole('combobox', { name: 'File' })).toBeInTheDocument();
 
@@ -310,38 +278,37 @@ describe('ControlledFilesetFilePicker', () => {
     );
     expect(screen.getByRole('combobox', { name: 'Dataset' })).toHaveValue('');
   });
+});
 
-  it('does not bring back an earlier fileset after outside writes', async () => {
-    render(withQueryClient(<ControlledHarness onValue={() => {}} />));
-    await pickFileset('eval-a');
-
-    await userEvent.click(screen.getByRole('button', { name: 'Set eval-b' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Set null' }));
-
-    await waitFor(() =>
-      expect(screen.queryByRole('combobox', { name: 'File' })).not.toBeInTheDocument()
-    );
-    expect(screen.getByRole('combobox', { name: 'Dataset' })).toHaveValue('');
+describe('FilesetFilePicker', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(filesListFilesets).mockResolvedValue(filesetsPage([fileset('eval-a')]));
+    vi.mocked(filesRetrieveFileset).mockImplementation(async (_workspace, name) => fileset(name));
+    vi.mocked(filesListFilesetFiles).mockResolvedValue({ data: [file('a.csv')] });
   });
 
-  it('keeps a newly picked fileset when switching away from a picked file', async () => {
-    let latest: Form = { source: null };
+  it("runs on Studio's SDK fetchers", async () => {
     render(
       withQueryClient(
-        <ControlledHarness
-          defaultSource="default/eval-a#a.csv"
-          onValue={(value) => (latest = value)}
+        <FilesetFilePicker
+          workspace="default"
+          label="Dataset"
+          value={{ filesetRef: 'default/eval-a', filePath: 'a.csv' }}
+          onChange={vi.fn()}
         />
       )
     );
+
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('a.csv')
     );
-
-    await pickFileset('eval-b');
-
-    await waitFor(() => expect(latest.source).toBeNull());
-    expect(screen.getByRole('combobox', { name: 'Dataset' })).toHaveValue('eval-b');
-    expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('');
+    expect(filesListFilesets).toHaveBeenCalled();
+    expect(filesListFilesetFiles).toHaveBeenCalledWith(
+      'default',
+      'eval-a',
+      undefined,
+      expect.any(AbortSignal)
+    );
   });
 });

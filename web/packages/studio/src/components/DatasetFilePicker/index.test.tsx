@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { FilesetFileValue } from '@nemo/common/src/components/FilesetPicker/FilesetFilePicker';
+import type { FilesetFileValue } from '@nemo/common/src/components/FilesetPicker/types';
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import type { CreateDatasetPanelProps } from '@studio/components/CreateDatasetPanel';
 import { DatasetFilePicker } from '@studio/components/DatasetFilePicker';
@@ -30,7 +30,6 @@ const dataset = (name: string): FilesetOutput => ({
   updated_at: '2026-11-01T00:00:00Z',
 });
 
-// The panel has its own tests; this stand-in exposes just the callbacks the picker wires.
 vi.mock('@studio/components/CreateDatasetPanel', () => ({
   CreateDatasetPanel: ({ open, onCreated, onClose }: CreateDatasetPanelProps) =>
     open ? (

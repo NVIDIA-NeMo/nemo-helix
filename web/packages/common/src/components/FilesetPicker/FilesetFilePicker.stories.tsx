@@ -4,7 +4,6 @@
 import {
   FilesetFilePicker,
   type FilesetFilePickerProps,
-  type FilesetFileValue,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePicker';
 import {
   listFilesetFilesHandler,
@@ -12,6 +11,7 @@ import {
   STORY_FILES,
   STORY_FILESETS,
 } from '@nemo/common/src/components/FilesetPicker/storyData';
+import type { FilesetFileValue } from '@nemo/common/src/components/FilesetPicker/types';
 import { Panel, Text } from '@nvidia/foundations-react-core';
 import type { Meta, StoryObj } from '@storybook/react';
 import { type ReactElement, useState } from 'react';
@@ -31,7 +31,6 @@ function Harness(props: HarnessProps): ReactElement {
 }
 
 const meta = {
-  // Shares the FilesetPicker's title so these sit beside its stories.
   title: 'UI/FilesetPicker',
   component: Harness,
   args: {

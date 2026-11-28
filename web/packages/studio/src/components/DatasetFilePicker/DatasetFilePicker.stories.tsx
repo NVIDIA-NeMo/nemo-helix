@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { FilesetFileValue } from '@nemo/common/src/components/FilesetPicker/FilesetFilePicker';
 import {
   listFilesetFilesHandler,
   listFilesetsHandler,
   STORY_FILES,
   STORY_FILESETS,
 } from '@nemo/common/src/components/FilesetPicker/storyData';
+import type { FilesetFileValue } from '@nemo/common/src/components/FilesetPicker/types';
 import { ToastProvider } from '@nemo/common/src/providers/toast/ToastProvider';
 import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { Panel, Text } from '@nvidia/foundations-react-core';
@@ -18,8 +18,7 @@ import { type ReactElement, useState } from 'react';
 
 const FILESETS_URL = '*/apis/files/v2/workspaces/:workspace/filesets';
 
-// In memory, so a dataset created from the New row is listed and can be looked up afterwards, and
-// the files uploaded into it from the panel's Upload tab can be picked.
+// In memory, so datasets and uploads made from the New row show up in the picker.
 const datasets: FilesetOutput[] = [...STORY_FILESETS];
 const filesByDataset: Record<string, FilesetFileOutput[]> = { ...STORY_FILES };
 
@@ -92,7 +91,6 @@ function Harness(): ReactElement {
 }
 
 const meta = {
-  // Shares the FilesetPicker's title so these sit beside its stories.
   title: 'UI/FilesetPicker',
   component: Harness,
   parameters: { msw: { handlers } },

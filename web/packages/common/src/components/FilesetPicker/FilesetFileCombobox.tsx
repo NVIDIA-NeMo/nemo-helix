@@ -10,7 +10,6 @@ import { Combobox, type ComboboxEntry, Text } from '@nvidia/foundations-react-co
 import { type FC, useMemo } from 'react';
 
 export interface FilesetFileComboboxProps {
-  /** Sorted file listing of the selected fileset. */
   files: readonly FilesetFileOutput[];
   isLoading: boolean;
   isError: boolean;
