@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import nhx_throwaway_missing_module  # THROWAWAY (AALGO-1325): reverted next commit
 import sys
 
 from nemo_evals.jobs.environment_stage import EnvironmentStageJob
