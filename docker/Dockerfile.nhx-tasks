@@ -123,6 +123,8 @@ FROM ${NHX_CPU_TASKS_RUNTIME_BASE} AS runtime
 COPY --chown=1000:1000 --from=third-party /app/.venv /app/.venv
 COPY --from=cpu-task-runtime-tools /usr/bin/ /usr/bin/
 COPY --chown=1000:1000 --from=builder /app/.venv-overlay/ /app/.venv/
+# THROWAWAY (AALGO-1325): prove CI goes red when the image build breaks. Reverted next commit.
+RUN /app/.venv/bin/python -c 'import nhx_throwaway_missing_module'
 
 ENV USERNAME=nvs \
     HOME=/home/nvs
