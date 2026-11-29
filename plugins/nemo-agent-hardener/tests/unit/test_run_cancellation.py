@@ -3,6 +3,7 @@
 
 """Cancellation read-repair does not depend on worker shutdown hooks."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -122,3 +123,25 @@ async def test_non_cancelled_jobs_are_not_rewritten(status, jobs_client):
     entity_client = AsyncMock()
     assert await runs._reconcile_run(run, entity_client) is run
     entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_hung_jobs_lookup_times_out_without_update(jobs_client, monkeypatch):
+    async def hang(**kwargs):
+        await asyncio.sleep(60)
+
+    jobs_client.get_job_status.side_effect = hang
+    monkeypatch.setattr(runs, "_JOB_STATUS_TIMEOUT_S", 0.01)
+    run = AgentHardenerRun(name="run", workspace="default", status="running", job_id="job")
+    entity_client = AsyncMock()
+    assert await runs._reconcile_run(run, entity_client) is run
+    entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_conflict_refresh_keeps_run_readable(jobs_client):
+    run = AgentHardenerRun(name="run", workspace="default", status="running", job_id="job")
+    entity_client = AsyncMock()
+    entity_client.update.side_effect = NemoEntityConflictError("changed")
+    entity_client.get.side_effect = RuntimeError("store unavailable")
+    assert await runs._reconcile_run(run, entity_client) is run

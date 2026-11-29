@@ -55,6 +55,9 @@ router = APIRouter()
 
 _run_filter_dep = make_filter_dep(RunFilter)
 
+# Run reads must not wait out the client's 60 s default when Jobs hangs.
+_JOB_STATUS_TIMEOUT_S = 5.0
+
 
 async def _reconcile_run(run: AgentHardenerRun, entity_client: NemoEntitiesClient) -> AgentHardenerRun:
     """Repair cancelled runs even when the worker never started or was killed.
@@ -65,9 +68,11 @@ async def _reconcile_run(run: AgentHardenerRun, entity_client: NemoEntitiesClien
     if run.status != "running" or not run.job_id:
         return run
     try:
-        async with get_async_nemo_client(as_service="agent-hardener", internal=True) as async_client:
-            jobs_client = AsyncJobsClient.from_client(async_client)
-            response = await jobs_client.get_job_status(name=run.job_id, workspace=run.workspace)
+        # Bound only the lookup: a lookup that times out never reaches the update below.
+        async with asyncio.timeout(_JOB_STATUS_TIMEOUT_S):
+            async with get_async_nemo_client(as_service="agent-hardener", internal=True) as async_client:
+                jobs_client = AsyncJobsClient.from_client(async_client)
+                response = await jobs_client.get_job_status(name=run.job_id, workspace=run.workspace)
         if response.data().status != "cancelled":
             return run
         updated = run.model_copy(
@@ -75,7 +80,11 @@ async def _reconcile_run(run: AgentHardenerRun, entity_client: NemoEntitiesClien
         )
         return await entity_client.update(updated)
     except NemoEntityConflictError:
-        return await entity_client.get(AgentHardenerRun, name=run.name, workspace=run.workspace)
+        try:
+            return await entity_client.get(AgentHardenerRun, name=run.name, workspace=run.workspace)
+        except Exception:
+            logger.warning("Failed to refresh agent-hardener run '%s'", sanitize_for_log(run.name), exc_info=True)
+            return run
     except Exception:
         # A transient Jobs outage must not make existing run results unreadable.
         logger.warning("Failed to reconcile agent-hardener run '%s'", sanitize_for_log(run.name), exc_info=True)
