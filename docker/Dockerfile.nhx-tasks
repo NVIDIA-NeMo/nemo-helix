@@ -118,8 +118,10 @@ COPY docker/scripts/cve-cleanup.sh /usr/bin/cve-cleanup.sh
 
 FROM ${NHX_CPU_TASKS_RUNTIME_BASE} AS runtime
 
-COPY --from=cpu-task-runtime-tools /usr/bin/ /usr/bin/
+# The third-party venv comes before anything copied from the builder, which changes on every build,
+# so this layer stays cached while uv.lock is unchanged.
 COPY --chown=1000:1000 --from=third-party /app/.venv /app/.venv
+COPY --from=cpu-task-runtime-tools /usr/bin/ /usr/bin/
 COPY --chown=1000:1000 --from=builder /app/.venv-overlay/ /app/.venv/
 
 ENV USERNAME=nvs \
