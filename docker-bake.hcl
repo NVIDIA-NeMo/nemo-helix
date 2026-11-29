@@ -604,6 +604,8 @@ target "nhx-rl-training-smoke-test" {
 }
 
 # Base images for consolidated containers
+# Bake builds a target used as a context as its own build, so only its own cache settings apply:
+# without cache-to here, its OS package install re-runs in every image job.
 target "nhx-python-base" {
   target     = "nhx-python-base-builder"
   context    = "."
@@ -611,6 +613,7 @@ target "nhx-python-base" {
   args = {
     NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
   }
+  cache-to   = maybe_registry_cache_to("nhx-python-base")
   cache-from = maybe_registry_cache_from("nhx-python-base")
   platforms  = get_platforms()
 }
@@ -624,6 +627,8 @@ target "nhx-python-deps-base" {
   args = {
     NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
   }
+  # Shares nhx-python-toolchain with nhx-python-base, so that target's cache covers the slow steps.
+  cache-from = maybe_registry_cache_from("nhx-python-base")
   platforms  = get_platforms()
 }
 
