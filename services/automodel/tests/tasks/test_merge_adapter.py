@@ -51,7 +51,7 @@ def test_run_merge_gives_the_merge_its_flags_and_applies_the_chat_template(
 
     assert calls == [
         dict(adapter_path=adapter, base_model_path=str(base), output_path=output, trust_remote_code=True,
-             has_vision_tower=True, builtin_model_class=True)
+             has_vision_tower=True, builtin_model_class=True, device_map="cpu")
     ]  # fmt: skip
     tokenizer = json.loads((output / "tokenizer_config.json").read_text())
     assert tokenizer.get("chat_template") == template and tokenizer["eos_token"] == "</s>"

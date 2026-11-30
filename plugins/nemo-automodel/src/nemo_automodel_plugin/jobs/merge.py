@@ -3,13 +3,14 @@
 
 """Merge a LoRA adapter into its base model and register the result as a new model.
 
-Four steps, as in training: download the base model and the adapter, merge on a GPU, upload the merged
-checkpoint as a fileset, register it as a model entity.
+Four steps: download the base model and adapter, merge, upload the result as a fileset, register a model entity.
+The merge runs on the CPU with a fixed memory request.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any, ClassVar
 
 from nemo_automodel_plugin.schema import AutomodelSchema, OutputRequest
@@ -18,12 +19,13 @@ from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.jobs.api_factory import (
     ContainerSpec,
-    GPUExecutionProviderSpec,
+    CPUExecutionProviderSpec,
     HelixJobSpec,
     HelixJobStep,
+    ResourcesLimitsSpec,
+    ResourcesRequestsSpec,
     ResourcesSpec,
 )
-from nemo_helix_plugin.jobs.docker import validate_gpu_available_for_docker
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.refs import parse_entity_ref
 from nhx.automodel.app.constants import DEFAULT_MODEL_PATH
@@ -57,14 +59,32 @@ from nhx.customization_common.service.platform_client import (
     validate_output_name_not_in_flight,
 )
 from nhx.customization_common.tasks.file_io_metadata import build_output_fileset_metadata_from_model_entity
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+DEFAULT_MERGE_MEMORY = "16Gi"  # about twice a checkpoint shard plus the adapter; independent of model size
+MERGE_CPU_REQUEST = "4"
+MERGE_CPU_LIMIT = "16"
+_MEMORY_QUANTITY = re.compile(r"^[1-9][0-9]*(Gi|Ti)$")
 
 
 class AutomodelMergeSpec(AutomodelSchema):
     model: str = Field(description="Base model entity the adapter was trained on ('name' or 'workspace/name').")
     adapter: str = Field(description="LoRA adapter entity to merge ('name' or 'workspace/name').")
     output: OutputRequest = Field(description="The merged model entity; its fileset has the same name.")
-    num_gpus: int = Field(default=1, ge=1, description="GPUs for the merge; a model too big for them spills to CPU.")
+    memory: str = Field(
+        default=DEFAULT_MERGE_MEMORY,
+        description="Memory the merge step requests and is limited to. The default fits any model whose "
+        "checkpoint shards are a few GiB. An adapter that cannot be merged shard by shard (a module that is not one "
+        "base tensor, modules_to_save, lora_bias) is merged through PEFT, which loads the whole model in bf16: "
+        "set this to about 1.5 times the checkpoint's size, such as '400Gi' for a 120B model.",
+    )
+
+    @field_validator("memory")
+    @classmethod
+    def _memory_is_a_gi_or_ti_quantity(cls, value: str) -> str:
+        if not _MEMORY_QUANTITY.match(value):
+            raise ValueError("memory must be a whole number of Gi or Ti, such as '400Gi'.")
+        return value
 
 
 async def compile_merge(
@@ -124,21 +144,25 @@ async def compile_merge(
         trust_remote_code=bool(base.trust_remote_code),
     )
     upload = _build_file_upload_config(spec.output.name, build_output_fileset_metadata_from_model_entity(base))
-    gpu = GPUExecutionProviderSpec(
-        provider="gpu",
+    # The training image has torch, peft and transformers; the tasks image used for file I/O does not.
+    merge_executor = CPUExecutionProviderSpec(
+        provider="cpu",
         profile=profile,
         container=ContainerSpec(
             image=config.training_automodel_image or get_training_image(),
             entrypoint=AUTOMODEL_PYTHON_ENTRYPOINT,
             command=["-m", "nhx.automodel.tasks.merge_adapter"],
         ),
-        resources=ResourcesSpec(num_gpus=spec.num_gpus, shm_size="8Gi"),
+        resources=ResourcesSpec(
+            requests=ResourcesRequestsSpec(cpu=MERGE_CPU_REQUEST, memory=spec.memory),
+            limits=ResourcesLimitsSpec(cpu=MERGE_CPU_LIMIT, memory=spec.memory),
+        ),
     )
     return HelixJobSpec(
         steps=[
             cpu_step("model-and-adapter-download", FILE_IO_TASK_COMMAND, FileIOTaskConfig(download=downloads)),
             # No lifecycle: the merge reports no progress, so a staleness timeout would kill a healthy one.
-            HelixJobStep(name="merge", executor=gpu, environment=env, config=merge.model_dump(mode="json")),
+            HelixJobStep(name="merge", executor=merge_executor, environment=env, config=merge.model_dump(mode="json")),
             cpu_step("model-upload", FILE_IO_TASK_COMMAND, upload, lifecycle=model_upload_lifecycle()),
             cpu_step("model-entity-creation", MODEL_ENTITY_TASK_COMMAND, entity),
         ]
@@ -164,11 +188,9 @@ class AutomodelMergeJob(NemoJob):
         options: dict | None = None,
     ) -> HelixJobSpec:
         await asyncio.to_thread(require_container_runtime, "Automodel merge")  # the probe is sync
-        job = await compile_merge(
+        return await compile_merge(
             workspace,
             AutomodelMergeSpec.model_validate(spec.model_dump()),
             async_customization_platform_clients_from_platform(async_sdk),
             profile or config.default_training_execution_profile,
         )
-        validate_gpu_available_for_docker(job)
-        return job

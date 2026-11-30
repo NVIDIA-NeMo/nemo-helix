@@ -72,15 +72,35 @@ async def _compile(
 
 @pytest.mark.asyncio
 async def test_compiles_download_merge_upload_and_register_steps() -> None:
-    download, merge, upload, entity = (await _compile(num_gpus=2)).steps
+    download, merge, upload, entity = (await _compile()).steps
 
     assert [item["dest"] for item in download.config["download"]] == [DEFAULT_MODEL_PATH, ADAPTER_PATH]
     assert [item["src"]["name"] for item in download.config["download"]] == ["bolt-weights", "cord-lora"]
-    assert merge.executor.resources.num_gpus == 2
+    assert merge.executor.provider == "cpu"
+    assert merge.executor.resources.num_gpus is None
     assert merge.lifecycle.staleness_timeout_seconds == 0  # it reports no progress
     assert upload.config["upload"][0]["dest"]["name"] == "bolt-cord"
     assert entity.config["base_model"] == "default/bolt"
     assert entity.config["peft"] == {"type": "lora_merged", "rank": 16, "alpha": 32}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("spec", "expected"), [({}, "16Gi"), ({"memory": "400Gi"}, "400Gi")])
+async def test_the_merge_step_asks_for_a_fixed_memory_whatever_the_model_size_and_no_gpu(
+    spec: dict[str, Any], expected: str
+) -> None:
+    """Even a model whose spec records no (or a wrong) parameter count: the merge goes shard by shard."""
+    merge = (await _compile(**spec)).steps[1]
+
+    resources = merge.executor.resources
+    assert resources.requests.memory == resources.limits.memory == expected
+    assert resources.num_gpus is None
+
+
+@pytest.mark.parametrize("memory", ["16", "16G", "0Gi", "1.5Gi", "lots"])
+def test_memory_must_be_a_whole_number_of_gi_or_ti(memory: str) -> None:
+    with pytest.raises(ValueError, match="memory must be a whole number of Gi or Ti"):
+        AutomodelMergeSpec.model_validate({"model": "m", "adapter": "a", "output": {"name": "o"}, "memory": memory})
 
 
 @pytest.mark.asyncio

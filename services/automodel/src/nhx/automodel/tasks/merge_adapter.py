@@ -55,6 +55,7 @@ def run_merge(
         trust_remote_code=config.trust_remote_code,
         has_vision_tower=config.has_vision_tower,
         builtin_model_class=uses_builtin_model_class(base, override_custom_impl=config.override_custom_impl),
+        device_map="cpu",  # only the PEFT fallback loads a model; this keeps it off any GPU
     )
     if config.chat_template:
         apply_chat_template_to_checkpoint(output, config.chat_template)
