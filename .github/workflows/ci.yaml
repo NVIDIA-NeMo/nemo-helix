@@ -54,7 +54,7 @@ jobs:
       harbor-integration: ${{ steps.changes.outputs.harbor-integration }}
       evaluator-sdk-closure: ${{ steps.changes.outputs.evaluator-sdk-closure }}
       evaluator-integration: ${{ steps.changes.outputs.evaluator-integration }}
-      scaled-evals: ${{ steps.changes.outputs.scaled-evals }}
+      nhx-sandbox-ext: ${{ steps.changes.outputs.nhx-sandbox-ext }}
       automodel: ${{ steps.changes.outputs.automodel }}
       docs: ${{ steps.changes.outputs.docs }}
       web-studio: ${{ steps.changes.outputs.web-studio }}
@@ -977,17 +977,14 @@ jobs:
       - name: Run automodel tests
         run: uv run --frozen --group automodel-tests pytest services/automodel/tests -v
 
-  # The scaled-evals plugin stays out of `enabled-plugins`, so `python-unit-test` cannot
-  # import it and skips its tests. Installing it into that shared run is not an option:
-  # the platform then discovers the service and waits on a Postgres that is not there,
-  # which slowed the suite roughly sixfold and broke timing-sensitive daemon tests. Give
-  # it its own environment instead.
-  python-unit-test-scaled-evals:
-    name: Python unit tests (scaled-evals plugin)
+  # nhx-sandbox tests that need environments the shared `python-unit-test` run does not have: the
+  # opt-in OpenSandbox server, and one venv per supported Harbor runner.
+  python-unit-test-nhx-sandbox-ext:
+    name: Python unit tests (nhx-sandbox OpenSandbox extension and Harbor runners)
     needs: [changes]
     if: >
       !cancelled() &&
-      (needs.changes.outputs.deps == 'true' || needs.changes.outputs.scaled-evals == 'true')
+      (needs.changes.outputs.deps == 'true' || needs.changes.outputs.nhx-sandbox-ext == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1003,10 +1000,6 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Run scaled-evals plugin tests
-        run: uv run --frozen --group scaled-evals pytest plugins/_temporary-scaled-evals/tests -v
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
       # The OpenSandbox server extension is tested against the real opensandbox-server package, which only
       # the opt-in `opensandbox-ext` group installs; without it these tests skip themselves.
       - name: Run OpenSandbox server extension tests
@@ -2106,7 +2099,7 @@ jobs:
       - policy-wasm
       - python-unit-test-tools
       - python-unit-test
-      - python-unit-test-scaled-evals
+      - python-unit-test-nhx-sandbox-ext
       - python-unit-test-automodel
       - agents-mini-swe-agent-tests
       - agents-nooa-tests
