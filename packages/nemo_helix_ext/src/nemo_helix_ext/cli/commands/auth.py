@@ -45,6 +45,7 @@ from nemo_helix_ext.cli.core.context import CLIContext
 from nemo_helix_ext.cli.core.errors import handle_errors
 from nemo_helix_ext.cli.core.formatters import Column, format_output
 from nemo_helix_ext.cli.core.help_formatter import create_typer_app
+from nemo_helix_ext.cli.core.types import page_option, page_size_option
 from nemo_helix_ext.config.config import Config
 from nemo_helix_ext.config.models import ConfigParams, Context
 
@@ -937,11 +938,8 @@ def create_access_key(
 @handle_errors
 def list_access_keys(
     ctx: typer.Context,
-    page: Annotated[int, typer.Option("--page", min=1, help="Page number to retrieve.")] = 1,
-    page_size: Annotated[
-        int,
-        typer.Option("--page-size", min=1, max=100, help="Number of keys to retrieve per page."),
-    ] = 100,
+    page: Annotated[int, page_option()] = 1,
+    page_size: Annotated[int, page_size_option()] = 100,
 ) -> None:
     """List Scoped Access Keys owned by the currently authenticated user.
 

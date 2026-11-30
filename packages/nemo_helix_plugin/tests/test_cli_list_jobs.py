@@ -445,6 +445,18 @@ def test_page_number_needs_one_type(app: typer.Typer) -> None:
     assert api.requests == []
 
 
+@pytest.mark.parametrize("output_format", ["json", "code"])
+def test_page_with_all_pages_is_a_usage_error(app: typer.Typer, output_format: str) -> None:
+    api = _Api()
+
+    result = _invoke(app, api, "-t", "build", "--page", "2", "--all-pages", output_format=output_format)
+
+    assert result.exit_code == 2, result.output
+    assert "can't be combined with --all-pages" in result.output
+    assert api.requests == []
+    assert "list_plugin_jobs(" not in result.stdout
+
+
 def test_missing_collection_is_skipped_with_a_warning(app: typer.Typer) -> None:
     api = _Api().on(TRAIN_PATH, _page(_job("t1", "2026-01-02T00:00:00Z")))
 

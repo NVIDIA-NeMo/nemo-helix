@@ -7682,46 +7682,6 @@ requires-dist = [
 provides-extras = ["dev", "opensandbox", "ray", "runtime", "server"]
 
 [[package]]
-name = "nemo-scaled-evals-plugin"
-version = "0.98.1"
-source = { editable = "plugins/_temporary-scaled-evals" }
-dependencies = [
-    { name = "boto3" },
-    { name = "click" },
-    { name = "docker" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "nemo-helix" },
-    { name = "nemo-helix-plugin" },
-    { name = "nhx-sandbox" },
-    { name = "pydantic-settings" },
-    { name = "python-multipart" },
-    { name = "pyyaml" },
-    { name = "tomlkit" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "boto3", specifier = ">=1.35.0" },
-    { name = "click", specifier = ">=8.1.0" },
-    { name = "docker", specifier = ">=7.0.0" },
-    { name = "fastapi", specifier = ">=0.115.0" },
-    { name = "httpx", specifier = ">=0.28.0" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
-    { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
-    { name = "nhx-sandbox", editable = "packages/nhx_sandbox" },
-    { name = "pydantic-settings", specifier = ">=2.6.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
-    { name = "python-multipart", specifier = ">=0.0.9" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.9.0" },
-    { name = "tomlkit", specifier = ">=0.15.0,<0.15.1" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
-]
-provides-extras = ["dev"]
-
-[[package]]
 name = "nemo-switchyard"
 version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -8127,9 +8087,6 @@ nhx-task-runtime = [
 opensandbox-ext = [
     { name = "opensandbox-server" },
 ]
-scaled-evals = [
-    { name = "nemo-scaled-evals-plugin" },
-]
 tavily = [
     { name = "nemo-helix-tavily-plugin" },
 ]
@@ -8425,7 +8382,6 @@ nhx-base = [
 nhx-services-runtime = [{ name = "nemo-helix", extras = ["services"], editable = "packages/nemo_helix" }]
 nhx-task-runtime = [{ name = "nhx-platform", editable = "packages/nhx_platform" }]
 opensandbox-ext = [{ name = "opensandbox-server", specifier = "==0.2.1" }]
-scaled-evals = [{ name = "nemo-scaled-evals-plugin", editable = "plugins/_temporary-scaled-evals" }]
 tavily = [{ name = "nemo-helix-tavily-plugin" }]
 typecheck = [{ name = "transformers", specifier = ">=5.5.0,<5.9.0" }]
 

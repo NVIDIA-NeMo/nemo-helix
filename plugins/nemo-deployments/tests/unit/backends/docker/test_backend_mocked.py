@@ -316,16 +316,15 @@ async def test_create_deployment_uses_workload_identity_token_ttl(
 
 
 @pytest.mark.asyncio
-async def test_create_deployment_mounts_workload_identity_on_auth_proxy_sidecar(
+async def test_create_deployment_automatically_mounts_workload_identity_on_auth_proxy_sidecar(
     docker_backend: DockerDeploymentBackend,
     mock_entities: AsyncMock,
     mock_docker_client: MagicMock,
 ) -> None:
     config = _workload_identity_config().model_copy(
         update={
-            "auth_proxy_sidecar": True,
-            "auth_proxy_sidecar_identity": "agents",
-            "auth_proxy_sidecar_on_behalf_of": "user:alice",
+            "auth_proxy_sidecar": False,
+            "workload_identity": None,
         }
     )
     workload_store = _workload_store()
@@ -337,6 +336,8 @@ async def test_create_deployment_mounts_workload_identity_on_auth_proxy_sidecar(
 
     with (
         patch("nemo_deployments_plugin.auth_proxy.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", return_value=True),
         patch(
             "nemo_deployments_plugin.backends.workload_identity.is_workload_identity_token_exchange_enabled",
             return_value=True,

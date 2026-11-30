@@ -12,6 +12,7 @@ import {
   ROW_SELECTION_COLUMN_SIZE,
   StudioDataView,
 } from '@nemo/common/src/components/DataView/StudioDataView';
+import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
@@ -198,6 +199,8 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
     },
     [navigate, workspace]
   );
+
+  const [removing, setRemoving] = useState<EvaluationRow | null>(null);
 
   const [comparison, setComparison] = useState<{
     evaluations: EvaluationRow[];
@@ -594,7 +597,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
             ]}
             deleteAction={{
               label: 'Remove',
-              onSelect: () => removeFromGroup(row.original),
+              onSelect: () => setRemoving(row.original),
               disabled: !canRemoveFromGroup(row.original),
               disabledReason: LAST_EXPERIMENT_REASON,
             }}
@@ -602,7 +605,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
         ),
       }),
     ],
-    [evaluatorNames, togglePin, removeFromGroup, metadataKeys, rerun]
+    [evaluatorNames, togglePin, metadataKeys, rerun]
   );
 
   // A recoverable sort error is handled by useSortErrorRecovery (toast + revert), and the table keeps
@@ -761,6 +764,21 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
           onSuccess={() => addToGroupState.clearSelection()}
           workspace={workspace}
           evaluations={addToGroupState.evaluations}
+        />
+      )}
+      {removing && (
+        <DeleteConfirmationModal
+          open
+          verb="remove"
+          entity="evaluation"
+          ids={[removing.name]}
+          description={`The evaluation leaves experiment '${experimentName}' and stays in its other experiments.`}
+          suppressResultToasts
+          onDelete={() => {
+            removeFromGroup(removing);
+            return true;
+          }}
+          onClose={() => setRemoving(null)}
         />
       )}
       <Modal
