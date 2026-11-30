@@ -75,7 +75,7 @@ ENV NEMO_AGENT_HARDENER_VENV_PATH=/opt/agent-hardener/venv \
     NEMO_AGENT_HARDENER_GARAK_VENV_PATH=/opt/agent-hardener/garak-venv
 # The base image's root build steps leave root-owned dirs under HOME; garak writes ~/.cache/garak on import.
 # The OpenSSH client, which `openshell sandbox upload` runs, refuses to start for a uid with no passwd entry.
-RUN chown 1000:1000 /usr/share/nemo-helix/source-distributions/nhx-agent-hardener-tasks && \
+RUN chown 0:0 /opt && chown 1000:1000 /usr/share/nemo-helix/source-distributions/nhx-agent-hardener-tasks && \
     mkdir -p /home/nvs/.cache && chown -R 1000:1000 /home/nvs && \
     (getent passwd 1000 >/dev/null || echo "nvs:x:1000:0:nvs:/home/nvs:/bin/sh" >> /etc/passwd)
 # agent-hardener keeps per-run state under <cwd>/.agent-hardener; /app is the root-owned venv.
