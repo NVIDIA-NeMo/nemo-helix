@@ -3969,12 +3969,16 @@ components:
           allOf:
           - $ref: '#/components/schemas/AutomodelOutputRequest'
           description: The merged model entity; its fileset has the same name.
-        num_gpus:
-          type: integer
-          minimum: 1.0
-          title: Num Gpus
-          description: GPUs for the merge; a model too big for them spills to CPU.
-          default: 1
+        memory:
+          type: string
+          title: Memory
+          description: 'Memory the merge step requests and is limited to. The default
+            fits any model whose checkpoint shards are a few GiB. An adapter that
+            cannot be merged shard by shard (a module that is not one base tensor,
+            modules_to_save, lora_bias) is merged through PEFT, which loads the whole
+            model in bf16: set this to about 1.5 times the checkpoint''s size, such
+            as ''400Gi'' for a 120B model.'
+          default: 16Gi
       additionalProperties: false
       type: object
       required:

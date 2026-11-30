@@ -10293,7 +10293,7 @@ nemo customization automodel merge [OPTIONS]
 * `--adapter`: LoRA adapter entity to merge ('name' or 'workspace/name').
 * `--output.name`: Override `output.name` in the spec.
 * `--output.description`: Override `output.description` in the spec.
-* `--num-gpus <INTEGER>`: GPUs for the merge; a model too big for them spills to CPU.
+* `--memory`: Memory the merge step requests and is limited to. The default fits any model whose checkpoint shards are a few GiB. An adapter that cannot be merged shard by shard (a module that is not one base tensor, modules_to_save, lora_bias) is merged through PEFT, which loads the whole model in bf16: set this to about 1.5 times the checkpoint's size, such as '400Gi' for a 120B model.
 
 **Spec Source:**
 
@@ -10734,7 +10734,7 @@ nemo customization automodel.merge [OPTIONS] [COMMAND] [ARGS]...
 * `--adapter`: LoRA adapter entity to merge ('name' or 'workspace/name').
 * `--output.name`: Override `output.name` in the spec.
 * `--output.description`: Override `output.description` in the spec.
-* `--num-gpus <INTEGER>`: GPUs for the merge; a model too big for them spills to CPU.
+* `--memory`: Memory the merge step requests and is limited to. The default fits any model whose checkpoint shards are a few GiB. An adapter that cannot be merged shard by shard (a module that is not one base tensor, modules_to_save, lora_bias) is merged through PEFT, which loads the whole model in bf16: set this to about 1.5 times the checkpoint's size, such as '400Gi' for a 120B model.
 
 **Spec Source:**
 
