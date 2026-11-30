@@ -422,6 +422,8 @@ def _build_access_key_token_payload(
         "jti": jti,
         ACCESS_KEY_TOKEN_TYPE_CLAIM: ACCESS_KEY_TOKEN_TYPE,
         ACCESS_KEY_METADATA_CLAIM: access_key_metadata,
+        # Marks keys issued after the verified-email check; the principal's email, if any, was verified.
+        ACCESS_KEY_EMAIL_VERIFIED_CLAIM: True,
     }
     resolved_scope = list(dict.fromkeys(service.strip() for service in (scope or []) if service.strip()))
     if resolved_scope:
@@ -430,7 +432,6 @@ def _build_access_key_token_payload(
         claims[ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM] = service_attributes
     if principal.email:
         claims["email"] = principal.email
-        claims[ACCESS_KEY_EMAIL_VERIFIED_CLAIM] = True
     if principal.groups:
         groups_claim = _groups_claim_for_gateway_header(principal.groups)
         if groups_claim:
@@ -555,14 +556,18 @@ async def validate_access_key_token(
 
         groups = groups_from_claim(claims.get("groups", []))
         scope_claim = claims.get("scope") or claims.get("scp")
+        email_claim = claims.get("email")
+        email = email_claim if isinstance(email_claim, str) else None
+        if claims.get(ACCESS_KEY_EMAIL_VERIFIED_CLAIM) is not True:
+            # Keys issued before email verification was enforced carry no marker. Their email is not
+            # trusted, and a key whose principal ID is an email must be reissued.
+            if "@" in subject or subject == email:
+                logger.warning("Access key principal is an unverified email; reissue the key")
+                return None
+            email = None
         return TokenClaims(
             subject=subject,
-            # Keys issued before email verification was enforced lack the marker; drop their email.
-            email=(
-                claims["email"]
-                if isinstance(claims.get("email"), str) and claims.get(ACCESS_KEY_EMAIL_VERIFIED_CLAIM) is True
-                else None
-            ),
+            email=email,
             groups=groups,
             scopes=scopes_from_claim(scope_claim),
             raw_claims=claims,

@@ -84,11 +84,17 @@ def trusted_email_from_claims(config: AuthConfig, claims: JsonObject) -> str | N
 
 
 def is_unverified_email_subject(config: AuthConfig, subject_claim: str, claims: JsonObject) -> bool:
-    """Return True when the claim selected as the subject is an email that is not verified."""
+    """Return True when the claim selected as the subject is an email that is not verified.
+
+    Applies the same rule as `trusted_email_from_claims`: the flag must be set, and a custom claim
+    must equal the verified standard `email`.
+    """
     oidc = config.oidc
     if not oidc.require_verified_email or subject_claim not in {"email", oidc.email_claim}:
         return False
-    return not email_verified_from_claim(claims.get("email_verified"))
+    if not email_verified_from_claim(claims.get("email_verified")):
+        return True
+    return subject_claim != "email" and claims.get("email") != claims.get(subject_claim)
 
 
 class TokenClaimsExtractor:

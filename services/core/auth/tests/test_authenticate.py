@@ -376,7 +376,7 @@ def _web_session_record() -> AccountCredentialRecord:
         public_metadata={
             "principal_id": "user-1",
             "email": "user@example.com",
-            "email_verified": True,
+            "session_version": 1,
             "groups": ["users"],
             "authz_aliases": ["user-1", "user@example.com"],
         },
@@ -385,15 +385,11 @@ def _web_session_record() -> AccountCredentialRecord:
     )
 
 
-def test_web_session_without_email_verified_marker_drops_email_alias():
+def test_web_session_without_session_version_is_rejected():
     record = _web_session_record()
-    del record.public_metadata["email_verified"]
+    del record.public_metadata["session_version"]
 
-    principal = _principal_from_record(record)
-
-    assert principal is not None
-    assert principal.email is None
-    assert principal.authz_aliases == ["user-1"]
+    assert _principal_from_record(record) is None
 
 
 def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path):

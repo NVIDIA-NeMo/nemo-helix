@@ -160,7 +160,8 @@ def test_token_claims_extractor_rejects_unverified_email_used_as_subject(auth_co
     auth_config.oidc.subject_claim = "mail"
 
     assert TokenClaimsExtractor(auth_config).extract({"mail": "victim-admin@corp.test"}) is None
-    assert TokenClaimsExtractor(auth_config).extract({"mail": "victim-admin@corp.test", "email_verified": True})
+    verified: JsonObject = {"mail": "alice@corp.test", "email": "alice@corp.test", "email_verified": True}
+    assert TokenClaimsExtractor(auth_config).extract(verified)
 
 
 def test_token_claims_extractor_drops_custom_email_that_differs_from_verified_email(auth_config: AuthConfig) -> None:
@@ -181,3 +182,12 @@ def test_token_claims_extractor_rejects_unverified_standard_email_used_as_subjec
     auth_config.oidc.subject_claim = "email"
 
     assert TokenClaimsExtractor(auth_config).extract({"email": "victim-admin@corp.test", "mail": "x@corp.test"}) is None
+
+
+def test_token_claims_extractor_rejects_custom_subject_that_differs_from_verified_email(
+    auth_config: AuthConfig,
+) -> None:
+    auth_config.oidc.subject_claim = "mail"
+    claims: JsonObject = {"mail": "victim-admin@corp.test", "email": "mallory@corp.test", "email_verified": True}
+
+    assert TokenClaimsExtractor(auth_config).extract(claims) is None
