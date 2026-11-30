@@ -55,7 +55,7 @@ class AdaptersController(HeartbeatMixin, Controller):
             logger.error(msg)
             raise ValueError(msg)
 
-        if os.path.normpath(self._staging_dir) == os.path.normpath(self.nim_peft_source):
+        if os.path.realpath(self._staging_dir) == os.path.realpath(self.nim_peft_source):
             msg = "NIM_PEFT_SOURCE cannot be the adapter staging directory"
             logger.error(msg)
             raise ValueError(msg)

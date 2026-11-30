@@ -6176,11 +6176,13 @@ components:
           allOf:
           - $ref: '#/components/schemas/ModelRef'
           description: 'A model the Inference Gateway serves, as `workspace/name`:
-            a model or a VirtualModel. The agent must declare an OpenAI- or Anthropic-style
-            model connection, or take its provider from the model name, as `codex`,
-            `claude-code`, `aider`, `goose` and `openhands` do; an agent of that last
-            kind calls the gateway''s OpenAI-style route and is given the model as
-            `openai/<name>`. Other agents are refused.'
+            a model or a VirtualModel. A LoRA adapter is named by its base model and
+            the adapter, `workspace/name&adapters/workspace/adapter`; it needs an
+            OpenAI-style agent and cannot be used with `closed_book`. The agent must
+            declare an OpenAI- or Anthropic-style model connection, or take its provider
+            from the model name, as `codex`, `claude-code`, `aider`, `goose` and `openhands`
+            do; an agent of that last kind calls the gateway''s OpenAI-style route
+            and is given the model as `openai/<name>`. Other agents are refused.'
       additionalProperties: false
       type: object
       required:

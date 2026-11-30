@@ -122,6 +122,11 @@ def model_entity_route_openai_url(*, base_url: str, workspace: str, name: str) -
     return f"{base_url.rstrip('/')}/apis/inference-gateway/v2/workspaces/{workspace}/model/{name}/-/v1"
 
 
+def workspace_openai_route_url(*, base_url: str, workspace: str) -> str:
+    """OpenAI SDK-compatible URL for the workspace route that picks the model from the request body."""
+    return f"{base_url.rstrip('/')}/apis/inference-gateway/v2/workspaces/{workspace}/openai/-/v1"
+
+
 def resolved_model_reference(
     *,
     base_url: str,

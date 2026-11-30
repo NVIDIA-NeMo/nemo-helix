@@ -310,6 +310,14 @@ class TestDownloadAdapter:
         with pytest.raises(ValueError, match="staging directory"):
             AdaptersController()
 
+    def test_a_peft_source_symlinked_to_the_staging_dir_is_rejected(self, tmp_path, monkeypatch):
+        (tmp_path / ".lora-staging").mkdir()
+        (tmp_path / "peft").symlink_to(tmp_path / ".lora-staging")
+        monkeypatch.setenv("NIM_PEFT_SOURCE", str(tmp_path / "peft"))
+
+        with pytest.raises(ValueError, match="staging directory"):
+            AdaptersController()
+
     def test_staging_dir_is_outside_peft_source(self, controller, transfer_mock, tmp_path):
         """NIM scans NIM_PEFT_SOURCE at startup, so a half-downloaded adapter must never sit inside it."""
         peft_source = tmp_path / "loras"

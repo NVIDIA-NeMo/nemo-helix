@@ -18,3 +18,14 @@ def test_an_argument_the_processor_does_not_read_is_named_with_the_keys_it_does(
 
 def test_unknown_keys_check_nothing() -> None:
     check_processor_arguments({"anything": 1}, None)
+
+
+@pytest.mark.parametrize("accepted", [None, ["size"]], ids=["unchecked-keys", "checked-keys"])
+@pytest.mark.parametrize(
+    "arguments",
+    [{"_target_": "os.system"}, {"size": {"_target_": "os.system"}}, {"size": [{"a": {"_target_": "x"}}]}],
+    ids=["top-level", "nested", "inside-a-list"],
+)
+def test_a_target_key_at_any_depth_is_refused(arguments: dict, accepted: list[str] | None) -> None:
+    with pytest.raises(ValueError, match="_target_"):
+        check_processor_arguments(arguments, accepted)

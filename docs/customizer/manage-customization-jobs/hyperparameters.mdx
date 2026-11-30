@@ -65,7 +65,17 @@ An Automodel job is configured with the following top-level sections: `model`, `
 | `training.freeze_modules` | list of `{ path }` or `{ glob }` | Partial training types only. Modules to freeze, each with everything under it. `glob` uses shell-style patterns where `*` also crosses `.`. A selector that matches nothing fails the job | `null` |
 | `training.unfreeze_modules` | list of `{ path }` or `{ glob }` | Partial training types only. Modules to make trainable; wins over `freeze_modules` and over the frozen vision tower of vision-language jobs. With `lora` or `lora_merged`, Automodel 0.7.0 trains these modules but does not save them in the adapter, so they are lost | `null` |
 
-Processors bound image size through different settings, so there is no single pixel limit. Qwen3-VL and Qwen2.5-VL read `size` (`longest_edge` and `shortest_edge`, as pixel areas) or `min_pixels` and `max_pixels`. Nemotron Omni, including Super VL, reads `min_num_patches` and `max_num_patches`; one patch is 16 by 16 pixels. Gemma 3 and Gemma 4 use a fixed size or soft-token count, Llama 3.2 Vision, Nemotron Nano VL, and Phi-4 tile the image, and Kimi-VL uses a token limit. Name the keys your model's processor reads in `training.processor_arguments`, for example `{"size": {"longest_edge": 2621440, "shortest_edge": 65536}}` for Qwen3-VL or `{"min_num_patches": 256, "max_num_patches": 2304}` for Super VL. A processor drops a key it does not read, so the platform rejects any key that is not in the processor config and lists the keys it does set. `use_fast` is also accepted. Models registered before the model spec recorded these keys are not checked, so a misspelled key is silently ignored for them.
+Each processor bounds image size through its own keys, so there is no single pixel limit. Set the keys your model's processor reads in `training.processor_arguments`:
+
+| Model | Keys | Example |
+|-------|------|---------|
+| Qwen3-VL | `size` (`longest_edge`, `shortest_edge`; pixel areas) | `{"size": {"longest_edge": 2621440, "shortest_edge": 65536}}` |
+| Qwen2.5-VL | `min_pixels`, `max_pixels` | `{"min_pixels": 65536, "max_pixels": 2621440}` |
+| Nemotron Omni, including Super VL | `min_num_patches`, `max_num_patches` (one patch is 16 by 16 pixels) | `{"min_num_patches": 256, "max_num_patches": 2304}` |
+
+Other processors use a fixed size or soft-token count (Gemma 3, Gemma 4), tile the image (Llama 3.2 Vision, Nemotron Nano VL, Phi-4), or take a token limit (Kimi-VL).
+
+A processor drops a key it does not read, so the platform rejects any key outside the model's processor config and lists the keys it does set. `use_fast` is also accepted. Models registered before the model spec recorded these keys are not checked, so a misspelled key is silently ignored for them.
 
 <Note>
 
