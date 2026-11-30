@@ -1087,6 +1087,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           prune-cache: false
+          # Partial sync: keep its cache apart so it cannot win the shared full-workspace key.
+          cache-suffix: fabric-wheel-smoke
           cache-dependency-glob: uv.lock
       # Installs the published nemo-fabric wheels (+ codex/claude/deepagents adapters) from the lock.
       # Linux is where jobs actually execute the runtime, and it validates that the manylinux
@@ -1160,6 +1162,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           prune-cache: false
+          # Partial sync: keep its cache apart so it cannot win the shared full-workspace key.
+          cache-suffix: evals-sdk-closure
           cache-dependency-glob: uv.lock
       - name: Install nhx-evals-sdk with no extras and no dev group
         run: uv sync --frozen --package nhx-evals-sdk --no-dev
