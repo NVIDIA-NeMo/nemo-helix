@@ -64,6 +64,7 @@ from nemo_deployments_plugin.backends.workload_identity import (
     workload_identity_requested,
 )
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import (
     ConfigFile,
     Container,
@@ -75,6 +76,7 @@ from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deplo
 from nemo_deployments_plugin.types import DeploymentStatus, Endpoint
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.client_provider import get_async_nemo_client
+from nemo_helix_plugin.config import get_platform_config
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFoundError
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding, GatewayWorkload
@@ -84,6 +86,9 @@ _OPENSHELL_IMPORT_ERROR: ImportError | None = None
 try:
     import grpc
     from google.protobuf.message import Message
+    from grpc import insecure_channel, secure_channel, ssl_channel_credentials
+    from grpc.aio import insecure_channel as aio_insecure_channel
+    from grpc.aio import secure_channel as aio_secure_channel
     from nemo_helix_plugin.openshell.isolation import restricted_platform_policy, validate_provider_environment
     from openshell._proto import datamodel_pb2 as dm
     from openshell._proto import openshell_pb2 as pb
@@ -316,8 +321,8 @@ class OpenShellDeploymentBackend(DeploymentBackend):
     def _create_channel(self) -> grpc.Channel:
         target = self._executor_config.grpc_target()
         if self._executor_config.use_insecure():
-            return grpc.insecure_channel(target)
-        return grpc.secure_channel(target, self._channel_credentials())
+            return insecure_channel(target)
+        return secure_channel(target, self._channel_credentials())
 
     def _channel_credentials(self) -> grpc.ChannelCredentials:
         tls = self._executor_config.tls
@@ -326,7 +331,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             ca = _read_bytes(tls.ca_cert_path)
             client_cert = _read_bytes(tls.client_cert_path)
             client_key = _read_bytes(tls.client_key_path)
-        return grpc.ssl_channel_credentials(
+        return ssl_channel_credentials(
             root_certificates=ca,
             private_key=client_key,
             certificate_chain=client_cert,
@@ -341,7 +346,8 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             channel.close()
 
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        return resolve_deployment_auth_config(config)
 
     async def create_deployment(
         self,
@@ -382,6 +388,14 @@ class OpenShellDeploymentBackend(DeploymentBackend):
 
         try:
             config = await self._load_deployment_config(workspace, config_name)
+            if platform_auth_enabled():
+                creator_id = (
+                    (auth_context.principal_on_behalf_of or auth_context.principal_id) if auth_context else None
+                )
+                if not creator_id:
+                    raise ValueError("Authenticated deployments require captured creator auth context.")
+                if config.auth_proxy_sidecar_on_behalf_of and config.auth_proxy_sidecar_on_behalf_of != creator_id:
+                    raise ValueError("Proxy delegation must match the captured creator auth context.")
             if any(var.secret_ref is not None for container in config.containers for var in container.env):
                 raise ValueError(
                     "OpenShell secrets require gateway provider bindings; process-env injection is not supported."
@@ -390,8 +404,6 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             if provider_bindings:
                 if self._executor_config.gateway_credentials is None:
                     raise ValueError("This OpenShell executor has no gateway_credentials configuration.")
-                if platform_auth_enabled() and config.auth_proxy_sidecar and not config.auth_proxy_sidecar_on_behalf_of:
-                    raise ValueError("Provider deployments require a delegated creator identity for platform access.")
                 validate_provider_environment(
                     provider_bindings,
                     workspace=workspace,
@@ -441,7 +453,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                 ),
             )
 
-        if provider_bindings and config.auth_proxy_sidecar:
+        if platform_auth_enabled():
             try:
                 self._platform_proxy_upstream(config)
             except ValueError as exc:
@@ -660,9 +672,9 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             raise ValueError("Gateway credentials are not configured.")
         target = self._executor_config.grpc_target()
         channel = (
-            grpc.aio.insecure_channel(target)
+            aio_insecure_channel(target)
             if self._executor_config.use_insecure()
-            else grpc.aio.secure_channel(target, self._channel_credentials())
+            else aio_secure_channel(target, self._channel_credentials())
         )
         async with channel:
             yield DeploymentProviderProvisioner(
@@ -814,10 +826,19 @@ class OpenShellDeploymentBackend(DeploymentBackend):
             if failure is not None:
                 return await self._cleanup_provisioning_failure(sandbox_name, workspace, config, failure)
             command = list(container.command) + list(container.args)
-            if config.gateway_providers and config.auth_proxy_sidecar:
+            if platform_auth_enabled():
                 try:
                     upstream = self._platform_proxy_upstream(config)
-                except ValueError as exc:
+                    deployment_name = sandbox.metadata.labels.get(DEPLOYMENT_NAME_LABEL)
+                    if not deployment_name:
+                        raise ValueError("Sandbox is missing its deployment-name label for proxy delegation.")
+                    deployment = await self._entities.get(Deployment, deployment_name, workspace=workspace)
+                    if deployment.auth_context is None:
+                        raise ValueError("Authenticated deployments require captured creator auth context.")
+                    creator = AuthContext.from_principal(deployment.auth_context.to_principal().effective_principal)
+                    if not creator.principal_id:
+                        raise ValueError("Authenticated deployments require a captured creator identity.")
+                except (ValueError, NemoEntityNotFoundError) as exc:
                     return await self._cleanup_provisioning_failure(
                         sandbox_name, workspace, config, BackendStatusUpdate(status="FAILED", status_message=str(exc))
                     )
@@ -832,9 +853,11 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                     "--upstream",
                     upstream,
                     "--principal",
-                    config.auth_proxy_sidecar_identity or "",
+                    config.auth_proxy_sidecar_identity or "deployments",
                     "--on-behalf-of",
-                    config.auth_proxy_sidecar_on_behalf_of or "",
+                    creator.principal_id,
+                    "--creator-context",
+                    creator.model_dump_json(),
                     "--port",
                     str(auth_proxy_port()),
                     "--",
@@ -965,6 +988,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
 
     def _platform_proxy_upstream(self, config: DeploymentConfig) -> str:
         upstream = next((var.value for var in config.containers[0].env if var.name == "NHX_BASE_URL"), None)
+        upstream = upstream or get_platform_config().base_url
         egress = self._executor_config.platform_egress
         if not upstream or egress is None or urlsplit(upstream).hostname != egress.host:
             raise ValueError("Platform proxy upstream must match the executor egress host.")

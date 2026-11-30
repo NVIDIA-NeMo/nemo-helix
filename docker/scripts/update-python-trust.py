@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Update Python CA bundles and rebuild installed wandb-core with patched Go."""
+"""Update Python CA bundles and verify or rebuild wandb-core with patched Go."""
 
 import argparse
 import base64
@@ -12,16 +12,19 @@ import importlib.metadata
 import io
 import json
 import os
-import platform
 import re
 import runpy
 import shutil
-import subprocess
+import stat
 import sys
 import tarfile
 import tempfile
-import urllib.request
 from pathlib import Path
+from platform import machine
+from shutil import which
+from subprocess import DEVNULL, CalledProcessError, check_output
+from subprocess import run as run_process
+from urllib.request import urlopen
 
 ROOTS = (
     "/app/.venv",
@@ -40,6 +43,8 @@ ROOTS = (
 SOURCE_OUTPUT = Path("/usr/share/nemo-helix/source-distributions/rebuilt-wandb")
 CACHE_ROOTS = (Path("/opt/uv_cache"), Path("/home/ubuntu/.cache/uv"))
 FIXED_PACKAGES = {"certifi": "2026.10.19", "pip": "26.2.2", "uv": "0.13.4"}
+# W&B 0.31.1 requires Go 1.27.4; keep every Docker rebuild mount aligned.
+WANDB_GO_VERSION = "1.27.4"
 
 
 def source_collection_enabled() -> bool:
@@ -48,10 +53,10 @@ def source_collection_enabled() -> bool:
 
 @functools.cache
 def fixed_pip_wheel() -> bytes:
-    with urllib.request.urlopen("https://pypi.org/pypi/pip/26.2.2/json", timeout=120) as response:
+    with urlopen("https://pypi.org/pypi/pip/26.2.2/json", timeout=120) as response:
         metadata = json.load(response)
     wheel = next(file for file in metadata["urls"] if file["filename"] == "pip-26.2.2-py3-none-any.whl")
-    with urllib.request.urlopen(wheel["url"], timeout=120) as response:
+    with urlopen(wheel["url"], timeout=120) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != wheel["digests"]["sha256"]:
         raise ValueError("pip bootstrap wheel checksum mismatch")
@@ -59,7 +64,7 @@ def fixed_pip_wheel() -> bytes:
 
 
 def update_ensurepip(python: Path) -> None:
-    origin = subprocess.check_output(
+    origin = check_output(
         [
             str(python),
             "-c",
@@ -88,7 +93,7 @@ def update_ensurepip(python: Path) -> None:
 
 
 def python_environments(roots: list[Path]) -> list[Path]:
-    interpreters = {Path(shutil.which("python3") or shutil.which("python") or "/usr/bin/python3")}
+    interpreters = {Path(which("python3") or which("python") or "/usr/bin/python3")}
     for root in roots:
         if not root.exists():
             continue
@@ -103,7 +108,7 @@ def python_environments(roots: list[Path]) -> list[Path]:
 
 
 def update_bundles(python: Path) -> None:
-    probe = subprocess.check_output(
+    probe = check_output(
         [
             str(python),
             "-c",
@@ -120,7 +125,7 @@ def update_bundles(python: Path) -> None:
         if name in installed
     ]
     if requirements:
-        subprocess.run(
+        run_process(
             [
                 "/usr/local/bin/uv",
                 "pip",
@@ -139,11 +144,11 @@ def update_bundles(python: Path) -> None:
         )
 
 
-def download_source(version: str, destination: Path) -> Path:
-    with urllib.request.urlopen(f"https://pypi.org/pypi/wandb/{version}/json", timeout=120) as response:
+def download_sdist(version: str, destination: Path) -> Path:
+    with urlopen(f"https://pypi.org/pypi/wandb/{version}/json", timeout=120) as response:
         metadata = json.load(response)
     source = next(file for file in metadata["urls"] if file["packagetype"] == "sdist")
-    with urllib.request.urlopen(source["url"], timeout=120) as response:
+    with urlopen(source["url"], timeout=120) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != source["digests"]["sha256"]:
         raise ValueError(f"wandb {version} source checksum mismatch")
@@ -151,15 +156,42 @@ def download_source(version: str, destination: Path) -> Path:
     archive.write_bytes(data)
     if source_collection_enabled():
         shutil.copy2(archive, SOURCE_OUTPUT / archive.name)
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        tar.extractall(destination, filter="data")
-    return next(path for path in destination.iterdir() if path.is_dir())
+    return archive
+
+
+def collect_go_sources(binary: Path) -> None:
+    run_process(
+        [
+            sys.executable,
+            "/tmp/collect-go-module-sources.py",
+            "--binary",
+            str(binary),
+            "--output",
+            str(SOURCE_OUTPUT),
+        ],
+        check=True,
+    )
+
+
+def has_patched_go(binary: Path) -> bool:
+    try:
+        info = check_output(["/usr/local/go/bin/go", "version", "-m", str(binary)], text=True, stderr=DEVNULL)
+    except (CalledProcessError, OSError):
+        return False
+    version = re.search(r": go(\d+)\.(\d+)\.(\d+)$", info.partition("\n")[0])
+    if version is None:
+        return False
+    major, minor, patch = map(int, version.groups())
+    return major == 1 and ((minor == 26 and patch >= 10) or (minor == 27 and patch >= 3) or minor > 27)
 
 
 def rebuild_wandb(version: str, work: Path) -> Path:
     directory = work / version
     directory.mkdir()
-    source = download_source(version, directory)
+    archive = download_sdist(version, directory)
+    with tarfile.open(archive, mode="r:gz") as tar:
+        tar.extractall(directory, filter="data")
+    source = next(path for path in directory.iterdir() if path.is_dir())
     output = directory / "wandb-core"
     previous = Path.cwd()
     try:
@@ -173,25 +205,15 @@ def rebuild_wandb(version: str, work: Path) -> Path:
             with_cgo=False,
             wandb_commit_sha=None,
             target_system="linux",
-            target_arch={"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()],
+            target_arch={"x86_64": "amd64", "aarch64": "arm64"}[machine()],
         )
     finally:
         os.chdir(previous)
-    version_info = subprocess.check_output(["/usr/local/go/bin/go", "version", "-m", str(output)], text=True)
-    if version_info.splitlines()[0].split()[-1] != "go1.27.3":
+    version_info = check_output(["/usr/local/go/bin/go", "version", "-m", str(output)], text=True)
+    if version_info.splitlines()[0].split()[-1] != f"go{WANDB_GO_VERSION}":
         raise ValueError(f"Unexpected wandb-core toolchain: {version_info}")
     if source_collection_enabled():
-        subprocess.run(
-            [
-                sys.executable,
-                "/tmp/collect-go-module-sources.py",
-                "--binary",
-                str(output),
-                "--output",
-                str(SOURCE_OUTPUT),
-            ],
-            check=True,
-        )
+        collect_go_sources(output)
     return output
 
 
@@ -212,6 +234,19 @@ def replace_binary(binary: Path, source: Path, record: Path) -> None:
             csv.writer(handle).writerows(rows)
 
 
+def prune_cache_files(cache: Path) -> None:
+    """Evict uv's deduplication store without deleting prefetched archive files."""
+    # archive-v0 owns hardlinks to these files, not symlinks. Removing the store
+    # entry leaves those archive/install hardlinks intact. Do not gate eviction
+    # on st_nlink: layered filesystems can retain lower-layer links after an
+    # archive binary is replaced. That left the old W&B executable in the image.
+    # Do not use full `uv cache prune`: RL ships archives used by prefetched venvs.
+    for path in (cache / "files-v0").rglob("*"):
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode):
+            path.unlink()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", action="append", type=Path)
@@ -230,6 +265,8 @@ def main() -> None:
     # Include the caches that supply symlinked RL and Gym environments.
     roots.extend(CACHE_ROOTS)
     rebuilt: dict[str, Path] = {}
+    collected_sdists: set[str] = set()
+    collected_binaries: set[bytes] = set()
     with tempfile.TemporaryDirectory(prefix="wandb-security-") as temporary:
         for root in roots:
             if not root.exists():
@@ -240,6 +277,16 @@ def main() -> None:
                 if not binary.is_file():
                     continue
                 version = distribution.version
+                if has_patched_go(binary):
+                    if source_collection_enabled():
+                        if version not in collected_sdists:
+                            download_sdist(version, Path(temporary))
+                            collected_sdists.add(version)
+                        digest = hashlib.sha256(binary.read_bytes()).digest()
+                        if digest not in collected_binaries:
+                            collect_go_sources(binary)
+                            collected_binaries.add(digest)
+                    continue
                 if version not in rebuilt:
                     rebuilt[version] = rebuild_wandb(version, Path(temporary))
                 replace_binary(binary, rebuilt[version], metadata.parent / "RECORD")
@@ -267,6 +314,9 @@ def main() -> None:
                     if link.is_symlink() and link.resolve().is_relative_to(archive):
                         link.unlink()
             shutil.rmtree(archive)
+
+    for cache in CACHE_ROOTS:
+        prune_cache_files(cache)
 
 
 if __name__ == "__main__":

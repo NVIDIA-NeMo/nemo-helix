@@ -10,6 +10,7 @@ dependencies (sqlalchemy, etc.) or internal platform logic.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self
 
@@ -36,7 +37,7 @@ from nemo_helix_plugin.config import get_service_config_prefix as get_service_co
 from nemo_helix_plugin.config import internal_field as internal_field
 from nemo_helix_plugin.config import register_platform_config_class as register_platform_config_class
 from nhx.common.config.paths import nhx_user_data_dir
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -128,7 +129,22 @@ class OIDCWorkloadConfig(BaseSettings):
     subject_jwks_uri: str | None = None
     subject_issuers: list[str] = Field(default_factory=list)
     subject_jwks_cache_ttl_seconds: int = Field(default=3600, ge=0)
-    kubernetes_token_review_enabled: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_deprecated_token_review_toggle(cls, values: object) -> object:
+        if not isinstance(values, dict) or "kubernetes_token_review_enabled" not in values:
+            return values
+        values = dict(values)
+        TypeAdapter(bool).validate_python(values.pop("kubernetes_token_review_enabled"))
+        warnings.warn(
+            "auth.oidc.workload.kubernetes_token_review_enabled is deprecated and ignored. "
+            "Delete this key. Kubernetes TokenReview and its Helm RBAC are automatic when workload auth "
+            "is configured; false no longer disables TokenReview.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return values
 
 
 class OIDCConfig(BaseSettings):
@@ -164,7 +180,7 @@ class OIDCConfig(BaseSettings):
         "workload_subject_jwks_uri": "workload.subject_jwks_uri",
         "workload_subject_issuers": "workload.subject_issuers",
         "workload_subject_jwks_cache_ttl_seconds": "workload.subject_jwks_cache_ttl_seconds",
-        "workload_kubernetes_token_review_enabled": "workload.kubernetes_token_review_enabled",
+        "workload_kubernetes_token_review_enabled": "workload (Kubernetes TokenReview is automatic)",
     }
 
     enabled: bool = Field(
@@ -260,6 +276,27 @@ class OIDCConfig(BaseSettings):
             raise ValueError("auth.oidc public_client and confidential_client must use the same scope_prefix")
         return self
 
+    @model_validator(mode="after")
+    def validate_audience_required(self) -> Self:
+        if self.enabled and not (self.audience and self.audience.strip()):
+            raise ValueError(
+                "auth.oidc.audience is required when auth.oidc.enabled is true: without it, tokens the "
+                "identity provider issued to any other application would be accepted. Set it to the "
+                "'aud' claim value your identity provider puts in access tokens for NeMo Helix."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_userinfo_resolution_unsupported(self) -> Self:
+        if self.resolve_opaque_tokens_via_userinfo:
+            raise ValueError(
+                "auth.oidc.resolve_opaque_tokens_via_userinfo is no longer supported: UserInfo responses "
+                "cannot be checked against auth.oidc.audience, which is now required when OIDC is enabled. "
+                "Remove it and set auth.oidc.introspect_opaque_tokens (with introspection_endpoint) "
+                "if your identity provider issues opaque access tokens."
+            )
+        return self
+
     @property
     def effective_scope_prefix(self) -> str | None:
         """Return the shared scope prefix used to normalize validated tokens."""
@@ -271,28 +308,28 @@ class OIDCConfig(BaseSettings):
 
     resolve_opaque_tokens_via_userinfo: bool = Field(
         default=False,
-        description="Fall back to the OIDC UserInfo endpoint when a bearer token is not a JWT "
-        "(some IdPs issue opaque access tokens and don't support introspecting them via RFC 7662). "
-        "Requires userinfo_endpoint to be set or discoverable. Takes priority over "
-        "introspect_opaque_tokens when both are enabled, except when oidc.audience is also "
-        "configured: UserInfo responses can't be checked against an audience, so validation "
-        "falls back to introspect_opaque_tokens (if enabled) instead. The token's original OAuth "
-        "scope grant also can't be recovered from UserInfo responses, so it goes unenforced for "
-        "tokens resolved this way (RBAC/permissions still apply). Enable only for IdPs that don't "
-        "issue narrower per-token scopes in practice.",
+        description="Removed; true is rejected at config load because UserInfo responses have no 'aud' claim. "
+        "Use introspect_opaque_tokens for opaque access tokens.",
     )
 
     userinfo_endpoint: str | None = Field(
         default=None,
-        description="Override OIDC UserInfo endpoint (defaults to discovery). "
-        "Only used when resolve_opaque_tokens_via_userinfo is enabled.",
+        description="UserInfo endpoint advertised by auth discovery. Defaults to the identity provider's value. "
+        "Not used for token validation.",
     )
 
     # Token validation settings
     audience: str | None = Field(
         default=None,
-        description="Expected token audience. When set, tokens must include this value in their 'aud' claim. "
-        "When not set, audience validation is skipped entirely.",
+        description="Expected token audience. Required when OIDC is enabled; tokens must include this value "
+        "in their 'aud' claim.",
+    )
+
+    additional_audiences: list[str] = Field(
+        default_factory=list,
+        description="Extra audiences accepted alongside audience, for identity providers that set 'aud' to "
+        "the issuing client's ID so tokens from several clients carry different values. A token is accepted "
+        "when its 'aud' claim includes audience or any of these.",
     )
 
     email_claim: str = Field(
@@ -317,6 +354,17 @@ class OIDCConfig(BaseSettings):
         description="TTL in seconds for caching IdP discovery document responses. "
         "Used by the discovery endpoint to avoid per-request IdP calls. "
         "Set to 0 to disable caching.",
+    )
+
+    clock_skew_leeway_seconds: int = Field(
+        default=30,
+        ge=0,
+        le=300,
+        description=(
+            "Seconds of clock difference allowed when checking a token's iat, nbf and exp claims. "
+            "Without it, a token issued a moment ago by an identity provider whose clock is slightly "
+            "ahead is rejected as not yet valid. Workload tokens and access keys use the same allowance."
+        ),
     )
 
 

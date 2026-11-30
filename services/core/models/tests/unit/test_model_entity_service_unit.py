@@ -22,6 +22,7 @@ from nhx.core.models.api.service.model_entity_service import (
     _model_to_model_entity,
     _repo_id_matches_trusted,
     expand_bare_fileset_equality,
+    expand_bare_provider_names,
 )
 from nhx.core.models.api.v2.models import is_trusted_repo_id
 from nhx.core.models.config import config
@@ -32,6 +33,7 @@ from nhx.core.models.schemas import (
     LinearLayerSpec,
     MambaConfig,
     ModelEntity,
+    ModelMetadata,
     ModelSpec,
     MoEConfig,
     SlidingWindowConfig,
@@ -545,6 +547,60 @@ async def test_update_model_entity_can_clear_backend_format(model_entity_service
 
 
 @pytest.mark.asyncio
+async def test_update_model_entity_sets_metadata(model_entity_service, mock_entity_client, sample_model):
+    mock_entity_client.list = AsyncMock(return_value=_empty_adapters_page())
+    mock_entity_client.update.side_effect = lambda model: model
+    metadata = ModelMetadata(
+        display_name="Llama 3.1 8B Instruct",
+        capabilities=["tool_calling"],
+        input_modalities=["text"],
+        context_length=131072,
+        sources=["models.dev"],
+    )
+
+    result = await model_entity_service.update_model_entity(
+        sample_model, "default", "test-model", UpdateModelEntityRequest(metadata=metadata)
+    )
+
+    assert sample_model.metadata == metadata
+    assert result is not None
+    assert result.metadata == metadata
+
+
+@pytest.mark.asyncio
+async def test_update_model_entity_without_metadata_keeps_existing(
+    model_entity_service, mock_entity_client, sample_model
+):
+    existing = ModelMetadata(display_name="Existing", sources=[])
+    sample_model.metadata = existing
+    mock_entity_client.list = AsyncMock(return_value=_empty_adapters_page())
+    mock_entity_client.update.side_effect = lambda model: model
+
+    result = await model_entity_service.update_model_entity(
+        sample_model, "default", "test-model", UpdateModelEntityRequest(description="changed")
+    )
+
+    assert result is not None
+    assert result.metadata == existing
+
+
+@pytest.mark.asyncio
+async def test_update_model_entity_clears_metadata_with_explicit_null(
+    model_entity_service, mock_entity_client, sample_model
+):
+    sample_model.metadata = ModelMetadata(display_name="Existing", sources=[])
+    mock_entity_client.list = AsyncMock(return_value=_empty_adapters_page())
+    mock_entity_client.update.side_effect = lambda model: model
+
+    result = await model_entity_service.update_model_entity(
+        sample_model, "default", "test-model", UpdateModelEntityRequest(metadata=None)
+    )
+
+    assert result is not None
+    assert result.metadata is None
+
+
+@pytest.mark.asyncio
 async def test_update_model_entity_non_verbose_keeps_adapters(model_entity_service, mock_entity_client, sample_model):
     """Non-verbose update should still fetch adapters and strip linear_layers."""
     sample_model.spec = create_model_spec(with_default_linear_layer=True)
@@ -570,17 +626,17 @@ async def test_update_model_entity_non_verbose_keeps_adapters(model_entity_servi
 async def test_delete_model_entity_success(model_entity_service, mock_entity_client, sample_model):
     """Test successful model entity deletion."""
     # Arrange
-    mock_entity_client.delete.return_value = None
+    mock_entity_client.delete_by_id.return_value = None
 
     # Act
     result = await model_entity_service.delete_model_entity("default", "test-model")
 
     # Assert
     assert result is True
-    mock_entity_client.delete.assert_called_once_with(
+    mock_entity_client.delete_by_id.assert_called_once_with(
         Model,
-        "test-model",
-        workspace="default",
+        mock_entity_client.get.return_value.id,
+        expected_db_version=mock_entity_client.get.return_value.db_version,
     )
 
 
@@ -588,14 +644,18 @@ async def test_delete_model_entity_success(model_entity_service, mock_entity_cli
 async def test_delete_model_entity_not_found(model_entity_service, mock_entity_client):
     """Test deleting a non-existent model entity."""
     # Arrange
-    mock_entity_client.delete.side_effect = EntityNotFoundError("Entity not found")
+    mock_entity_client.delete_by_id.side_effect = EntityNotFoundError("Entity not found")
 
     # Act
     result = await model_entity_service.delete_model_entity("default", "nonexistent")
 
     # Assert
     assert result is False
-    mock_entity_client.delete.assert_called_once_with(Model, "nonexistent", workspace="default")
+    mock_entity_client.delete_by_id.assert_called_once_with(
+        Model,
+        mock_entity_client.get.return_value.id,
+        expected_db_version=mock_entity_client.get.return_value.db_version,
+    )
 
 
 @pytest.mark.asyncio
@@ -1095,12 +1155,7 @@ async def test_delete_model_adapter_success(
     result = await adapter_entity_service.delete_adapter("default", "test-model", "lora-adapter")
 
     assert result == 0
-    mock_entity_client.delete.assert_called_once_with(
-        Adapter,
-        adapter.name,
-        workspace="default",
-        parent=adapter.parent,
-    )
+    mock_entity_client.delete_by_id.assert_called_once_with(Adapter, adapter.id, expected_db_version=adapter.db_version)
 
 
 @pytest.mark.asyncio
@@ -1727,3 +1782,33 @@ def test_qualified_fileset_filter_stays_exact():
 def test_all_workspaces_fileset_filter_stays_exact():
     operation = ComparisonOperation(operator=FilterOperator.EQ, field="data.fileset", value="llama")
     assert expand_bare_fileset_equality(operation, ALL_WORKSPACES) is operation
+
+
+def _provider_filter(operator: FilterOperator, value: Any) -> ComparisonOperation:
+    return ComparisonOperation(operator=operator, field="data.model_providers", value=value)
+
+
+def test_bare_provider_filter_matches_the_name_and_the_workspace_name():
+    expanded = expand_bare_provider_names(_provider_filter(FilterOperator.CONTAINS, "nim"), "default")
+    assert expanded == _provider_filter(FilterOperator.ELEM_MATCH, {"$in": ["nim", "default/nim"]})
+
+
+def test_bare_provider_names_in_a_list_are_qualified_alongside_the_rest():
+    operation = LogicalOperation(
+        operator=FilterOperator.NOT,
+        operations=[_provider_filter(FilterOperator.ELEM_MATCH, {"$in": ["other/a", "nim"]})],
+    )
+    assert expand_bare_provider_names(operation, "default") == LogicalOperation(
+        operator=FilterOperator.NOT,
+        operations=[_provider_filter(FilterOperator.ELEM_MATCH, {"$in": ["other/a", "nim", "default/nim"]})],
+    )
+
+
+def test_qualified_provider_filter_stays_exact():
+    operation = _provider_filter(FilterOperator.CONTAINS, "default/nim")
+    assert expand_bare_provider_names(operation, "default") is operation
+
+
+def test_all_workspaces_provider_filter_stays_exact():
+    operation = _provider_filter(FilterOperator.CONTAINS, "nim")
+    assert expand_bare_provider_names(operation, ALL_WORKSPACES) is operation

@@ -3,8 +3,8 @@
 
 # nemo-agent-hardener
 
-Red-team and harden a NAT agent. Point Agent Hardener at **an agent registered in the platform** (it does
-not have to be deployed) or at **a local NAT project directory**, and it runs an
+Red-team and harden an agent. Point Agent Hardener at **an agent registered in the platform** (it does
+not have to be deployed) or at **a local project directory**, and it runs an
 **attack → defend → validate** war-game against a sandboxed copy: an attacker swarm probes the agent,
 defenders generate guardrails and sandbox policy, and validators check that the attacks are now
 blocked *and* that ordinary requests still work. Your running deployment is never touched.
@@ -268,7 +268,7 @@ uv run nemo services run --service-group all --controllers models,jobs \
   --host 0.0.0.0 --port 8080 > /tmp/nemo-helix.log 2>&1 &
 ```
 
-Open **http://localhost:8080/studio/** → **Governance → Agent Hardening**. If the entry is missing,
+Open **http://localhost:8080/studio/** → **Safety → Agent Hardening**. If the entry is missing,
 confirm the plugin is installed (`curl -s localhost:8080/apis/plugins`) and hard-reload (⌘⇧R).
 
 1. **Manifests → New Manifest** — pick `react-agent`, accept the detected port and secrets, add any
@@ -449,17 +449,20 @@ CLI-only. `uv tool uninstall openshell`, then use the curl installer above.
 | `NEMO_AGENT_HARDENER_OPERATOR_ENV_FILE` | `~/.agent-hardener/.env` | Dotenv the war-game subprocess reads |
 | `NEMO_AGENT_HARDENER_INDEX_URL` | unset | Extra package index `setup` resolves agent-hardener from |
 | `NEMO_AGENT_HARDENER_INDEX_STRATEGY` | unset | uv `--index-strategy` for that install |
-| `NEMO_AGENT_HARDENER_CONTAINER_JOBS` | `false` | Preview: run war-game and benign-suite jobs in the `nhx-agent-hardener-tasks` image when no subprocess profile is registered (Helm) |
+| `NEMO_AGENT_HARDENER_CONTAINER_JOBS` | `false` | Run war-game and benign-suite jobs in the `nhx-agent-hardener-tasks` image when no subprocess profile is registered (Helm). Each manifest then needs a `victim_image` |
 | `NEMO_AGENT_HARDENER_OPENSHELL_GATEWAY_ENDPOINT` | unset | OpenShell gateway a job registers before it runs, for jobs without `setup` (Helm). `http://` is plaintext, `https://` is mTLS |
 | `NEMO_AGENT_HARDENER_OPENSHELL_CA_SECRET` | unset | NeMo Secret with the CA for an `https://` gateway |
 | `NEMO_AGENT_HARDENER_OPENSHELL_CLIENT_CERT_SECRET` | unset | NeMo Secret with the client certificate for an `https://` gateway |
 | `NEMO_AGENT_HARDENER_OPENSHELL_CLIENT_KEY_SECRET` | unset | NeMo Secret with the client key for an `https://` gateway |
+| `NEMO_AGENT_HARDENER_EVENTS_DIR` | `<venv parent>/run-events` | Where the API keeps live run events. On Helm, point it at the shared files volume so they survive a restart and every replica serves them |
 
 All `NEMO_AGENT_HARDENER_*` values can also be set via Helm `platformConfig.agent_hardener.*`. On Helm, war-game and
-benign-suite jobs are refused unless `container_jobs` is `true`. With the current agent-hardener release they still fail
-when the victim sandbox is created, because OpenShell 0.1.0 and later only create sandboxes from a registry image. When
-enabled (preview), the jobs run in the `nhx-agent-hardener-tasks` image, which ships both venvs and the `openshell` CLI,
-so `setup` is not needed; see `k8s/helm/examples/openshell/agent-hardener-values.yaml`.
+benign-suite jobs are refused unless `container_jobs` is `true`. When enabled, the jobs run in the
+`nhx-agent-hardener-tasks` image, which ships both venvs and the `openshell` CLI, so `setup` is not needed; see
+`k8s/helm/examples/openshell/agent-hardener-values.yaml`. Such a job cannot build the victim, and OpenShell only creates a
+sandbox from a pullable image, so each manifest needs a `victim_image`: stage its build context (`nemo agent-hardener
+stage`, or **Stage Build Context** in Studio), build and push it, then `nemo agent-hardener manifest set <manifest>
+--victim-image <ref>`. Submitting a job for a manifest without one fails with those steps.
 
 ---
 
@@ -481,6 +484,12 @@ resulting scaffold as a fileset the run re-downloads, so two runs of one manifes
 target — which is what a "did the hardening help?" answer depends on. Edits to a registered agent
 reach an existing manifest only through `POST /manifests/{name}/refresh`, which `apply-mitigation`
 calls for you. The stored settings (egress, secrets, port) are what persist — not the rendered YAML.
+
+Agent-source manifests retain their associated fileset ID for cleanup during refresh or
+deletion. Older name-only manifests capture the current ID during edits, refresh, or
+deletion; this cannot recover the original allocation if its name was already reused.
+Once recorded, the ID remains authoritative. Uploaded project bundles retain their
+existing ownership behavior.
 
 ---
 

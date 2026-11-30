@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from nemo_deployments_plugin.auth_proxy import AUTH_PROXY_CONTAINER_NAME
 from nemo_deployments_plugin.backends.base import (
     BackendStatusUpdate,
     DeploymentBackend,
@@ -76,6 +77,7 @@ from nemo_deployments_plugin.backends.workload_identity import (
     workload_identity_requested,
 )
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import (
     ConfigFile,
     Container,
@@ -88,11 +90,12 @@ from nemo_deployments_plugin.secrets import (
     resolve_deployment_config_secrets,
 )
 from nemo_deployments_plugin.types import NON_TERMINAL_DEPLOYMENT_STATUSES, Endpoint, RestartPolicy
-from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.auth.workload_delegations import (
     WorkloadDelegationConflictError,
     WorkloadDelegationEntity,
     WorkloadDelegationStore,
+    WorkloadDelegationValidationError,
     as_aware_utc,
 )
 from nemo_helix_plugin.auth.workload_identity import (
@@ -123,6 +126,12 @@ if TYPE_CHECKING:
     import docker
 
 logger = logging.getLogger(__name__)
+
+
+def _docker_from_env(**kwargs: Any) -> docker.DockerClient:
+    import docker
+
+    return docker.from_env(**kwargs)
 
 
 _ONE_SHOT_RESTART_POLICIES = frozenset({"Never", "OnFailure"})
@@ -235,7 +244,7 @@ class DockerDeploymentBackend(DeploymentBackend):
     def _create_client(self) -> docker.DockerClient:
         # docker-py 7.x rejects base_url= on from_env; override DOCKER_HOST instead
         # so TLS env vars (DOCKER_TLS_VERIFY, cert paths) still apply.
-        client = self._docker.from_env(
+        client = _docker_from_env(
             **docker_from_env_kwargs(
                 timeout=self._executor_config.docker_timeout,
                 docker_host=self._executor_config.docker_host,
@@ -250,7 +259,8 @@ class DockerDeploymentBackend(DeploymentBackend):
             self._client.close()
 
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        return resolve_deployment_auth_config(config)
 
     async def create_deployment(
         self,
@@ -283,7 +293,7 @@ class DockerDeploymentBackend(DeploymentBackend):
         try:
             config = await self._load_deployment_config(workspace, config_name)
             config = await resolve_deployment_config_secrets(self._nemo_client, config)
-            plan = build_docker_plan(config)
+            plan = build_docker_plan(config, auth_context=auth_context)
         except DeploymentConfigError as exc:
             return BackendStatusUpdate(status="FAILED", status_message=str(exc))
         except SecretResolutionError as exc:
@@ -669,15 +679,15 @@ class DockerDeploymentBackend(DeploymentBackend):
 
         await asyncio.to_thread(_delete)
 
-    async def _try_revoke_workload_delegation(self, delegation_name: str | None, *, reason: str) -> None:
-        if not delegation_name:
+    async def _try_revoke_workload_delegation(self, delegation_id: str | None, *, reason: str) -> None:
+        if not delegation_id:
             return
         try:
-            await self._workload_delegations.revoke(delegation_name)
+            await self._workload_delegations.revoke_by_id(delegation_id)
         except Exception:
             logger.warning(
                 "Failed to revoke Docker workload delegation",
-                extra={"delegation_name": delegation_name, "reason": reason},
+                extra={"delegation_id": delegation_id, "reason": reason},
                 exc_info=True,
             )
 
@@ -748,30 +758,22 @@ class DockerDeploymentBackend(DeploymentBackend):
         delegation: WorkloadDelegationEntity,
         now: datetime,
     ) -> None:
+        """Refresh a grant with its original audience; audience changes require recreation."""
         if config.workload_identity is None or not delegation.workload_generation:
             return
+        audience = get_workload_delegation_audience()
+        if delegation.workload_audience != audience:
+            raise WorkloadDelegationValidationError(
+                "Docker workload audience changed; recreate the deployment before renewing its grant"
+            )
         scope = workload_delegation_scope(workspace=workspace, deployment_name=name, config=config)
         refreshed, proof_token = build_docker_opaque_workload_delegation(
             scope=scope,
-            workload_audience=get_workload_delegation_audience(),
+            workload_audience=audience,
             workload_generation=delegation.workload_generation,
             auth_context=delegation.auth_context,
             ttl_seconds_active=config.workload_identity.token_expiration_seconds,
             now=now,
-        )
-        replacement = delegation.model_copy(
-            update={
-                "workload_subject": refreshed.workload_subject,
-                "workload_audience": refreshed.workload_audience,
-                "workload_workspace": refreshed.workload_workspace,
-                "workload_kind": refreshed.workload_kind,
-                "workload_id": refreshed.workload_id,
-                "workload_claim_id": refreshed.workload_claim_id,
-                "workload_generation": refreshed.workload_generation,
-                "auth_context": refreshed.auth_context,
-                "opaque_subject_token_hash": refreshed.opaque_subject_token_hash,
-                "expires_at": refreshed.expires_at,
-            }
         )
         volume_name = self._workload_identity_volume_name(
             workspace=workspace,
@@ -784,7 +786,12 @@ class DockerDeploymentBackend(DeploymentBackend):
             workspace=workspace,
             deployment_name=name,
         )
-        await self._workload_delegations.update(replacement, expected_db_version=delegation.db_version)
+        await self._workload_delegations.renew(
+            delegation.id,
+            expected_db_version=delegation.db_version,
+            expires_at=refreshed.expires_at,
+            opaque_subject_token_hash=refreshed.opaque_subject_token_hash,
+        )
 
     async def _sync_workload_identity_for_status(
         self,
@@ -849,10 +856,10 @@ class DockerDeploymentBackend(DeploymentBackend):
                 volume_name=volume_name,
             ),
         )
-        registered = False
+        delegation_id = None
         try:
-            await self._workload_delegations.register(delegation, require_opaque_subject_token_hash=True)
-            registered = True
+            saved = await self._workload_delegations.register(delegation, require_opaque_subject_token_hash=True)
+            delegation_id = saved.id
             await self._write_workload_identity_subject_token(
                 volume_name,
                 proof_token,
@@ -860,11 +867,11 @@ class DockerDeploymentBackend(DeploymentBackend):
                 deployment_name=deployment_name,
             )
         except Exception:
-            if registered:
-                await self._try_revoke_workload_delegation(delegation.name, reason="token provisioning failure")
+            if delegation_id:
+                await self._try_revoke_workload_delegation(delegation_id, reason="token provisioning failure")
             await self._remove_workload_identity_volume(volume_name)
             raise
-        return volume_name, delegation.name
+        return volume_name, delegation_id
 
     async def _cleanup_prepared_workload_identity(
         self,
@@ -874,8 +881,8 @@ class DockerDeploymentBackend(DeploymentBackend):
     ) -> None:
         if material is None:
             return
-        volume_name, delegation_name = material
-        await self._try_revoke_workload_delegation(delegation_name, reason=reason)
+        volume_name, delegation_id = material
+        await self._try_revoke_workload_delegation(delegation_id, reason=reason)
         await self._remove_workload_identity_volume(volume_name)
 
     async def _write_workload_identity_subject_token(
@@ -1495,7 +1502,10 @@ class DockerDeploymentBackend(DeploymentBackend):
         Deployments with no sidecars (the common single-container case) skip the
         Docker enumeration entirely.
         """
-        expected_roles = {sidecar.name for sidecar in build_docker_plan(config).sidecars} if config else set()
+        # Status checks need container names, not a rebuilt auth-proxy identity.
+        expected_roles = {sidecar.name for sidecar in config.containers[1:]} if config else set()
+        if config is not None and config.auth_proxy_sidecar and platform_auth_enabled():
+            expected_roles.add(AUTH_PROXY_CONTAINER_NAME)
         if not expected_roles:
             return True, "no sidecars"
 

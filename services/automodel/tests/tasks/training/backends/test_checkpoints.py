@@ -4,6 +4,8 @@
 """process_checkpoint merge, ONNX dispatch, and fileset layout."""
 
 import json
+import sys
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from unittest.mock import MagicMock
@@ -11,15 +13,20 @@ from unittest.mock import MagicMock
 import pytest
 from nhx.automodel.entities.values import FinetuningType
 from nhx.automodel.tasks.training.backends.checkpoints import (
+    _ONNX_TOLERANCES,
     ModelType,
     _build_export_module,
     _probe_bidirectional_mask,
     _restructure_encoder_output,
+    auto_torch_dtype,
+    copy_auto_map_code,
+    declare_embedding_pooling,
     find_selected_checkpoints,
     merge_lora_cross_encoder_adapter,
     process_checkpoint,
     process_selected_checkpoints,
     sanitize_encoder_hf,
+    verify_onnx_matches_reference,
 )
 from nhx.automodel.tasks.training.schemas import (
     CheckpointFormat,
@@ -41,6 +48,7 @@ def merged_lora_config(tmp_path: Path) -> MagicMock:
     customizer_config.model.precision = None
     customizer_config.model.trust_remote_code = False
     customizer_config.model.has_vision_tower = False
+    customizer_config.model.override_custom_impl = False
     return customizer_config
 
 
@@ -59,20 +67,34 @@ def patched_checkpoint_io(mocker: MockerFixture) -> dict:
     return {
         "order": order,
         "merge_cross": mocker.patch(f"{CHECKPOINTS}.merge_lora_cross_encoder_adapter"),
+        "merge_causal": mocker.patch(f"{CHECKPOINTS}.merge_lora_adapter"),
         "merge_embed": mocker.patch(f"{CHECKPOINTS}.merge_lora_embedding_adapter"),
         "export_onnx": mocker.patch(f"{CHECKPOINTS}.export_onnx", side_effect=_record("export")),
         "sanitize": mocker.patch(f"{CHECKPOINTS}.sanitize_encoder_hf", side_effect=_record("sanitize")),
+        "declare_pooling": mocker.patch(
+            f"{CHECKPOINTS}.declare_embedding_pooling", side_effect=_record("declare_pooling")
+        ),
         "restructure": mocker.patch(f"{CHECKPOINTS}._restructure_encoder_output", side_effect=_record("restructure")),
-        "copytree": mocker.patch(f"{CHECKPOINTS}.shutil.copytree"),
+        "copytree": mocker.patch(f"{CHECKPOINTS}.copytree"),
+        "copy_code": mocker.patch(f"{CHECKPOINTS}.copy_auto_map_code", side_effect=_record("copy_code")),
     }
 
 
 class TestCrossEncoderCheckpoint:
+    @pytest.mark.parametrize("causal_reranker", [False, True], ids=["classifier-head", "qwen3-causal-reranker"])
     def test_merges_cross_encoder_lora_and_exports_onnx(
-        self, merged_lora_config: MagicMock, patched_checkpoint_io: dict, tmp_path: Path
+        self, merged_lora_config: MagicMock, patched_checkpoint_io: dict, tmp_path: Path, causal_reranker: bool
     ) -> None:
+        """A causal reranker merges and traces as a causal LM; a score-head reranker keeps its head."""
         checkpoint_path = tmp_path / "adapter"
         output_path = tmp_path / "output"
+        (tmp_path / "base").mkdir()
+        base_config = (
+            {"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]}
+            if causal_reranker
+            else {"model_type": "llama_bidirec", "architectures": ["LlamaBidirectionalForSequenceClassification"]}
+        )
+        (tmp_path / "base" / "config.json").write_text(json.dumps(base_config))
         export = ExportConfig(primary="hf", opset=18)
         merged_lora_config.retrieval = RetrievalConfig(export=export)
 
@@ -83,12 +105,12 @@ class TestCrossEncoderCheckpoint:
             model_type=ModelType.CROSS_ENCODER,
         )
 
-        patched_checkpoint_io["merge_cross"].assert_called_once_with(
-            adapter_path=checkpoint_path,
-            base_model_path=str(tmp_path / "base"),
-            output_path=output_path,
-            trust_remote_code=False,
-        )
+        merged, skipped = ("merge_causal", "merge_cross") if causal_reranker else ("merge_cross", "merge_causal")
+        patched_checkpoint_io[merged].assert_called_once()
+        assert patched_checkpoint_io[merged].call_args.kwargs["adapter_path"] == checkpoint_path
+        assert patched_checkpoint_io[merged].call_args.kwargs["base_model_path"] == str(tmp_path / "base")
+        assert patched_checkpoint_io[merged].call_args.kwargs["trust_remote_code"] is False
+        patched_checkpoint_io[skipped].assert_not_called()
         patched_checkpoint_io["merge_embed"].assert_not_called()
 
         # The reranker must be traced as a cross-encoder, not pooled embeddings.
@@ -100,20 +122,36 @@ class TestCrossEncoderCheckpoint:
         assert call["cfg"] is export
         assert call["trust_remote_code"] is False
         assert call["load_trust_remote_code"] is False
+        assert call["causal_reranker"] is causal_reranker
+        assert call["pooling"] is None, "a reranker pools inside its own head"
         patched_checkpoint_io["sanitize"].assert_called_once_with(output_path, tmp_path / "base")
-        assert patched_checkpoint_io["order"] == ["export", "sanitize", "restructure"]
+        assert patched_checkpoint_io["order"] == ["copy_code", "export", "sanitize", "restructure"]
 
 
 class TestLlmLoraMerged:
-    @pytest.mark.parametrize("has_vision_tower", [False, True])
-    def test_forwards_the_vision_tower(
+    @pytest.mark.parametrize(
+        ("has_vision_tower", "architecture", "override_custom_impl", "builtin_model_class"),
+        [
+            (False, "NemotronHForCausalLM", False, True),
+            (False, "NemotronHForCausalLM", True, False),
+            (True, "Qwen2_5_VLForConditionalGeneration", False, False),
+        ],
+        ids=["automodel-class-saves-builtin-names", "override-trains-the-hf-class", "hf-vision-class"],
+    )
+    def test_forwards_the_checkpoint_class(
         self,
         merged_lora_config: MagicMock,
         mocker: MockerFixture,
         tmp_path: Path,
         has_vision_tower: bool,
+        architecture: str,
+        override_custom_impl: bool,
+        builtin_model_class: bool,
     ) -> None:
         merged_lora_config.model.has_vision_tower = has_vision_tower
+        merged_lora_config.model.override_custom_impl = override_custom_impl
+        (tmp_path / "base").mkdir()
+        (tmp_path / "base" / "config.json").write_text(json.dumps({"architectures": [architecture]}))
         merge = mocker.patch(f"{CHECKPOINTS}.merge_lora_adapter")
         mocker.patch(f"{CHECKPOINTS}.fix_fsdp2_architecture")
         mocker.patch(f"{CHECKPOINTS}.extract_precision_from_model_config", return_value=None)
@@ -133,6 +171,7 @@ class TestLlmLoraMerged:
             output_path=output_path,
             trust_remote_code=False,
             has_vision_tower=has_vision_tower,
+            builtin_model_class=builtin_model_class,
         )
 
 
@@ -360,7 +399,8 @@ def test_embedding_pooling_supports_both_padding_sides(
     export_model = _build_export_module(
         torch.nn.Identity(),
         ModelType.EMBEDDING,
-        ExportConfig(pooling=pooling, normalize=False),
+        pooling=pooling,
+        normalize=False,
     )
 
     actual = export_model._pool(hidden, torch.tensor(mask))
@@ -477,6 +517,43 @@ class TestSanitizeEncoderHf:
         assert (output / "model.py").is_file()
 
 
+@pytest.mark.parametrize(
+    ("auto_map", "output_has", "expected"),
+    [
+        (
+            {"AutoConfig": "llama_bidirectional_model.LlamaBidirectionalConfig"},
+            [],
+            {"llama_bidirectional_model.py", "helpers.py"},
+        ),
+        ({"AutoConfig": "llama_bidirectional_model.LlamaBidirectionalConfig"}, ["llama_bidirectional_model.py"], None),
+        ({"AutoConfig": "org/repo--llama_bidirectional_model.LlamaBidirectionalConfig"}, [], set()),
+        (None, [], set()),
+    ],
+    ids=["copies-referenced-code", "keeps-existing-file", "other-repository", "no-auto-map"],
+)
+def test_copy_auto_map_code(
+    tmp_path: Path, auto_map: dict[str, str] | None, output_has: list[str], expected: set[str] | None
+) -> None:
+    """A published checkpoint ships the code its auto_map loads, taken from the base checkpoint."""
+    base = tmp_path / "base"
+    output = tmp_path / "hf"
+    base.mkdir()
+    output.mkdir()
+    (base / "llama_bidirectional_model.py").write_text("from .helpers import x\n")
+    (base / "helpers.py").write_text("x = 1\n")
+    (output / "config.json").write_text(json.dumps({"auto_map": auto_map} if auto_map else {}))
+    for name in output_has:
+        (output / name).write_text("trained\n")
+
+    copy_auto_map_code(output, base)
+
+    if expected is None:
+        assert (output / "llama_bidirectional_model.py").read_text() == "trained\n"
+        assert (output / "helpers.py").read_text() == "x = 1\n"
+    else:
+        assert {path.name for path in output.glob("*.py")} == expected
+
+
 class TestProcessCheckpointSanitize:
     def _full_sft_config(self, tmp_path: Path, *, trust_remote_code: bool) -> MagicMock:
         customizer_config = MagicMock()
@@ -500,12 +577,15 @@ class TestProcessCheckpointSanitize:
         assert export_call.call_args.kwargs["load_trust_remote_code"] is True
         assert export_call.call_args.kwargs["trust_remote_code"] is False
         assert sanitize_call.call_args.args == (output_path, tmp_path / "base")
-        assert patched_checkpoint_io["order"] == ["export", "sanitize", "restructure"]
+        assert patched_checkpoint_io["order"] == ["copy_code", "export", "sanitize", "declare_pooling", "restructure"]
 
     def test_full_sft_trusted_skips_sanitize(self, patched_checkpoint_io: dict, tmp_path: Path) -> None:
+        """A trusted encoder keeps its auto_map, so its code files must be in the published tree."""
         config = self._full_sft_config(tmp_path, trust_remote_code=True)
         process_checkpoint(tmp_path / "ckpt", tmp_path / "output", config, model_type=ModelType.EMBEDDING)
         patched_checkpoint_io["sanitize"].assert_not_called()
+        assert patched_checkpoint_io["copy_code"].call_args.args == (tmp_path / "output", tmp_path / "base")
+        assert patched_checkpoint_io["order"] == ["copy_code", "export", "declare_pooling", "restructure"]
         assert patched_checkpoint_io["export_onnx"].call_args.kwargs["load_trust_remote_code"] is True
         assert patched_checkpoint_io["export_onnx"].call_args.kwargs["trust_remote_code"] is True
 
@@ -518,11 +598,12 @@ class TestProcessCheckpointSanitize:
         process_checkpoint(tmp_path / "adapter", tmp_path / "output", config, model_type=ModelType.EMBEDDING)
         patched_checkpoint_io["sanitize"].assert_not_called()
         patched_checkpoint_io["export_onnx"].assert_not_called()
+        patched_checkpoint_io["copy_code"].assert_not_called()
 
     def test_merged_lora_untrusted_sanitizes_and_loads_native(
         self, merged_lora_config: MagicMock, patched_checkpoint_io: dict, tmp_path: Path
     ) -> None:
-        merged_lora_config.retrieval = RetrievalConfig(export=ExportConfig(primary="hf"))
+        merged_lora_config.retrieval = RetrievalConfig(pooling="last", export=ExportConfig(primary="hf"))
         process_checkpoint(
             tmp_path / "adapter",
             tmp_path / "output",
@@ -538,5 +619,143 @@ class TestProcessCheckpointSanitize:
         call = patched_checkpoint_io["export_onnx"].call_args.kwargs
         assert call["load_trust_remote_code"] is False
         assert call["trust_remote_code"] is False
+        # The ONNX graph pools the way the model trained: the job's pooling, the base's normalize.
+        assert (call["pooling"], call["normalize"]) == ("last", True)
         patched_checkpoint_io["sanitize"].assert_called_once()
-        assert patched_checkpoint_io["order"] == ["export", "sanitize", "restructure"]
+        patched_checkpoint_io["declare_pooling"].assert_called_once_with(tmp_path / "output", merged_lora_config)
+        assert patched_checkpoint_io["order"] == ["copy_code", "export", "sanitize", "declare_pooling", "restructure"]
+
+
+_ST = "sentence_transformers.models."
+
+
+class TestDeclareEmbeddingPooling:
+    @pytest.mark.parametrize(
+        ("retrieval", "pooling", "modules", "pooling_flag", "prompts", "similarity"),
+        [
+            (
+                RetrievalConfig(),
+                "avg",
+                [f"{_ST}Transformer", f"{_ST}Pooling", f"{_ST}Normalize"],
+                "pooling_mode_mean_tokens",
+                {"query": "query: ", "document": "passage: "},
+                "cosine",
+            ),
+            (
+                RetrievalConfig(pooling="last", normalize=False, query_prefix="search_query:", passage_prefix=""),
+                "last",
+                [f"{_ST}Transformer", f"{_ST}Pooling"],
+                "pooling_mode_lasttoken",
+                {"query": "search_query: ", "document": ""},
+                "dot",
+            ),
+        ],
+        ids=["defaults", "job-settings"],
+    )
+    def test_declares_the_trained_pooling_and_prefixes(
+        self,
+        merged_lora_config: MagicMock,
+        tmp_path: Path,
+        retrieval: RetrievalConfig,
+        pooling: str,
+        modules: list[str],
+        pooling_flag: str,
+        prompts: dict[str, str],
+        similarity: str,
+    ) -> None:
+        """The files describe the trained model; only max_seq_length comes from the base."""
+        (tmp_path / "base").mkdir()
+        (tmp_path / "base" / "sentence_bert_config.json").write_text('{"max_seq_length": 8192, "do_lower_case": false}')
+        output = tmp_path / "output"
+        output.mkdir()
+        (output / "config.json").write_text('{"hidden_size": 2048, "pooling": "cls"}')
+        merged_lora_config.retrieval = retrieval
+
+        declare_embedding_pooling(output, merged_lora_config)
+
+        # vLLM reads config.json's pooling for Llama bidirectional models; the merge left the base's there.
+        assert json.loads((output / "config.json").read_text()) == {"hidden_size": 2048, "pooling": pooling}
+        assert [module["type"] for module in json.loads((output / "modules.json").read_text())] == modules
+        pooling_config = json.loads((output / "1_Pooling" / "config.json").read_text())
+        assert [key for key, value in pooling_config.items() if value is True] == [pooling_flag, "include_prompt"]
+        assert pooling_config["word_embedding_dimension"] == 2048
+        settings = json.loads((output / "config_sentence_transformers.json").read_text())
+        assert settings["prompts"] == prompts
+        assert settings["similarity_fn_name"] == similarity
+        assert json.loads((output / "sentence_bert_config.json").read_text()) == {
+            "max_seq_length": 8192,
+            "do_lower_case": False,
+        }
+
+    def test_keeps_files_automodel_wrote(self, merged_lora_config: MagicMock, tmp_path: Path) -> None:
+        output = tmp_path / "output"
+        output.mkdir()
+        (output / "modules.json").write_text("[]")
+
+        declare_embedding_pooling(output, merged_lora_config)
+
+        assert (output / "modules.json").read_text() == "[]"
+        assert not (output / "1_Pooling").exists()
+
+
+@pytest.mark.parametrize(
+    ("config", "weights_dtype", "expected"),
+    [
+        ({"dtype": "bfloat16"}, None, "bfloat16"),
+        ({"torch_dtype": "float16"}, None, "float16"),
+        ({}, "F16", "float16"),
+        ({}, None, "float32"),
+    ],
+    ids=["transformers-v5-dtype", "transformers-v4-torch-dtype", "stored-weights", "nothing-declared"],
+)
+def test_auto_torch_dtype_follows_transformers(
+    tmp_path: Path, config: dict[str, str], weights_dtype: str | None, expected: str
+) -> None:
+    """The config's declared dtype, else the stored weights' dtype, as transformers resolves "auto"."""
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    if weights_dtype is not None:
+        header = json.dumps({"w": {"dtype": weights_dtype, "shape": [1], "data_offsets": [0, 2]}}).encode()
+        (tmp_path / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + b"\0\0")
+
+    assert auto_torch_dtype(tmp_path) == expected
+
+
+@pytest.mark.parametrize(
+    ("reference", "onnx_output", "error"),
+    [
+        ([[-1.8398], [-0.2305]], [[-1.8281], [-0.2314]], None),
+        ([[-1.8398], [-0.2305]], [[-0.2305], [-1.8398]], "ONNX output diverges"),
+        ([[0.1, -0.05]], [[0.12, -0.05]], "ONNX output diverges"),
+        ([[float("inf")], [0.5]], [[0.0], [0.5]], "HuggingFace output has NaN or infinite"),
+        ([[1.0], [0.5]], [[float("nan")], [0.5]], "ONNX output has NaN or infinite"),
+    ],
+    ids=["fp16-qwen3-reranker-drift", "rows-swapped", "embedding-off-by-2e-2", "infinite-reference", "nan-onnx"],
+)
+def test_onnx_tolerance_scales_with_reference_magnitude(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reference: list, onnx_output: list, error: str | None
+) -> None:
+    """fp16 drift measured on Qwen3-Reranker-0.6B passes; tracing bugs, drift, and non-finite outputs do not."""
+    import types
+
+    import numpy as np
+
+    session = MagicMock()
+    session.get_inputs.return_value = [types.SimpleNamespace(name="input_ids")]
+    session.get_outputs.return_value = [types.SimpleNamespace(name="logits")]
+    session.run.return_value = [np.array(onnx_output, dtype=np.float16)]
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=lambda *_, **__: session))
+    atol, rtol = _ONNX_TOLERANCES["fp16"]
+    verify = partial(
+        verify_onnx_matches_reference,
+        tmp_path / "model.onnx",
+        {"input_ids": np.zeros((1, 1))},
+        np.array(reference, dtype=np.float32),
+        atol=atol,
+        rtol=rtol,
+    )
+
+    if error is None:
+        verify()
+    else:
+        with pytest.raises(ValueError, match=error):
+            verify()

@@ -16,6 +16,7 @@ import pytest
 import yaml
 from _doubles import make_job_context, make_sdk
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
+from nemo_agent_hardener_plugin.filesets import UploadedFileset
 from nemo_agent_hardener_plugin.jobs import _common, artifacts, benign_suite, execution
 from nemo_agent_hardener_plugin.jobs import manifest as manifest_mod
 from nemo_agent_hardener_plugin.jobs import run as run_module
@@ -234,6 +235,58 @@ def test_native_process_boundary_scrubs_platform_auth_without_mutating_caller(
     assert {name: captured[name] for name in _NATIVE_RUNTIME_ENV} == _NATIVE_RUNTIME_ENV
     assert captured["AGENT_HARDENER_ERROR_FILE"].endswith("run-error.json")
     assert supplied == {**_PLATFORM_AUTH_ENV, **_NATIVE_RUNTIME_ENV}
+
+
+def test_the_complete_agent_hardener_log_is_saved_as_a_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    saved: dict[str, str] = {}
+
+    def on_save(name: str, path: Path) -> SimpleNamespace:
+        saved[name] = Path(path).read_text(encoding="utf-8")
+        return SimpleNamespace(model_dump=lambda: {"name": name})
+
+    ctx = make_job_context(tmp_path, on_save=on_save)
+    stale = ctx.storage.persistent / "agent-hardener-full.log"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("an earlier command's log", encoding="utf-8")
+
+    def write_full_log(_cmd, env, *_args, **_kwargs):
+        Path(env["AGENT_HARDENER_LOG_FILE"]).write_text("Traceback (most recent call last): ...", encoding="utf-8")
+        return SimpleNamespace(returncode=0), "", None
+
+    monkeypatch.setattr(run_module._common, "execute", write_full_log)
+
+    *_rest, full_log_ref = execution._run_agent_hardener(
+        ["agent-hardener", "run"],
+        {},
+        ctx.storage.persistent / "agent-hardener.log",
+        ctx,
+        artifact_name="agent-hardener-log",
+    )
+
+    assert saved == {"agent-hardener-log-full": "Traceback (most recent call last): ..."}  # not the stale one
+    assert run_module._results(execution.RunOutcome("completed", 0, full_log_ref=full_log_ref)) == {
+        "agent-hardener-log-full": full_log_ref.model_dump()
+    }
+
+
+def test_no_complete_log_or_a_failed_upload_never_costs_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx(tmp_path)
+    log_path = ctx.storage.persistent / "agent-hardener.log"
+    monkeypatch.setattr(
+        run_module._common, "execute", lambda *_a, **_k: (SimpleNamespace(returncode=0), "", None)
+    )  # an agent-hardener that predates AGENT_HARDENER_LOG_FILE writes nothing
+    assert execution._run_agent_hardener(["agent-hardener", "run"], {}, log_path, ctx, artifact_name="x")[-1] is None
+
+    full_log = log_path.with_name("agent-hardener-full.log")
+    full_log.write_text("log", encoding="utf-8")
+
+    def broken_save(*_args, **_kwargs):
+        raise OSError("fileset unavailable")
+
+    monkeypatch.setattr(ctx.results, "save", broken_save)
+    assert execution._save_full_log(full_log, ctx, "agent-hardener-log-full") is None
 
 
 def test_war_game_generated_victim_env_cannot_reload_platform_identity(
@@ -1022,7 +1075,7 @@ def test_selected_defenders_match_agent_hardeners_own_defaults() -> None:
     implementations = {key: entry["implementation"] for key, entry in manifest_mod.DEFENDER_ENTRIES.items()}
 
     assert implementations["openshell"].startswith("agent_hardener.agents.defenders.openshell_defender_v2")
-    assert implementations["guardrails"].startswith("agent_hardener.agents.defenders.guardrails_defender_v2")
+    assert implementations["guardrails"] == "agent_hardener.agents.defenders.guardrails_defender:run"
 
 
 def test_apply_manifest_overrides_applies_explicit_port_only() -> None:
@@ -1285,22 +1338,31 @@ def test_frozen_manifest_takes_the_current_gateway_route(tmp_path: Path, monkeyp
 
 def test_legacy_manifest_re_resolves_then_freezes_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Manifests made before freezing keep working, and upgrade on their first run — no user action."""
-    record = SimpleNamespace(data={"agent": "default/clockbot"})  # no agent_fileset
+    record = SimpleNamespace(id="manifest-id", db_version=4, data={"agent": "default/clockbot"})  # no agent_fileset
     updated: dict[str, Any] = {}
     sdk = SimpleNamespace(
         entities=SimpleNamespace(
             get_entity_by_name=lambda **_k: record,
-            update_entity_by_name=lambda **kw: updated.update(kw),
+            update_entity_by_id=lambda **kw: updated.update(kw),
         )
     )
     seen = _capture_resolve(monkeypatch)
-    monkeypatch.setattr(manifest_mod, "upload_project_dir", lambda _s, _d, *, workspace: "default/new-fs")
+    monkeypatch.setattr(
+        manifest_mod,
+        "upload_project_dir",
+        lambda _s, _d, *, workspace: UploadedFileset("default/new-fs", "scaffold-id"),
+    )
 
     manifest_mod._materialize_manifest(sdk, "clockbot-hardening", make_job_context(tmp_path))
 
     assert seen != {}, "the legacy path still resolves"
-    assert updated["data"]["agent_fileset"] == "default/new-fs"
-    assert updated["data"]["manifest_yaml"]
+    assert updated["entity_id"] == "manifest-id"
+    assert updated["workspace"] == "default"
+    assert updated["entity_type"] == manifest_mod.AGENT_HARDENER_MANIFEST_TYPE
+    assert updated["body"].expected_db_version == 4
+    assert updated["body"].data["agent_fileset"] == "default/new-fs"
+    assert updated["body"].data["agent_fileset_id"] == "scaffold-id"
+    assert updated["body"].data["manifest_yaml"]
 
 
 def test_legacy_upgrade_failure_does_not_fail_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

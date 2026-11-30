@@ -47,6 +47,7 @@ def _token_exchange_config(tmp_path: Path) -> AuthConfig:
         ),
         oidc=OIDCConfig(
             enabled=True,
+            audience="test-audience",
             workload=OIDCWorkloadConfig(
                 client_id="nemo-workload",
                 audience="nemo-helix",
@@ -84,6 +85,7 @@ async def test_delegated_service_workload_access_token_preserves_obo_principal(t
         id="user:alice",
         email="alice@example.test",
         groups=["workspace-editors"],
+        authz_aliases=["legacy-alice"],
     )
 
     token = await issue_service_workload_access_token_async(config, service_name="jobs", on_behalf_of=creator)
@@ -94,6 +96,7 @@ async def test_delegated_service_workload_access_token_preserves_obo_principal(t
     assert resolved.principal.on_behalf_of == "user:alice"
     assert resolved.principal.on_behalf_of_email == "alice@example.test"
     assert resolved.principal.on_behalf_of_groups == ["workspace-editors"]
+    assert resolved.principal.on_behalf_of_authz_aliases == ["user:alice", "alice@example.test", "legacy-alice"]
 
 
 @pytest.mark.asyncio
@@ -125,6 +128,7 @@ async def test_workload_subject_token_resolves_with_configured_subject_issuer(tm
         ),
         oidc=OIDCConfig(
             enabled=True,
+            audience="test-audience",
             issuer="https://sso.example.test/application/o/nemo/",
             workload=OIDCWorkloadConfig(
                 client_id="nemo-helix-workload",

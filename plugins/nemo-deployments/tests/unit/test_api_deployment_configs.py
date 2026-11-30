@@ -46,6 +46,98 @@ def test_create_deployment_config_201(client: TestClient, mock_entity_client: As
     assert mock_entity_client.create.await_args.args[0].shm_size == "8Gi"
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "authProxySidecarIdentity",
+        "auth_proxy_sidecar_identity",
+        "authProxySidecarOnBehalfOf",
+        "auth_proxy_sidecar_on_behalf_of",
+    ],
+)
+def test_create_deployment_config_rejects_caller_selected_proxy_identity(
+    client: TestClient, mock_entity_client: AsyncMock, field: str
+) -> None:
+    resp = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={"name": "cfg1", "authProxySidecar": True, field: "service:privileged"},
+    )
+
+    assert resp.status_code == 422
+    assert "identity and delegation are managed by the server" in resp.text
+    mock_entity_client.create.assert_not_awaited()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("exchange", [False, True])
+@pytest.mark.parametrize("legacy_flags", [{}, {"authProxySidecar": False}, {"auth_proxy_sidecar": True}])
+def test_create_deployment_config_derives_auth_from_platform(
+    client: TestClient,
+    mock_entity_client: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    exchange: bool,
+    legacy_flags: dict,
+) -> None:
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: enabled)
+    monkeypatch.setattr(
+        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: exchange
+    )
+    mock_entity_client.create.side_effect = lambda config: config
+    response = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={"name": "cfg1", **legacy_flags},
+    )
+    assert response.status_code == 201
+    config = mock_entity_client.create.await_args.args[0]
+    assert config.auth_proxy_sidecar is enabled
+    assert config.auth_proxy_sidecar_identity == ("deployments" if enabled else None)
+    assert config.auth_proxy_sidecar_on_behalf_of is None
+    assert (config.workload_identity is not None and config.workload_identity.enabled) is (enabled and exchange)
+
+
+@pytest.mark.parametrize("proxy_config", [{}, {"authProxySidecar": False}, {"auth_proxy_sidecar": False}])
+def test_create_deployment_config_without_auth_proxy_needs_no_identity(
+    client: TestClient, mock_entity_client: AsyncMock, proxy_config: dict
+) -> None:
+    mock_entity_client.create.side_effect = lambda config: config
+
+    resp = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={"name": "cfg1", **proxy_config},
+    )
+
+    assert resp.status_code == 201
+    created_config = mock_entity_client.create.await_args.args[0]
+    assert created_config.auth_proxy_sidecar is False
+    assert created_config.auth_proxy_sidecar_identity is None
+
+
+def test_automatic_workload_identity_rejects_reserved_token_environment(
+    client: TestClient, mock_entity_client: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(
+        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: True
+    )
+    response = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={
+            "name": "cfg1",
+            "containers": [
+                {
+                    "name": "main",
+                    "image": "example:latest",
+                    "env": [{"name": "NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "value": "/caller-selected/token"}],
+                }
+            ],
+        },
+    )
+    assert response.status_code == 422
+    assert "managed by workload_identity" in response.text
+    mock_entity_client.create.assert_not_awaited()
+
+
 def test_create_deployment_config_accepts_camel_case_restart_policy(
     client: TestClient,
     mock_entity_client: AsyncMock,
@@ -68,6 +160,9 @@ def test_create_deployment_config_accepts_camel_case_restart_policy(
     assert created_config.restart_policy == "Never"
     assert created_config.backoff_limit == 3
     assert created_config.shm_size == "32Gi"
+    assert created_config.auth_proxy_sidecar is False
+    assert created_config.auth_proxy_sidecar_identity is None
+    assert created_config.auth_proxy_sidecar_on_behalf_of is None
 
 
 def test_create_deployment_config_accepts_snake_case_top_level_fields(
@@ -107,6 +202,9 @@ def test_create_deployment_config_accepts_snake_case_top_level_fields(
     assert created_config.backoff_limit == 3
     assert created_config.drift_recovery.max_attempts == 2
     assert created_config.shm_size == "16Gi"
+    assert created_config.auth_proxy_sidecar is False
+    assert created_config.auth_proxy_sidecar_identity is None
+    assert created_config.auth_proxy_sidecar_on_behalf_of is None
     assert created_config.backend_config.k8s is not None
     assert created_config.backend_config.k8s.namespace == "dep-ns"
     assert created_config.backend_config.k8s.service_account == "dep-sa"
@@ -170,10 +268,10 @@ def test_delete_deployment_config_204(client: TestClient, mock_entity_client: As
     mock_entity_client.list.return_value = list_response([])
     resp = client.delete("/apis/deployments/v2/workspaces/default/deployment-configs/cfg1")
     assert resp.status_code == 204
-    mock_entity_client.delete.assert_awaited_once_with(
+    mock_entity_client.delete_by_id.assert_awaited_once_with(
         configs_module.DeploymentConfig,
-        name="cfg1",
-        workspace="default",
+        mock_entity_client.get.return_value.id,
+        expected_db_version=mock_entity_client.get.return_value.db_version,
     )
 
 
@@ -182,12 +280,12 @@ def test_delete_deployment_config_409_when_referenced(client: TestClient, mock_e
     resp = client.delete("/apis/deployments/v2/workspaces/default/deployment-configs/cfg1")
     assert resp.status_code == 409
     assert "referenced" in resp.json()["detail"].lower()
-    mock_entity_client.delete.assert_not_awaited()
+    mock_entity_client.delete_by_id.assert_not_awaited()
 
 
 def test_delete_deployment_config_409_when_changed(client: TestClient, mock_entity_client: AsyncMock) -> None:
     mock_entity_client.list.return_value = list_response([])
-    mock_entity_client.delete.side_effect = NemoEntityConflictError("changed")
+    mock_entity_client.delete_by_id.side_effect = NemoEntityConflictError("changed")
     resp = client.delete("/apis/deployments/v2/workspaces/default/deployment-configs/cfg1")
     assert resp.status_code == 409
 

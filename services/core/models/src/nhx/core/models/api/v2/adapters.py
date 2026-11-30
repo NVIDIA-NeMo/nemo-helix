@@ -6,6 +6,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.entities import CLIENT_ERRORS
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nhx.common.api.common import ErrorResponse, Page
@@ -106,8 +107,7 @@ async def create_adapter(
 )
 async def list_adapters(
     workspace: str,
-    page: int = Query(default=1, description="Page number."),
-    page_size: int = Query(default=100, description="Page size.", ge=1, le=1000),
+    page_params: PageParams = Depends(make_page_dep()),
     sort: str = Query(
         default="created_at",
         description="The field to sort by. To sort in decreasing order, use `-` in front of the field name.",
@@ -118,8 +118,8 @@ async def list_adapters(
     try:
         return await service.list_adapters(
             adapter_workspace=workspace,
-            page=page,
-            page_size=page_size,
+            page=page_params.page,
+            page_size=page_params.page_size,
             sort=sort,
             parsed_filter=parsed_filter,
         )
@@ -157,6 +157,7 @@ async def get_adapter(
 
 @router.delete(
     "/v2/workspaces/{workspace}/adapters/{name}",
+    responses={404: {"model": ErrorResponse, "description": "Adapter not found"}},
     summary="Delete Adapter",
     response_description="Delete adapter by name. The entity store delete uses the adapter's stored parent (entity `parent` field).",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -184,6 +185,7 @@ async def delete_adapter(
 
 @router.patch(
     "/v2/workspaces/{workspace}/adapters/{name}",
+    responses={404: {"model": ErrorResponse, "description": "Adapter not found"}},
     summary="Update Adapter",
     response_description="Update adapter metadata. Updates are applied to the row identified by the adapter's stored parent (entity `parent` field).",
     status_code=status.HTTP_200_OK,

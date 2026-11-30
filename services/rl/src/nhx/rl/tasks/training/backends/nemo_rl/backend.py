@@ -13,6 +13,7 @@
 import logging
 import os
 import signal
+import time
 from pathlib import Path
 from typing import Any, Optional, cast
 
@@ -43,7 +44,7 @@ from nhx.rl.tasks.training.backends.nemo_rl.checkpoints import (
     select_publication,
 )
 from nhx.rl.tasks.training.backends.nemo_rl.dpo_config import compile_dpo_config
-from nhx.rl.tasks.training.backends.nemo_rl.grpo_config import compile_grpo_config
+from nhx.rl.tasks.training.backends.nemo_rl.grpo_config import compile_grpo_config, sandbox_host_provider_options
 from nhx.rl.tasks.training.backends.nemo_rl.ray_bootstrap import create_bootstrap_from_env
 from nhx.rl.tasks.training.chat_templates import apply_chat_template_to_checkpoint
 from nhx.rl.tasks.training.integrations import find_logger_mlflow_run_id
@@ -53,6 +54,17 @@ logger = logging.getLogger(__name__)
 
 # Path to driver scripts (relative to this module)
 _DRIVER_DIR = Path(__file__).parent
+
+# Upper bound on one sandbox sweep. A cancelled step pod gets a 30s termination grace period, and
+# the driver wait that follows can use all of it, so the sweep has to leave room.
+SANDBOX_REAP_TIMEOUT_S = 10.0
+
+# One budget for everything a signal triggers: both sandbox sweeps and the driver termination. It
+# stays under the default 30s grace so the process exits before the runtime sends SIGKILL.
+SHUTDOWN_GRACE_S = 25.0
+
+# ``terminate_driver`` can wait this long after it kills a driver that ignored the signal.
+_DRIVER_KILL_WAIT_S = 5.0
 
 
 class NemoRLBackend(TrainingBackend):
@@ -170,6 +182,12 @@ class NemoRLBackend(TrainingBackend):
 
         bootstrap = create_bootstrap_from_env()
         bootstrap.progress = progress
+        if bootstrap.rank == 0:
+            # Sandboxes an earlier run of this job left behind, when its pod was killed before its own
+            # sweep ran: a rerun or a resume reuses the job's storage, and they would keep writing to it.
+            # Only rank 0 runs the driver that creates sandboxes, after every worker has joined, so
+            # nothing from this run exists yet.
+            self._reap_job_sandboxes(customizer_config)
         if customizer_config.parallelism.num_nodes > 1:
             # Each pod has its own RDMA devices, so each node's ray start gets this pod's list.
             bootstrap.node_env = get_nccl_ib_env()
@@ -177,9 +195,23 @@ class NemoRLBackend(TrainingBackend):
         # Set up signal handler for cleanup — terminate the driver subprocess
         # explicitly so it doesn't become orphaned, then let SystemExit propagate
         # to trigger Ray cluster cleanup in the bootstrap's finally block.
+        shutdown_deadline: float | None = None
+
         def cleanup(signum, frame):
+            """Reap sandboxes, stop the driver, then exit; later signals take the default action."""
+            nonlocal shutdown_deadline
             logger.warning(f"Signal {signum} received, terminating driver and cleaning up")
-            bootstrap.terminate_driver(signum)
+            # Put the default actions back before any blocking work, so a second signal ends the
+            # process instead of re-entering this handler in the middle of the first teardown.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            shutdown_deadline = time.monotonic() + SHUTDOWN_GRACE_S
+            # Reap before waiting on the driver, which can take the whole termination grace
+            # period. The sandbox belongs to a Ray actor that is killed without running its
+            # own teardown, and this process is the one the container runtime signals.
+            self._reap_job_sandboxes(customizer_config, deadline=shutdown_deadline)
+            driver_wait = max(1, int(shutdown_deadline - time.monotonic() - _DRIVER_KILL_WAIT_S))
+            bootstrap.terminate_driver(signum, timeout=driver_wait)
             raise SystemExit(signum)
 
         # Snapshot env vars and signal handlers so we can restore them after the
@@ -195,6 +227,9 @@ class NemoRLBackend(TrainingBackend):
 
             exit_code = bootstrap.run_with_driver(str(driver_path), driver_args)
         finally:
+            # Whatever ended the driver (a cancel, a crash, an ordinary exit), no sandbox this
+            # job created outlives it. A no-op when the Gym actor already tore its own down.
+            self._reap_job_sandboxes(customizer_config, deadline=shutdown_deadline)
             signal.signal(signal.SIGINT, previous_sigint)
             signal.signal(signal.SIGTERM, previous_sigterm)
             for key, original in saved_env.items():
@@ -213,6 +248,43 @@ class NemoRLBackend(TrainingBackend):
 
         # Return empty metrics (actual metrics are logged during training)
         return TrainingMetrics(total_steps=0, total_epochs=0)
+
+    def _reap_job_sandboxes(self, config: TrainingStepConfig, deadline: float | None = None) -> None:
+        """Destroy every OpenSandbox resource labelled with this job's id. Never raises.
+
+        ``deadline`` is a ``time.monotonic()`` instant. When set, the sweep gets only the time left
+        before it, and is skipped once that has run out.
+
+        Only GRPO jobs that run the Gym in a sandbox have anything to reap. Failures are logged
+        rather than raised: this runs from a signal handler and a ``finally``, and an error here
+        must not replace the training outcome or skip the rest of the teardown.
+        """
+        gym = getattr(config, "gym", None)
+        if gym is None or not getattr(gym, "sandboxed", False):
+            return
+        # The sandboxes carry the job's unique id, not its name (see the sandboxed GRPO config).
+        job_uid = self._job_ctx.job_uid
+        if not job_uid:
+            logger.error(f"No unique id for job {self._job_ctx.job_id}; not sweeping its sandboxes")
+            return
+        timeout_s = SANDBOX_REAP_TIMEOUT_S
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning(f"Shutdown budget spent; not reaping sandboxes for job {self._job_ctx.job_id}")
+                return
+            timeout_s = min(timeout_s, remaining)
+        try:
+            from sandboxed_gym.job_reaper import reap_job_sandboxes
+
+            reap_job_sandboxes(
+                job_uid,
+                host_provider="opensandbox",
+                host_provider_options=sandbox_host_provider_options(gym),
+                timeout_s=timeout_s,
+            )
+        except Exception:
+            logger.exception(f"Could not reap sandboxes for job {self._job_ctx.job_id}")
 
     def _get_driver_path(self, config: TrainingStepConfig) -> Path:
         """Get the appropriate driver script path based on training type.

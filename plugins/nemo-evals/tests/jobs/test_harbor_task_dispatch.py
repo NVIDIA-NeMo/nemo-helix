@@ -17,7 +17,7 @@ from harbor.agents.factory import AgentFactory
 from harbor.environments.factory import EnvironmentFactory
 from harbor.models.task.config import EnvironmentConfig, TaskConfig
 from harbor.models.task.verifier_mode import resolve_effective_verifier_env_config
-from harbor.models.trial.config import AgentConfig, ResourceMode
+from harbor.models.trial.config import AgentConfig, ResourceMode, TrialConfig
 from harbor.models.trial.config import EnvironmentConfig as TrialEnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 from nemo_builder_plugin.entities import ImageRuntimeConfig
@@ -25,6 +25,7 @@ from nemo_evals.filesets import FilesetRef
 from nemo_evals.harbor.agent_setup_egress import INNER_AGENT_KWARG, SETUP_EGRESS_AGENT, SETUP_HOSTS_KWARG
 from nemo_evals.harbor.compose.models import ComposeError
 from nemo_evals.harbor.remote.profile import ResourceOverrides, resource_defaults
+from nemo_evals.jobs import run_outcome
 from nemo_evals.jobs.agent_evaluate import AsyncAgentEvalJob
 from nemo_evals.jobs.agent_spec import (
     AgentEvalSpec,
@@ -57,6 +58,7 @@ from nemo_evals.jobs.harbor_task_spec import (
 )
 from nemo_evals.tasks import harbor_task_dispatch as entrypoint
 from nemo_evals.taskset_runs.specs import RunIntakePublication
+from nemo_evals.taskset_runs.trials import TRIAL_COUNTS_STATUS_KEY, TRIALS_STATUS_KEY
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.api_factory import CPUExecutionProvider
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborRuntimeConfig
@@ -106,6 +108,36 @@ def test_a_publishing_run_gives_each_task_job_the_runs_evaluation_never_required
     assert (publication.intake.agent_name, publication.intake.agent_version) == ("codex", "unknown")
     # A failed publish must not fail the task Job and drop its scored result from the run's bundle.
     assert publication.intake.required is False
+
+
+async def test_a_task_job_reports_its_trials_in_its_own_status_details(task_spec, monkeypatch):
+    """The task Job's trial scope reports through its status details, with sessions named like published ones."""
+    reported: list[dict[str, Any]] = []
+    monkeypatch.setattr(run_outcome, "report_status_details", lambda details, **kwargs: reported.append(details))
+
+    job = HarborTaskAgentEvalJob()
+    job._task_spec = task_spec
+    harbor_job = MagicMock()
+    harbor_job._remaining_trial_configs = [TrialConfig.model_construct(trial_name="hello__a")]
+    scope = job._trial_progress_scope(HarborRuntimeConfig(reward_key="score"), MagicMock(), MagicMock())
+
+    assert scope is not None
+    async with scope(harbor_job):
+        pass
+
+    # The writer keeps only the newest pending snapshot, so the last one, written before the scope exits, is
+    # the trial the job never ran.
+    trials = reported[-1][TRIALS_STATUS_KEY]
+    assert [(t["trial"], t["phase"], t["session_id"]) for t in trials] == [
+        ("hello__a", "cancelled", f"{task_spec.run_id}-task-1:hello__a")
+    ]
+    assert reported[-1][TRIAL_COUNTS_STATUS_KEY] == {
+        "total": 1,
+        "phases": {"cancelled": 1},
+        "rewarded": 0,
+        "reward": None,
+        "errors": {},
+    }
 
 
 def test_a_task_job_publishes_under_its_own_name_and_leaves_the_evaluation_to_the_controller(task_spec):

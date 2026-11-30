@@ -19,13 +19,16 @@ import time
 import urllib.error
 import urllib.request
 from email.message import Message
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import sandboxed_gym.host.models as host_models
 from sandboxed_gym.config import BrokerEndpoint
 from sandboxed_gym.host.models import GymHostHandle
 from sandboxed_gym.orchestrator import RolloutTransportError, SandboxedGymSession
+from sandboxed_gym.run_sync import run_coro_sync
 from sandboxed_gym.serve_config import SandboxedGymServeConfig
 
 ROLLOUT_URL = "http://host/rollouts/run"
@@ -52,6 +55,11 @@ def _session(**sandbox_overrides: Any) -> SandboxedGymSession:
         host_provider=MagicMock(),
         host=GymHostHandle(host_id="h1", health_url="http://host/health", rollout_url=ROLLOUT_URL, headers={}),
     )
+
+
+def _answer_with(monkeypatch: pytest.MonkeyPatch, open_fn: Any) -> None:
+    """Send what ``open_host`` would put on the wire to ``open_fn(request, timeout=...)`` instead."""
+    monkeypatch.setattr(host_models, "build_opener", lambda *handlers: SimpleNamespace(open=open_fn))
 
 
 def _http_error(status: int, body: dict[str, Any]) -> urllib.error.HTTPError:
@@ -95,7 +103,7 @@ def test_list_entries_reads_the_host_entries_route(monkeypatch: pytest.MonkeyPat
         captured["timeout"] = timeout
         return _Response()
 
-    monkeypatch.setattr(urllib.request, "urlopen", _open)
+    _answer_with(monkeypatch, _open)
 
     entries = _session().list_entries()
 
@@ -121,7 +129,7 @@ def test_list_entries_keeps_a_proxy_path_prefix(monkeypatch: pytest.MonkeyPatch)
         del timeout
         return _Response()
 
-    monkeypatch.setattr(urllib.request, "urlopen", _open)
+    _answer_with(monkeypatch, _open)
     session = _session()
     session.host = GymHostHandle(
         host_id="h1",
@@ -150,6 +158,42 @@ def test_a_batch_is_split_into_bounded_chunks(monkeypatch: pytest.MonkeyPatch) -
     assert sorted(len(chunk) for chunk in posted) == [1, 2, 2]
     assert sorted(row["id"] for chunk in posted for row in chunk) == list(range(5))
     assert len(results) == 3  # one stub result per chunk
+
+
+def test_each_chunk_reports_its_results_as_it_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Progress follows the chunks: the caller sees results before the whole batch is back."""
+
+    def _post(self: SandboxedGymSession, chunk: list[dict]) -> list[Any]:
+        return [{"id": row["id"]} for row in chunk]
+
+    monkeypatch.setattr(SandboxedGymSession, "_post_chunk", _post)
+    reported: list[list[Any]] = []
+
+    async def on_results(results: list[Any]) -> None:
+        reported.append(results)
+
+    results = run_coro_sync(
+        _session(rollout_chunk_size=2).arun_rollouts([{"id": index} for index in range(5)], on_results=on_results)
+    )
+
+    assert sorted(len(chunk) for chunk in reported) == [1, 2, 2]
+    assert sorted(result["id"] for chunk in reported for result in chunk) == list(range(5))
+    assert len(results) == 5
+
+
+def test_a_failing_results_callback_never_fails_the_batch(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _responds(monkeypatch, [{"reward": 1.0}])
+
+    async def on_results(results: list[Any]) -> None:
+        raise RuntimeError("status details unreachable")
+
+    with caplog.at_level(logging.WARNING):
+        results = run_coro_sync(_session().arun_rollouts([{"id": 1}], on_results=on_results))
+
+    assert results == [{"reward": 1.0}]
+    assert "could not report its results' progress" in caplog.text
 
 
 def test_an_empty_batch_is_refused() -> None:
@@ -253,7 +297,7 @@ def test_a_host_error_is_attributed_to_the_sandbox_and_not_retried(
         attempts += 1
         raise _http_error(500, {"error": {"code": "internal", "message": "env exploded"}})
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    _answer_with(monkeypatch, _urlopen)
 
     with pytest.raises(RolloutTransportError) as excinfo:
         _session().run_rollouts([{"id": 1}])
@@ -272,7 +316,7 @@ def test_a_transport_failure_reaching_no_host_is_retried(monkeypatch: pytest.Mon
         attempts += 1
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    _answer_with(monkeypatch, _urlopen)
 
     with pytest.raises(RolloutTransportError) as excinfo:
         _session(rollout_max_attempts=2).run_rollouts([{"id": 1}])
@@ -426,7 +470,7 @@ def test_a_body_that_dies_mid_read_is_not_retried(monkeypatch: pytest.MonkeyPatc
         attempts += 1
         return _DyingResponse()
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    _answer_with(monkeypatch, _urlopen)
 
     with pytest.raises(RolloutTransportError) as excinfo:
         _session(rollout_max_attempts=3).run_rollouts([{"id": 1}])
@@ -449,7 +493,7 @@ def test_a_connection_that_never_landed_is_still_retried(monkeypatch: pytest.Mon
         attempts += 1
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    _answer_with(monkeypatch, _urlopen)
 
     with pytest.raises(RolloutTransportError):
         _session(rollout_max_attempts=2).run_rollouts([{"id": 1}])
@@ -539,19 +583,41 @@ def test_a_non_utf8_body_is_a_contract_failure_not_a_decode_crash() -> None:
     assert "not UTF-8" in str(excinfo.value)
 
 
+_DIGIT_LIMIT_BODY = b"1" * 5000
+_DEEPLY_NESTED_BODY = b"[" * 100_000 + b"]" * 100_000
+
+
+def _json_refuses(body: bytes) -> bool:
+    try:
+        json.loads(body)
+    except (ValueError, RecursionError):
+        return True
+    return False
+
+
 def test_a_json_refusal_that_is_not_a_decode_error_is_a_contract_failure() -> None:
     """``json`` has refusals that are not ``JSONDecodeError``, and they escape a narrow catch.
 
-    Both bodies below are well within ``max_response_bytes``, so nothing upstream stops them.
+    The body is well within ``max_response_bytes``, so nothing upstream stops it.
     """
-    session = _session()
+    with pytest.raises(RolloutTransportError) as excinfo:
+        _session()._decode_results(_DIGIT_LIMIT_BODY)
 
-    for payload in (b"1" * 5000, b"[" * 100_000 + b"]" * 100_000):
-        with pytest.raises(RolloutTransportError) as excinfo:
-            session._decode_results(payload)
+    assert excinfo.value.origin == "sandbox"
+    assert not excinfo.value.retryable
 
-        assert excinfo.value.origin == "sandbox"
-        assert not excinfo.value.retryable
+
+@pytest.mark.skipif(
+    not _json_refuses(_DEEPLY_NESTED_BODY),
+    reason="this interpreter parses the nesting: Python 3.14 bounds recursion by stack size, not depth",
+)
+def test_json_refusing_deep_nesting_is_a_contract_failure() -> None:
+    """Where ``json`` raises ``RecursionError`` on deep nesting, it is classified like a decode error."""
+    with pytest.raises(RolloutTransportError) as excinfo:
+        _session()._decode_results(_DEEPLY_NESTED_BODY)
+
+    assert excinfo.value.origin == "sandbox"
+    assert not excinfo.value.retryable
 
 
 def test_a_non_list_results_field_is_a_contract_failure() -> None:

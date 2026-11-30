@@ -19,6 +19,7 @@ import { InferenceSection } from '@studio/routes/ModelDetailRoute/DetailsTab/Inf
 import { DetailPanel } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/DetailPanel';
 import { LineageSection } from '@studio/routes/ModelDetailRoute/DetailsTab/LineageSection';
 import { PromptSection } from '@studio/routes/ModelDetailRoute/DetailsTab/PromptSection';
+import { useModelTabRoute } from '@studio/routes/ModelDetailRoute/useModelTabRoute';
 import { getModelDetailRoute } from '@studio/routes/utils';
 import type { CustomizationJob } from '@studio/util/customizationBackend';
 import type { FC } from 'react';
@@ -32,6 +33,7 @@ export interface DetailsTabProps {
 }
 
 export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRecord }) => {
+  const getTabRoute = useModelTabRoute();
   const workspace = model.workspace;
   const adapters = model.adapters ?? [];
   const baseCard = adapter
@@ -52,10 +54,7 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
           isLoading: lineage.job.isLoading,
           status: jobRecord?.status,
           createdAt: jobRecord?.created_at,
-          to: getModelDetailRoute(workspace, model.name, {
-            adapterName: adapter?.name,
-            tab: ModelDetailTab.Training,
-          }),
+          to: getTabRoute(ModelDetailTab.Training),
         };
 
   return (
@@ -65,10 +64,7 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
         job={jobCard}
         fileset={lineage.fileset}
         deployment={lineage.deployment}
-        deploymentTo={getModelDetailRoute(workspace, model.name, {
-          adapterName: adapter?.name,
-          tab: ModelDetailTab.Deployment,
-        })}
+        deploymentTo={getTabRoute(ModelDetailTab.Deployment)}
         isAdapter={Boolean(adapter)}
       />
 

@@ -4,15 +4,12 @@
 import {
   buildWorkspaceGroup,
   type ModelWorkspaceGroup,
-} from '@nemo/common/src/api/models/useModels';
+} from '@nemo/common/src/api/models/modelPages';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import type { ResourceRef } from '@nemo/common/src/types';
-import {
-  type Adapter,
-  FinetuningType,
-  ModelDeploymentStatus,
-  type ModelEntity,
-} from '@nemo/sdk/generated/platform/schema';
+import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import { FinetuningType } from '@nemo/sdk/generated/platform/schema/FinetuningType';
+import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
 
 const DEFAULT_WORKSPACE = 'default';
 
@@ -88,8 +85,10 @@ export const getBaseModelURN = (model: ModelEntity) => {
  * @param adapter - The adapter to target, if any
  * @returns The value for the request's `model` field
  */
+export const ADAPTERS_INFIX = '&adapters/';
+
 export const toInferenceModelName = (model: ModelEntity, adapter?: Adapter | null): string =>
-  adapter ? `${model.name}&adapters/${adapter.workspace}/${adapter.name}` : model.name;
+  adapter ? `${model.name}${ADAPTERS_INFIX}${adapter.workspace}/${adapter.name}` : model.name;
 
 /**
  * Platform-side model entity id, as it appears in a provider's `served_models`.

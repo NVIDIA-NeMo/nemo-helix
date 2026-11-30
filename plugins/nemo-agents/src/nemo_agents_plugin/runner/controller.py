@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from typing import ClassVar, cast
 
 import httpx
+from httpx import AsyncClient
 from nemo_agents_plugin.config import ControllerConfig
 from nemo_agents_plugin.entities import (
     NEMO_AGENTS_SPEC_CONFIG_FORMAT,
@@ -40,6 +41,7 @@ from nemo_agents_plugin.entities import (
 )
 from nemo_agents_plugin.runner.backend import RunnerBackend
 from nemo_agents_plugin.runner.registry import RunnerBackendRegistry
+from nemo_agents_plugin.runner.startup_logs import capture_startup_logs
 from nemo_deployments_plugin.endpoint_transport import EndpointTransport
 from nemo_helix_plugin.controller import NemoController
 from nemo_helix_plugin.entity_client import (
@@ -487,7 +489,7 @@ class AgentDeploymentController(NemoController):
     def _runtime_health_client(self, transport: EndpointTransport) -> httpx.AsyncClient:
         client = self._runtime_health_clients.get(transport)
         if client is None:
-            client = httpx.AsyncClient(
+            client = AsyncClient(
                 timeout=_RUNTIME_HEALTH_TIMEOUT_SECONDS,
                 follow_redirects=False,
                 **transport.client_kwargs(),
@@ -611,6 +613,18 @@ class AgentDeploymentController(NemoController):
             info.log_path or "<none>",
         )
 
+    async def _retain_startup_logs(self, dep: AgentDeployment) -> None:
+        """Persist diagnostics before destructive cleanup, without losing the failure reason."""
+        try:
+            tail = await capture_startup_logs(self._backend_for(dep), dep.workspace, dep.name)
+            if tail:
+                dep.startup_logs = tail
+        except Exception:
+            logger.exception("Could not capture startup logs for '%s'", dep.name)
+        # Persist before deletion, not just at the end of reconciliation. If saving
+        # fails, leave the runtime intact so the next reconciliation can retry.
+        await self._save(dep)
+
     async def _check_health(self, dep: AgentDeployment) -> None:
         """starting -> running | failed: single-shot check per reconcile cycle.
 
@@ -625,24 +639,27 @@ class AgentDeploymentController(NemoController):
         elapsed = time.monotonic() - since
         remaining = timeout - elapsed
 
-        if remaining <= 0 and key not in self._recovering:
+        # Inspect the runtime before the timeout branch so a specific startup
+        # failure takes precedence over a generic health-check timeout.
+        backend = self._backend_for(dep)
+        info = await backend.get_deployment_status(dep.workspace, dep.name)
+
+        if remaining <= 0 and key not in self._recovering and not (info is not None and info.status == "failed"):
             dep.status = "failed"
             dep.error = f"Health check timed out after {timeout}s."
+            await self._retain_startup_logs(dep)
             self._starting_since.pop((dep.workspace, dep.name), None)
             try:
                 await self._backend_for(dep).delete_deployment(dep.workspace, dep.name)
             except Exception:
                 logger.exception("Cleanup after health timeout failed for '%s'", dep.name)
-            finally:
-                await self._save(dep)
             logger.warning("Deployment '%s' health check timed out.", dep.name)
             return
 
-        backend = self._backend_for(dep)
-        info = await backend.get_deployment_status(dep.workspace, dep.name)
         if info is not None and info.status == "failed":
             dep.status = "failed"
             dep.error = info.error or "Process exited unexpectedly during startup."
+            await self._retain_startup_logs(dep)
             self._starting_since.pop((dep.workspace, dep.name), None)
             self._recovering.discard(key)
             try:
@@ -650,8 +667,6 @@ class AgentDeploymentController(NemoController):
                     await backend.delete_deployment(dep.workspace, dep.name)
             except Exception:
                 logger.exception("Cleanup after failed startup failed for '%s'", dep.name)
-            finally:
-                await self._save(dep)
             logger.warning(
                 "Deployment '%s' failed during startup: %s (log: %s)",
                 dep.name,
@@ -786,13 +801,11 @@ class AgentDeploymentController(NemoController):
         self._runtime_instance_ids.pop((dep.workspace, dep.name), None)
         if dep.id is not None:
             self._pending_restart_reconciliations.pop(dep.id, None)
+        if not dep.id:
+            logger.warning("Cannot delete deployment entity '%s': no persisted ID", dep.name)
+            return
         try:
-            await self.entities.delete(
-                AgentDeployment,
-                name=dep.name,
-                workspace=dep.workspace,
-                expected_db_version=dep.db_version,
-            )
+            await self.entities.delete_by_id(AgentDeployment, dep.id, expected_db_version=dep.db_version)
         except Exception:
             logger.exception("Failed to delete deployment entity '%s'", dep.name)
         else:

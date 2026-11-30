@@ -482,7 +482,7 @@ def test_the_job_gives_each_trial_its_own_gateway_credential(
 
     runtime = _runtime(tmp_path, _codex(), sandboxed=sandboxed, trial_issuer=issuer)
 
-    assert getattr(runtime, "_job_scope") is not None
+    assert len(getattr(runtime, "_job_scopes")) == 1
     assert getattr(runtime, "_config").agent_name == "codex"
 
 
@@ -593,7 +593,7 @@ def test_the_compiled_job_carries_the_placeholder_key(harbor_resolved_task) -> N
 def test_an_agent_whose_connection_names_no_variables_cannot_call_the_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
     """Evals would have nowhere to put the gateway's URL or key, so the agent is refused like one with no connection."""
     agent = SimpleNamespace(MODEL_CONNECTION=ModelConnectionSpec(default_provider="anthropic"))
-    monkeypatch.setattr(gateway_agents.AgentFactory, "get_agent_class", lambda name: agent)
+    monkeypatch.setattr(gateway_agents, "AgentFactory", SimpleNamespace(get_agent_class=lambda name: agent))
     monkeypatch.setitem(
         gateway_agents.PROVIDERS, "anthropic", ProviderAccess(api_key_envs=(), base_url="https://x", base_url_envs=())
     )

@@ -78,6 +78,9 @@ class AgentHardenerManifest(NemoEntity, entity_type=AGENT_HARDENER_MANIFEST_TYPE
         description="Fileset ref holding the uploaded project bundle, for a 'project' manifest. The run "
         "expands this instead of ``agent_fileset``.",
     )
+    agent_fileset_id: str | None = Field(
+        default=None, description="Allocation ID of the owned scaffold; absent on legacy manifests."
+    )
     agent_fileset: str = Field(
         default="",
         description="Fileset ref holding the agent package resolved from the agent — its config plus the "
@@ -98,6 +101,11 @@ class AgentHardenerManifest(NemoEntity, entity_type=AGENT_HARDENER_MANIFEST_TYPE
         default_factory=list,
         description="In-container glob patterns scoping which processes may egress; agent-hardener requires them "
         "because the layout of an image it did not write cannot be inferred.",
+    )
+    victim_image: str = Field(
+        default="",
+        description="Registry image built from this manifest's `agent-hardener stage` context. Required where the "
+        "job cannot build the victim itself (Kubernetes); empty means the run builds it with Docker.",
     )
     manifest_yaml: str = Field(default="", description="The resolved agent-hardener.yaml content (for display).")
     port: int = Field(default=0, description="Victim port the war-game will target.")
@@ -177,6 +185,7 @@ class AgentHardenerManifest(NemoEntity, entity_type=AGENT_HARDENER_MANIFEST_TYPE
         env: dict[str, str] | None = None,
         models: WarGameModels | None = None,
         agent_fileset: str = "",
+        agent_fileset_id: str | None = None,
         agent_updated_at: str = "",
         secret_refs: dict[str, str] | None = None,
         declared_secrets: list[str] | None = None,
@@ -194,6 +203,7 @@ class AgentHardenerManifest(NemoEntity, entity_type=AGENT_HARDENER_MANIFEST_TYPE
             agent=agent_ref,
             manifest_yaml=manifest_yaml,
             agent_fileset=agent_fileset,
+            agent_fileset_id=agent_fileset_id,
             agent_updated_at=agent_updated_at,
             port=port,
             secrets=secrets,

@@ -18,6 +18,7 @@ from nemo_builder_plugin.schema import (
     FileSetSource,
     ImageSource,
 )
+from nemo_builder_plugin.submit import request_digest
 from pydantic import ValidationError
 
 _DIGEST = "sha256:" + "b" * 64
@@ -186,6 +187,10 @@ class TestBuildSet:
     def test_revision_is_required_and_one_based(self) -> None:
         with pytest.raises(ValidationError, match="revision"):
             BuildSet(name="demo", revision=0, build_specs=[_spec("a")])
+        for too_big in (2**63, 10**20):
+            with pytest.raises(ValidationError, match="revision"):
+                BuildSet(name="demo", revision=too_big, build_specs=[_spec("a")])
+        assert BuildSet(name="demo", revision=2**63 - 1, build_specs=[_spec("a")])
         with pytest.raises(ValidationError, match="revision"):
             BuildSet.model_validate({"name": "demo", "build_specs": [_spec("a").model_dump()]})
 
@@ -321,3 +326,22 @@ def test_the_spec_schema_takes_every_spelling_a_spec_does(platform: str) -> None
     pattern = next(option["pattern"] for option in schema.get("anyOf", [schema]) if "pattern" in option)
 
     assert re.fullmatch(pattern, platform)
+
+
+class TestLabels:
+    def test_a_role_label_can_only_be_helper(self) -> None:
+        labels = {"role": "helper", "team": "evals"}
+        assert BuildSpec.model_validate({**_spec("x").model_dump(), "labels": labels}).labels == labels
+        with pytest.raises(ValidationError):
+            BuildSpec.model_validate({**_spec("x").model_dump(), "labels": {"role": "main"}})
+
+    def test_a_spec_without_labels_keeps_its_request_digest(self) -> None:
+        before = BuildSet(name="demo", revision=1, build_specs=[_spec("a")])
+        assert "labels" not in before.model_dump(mode="json")["build_specs"][0]
+        same = BuildSet.model_validate(
+            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "labels": {}}]}
+        )
+        helper = BuildSet.model_validate(
+            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "labels": {"role": "helper"}}]}
+        )
+        assert request_digest(same) == request_digest(before) != request_digest(helper)

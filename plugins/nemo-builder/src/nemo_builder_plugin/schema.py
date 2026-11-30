@@ -9,7 +9,7 @@ import re
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, Self
 
-from nemo_builder_plugin.entities import ContainerImage
+from nemo_builder_plugin.entities import MAX_REVISION, ContainerImage
 from nemo_builder_plugin.identity import (
     PLATFORM_PATTERN,
     normalize_reference,
@@ -232,7 +232,25 @@ class BuildSpec(BaseModel):
         ),
     )
 
+    # Left out of dumps when empty, so a spec without labels keeps its request digest.
+    labels: dict[str, str] = Field(
+        default_factory=dict,
+        exclude_if=lambda value: not value,
+        description=(
+            "Labels passed as they are to the build service's client with `backend: remote`; the in-cluster build "
+            "ignores them. `role: helper` marks an image that isn't a workload's main container, such as a sidecar."
+        ),
+    )
+
     _platform_name = field_validator("platform", mode="before")(platform_name)
+
+    @field_validator("labels")
+    @classmethod
+    def _role_is_helper(cls, labels: dict[str, str]) -> dict[str, str]:
+        # A main image sets no `role` label; only a `role` that is set must be `helper`.
+        if "role" in labels and labels["role"] != "helper":
+            raise ValueError("labels.role can only be `helper`")
+        return labels
 
     @model_validator(mode="after")
     def _dockerfile_stays_within_the_context(self) -> Self:
@@ -280,6 +298,7 @@ class BuildSet(BaseModel):
     )
     revision: int = Field(
         ge=1,
+        le=MAX_REVISION,
         description=(
             "The caller's version of `name`. Submitting the same request again returns the existing "
             "build; submitting a different one under the same revision is refused."

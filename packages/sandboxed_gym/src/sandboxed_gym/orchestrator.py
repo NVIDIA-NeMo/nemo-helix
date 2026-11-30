@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import atexit
 import http.client
 import json
 import logging
@@ -15,8 +14,10 @@ import signal
 import threading
 import time
 import urllib.error
-import urllib.request
-from collections.abc import Callable, Coroutine, Mapping
+from atexit import register as register_atexit
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from os import kill
+from signal import signal as set_signal_handler
 from types import FrameType
 from typing import Any, Protocol, TypeVar
 from urllib.parse import urlparse, urlunsplit
@@ -31,16 +32,21 @@ from sandboxed_gym.host.models import (
     GymHostSpec,
     GymHostVolumeMount,
     build_bootstrap_env,
+    open_host,
     render_host_error,
 )
 from sandboxed_gym.host.provider import SandboxedGymHostProvider, get_host_provider
 from sandboxed_gym.run_sync import run_coro_sync
+from sandboxed_gym.runtime.agent_bundle import AGENT_EXECUTABLE_ENV_KEY
+from sandboxed_gym.runtime.container_engine import STORAGE_DISCARD_ENV, STORAGE_SIZE_ENV
 from sandboxed_gym.runtime.gym_host_runtime import (
     ENVIRONMENT_OFFLINE_ENV_KEY,
     ENVIRONMENT_PACKAGE_REQUIRED_ENV_KEY,
     GYM_GLOBAL_CONFIG_ENV_KEY,
+    JOB_ENV_ENV_KEY,
     REUSE_IMAGE_GYM_INSTALL_ENV_KEY,
     UV_OFFLINE_ENV_KEY,
+    encode_job_env,
 )
 from sandboxed_gym.serve_config import (
     SandboxedGymServeConfig,
@@ -213,6 +219,10 @@ def collect_gym_host_egress_allows(
     return tuple(deduped.values())
 
 
+#: Room left under Linux's 128 KiB limit on one environment string for the job's packed variables.
+_JOB_ENV_MAX_BYTES = 120 * 1024
+
+
 def build_gym_host_spec(
     cfg: SandboxedGymServeConfig,
     broker: BrokerEndpoint,
@@ -235,12 +245,8 @@ def build_gym_host_spec(
         )
 
     gym_global = apply_sandbox_runtime_defaults(cfg.gym_global_config)
-    # Caller's variables first so they cannot displace the gym config, package-required flag,
-    # broker endpoint, or mount paths. `build_bootstrap_env` also refuses reserved-key collisions.
-    bootstrap_extra = {
-        **cfg.host_env,
-        GYM_GLOBAL_CONFIG_ENV_KEY: json.dumps(gym_global, sort_keys=True),
-    }
+    # What the platform sets for the host. The job's own variables are kept apart: see below.
+    bootstrap_extra = {GYM_GLOBAL_CONFIG_ENV_KEY: json.dumps(gym_global, sort_keys=True)}
     if cfg.environment_path is not None:
         # The mount path is ``/job/environment`` with or without a FileSet. This flag is how the
         # host distinguishes a required package from an image-bundled tree at the same path.
@@ -255,6 +261,17 @@ def build_gym_host_spec(
         # leaves it. Assigned after host_env so a job cannot keep uv offline once the operator
         # opened the index.
         bootstrap_extra[UV_OFFLINE_ENV_KEY] = "0"
+    if sandbox.container_storage_bytes is not None:
+        bootstrap_extra[STORAGE_SIZE_ENV] = str(sandbox.container_storage_bytes)
+    if sandbox.container_storage_discard:
+        bootstrap_extra[STORAGE_DISCARD_ENV] = "1"
+    # The setup reads these from the container's environment, which a job's variables never reach. A job
+    # setting them anyway would only be seen by Gym, as values the setup never used.
+    # Likewise the agent bundle's executable, which the host provider sets: from the job, it would choose what
+    # the host checks, or skip the check.
+    claimed = sorted({STORAGE_SIZE_ENV, STORAGE_DISCARD_ENV, AGENT_EXECUTABLE_ENV_KEY} & set(cfg.host_env))
+    if claimed:
+        raise ValueError(f"the job's environment must not set {', '.join(claimed)}; the platform sets them")
     bootstrap_env = build_bootstrap_env(
         cfg.job_id,
         cfg.environment_path or sandbox.env_mount_path,
@@ -265,8 +282,25 @@ def build_gym_host_spec(
         sandbox.max_response_bytes,
         dataset_path=dataset_path,
         rollout_deadline_s=sandbox.rollout_timeout_s,
-        extra=bootstrap_extra,
+        # The job's variables first, so they cannot displace anything the platform sets; this also puts
+        # them through the same checks (reserved names, OpenSandbox credentials).
+        extra={**cfg.host_env, **bootstrap_extra},
     )
+    # The job's variables then leave the container's environment for one encoded variable, which the host
+    # applies only after its privileged setup. As the container's environment they would reach every
+    # process that starts as root first: a job's PATH or LD_PRELOAD would choose what root runs.
+    if JOB_ENV_ENV_KEY in cfg.host_env:
+        raise ValueError(f"the job's environment must not set {JOB_ENV_ENV_KEY}; the platform uses it")
+    job_env = {name: bootstrap_env.pop(name) for name in cfg.host_env if name not in bootstrap_extra}
+    if job_env:
+        encoded = encode_job_env(job_env)
+        # Linux caps one environment string at 128 KiB (MAX_ARG_STRLEN); past it the container can't start at all.
+        if len(JOB_ENV_ENV_KEY) + 1 + len(encoded) > _JOB_ENV_MAX_BYTES:
+            raise ValueError(
+                f"the job's environment variables take {len(encoded)} bytes encoded; "
+                f"the Gym host accepts at most {_JOB_ENV_MAX_BYTES - len(JOB_ENV_ENV_KEY) - 1}"
+            )
+        bootstrap_env[JOB_ENV_ENV_KEY] = encoded
 
     egress_allow = collect_gym_host_egress_allows(
         configured=sandbox.network_policy.egress_allow,
@@ -368,9 +402,8 @@ class SandboxedGymSession:
         else:
             path = "/entries"
         url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
-        request = urllib.request.Request(url, method="GET", headers=dict(self.host.headers))
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with open_host(self.host, url, timeout=30) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
@@ -384,8 +417,16 @@ class SandboxedGymSession:
         """Blocking form of :meth:`arun_rollouts`."""
         return run_coro_sync(self.arun_rollouts(examples))
 
-    async def arun_rollouts(self, examples: list[dict[str, Any]]) -> list[Any]:
+    async def arun_rollouts(
+        self,
+        examples: list[dict[str, Any]],
+        *,
+        on_results: Callable[[list[Any]], Awaitable[None]] | None = None,
+    ) -> list[Any]:
         """Run ``examples`` on the host as bounded concurrent chunks.
+
+        ``on_results`` receives each chunk's results as the chunk returns, for progress reporting. A callback
+        that raises is logged and never fails the batch.
 
         Results are not in input order and never have been -- Gym yields through
         ``as_completed``. Attribution travels on each result as ``_ng_task_index`` /
@@ -396,15 +437,17 @@ class SandboxedGymSession:
         """
         if not examples:
             raise ValueError("rollout batch must not be empty")
-        return await self._post_all_chunks(examples)
+        return await self._post_all_chunks(examples, on_results)
 
-    async def _post_all_chunks(self, examples: list[dict[str, Any]]) -> list[Any]:
+    async def _post_all_chunks(
+        self, examples: list[dict[str, Any]], on_results: Callable[[list[Any]], Awaitable[None]] | None = None
+    ) -> list[Any]:
         chunks = [examples[start : start + self._chunk_size] for start in range(0, len(examples), self._chunk_size)]
         semaphore = asyncio.Semaphore(self._max_in_flight)
         # return_exceptions so one chunk failing does not leave the others running detached.
         parts = await asyncio.gather(
             *(
-                self._post_chunk_with_retries(index, chunk, len(chunks), semaphore)
+                self._post_chunk_with_retries(index, chunk, len(chunks), semaphore, on_results)
                 for index, chunk in enumerate(chunks)
             ),
             return_exceptions=True,
@@ -431,7 +474,12 @@ class SandboxedGymSession:
         return [result for part in parts for result in part]  # ty: ignore[not-iterable]
 
     async def _post_chunk_with_retries(
-        self, index: int, chunk: list[dict[str, Any]], total: int, semaphore: asyncio.Semaphore
+        self,
+        index: int,
+        chunk: list[dict[str, Any]],
+        total: int,
+        semaphore: asyncio.Semaphore,
+        on_results: Callable[[list[Any]], Awaitable[None]] | None = None,
     ) -> list[Any]:
         label = f"chunk {index + 1}/{total}"
         for attempt in range(1, self._max_attempts + 1):
@@ -470,6 +518,11 @@ class SandboxedGymSession:
                 await asyncio.sleep(backoff)
                 continue
             LOGGER.info("rollout %s: %d result(s) in %.1fs", label, len(results), time.monotonic() - started)
+            if on_results is not None:
+                try:
+                    await on_results(results)
+                except Exception:
+                    LOGGER.warning("rollout %s: could not report its results' progress", label, exc_info=True)
             return results
         raise AssertionError("unreachable: the loop either returns or raises")
 
@@ -482,15 +535,16 @@ class SandboxedGymSession:
                 retryable=False,
                 origin="client",
             )
-        request = urllib.request.Request(
-            self.host.rollout_url,
-            data=body,
-            method="POST",
-            headers={"Content-Type": "application/json", **self.host.headers},
-        )
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=self._rollout_timeout_s) as response:
+            with open_host(
+                self.host,
+                self.host.rollout_url,
+                method="POST",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                timeout=self._rollout_timeout_s,
+            ) as response:
                 payload = response.read()
         except urllib.error.HTTPError as exc:
             raise self._transport_error(exc.read().decode("utf-8", errors="replace"), exc.code, chunk, started) from exc
@@ -683,13 +737,13 @@ def install_termination_cleanup(shutdown: Callable[[], object]) -> None:
     on ``atexit``.
     """
     _TERMINATION_SHUTDOWNS.append(shutdown)
-    atexit.register(shutdown)
+    register_atexit(shutdown)
 
     def _terminate(signum: int, _frame: FrameType | None) -> None:
         # Restored before the cleanup runs, not after: a second signal arriving mid-shutdown then
         # takes the default action and terminates, rather than re-entering this handler on top of
         # an in-flight destroy. Two SIGTERMs mean the sender wants the process gone.
-        signal.signal(signum, signal.SIG_DFL)
+        set_signal_handler(signum, signal.SIG_DFL)
         LOGGER.warning("received signal %s; destroying sandboxed Gym host before exit", signum)
         error: BaseException | None = None
         for hook in list(_TERMINATION_SHUTDOWNS):
@@ -706,11 +760,11 @@ def install_termination_cleanup(shutdown: Callable[[], object]) -> None:
         finally:
             # Re-raised even if cleanup failed, so the exit status still reports the signal --
             # swallowing it would make a cancelled job look like a clean stop.
-            os.kill(os.getpid(), signum)
+            kill(os.getpid(), signum)
 
     for signum in TERMINATION_SIGNALS:
         try:
-            signal.signal(signum, _terminate)
+            set_signal_handler(signum, _terminate)
         except ValueError:
             # Only the main thread may install handlers, and Ray does not promise to call an
             # actor method there. atexit still covers the ordinary exit.

@@ -45,17 +45,19 @@ import json
 import logging
 import math
 import os
-import shutil
 import tempfile
 import tomllib
 from asyncio import wait_for
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from os import symlink
 from pathlib import Path
+from shutil import rmtree
 from time import sleep
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from nhx_evals_sdk.agent_eval.progress import TrialProgressListener, gather_or_cancel, tell
 from nhx_evals_sdk.agent_eval.runtimes.fabric import _common
 from nhx_evals_sdk.agent_eval.runtimes.fabric._sandbox_execution import SandboxExecution
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import (
@@ -65,12 +67,7 @@ from nhx_evals_sdk.agent_eval.runtimes.fabric.env import (
 )
 from nhx_evals_sdk.agent_eval.runtimes.fabric.image import ensure_fabric_image
 from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_receiver import OTLPReceiver
-from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_writer import (
-    fold_exports,
-    otlp_trace_path,
-    register_trace_evidence,
-    traces_dir,
-)
+from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_writer import fold_exports, otlp_trace_path, traces_dir
 from nhx_evals_sdk.agent_eval.runtimes.fabric.skills import (
     SKILL_MODE_CODEX_SKILLS_DIR,
     AgentSkill,
@@ -85,6 +82,7 @@ from nhx_evals_sdk.agent_eval.runtimes.fabric.skills import (
 )
 from nhx_evals_sdk.agent_eval.runtimes.sandbox.base import SandboxProvider
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
+from nhx_evals_sdk.agent_eval.runtimes.trace_evidence import ATIF_ARTIFACT_KIND, register_trace_evidence
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import (
     AgentEvalTrial,
@@ -157,6 +155,7 @@ class FabricAgentRuntime:
     Pass ``sandbox=`` to run each task inside a sandbox from that provider instead of on the host.
     ``image`` only applies there; ``base_dir`` only applies on the host. ``env_secrets`` works in
     both modes; local lookup uses :class:`LocalSecretResolver` unless ``secret_resolver`` is supplied.
+    ``progress`` is told how many trials a run produces and receives each one as its task finishes.
     """
 
     def __init__(
@@ -175,6 +174,7 @@ class FabricAgentRuntime:
         image: str | None = None,
         env_secrets: Mapping[str, SecretRef] | None = None,
         secret_resolver: EnvSecretSource | None = None,
+        progress: TrialProgressListener | None = None,
     ) -> None:
         if sandbox is None:
             if image is not None:
@@ -196,6 +196,7 @@ class FabricAgentRuntime:
         self._image = image
         self._env_secrets = dict(env_secrets or {})
         self._secret_resolver = secret_resolver if secret_resolver is not None else LocalSecretResolver()
+        self._progress = progress
         self._logged_shared_codex_home = False
         validate_fabric_env(self._config, self._env_secrets)
         if self._env_secrets and not isinstance(self._secret_resolver, EnvSecretSource):
@@ -326,14 +327,23 @@ class FabricAgentRuntime:
                     else:
                         assert host is not None
                         run = await self._run_task_on_host(*host, task, evidence_dir, skill_mode)
-                    return await self._finish_task(task, evidence_dir, run, skill_mode)
+                    trial = await self._finish_task(task, evidence_dir, run, skill_mode)
+                if self._progress is not None:
+                    await tell(self._progress.finished([trial]))
+                return trial
 
-            return await asyncio.gather(*(run_one(index, task) for index, task in enumerate(tasks)))
+            if self._progress is not None:
+                await tell(self._progress.planned(len(tasks)))
+            return await gather_or_cancel(run_one(index, task) for index, task in enumerate(tasks))
         finally:
-            if self._sandbox is not None:
-                # Each sandbox tears itself down; the provider is shared across the batch, so its
-                # process-wide resources are disposed once here, even when setup itself raised.
-                await self._sandbox.aclose()
+            try:
+                if self._sandbox is not None:
+                    # Each sandbox tears itself down; the provider is shared across the batch, so its
+                    # process-wide resources are disposed once here, even when setup itself raised.
+                    await self._sandbox.aclose()
+            finally:
+                if self._progress is not None:
+                    await tell(self._progress.stopped())
 
     def _open_host(self) -> tuple[Fabric, FabricConfig]:
         try:
@@ -731,7 +741,7 @@ def _remove_injected_bundle(workspace_dir: Path, location: str) -> None:
     # Guard against a location escaping the workspace (defensive; provenance is evaluator-authored).
     if workspace_root not in injected.parents or not injected.exists():
         return
-    shutil.rmtree(injected, ignore_errors=True)
+    rmtree(injected, ignore_errors=True)
     # Prune now-empty reserved parents (``.agents/skills``, ``.agents``) but never the workspace itself.
     parent = injected.parent
     while parent != workspace_root and parent.is_dir():
@@ -752,7 +762,7 @@ def _atif_path(run: _common.TaskRun) -> Path | None:
     """
     if run.result is not None:
         for artifact in run.result.artifacts:
-            if artifact.kind == _common.ATIF_ARTIFACT_KIND:
+            if artifact.kind == ATIF_ARTIFACT_KIND:
                 return Path(artifact.path)
     if not run.relay_dir.is_dir():
         return None
@@ -878,7 +888,7 @@ def _make_codex_home() -> tuple[Path, dict[str, str]]:
     try:
         for name in _CODEX_LOGIN_FILES:
             if (base / name).is_file():
-                (home / name).symlink_to(base / name)
+                symlink(base / name, home / name)
     except BaseException:
         _remove_codex_home(home)
         raise
@@ -891,7 +901,7 @@ _CODEX_HOME_REMOVAL_DELAYS_S = (0.0, 0.5, 1.0, 2.0)
 def _remove_codex_home(home: Path) -> None:
     for delay in _CODEX_HOME_REMOVAL_DELAYS_S:
         sleep(delay)
-        shutil.rmtree(home, ignore_errors=True)
+        rmtree(home, ignore_errors=True)
         if not home.exists():
             return
     logger.warning("Could not fully remove the Codex home %s; Codex was still writing to it.", home)
@@ -925,7 +935,7 @@ def _remove_injected_bundle(workspace_dir: Path, location: str) -> None:
     # Guard against a location escaping the workspace (defensive; provenance is evaluator-authored).
     if workspace_root not in injected.parents or not injected.exists():
         return
-    shutil.rmtree(injected, ignore_errors=True)
+    rmtree(injected, ignore_errors=True)
     # Prune now-empty reserved parents (``.agents/skills``, ``.agents``) but never the workspace itself.
     parent = injected.parent
     while parent != workspace_root and parent.is_dir():
@@ -946,7 +956,7 @@ def _atif_path(run: _common.TaskRun) -> Path | None:
     """
     if run.result is not None:
         for artifact in run.result.artifacts:
-            if artifact.kind == _common.ATIF_ARTIFACT_KIND:
+            if artifact.kind == ATIF_ARTIFACT_KIND:
                 return Path(artifact.path)
     if not run.relay_dir.is_dir():
         return None

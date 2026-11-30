@@ -10,15 +10,15 @@ Supports both interactive and non-interactive (``--auto``) modes.
 
 from __future__ import annotations
 
-import importlib.util
 import logging
 import os
 import re
 import subprocess
-import sys
 from dataclasses import dataclass
 from enum import Enum, StrEnum
+from importlib.util import find_spec
 from pathlib import Path
+from sys import version_info
 from time import monotonic, sleep
 from time import time as wall_time
 from typing import Annotated, Any, Literal
@@ -26,6 +26,8 @@ from urllib.parse import urlparse
 
 import httpx
 import typer
+from httpx import get as http_get
+from httpx import request as http_request
 from nemo_helix_plugin.agents.client import AgentsClient
 from nemo_helix_plugin.agents.types import CreateSampleAgentRequest, SampleAgentResponse, SampleAgentStreamEvent
 from nemo_helix_plugin.capabilities import probe_docker
@@ -33,6 +35,7 @@ from nemo_helix_plugin.cli_options import WORKSPACE_HELP
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.entities import DEFAULT_WORKSPACE
+from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.inference_gateway.types import JsonBody
 from nemo_helix_plugin.models.client import ModelsClient
@@ -88,6 +91,7 @@ from nemo_helix_ext.ui.prompts import (
 
 logger = logging.getLogger(__name__)
 console = Console(stderr=True)
+_cwd = Path.cwd
 
 # Supported Python versions (inclusive).
 _SUPPORTED_PYTHON_MIN = (3, 12)
@@ -412,7 +416,7 @@ def _check_platform_reachable(
     root = base_url.rstrip("/")
     for path in _PLATFORM_REACHABILITY_PATHS:
         try:
-            resp = httpx.get(f"{root}{path}", timeout=timeout, **tls_config)
+            resp = http_get(f"{root}{path}", timeout=timeout, **tls_config)
             if resp.status_code == 200:
                 return True
         except Exception:
@@ -553,7 +557,7 @@ def _platform_request_headers(cli_context: CLIContext) -> dict[str, str] | None:
 def _hosted_platform_without_status(base_url: str, *, timeout: float, tls_config: HttpxTLSConfig) -> bool:
     """Return True when ``/cluster-info`` confirms a hosted platform that omits ``/status``."""
     try:
-        resp = httpx.get(f"{base_url.rstrip('/')}/cluster-info", timeout=timeout, **tls_config)
+        resp = http_get(f"{base_url.rstrip('/')}/cluster-info", timeout=timeout, **tls_config)
     except Exception:
         return False
     return resp.status_code == 200
@@ -581,7 +585,7 @@ def _check_controller_health(
     root = base_url.rstrip("/")
     for attempt in range(2):
         try:
-            resp = httpx.get(f"{root}/status", timeout=timeout, **tls_config)
+            resp = http_get(f"{root}/status", timeout=timeout, **tls_config)
             if resp.status_code == 404:
                 if _hosted_platform_without_status(root, timeout=timeout, tls_config=tls_config):
                     return True, "Hosted deployment does not publish /status."
@@ -1413,7 +1417,7 @@ def _maybe_start_services(
     else:
         data_dir = _prompt_data_dir()
 
-    if importlib.util.find_spec("pyleak") is None:
+    if find_spec("pyleak") is None:
         console.print(f"{CROSS} Local services require extra dependencies that aren't installed.")
         console.print("  Install them with:")
         console.print(f"    [cyan]{escape(services_extra_install_command())}[/cyan]")
@@ -1487,7 +1491,7 @@ def _detect_coding_agents() -> list[tuple[str, str]]:
 
 def _find_project_root() -> Path:
     """Find the project root by looking for a .git directory, falling back to cwd."""
-    cwd = Path.cwd()
+    cwd = _cwd()
     current = cwd
     while current != current.parent:
         if (current / ".git").exists():
@@ -2157,7 +2161,7 @@ def _nvidia_build_chat_probe(
             "max_tokens": 1,
         }
         try:
-            chat_resp = httpx.request("POST", chat_url, headers=headers, json=body, timeout=timeout)
+            chat_resp = http_request("POST", chat_url, headers=headers, json=body, timeout=timeout)
         except httpx.TimeoutException:
             logger.debug("NVIDIA Build chat probe timed out for '%s'", model_id)
             last_warning = _inconclusive_message("provider probe timed out.")
@@ -2229,7 +2233,7 @@ def _validate_api_key(
     url = f"{probe_host.rstrip('/')}/{probe.path}"
 
     try:
-        resp = httpx.request(
+        resp = http_request(
             probe.method,
             url,
             headers=headers,
@@ -2314,7 +2318,7 @@ def _save_model_pair(cli_context: CLIContext, model_pair: ModelPair) -> None:
 def _check_ollama_running(host_url: str) -> bool:
     """Probe Ollama endpoint to check if it's running."""
     try:
-        resp = httpx.get(f"{host_url.rstrip('/')}/models", timeout=3.0)
+        resp = http_get(f"{host_url.rstrip('/')}/models", timeout=3.0)
         return resp.status_code == 200
     except Exception:
         return False
@@ -2341,7 +2345,18 @@ def _auto_setup(clients: SetupClients, workspace: str, inference_base_url: str |
                 provider_name = known.name
             else:
                 hostname = urlparse(base_url).hostname or "custom"
-                provider_name = hostname.replace(".", "-")
+                provider_name = re.sub(r"[^a-z0-9@+_]+", "-", hostname).strip("-")
+                if not provider_name or not ("a" <= provider_name[0] <= "z") or len(provider_name) < 2:
+                    provider_name = f"provider-{provider_name}".rstrip("-")
+                # Reject rather than truncate: a collision could overwrite an existing secret.
+                max_provider_length = NAME_MAX_LENGTH - len("-api-key")
+                if len(provider_name) > max_provider_length:
+                    raise typer.BadParameter(
+                        f"The inference URL derives a provider name longer than {max_provider_length} characters "
+                        "(including room for the '-api-key' secret suffix). Use a shorter hostname or "
+                        "configure the provider interactively with 'nemo setup'.",
+                        param_hint="inference base URL",
+                    )
             host_url = base_url
             auth_provider = known or env_provider
             auth_header_format = auth_provider.auth_header_format if auth_provider else None
@@ -2406,12 +2421,12 @@ def _auto_setup(clients: SetupClients, workspace: str, inference_base_url: str |
 
 def _require_supported_python() -> None:
     """Exit if this interpreter is outside the supported Python versions."""
-    v = sys.version_info[:2]
+    v = version_info[:2]
     v_min, v_max = _SUPPORTED_PYTHON_MIN, _SUPPORTED_PYTHON_MAX
     if v_min <= v <= v_max:
         return
 
-    running = ".".join(str(part) for part in sys.version_info[:3])
+    running = ".".join(str(part) for part in version_info[:3])
     console.print(f"\n{CROSS} Unsupported Python {running}.")
     console.print(f"  NeMo Helix requires Python {v_min[0]}.{v_min[1]}-{v_max[0]}.{v_max[1]}.")
     console.print("  Reinstall the CLI against a supported interpreter:")
@@ -2425,6 +2440,7 @@ def _require_supported_python() -> None:
 
 
 @handle_errors
+@emit.track_onboarding
 def setup_command(
     ctx: typer.Context,
     auto: Annotated[
@@ -2637,46 +2653,33 @@ def setup_command(
     skills_from_list = _parse_csv_flag(skills_from)
     clients = SetupClients.from_context(cli_context)
 
-    try:
-        if auto:
-            _run_auto_mode(
-                cli_context,
-                clients,
-                workspace,
-                base_url,
-                install_skills,
-                skills_agents=skills_agents_list,
-                skills_scope=skills_scope,
-                skills_from=skills_from_list,
-                skills_path=skills_path,
-                certificate_authority=certificate_authority,
-                inference_base_url=inference_base_url,
-            )
-        else:
-            _run_interactive_mode(
-                cli_context,
-                clients,
-                workspace,
-                base_url,
-                install_skills,
-                skills_agents=skills_agents_list,
-                skills_scope=skills_scope,
-                skills_from=skills_from_list,
-                skills_path=skills_path,
-                certificate_authority=certificate_authority,
-            )
-    except typer.Exit as exc:
-        # A clean user-cancel raises typer.Exit(0); that is a normal end of the
-        # flow, not a failure, so it must not corrupt the onboarding funnel.
-        # Only a non-zero exit code counts as ERROR. Re-raise unchanged either way.
-        status = TaskStatusEnum.COMPLETED if exc.exit_code == 0 else TaskStatusEnum.ERROR
-        emit.emit_event(OnboardingStepEvent(step="setup_finished", task_status=status))
-        raise
-    except Exception:
-        # Any real (non-Exit) failure: setup did not finish cleanly.
-        emit.emit_event(OnboardingStepEvent(step="setup_finished", task_status=TaskStatusEnum.ERROR))
-        raise
-    emit.emit_event(OnboardingStepEvent(step="setup_finished", task_status=TaskStatusEnum.COMPLETED))
+    if auto:
+        _run_auto_mode(
+            cli_context,
+            clients,
+            workspace,
+            base_url,
+            install_skills,
+            skills_agents=skills_agents_list,
+            skills_scope=skills_scope,
+            skills_from=skills_from_list,
+            skills_path=skills_path,
+            certificate_authority=certificate_authority,
+            inference_base_url=inference_base_url,
+        )
+    else:
+        _run_interactive_mode(
+            cli_context,
+            clients,
+            workspace,
+            base_url,
+            install_skills,
+            skills_agents=skills_agents_list,
+            skills_scope=skills_scope,
+            skills_from=skills_from_list,
+            skills_path=skills_path,
+            certificate_authority=certificate_authority,
+        )
 
 
 def _run_auto_mode(

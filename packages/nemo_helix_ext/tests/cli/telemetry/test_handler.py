@@ -20,6 +20,7 @@ from nemo_helix_ext.cli.telemetry.handler import (
 from pydantic import Field
 
 telemetry_module = importlib.import_module("nemo_helix_ext.cli.telemetry.handler")
+plugin_handler_module = importlib.import_module("nemo_helix_plugin.telemetry.handler")
 
 
 # =============================================================================
@@ -133,14 +134,30 @@ class TestBuildPayload:
         assert payload["sessionId"] == "undefined"
 
     def test_cpu_architecture_uses_platform_machine(self, monkeypatch):
-        monkeypatch.setattr(telemetry_module.platform, "machine", lambda: "arm64")
+        monkeypatch.setattr(plugin_handler_module, "machine", lambda: "arm64")
         payload = build_payload([self._make_queued()], source_client_version="1.0.0")
         assert payload["cpuArchitecture"] == "arm64"
 
     def test_cpu_architecture_empty_value_falls_back_to_undefined(self, monkeypatch):
-        monkeypatch.setattr(telemetry_module.platform, "machine", lambda: "")
+        monkeypatch.setattr(plugin_handler_module, "machine", lambda: "")
         payload = build_payload([self._make_queued()], source_client_version="1.0.0")
         assert payload["cpuArchitecture"] == "undefined"
+
+    def test_event_id_survives_rebuilding_a_retry_payload(self):
+        queued = self._make_queued()
+        first = build_payload([queued], source_client_version="test")
+        queued.retry_count += 1
+        retry = build_payload([queued], source_client_version="test")
+        assert first["events"][0]["parameters"]["eventId"] == retry["events"][0]["parameters"]["eventId"]
+
+    def test_mixed_schema_versions_are_rejected(self):
+        class OldEvent(_StubEvent):
+            _schema_version: ClassVar[str] = "1.10"
+
+        old = self._make_queued()
+        old.event = OldEvent()
+        with pytest.raises(ValueError, match="single event schema version"):
+            build_payload([old, self._make_queued()], source_client_version="test")
 
     def test_empty_events_raises(self):
         with pytest.raises(ValueError):
@@ -369,7 +386,7 @@ class TestTelemetryHandlerSend:
         handler = self._make_handler()
         queued = self._make_queued()
 
-        with patch("httpx.AsyncClient", side_effect=RuntimeError("boom")):
+        with patch.object(plugin_handler_module, "AsyncClient", side_effect=RuntimeError("boom")):
             await handler._send_events([queued])
 
         assert len(handler._dlq) == 1

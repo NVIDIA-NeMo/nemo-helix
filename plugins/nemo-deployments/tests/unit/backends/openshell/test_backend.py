@@ -262,6 +262,38 @@ def test_registry_contains_openshell() -> None:
     assert BACKEND_CLASSES["openshell"] is OpenShellDeploymentBackend
 
 
+@pytest.mark.parametrize("creator_id", [None, "user:mallory"])
+async def test_provider_proxy_rejects_delegation_not_matching_creator(
+    openshell_backend, mock_entities, mock_stub, creator_id
+):
+    config = _config()
+    config.gateway_providers = {
+        "service": GatewayProviderBinding(profile="service-read", credentials={"API_TOKEN": "default/token"})
+    }
+    config.auth_proxy_sidecar = True
+    config.auth_proxy_sidecar_on_behalf_of = "user:alice"
+    mock_entities.get.return_value = config
+    mock_stub.GetSandbox.side_effect = _not_found()
+    openshell_backend._executor_config.gateway_credentials = GatewayCredentialConfig(
+        gateway_id="gateway",
+        registration_key_file=Path("/run/key"),
+        credential_refresh_verified=True,
+        profiles={"service-read": {"workspaces": ["default"], "credential_keys": ["API_TOKEN"]}},
+    )
+    with patch("nemo_deployments_plugin.backends.openshell.backend.platform_auth_enabled", return_value=True):
+        result = await openshell_backend.create_deployment(
+            workspace="default",
+            name="srv",
+            config_name="cfg1",
+            labels={},
+            backend_config={},
+            auth_context=AuthContext(principal_id=creator_id) if creator_id else None,
+        )
+    assert result.status == "FAILED"
+    assert "captured creator" in result.status_message
+    mock_stub.CreateSandbox.assert_not_called()
+
+
 @pytest.mark.parametrize("auth_enabled", [True, False])
 @pytest.mark.parametrize(
     "upstream,create_fails",
@@ -313,7 +345,7 @@ async def test_provider_created_before_sandbox_and_attached(
             backend_config={},
             auth_context=AuthContext(principal_id="user-1") if auth_enabled else None,
         )
-    if upstream != "http://platform:8080":
+    if auth_enabled and upstream != "http://platform:8080":
         assert result.status == "FAILED"
         assert "upstream" in result.status_message
         provisioner.prepare.assert_not_awaited()
@@ -351,7 +383,7 @@ async def test_load_deployment_config_wraps_an_entities_client_that_accepts_quer
         workspace="default",
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
-    with patch("grpc.insecure_channel", return_value=MagicMock()):
+    with patch("nemo_deployments_plugin.backends.openshell.backend.insecure_channel", return_value=MagicMock()):
         backend = OpenShellDeploymentBackend(client, {"gateway_endpoint": "http://127.0.0.1:17670"})
 
     with pytest.raises(NemoEntityNotFoundError):
@@ -1752,7 +1784,9 @@ async def test_provider_channel_closes_when_operation_fails(openshell_backend, t
     )
     channel = MagicMock()
     channel.__aenter__.return_value = channel
-    with patch("grpc.aio.insecure_channel", return_value=channel) as connect:
+    with patch(
+        "nemo_deployments_plugin.backends.openshell.backend.aio_insecure_channel", return_value=channel
+    ) as connect:
         with pytest.raises(RuntimeError, match="operation failed"):
             async with openshell_backend._provider_provisioner():
                 raise RuntimeError("operation failed")
@@ -1782,8 +1816,9 @@ async def test_changed_proxy_upstream_cleans_up_before_reporting_failure(
     if delete_fails:
         mock_stub.DeleteSandbox.side_effect = FakeRpcError(grpc.StatusCode.UNAVAILABLE, "unreachable")
     provisioner = AsyncMock()
-    with patch.object(
-        openshell_backend, "_provider_provisioner", side_effect=lambda: _provisioner_context(provisioner)
+    with (
+        patch.object(openshell_backend, "_provider_provisioner", side_effect=lambda: _provisioner_context(provisioner)),
+        patch("nemo_deployments_plugin.backends.openshell.backend.platform_auth_enabled", return_value=True),
     ):
         update = await openshell_backend._advance_provisioning(
             _sandbox(pb.SANDBOX_PHASE_READY).sandbox, "sandbox-1", "default"
@@ -1839,25 +1874,33 @@ async def test_delete_only_waits_for_provider_cleanup_when_bound(
 
 
 @pytest.mark.parametrize("virtual_env", [None, "/opt/custom env"])
-async def test_provider_proxy_uses_workload_python(openshell_backend, mock_entities, virtual_env):
+@pytest.mark.parametrize("auth_enabled", [False, True])
+async def test_proxy_is_automatic_without_provider_bindings(
+    openshell_backend, mock_entities, virtual_env, auth_enabled
+):
     config = _config()
-    config.gateway_providers = {
-        "service": GatewayProviderBinding(profile="service-read", credentials={"API_TOKEN": "default/token"})
-    }
-    config.auth_proxy_sidecar = True
     config.containers[0].env.append(EnvVar(name="NHX_BASE_URL", value="http://platform:8080"))
     if virtual_env is not None:
         config.containers[0].env.append(EnvVar(name="VIRTUAL_ENV", value=virtual_env))
-    mock_entities.get.return_value = config
+    creator = AuthContext(principal_id="user:alice", principal_groups=["research"])
+    deployment = Deployment(name="srv", workspace="default", deployment_config="cfg1").with_auth_context(creator)
+    mock_entities.get.side_effect = [config, deployment] if auth_enabled else [config]
     openshell_backend._executor_config.platform_egress = HelixEgressConfig(host="platform")
     with (
+        patch("nemo_deployments_plugin.backends.openshell.backend.platform_auth_enabled", return_value=auth_enabled),
         patch.object(openshell_backend, "_marker_exists", return_value=False),
         patch.object(openshell_backend, "_deliver_config_files", return_value=None),
         patch.object(openshell_backend, "_launch_serve", return_value=None) as launch,
     ):
         update = await openshell_backend._advance_provisioning(
-            _sandbox(pb.SANDBOX_PHASE_READY).sandbox, "sandbox-1", "default"
+            _sandbox(pb.SANDBOX_PHASE_READY, labels={DEPLOYMENT_NAME_LABEL: "srv"}).sandbox, "sandbox-1", "default"
         )
     assert update.status == "STARTING"
     expected_env = virtual_env or openshell_backend._executor_config.serve_virtual_env
-    assert launch.call_args.args[1][:3] == [f"{expected_env}/bin/python", "-m", "nemo_helix_plugin.openshell.launch"]
+    command = launch.call_args.args[1]
+    if auth_enabled:
+        assert command[:3] == [f"{expected_env}/bin/python", "-m", "nemo_helix_plugin.openshell.launch"]
+        assert command[command.index("--on-behalf-of") + 1] == "user:alice"
+        assert AuthContext.model_validate_json(command[command.index("--creator-context") + 1]) == creator
+    else:
+        assert command == [*config.containers[0].command, *config.containers[0].args]

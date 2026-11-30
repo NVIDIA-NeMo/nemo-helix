@@ -65,6 +65,38 @@ def test_authentik_compose_disables_model_provider_seed_without_ngc_key():
     assert "ports" not in nemo_service
 
 
+def test_authentik_compose_reaches_docker_through_socket_proxy():
+    compose = yaml.safe_load(Path("contrib/auth/authentik/compose/docker-compose.yml").read_text())
+    services = compose["services"]
+    nemo_service = services["nemo"]
+
+    assert not any("docker.sock" in volume for volume in nemo_service["volumes"])
+    assert nemo_service["environment"]["DOCKER_HOST"] == "unix:///run/docker-proxy/docker.sock"
+    assert "no-new-privileges:true" in nemo_service["security_opt"]
+    assert nemo_service["depends_on"]["docker-socket-proxy"]["condition"] == "service_healthy"
+    assert "healthcheck" in services["docker-socket-proxy"]
+
+    proxy_volumes = services["docker-socket-proxy"]["volumes"]
+    assert proxy_volumes == [
+        "/var/run/docker.sock:/var/run/docker.sock:ro",
+        "./docker-proxy-entrypoint.sh:/usr/local/bin/docker-proxy-entrypoint.sh:ro",
+        "docker-proxy-socket:/run/docker-proxy",
+    ]
+    assert "ports" not in services["docker-socket-proxy"]
+    # The filter listens on a Unix socket shared only with nemo, not on a TCP port or network.
+    assert "networks" not in services["docker-socket-proxy"]
+    assert "docker-api" not in compose["networks"]
+    assert [
+        name
+        for name, service in services.items()
+        if "docker-proxy-socket:/run/docker-proxy" in service.get("volumes", [])
+    ] == ["nemo", "docker-socket-proxy"]
+    docker_sockets = [
+        name for name, service in services.items() if any("docker.sock" in v for v in service.get("volumes", []))
+    ]
+    assert docker_sockets == ["docker-socket-proxy"]
+
+
 def test_authentik_compose_runs_required_services_and_controllers():
     compose = yaml.safe_load(Path("contrib/auth/authentik/compose/docker-compose.yml").read_text())
 
@@ -321,8 +353,11 @@ def test_authentik_compose_uses_https_gateway_for_workloads():
     assert gateway["depends_on"]["authentik-blueprint-init"]["condition"] == "service_completed_successfully"
     assert "gateway-tls:/etc/envoy/tls:ro" in gateway["volumes"]
     assert blueprint_init["networks"] == ["nemo-internal"]
-    assert gateway_tls_init["image"] == (
-        "docker.io/library/busybox:1.37.0@sha256:9532d8c39891ca2ecde4d30d7710e01fb739c87a8b9299685c63704296b16028"
+    # The platform image, for the CA bundle that busybox does not ship.
+    assert gateway_tls_init["image"] == "${IMAGE_REGISTRY:-my-registry}/nhx-api:${BAKE_TAG:-local}"
+    assert (
+        "cat /etc/ssl/certs/ca-certificates.crt /source/tls/tls.crt > /target/tls/ca-bundle.crt"
+        in gateway_tls_init["entrypoint"][2]
     )
     assert gateway_tls_init["user"] == "0:0"
     assert gateway_tls_init["entrypoint"][:2] == ["sh", "-euc"]
@@ -330,8 +365,8 @@ def test_authentik_compose_uses_https_gateway_for_workloads():
     assert "chmod 600 /target/tls/tls.key" in gateway_tls_init["entrypoint"][2]
     assert compose["volumes"]["gateway-tls"]["name"] == "${AUTHENTIK_GATEWAY_TLS_VOLUME:-authentik_gateway_tls}"
     assert "gateway-tls:/etc/nhx/gateway-tls:ro" in nemo["volumes"]
-    assert nemo["environment"]["SSL_CERT_FILE"] == "/etc/nhx/gateway-tls/tls.crt"
-    assert nemo["environment"]["REQUESTS_CA_BUNDLE"] == "/etc/nhx/gateway-tls/tls.crt"
+    assert nemo["environment"]["SSL_CERT_FILE"] == "/etc/nhx/gateway-tls/ca-bundle.crt"
+    assert nemo["environment"]["REQUESTS_CA_BUNDLE"] == "/etc/nhx/gateway-tls/ca-bundle.crt"
 
 
 def test_authentik_compose_mounts_gateway_ca_into_docker_workloads():
@@ -346,13 +381,15 @@ def test_authentik_compose_mounts_gateway_ca_into_docker_workloads():
     docker_config = workload_executor["config"]
 
     assert docker_config["env"] == {
-        "SSL_CERT_FILE": "/etc/nhx/gateway-tls/tls.crt",
-        "REQUESTS_CA_BUNDLE": "/etc/nhx/gateway-tls/tls.crt",
+        "NHX_CLIENT_SSL_CERT_FILE": "/etc/nhx/gateway-tls/tls.crt",
+        "SSL_CERT_FILE": "/etc/nhx/gateway-tls/ca-bundle.crt",
+        "REQUESTS_CA_BUNDLE": "/etc/nhx/gateway-tls/ca-bundle.crt",
     }
     assert docker_config["storage"]["additional_volume_mounts"] == [
         {
             "volume_name": gateway_tls_volume_name,
             "mount_path": "/etc/nhx/gateway-tls",
+            "read_only": True,
         }
     ]
 

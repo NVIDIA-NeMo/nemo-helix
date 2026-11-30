@@ -14,12 +14,15 @@ translation, CLI/API wiring, deploy semantics, or durable session management.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, TypeVar
+
+from nemo_agents_plugin.fabric.environment import remove_deepagents_workspace
 
 # CI type-checks this plugin via ty extra-paths without installing nemo-agents deps.
 from nemo_fabric import (
@@ -29,6 +32,7 @@ from nemo_fabric import (
     RunRequest,
     RunResult,
     Runtime,
+    RuntimeStatus,
 )
 
 # Defined in the plugin contract package so a post-run action author can read a result
@@ -36,6 +40,9 @@ from nemo_fabric import (
 from nemo_helix_plugin.agents.post_run_actions import (
     FabricRuntimeResult as FabricRuntimeResult,
 )
+
+logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 
 class StreamingMethod(StrEnum):
@@ -74,6 +81,8 @@ class FabricOneShotRequest:
     overrides: dict[str, Any] | None = None
     timeout_seconds: float | None = None
     relay_session_root: str | None = None
+    # Set only for private serving workspaces owned by this invocation.
+    workspace_dir: Path | None = None
 
 
 class FabricRuntimeStream:
@@ -102,9 +111,7 @@ class FabricRuntimeStream:
                 _timeout_error_message(self._timeout_seconds),
             ) from error
         except FabricError as error:
-            raise FabricRuntimeExecutionError(
-                f"Fabric runtime streaming failed: {error}",
-            ) from error
+            raise _invocation_error(error, streaming=True) from error
 
     async def result(self) -> FabricRuntimeResult:
         """Return the authoritative terminal Fabric result for this stream."""
@@ -120,9 +127,7 @@ class FabricRuntimeStream:
                 _timeout_error_message(self._timeout_seconds),
             ) from error
         except FabricError as error:
-            raise FabricRuntimeExecutionError(
-                f"Fabric runtime streaming failed: {error}",
-            ) from error
+            raise _invocation_error(error, streaming=True) from error
         return _normalize_fabric_run_result(result)
 
     async def aclose(self) -> None:
@@ -189,6 +194,13 @@ def _timeout_error_message(timeout_seconds: float | None) -> str:
     return f"Fabric runtime invocation timed out after {timeout_seconds:g}s."
 
 
+def _invocation_error(error: FabricError, *, streaming: bool = False) -> FabricRuntimeExecutionError:
+    if error.code == "timeout" and error.stage == "invoke":
+        return FabricRuntimeTimeoutError(f"Fabric runtime invocation timed out: {error}")
+    operation = "streaming" if streaming else "invocation"
+    return FabricRuntimeExecutionError(f"Fabric runtime {operation} failed: {error}")
+
+
 async def invoke_fabric_runtime(
     runtime: Runtime,
     request: FabricInvocationRequest,
@@ -204,9 +216,7 @@ async def invoke_fabric_runtime(
             _timeout_error_message(request.timeout_seconds),
         ) from error
     except FabricError as error:
-        raise FabricRuntimeExecutionError(
-            f"Fabric runtime invocation failed: {error}",
-        ) from error
+        raise _invocation_error(error) from error
 
     return _normalize_fabric_run_result(result)
 
@@ -227,9 +237,7 @@ def stream_fabric_runtime(
             # Start once and keep the turn alive if the SSE consumer disconnects.
             stream = asyncio.create_task(invoke_fabric_runtime(runtime, request))
     except FabricError as error:
-        raise FabricRuntimeExecutionError(
-            f"Fabric runtime streaming failed: {error}",
-        ) from error
+        raise _invocation_error(error, streaming=True) from error
     return FabricRuntimeStream(stream, request.timeout_seconds, streaming_method=streaming_method)
 
 
@@ -251,9 +259,7 @@ async def run_fabric_agent_once(
                 _timeout_error_message(request.timeout_seconds),
             ) from error
         except FabricError as error:
-            raise FabricRuntimeExecutionError(
-                f"Fabric runtime invocation failed: {error}",
-            ) from error
+            raise _invocation_error(error) from error
 
     return _normalize_fabric_run_result(result)
 
@@ -290,9 +296,13 @@ async def _one_shot_runtime(
     fabric: Any,
     streaming: bool = False,
 ) -> AsyncGenerator[Runtime, None]:
+    runtime: Runtime | None = None
+    entered = False
     try:
         async with AsyncExitStack() as stack:
-            try:
+
+            async def start() -> None:
+                nonlocal runtime
                 runtime = await fabric.start_runtime(
                     request.fabric_config,
                     base_dir=request.base_dir,
@@ -300,12 +310,54 @@ async def _one_shot_runtime(
                     streaming=streaming,
                     **(fabric_streaming_options(request.fabric_config) if streaming else {}),
                 )
+
+            try:
+                if request.workspace_dir is None:
+                    await start()
+                else:
+                    await await_resource_task(asyncio.create_task(start()))
+                assert runtime is not None
                 runtime = await stack.enter_async_context(runtime)
+                entered = True
             except FabricError as error:
                 raise FabricRuntimeStartError(f"Fabric runtime startup failed: {error}") from error
             yield runtime
     except FabricError as error:
         raise FabricRuntimeExecutionError(f"Fabric runtime cleanup failed: {error}") from error
+    finally:
+        try:
+            if request.workspace_dir is not None and runtime is not None and not entered:
+                try:
+                    await await_resource_task(asyncio.create_task(runtime.stop()))
+                except Exception:
+                    logger.exception("Failed to stop Fabric runtime after one-shot startup was interrupted.")
+        finally:
+            await release_fabric_workspace(request.workspace_dir, runtime=runtime)
+
+
+async def await_resource_task(task: asyncio.Future[_T]) -> _T:
+    """Finish a resource operation before propagating caller cancellation."""
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except (asyncio.CancelledError, Exception):
+                pass
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
+async def release_fabric_workspace(workspace: Path | None, *, runtime: Runtime | None = None) -> None:
+    """Release owned storage only once its runtime has stopped."""
+    if workspace is None:
+        return
+    if runtime is not None and runtime.status is not RuntimeStatus.STOPPED:
+        logger.warning("Retaining DeepAgents workspace %s: runtime shutdown was not confirmed.", workspace)
+        return
+    await await_resource_task(asyncio.create_task(asyncio.to_thread(remove_deepagents_workspace, workspace)))
 
 
 def _with_platform_invocation_context(request: FabricInvocationRequest | FabricOneShotRequest) -> RunRequest:

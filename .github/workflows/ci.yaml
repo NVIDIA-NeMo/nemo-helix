@@ -8,20 +8,21 @@ on:
     branches: [main]
   pull_request:
     branches: [main, "release/*"]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
     inputs:
       image_tag:
-        description: Optional CPU smoke image tag. Defaults to the commit SHA.
+        description: Optional CI image tag. Defaults to the commit SHA.
         required: false
         type: string
         default: ""
       publish:
-        description: Publish CPU smoke images to GHCR.
+        description: Publish CPU smoke images to GHCR on manual runs.
         required: false
         type: boolean
-        default: true
+        default: false
 
 permissions:
   actions: read
@@ -43,7 +44,7 @@ jobs:
     name: Detect Path Changes
     runs-on: ubuntu-latest
     outputs:
-      # Keep container builds and deployed/process e2e out of PRs and the merge queue.
+      release-packages: ${{ steps.changes.outputs.release-packages }}
       post-merge: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       openapi: ${{ steps.changes.outputs.openapi }}
       test: ${{ steps.changes.outputs.test }}
@@ -53,8 +54,8 @@ jobs:
       harbor-integration: ${{ steps.changes.outputs.harbor-integration }}
       evaluator-sdk-closure: ${{ steps.changes.outputs.evaluator-sdk-closure }}
       evaluator-integration: ${{ steps.changes.outputs.evaluator-integration }}
-      scaled-evals: ${{ steps.changes.outputs.scaled-evals }}
-      e2e: ${{ steps.changes.outputs.e2e }}
+      nhx-sandbox-ext: ${{ steps.changes.outputs.nhx-sandbox-ext }}
+      automodel: ${{ steps.changes.outputs.automodel }}
       docs: ${{ steps.changes.outputs.docs }}
       web-studio: ${{ steps.changes.outputs.web-studio }}
       customizer-skill-references: ${{ steps.changes.outputs.customizer-skill-references }}
@@ -63,18 +64,120 @@ jobs:
       docker: ${{ steps.changes.outputs.docker }}
       helm: ${{ steps.changes.outputs.helm }}
       cpu-smoke: ${{ steps.changes.outputs.cpu-smoke }}
+      cpu-api: ${{ steps.changes.outputs.cpu-api }}
+      cpu-tasks: ${{ steps.changes.outputs.cpu-tasks }}
+      cpu-build-tools: ${{ steps.changes.outputs.cpu-build-tools }}
+      cpu-gym-host: ${{ steps.changes.outputs.cpu-gym-host }}
       guardrails-benchmark: ${{ steps.changes.outputs.guardrails-benchmark }}
       deployments-openshell: ${{ steps.changes.outputs.deployments-openshell }}
+      go: ${{ steps.changes.outputs.go }}
+      go-modules: ${{ steps.go-modules.outputs.modules }}
       jobs-openshell: ${{ steps.changes.outputs.jobs-openshell }}
       ngc-metadata: ${{ steps.changes.outputs.ngc-metadata }}
+      nightly-taskset-runs-report: ${{ steps.changes.outputs.nightly-taskset-runs-report }}
       auth-idp: ${{ steps.changes.outputs.auth-idp }}
       customization-auth: ${{ steps.changes.outputs.customization-auth }}
+      builder-e2e: ${{ steps.changes.outputs.builder-e2e }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
       - uses: ./.github/actions/changes
         id: changes
+      - name: Discover Go modules
+        id: go-modules
+        run: |
+          go_modules=$(bash .github/scripts/go-modules.sh)
+          echo "modules=$go_modules" >> "$GITHUB_OUTPUT"
+
+  release-package-access:
+    name: Check new release packages
+    needs: [changes]
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.changes.outputs.release-packages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      # The PR merge commit's first parent is the base branch.
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Find added release images
+        id: images
+        shell: bash
+        env:
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          ids() { yq -r '.env.RELEASE_CONTAINERS_JSON' | jq -c '[.[].id]'; }
+          base="$(git show HEAD^1:.github/workflows/release.yaml | ids)"
+          head="$(ids < .github/workflows/release.yaml)"
+          added="$(jq -cn --argjson base "${base}" --argjson head "${head}" '$head - $base')"
+          echo "images=${added}" >> "${GITHUB_OUTPUT}"
+          echo "Added release images: ${added}"
+          if [[ "${added}" != "[]" && "${FORK}" == "true" ]]; then
+            echo "::error::Adding release images needs a same-repository PR so the release publisher can test push access."
+            exit 1
+          fi
+      - name: Ask the release publisher to push placeholders
+        if: steps.images.outputs.images != '[]'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CI_DISPATCH_TOKEN }}
+          DISPATCH_REPO: ${{ secrets.CI_DISPATCH_REPO }}
+          IMAGES: ${{ steps.images.outputs.images }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          jq -n --argjson images "${IMAGES}" '{
+            event_type: "release-package-access",
+            client_payload: {
+              sha: env.SHA,
+              images: $images,
+              run_id: env.GITHUB_RUN_ID,
+              run_attempt: env.GITHUB_RUN_ATTEMPT
+            }
+          }' | gh api --method POST "repos/${DISPATCH_REPO}/dispatches" --input -
+      - name: Wait for the release publisher
+        if: steps.images.outputs.images != '[]'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          STATUS_CONTEXT: release-package-bootstrap/${{ github.run_id }}/${{ github.run_attempt }}
+        run: |
+          for _ in $(seq 40); do
+            result="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/status?per_page=100" \
+              --jq '.statuses[] | select(.context == env.STATUS_CONTEXT) | "\(.state) \(.target_url)"')"
+            case "${result%% *}" in
+              success) echo "Placeholders pushed: ${result#* }"; exit 0 ;;
+              failure | error) echo "::error::The release publisher could not push the placeholders: ${result#* }"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::Timed out waiting for commit status ${STATUS_CONTEXT}. Rerun this job."
+          exit 1
+      - name: Check the new packages are public
+        if: steps.images.outputs.images != '[]'
+        shell: bash
+        env:
+          IMAGES: ${{ steps.images.outputs.images }}
+        run: |
+          rc=0
+          for id in $(jq -r '.[]' <<< "${IMAGES}"); do
+            repo="nvidia-nemo/nemo-helix/${id}"
+            if token="$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -er .token)" &&
+              curl -fsS -o /dev/null -H "Authorization: Bearer ${token}" "https://ghcr.io/v2/${repo}/tags/list"; then
+              echo "ghcr.io/${repo} is public"
+            else
+              echo "::error::ghcr.io/${repo} is not public. An org admin must make the package public and give the release publisher write access under Manage Actions access, then rerun this job."
+              rc=1
+            fi
+          done
+          exit "${rc}"
 
   actionlint:
     name: Run actionlint
@@ -115,6 +218,27 @@ jobs:
       - name: Run NGC metadata unit tests
         run: uv run --no-cache .github/scripts/tests/test_ngc_metadata.py
 
+  nightly-taskset-runs-report-test:
+    name: Test nightly taskset-runs report
+    needs: [changes]
+    if: >
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      needs.changes.outputs.nightly-taskset-runs-report == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Run nightly report unit tests
+        run: uv run --no-cache .github/scripts/tests/test_nightly_taskset_runs_report.py
+
   test-gates:
     name: Check test gates
     # Deliberately unconditional. An orphaned gate arrives by editing a test file, not by editing
@@ -132,6 +256,8 @@ jobs:
           enable-cache: false
       - name: Run test-gate check unit tests
         run: uv run --no-cache .github/scripts/tests/test_check_test_gates.py
+      - name: Run JUnit no-skips check unit tests
+        run: uv run --no-cache .github/scripts/tests/test_check_junit_no_skips.py
       - name: Check for test gates no workflow sets
         run: uv run --no-cache .github/scripts/check_test_gates.py
 
@@ -181,7 +307,8 @@ jobs:
       - name: Print bake groups
         shell: bash
         run: |
-          make docker-print TARGET=docker-cpu
+          make docker-print TARGET='docker-cpu docker-cpu-ci'
+          make docker-print TARGET='docker-api-ci docker-tasks-ci docker-build-tools-ci docker-gym-host-ci'
           make docker-print TARGET=docker-gpu
           make docker-print TARGET=docker-garak
           make docker-print TARGET=docker-python-base
@@ -189,169 +316,65 @@ jobs:
           make docker-print TARGET=nhx-automodel
           make docker-print TARGET=nhx-unsloth
 
-  build-cpu-smoke-images:
-    name: Build CPU smoke images
+  # Keep the build steps aligned with e2e.yaml. CI validates image builds without
+  # requiring E2E opt-in; E2E builds independently to avoid cross-workflow races.
+  build-api-images:
+    name: Build API images
     needs: [changes]
-    if: >
-      !cancelled() && needs.changes.outputs.post-merge == 'true' && (
-        github.event_name == 'workflow_dispatch' ||
-        needs.changes.outputs.cpu-smoke == 'true' ||
-        needs.changes.outputs.auth-idp == 'true' ||
-        needs.changes.outputs.customization-auth == 'true'
-      )
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-api == 'true' || needs.changes.outputs.auth-idp == 'true')
+    permissions: &cpu-image-permissions
       contents: read
       packages: write
-    outputs:
-      image_registry: ${{ steps.bake-vars.outputs.image_registry }}
-      image_tag: ${{ steps.bake-vars.outputs.image_tag }}
-      publish_images: ${{ steps.bake-vars.outputs.publish_images }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: api
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
-      - name: Free disk space
-        uses: ./.github/actions/free-disk-space
-        with:
-          disable_swap: "true"
-          remove_haskell: "true"
-          remove_java: "true"
-          remove_ruby: "true"
-          remove_swift: "true"
-          prune_docker: "true"
+  build-task-images:
+    name: Build task images
+    needs: [changes]
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-tasks == 'true' || needs.changes.outputs.auth-idp == 'true')
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: tasks
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
-        with:
-          name: nhx-builder
-          driver: docker-container
-          cleanup: true
+  build-tooling-images:
+    name: Build tooling images
+    needs: [changes]
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-build-tools == 'true' || needs.changes.outputs.builder-e2e == 'true')
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: build-tools
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
-      - name: Configure bake variables
-        id: bake-vars
-        shell: bash
-        env:
-          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          INPUT_IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
-          INPUT_PUBLISH: ${{ inputs.publish }}
-          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-
-          image_registry="ghcr.io/${GITHUB_REPOSITORY,,}"
-          source_sha="${SOURCE_SHA:-$GITHUB_SHA}"
-          bake_tag="${INPUT_IMAGE_TAG:-$source_sha}"
-          fastembed_cache_dir="${RUNNER_TEMP}/fastembed-cache"
-          publish_images="false"
-
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            publish_images="true"
-          fi
-
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPOSITORY" = "$GITHUB_REPOSITORY" ]; then
-            publish_images="true"
-          fi
-
-          if [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
-            publish_images="true"
-          fi
-
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH" = "true" ]; then
-            publish_images="true"
-          fi
-
-          {
-            printf 'IMAGE_REGISTRY=%s\n' "$image_registry"
-            printf 'BASE_REGISTRY=%s\n' "$image_registry"
-            printf 'CACHE_REGISTRY=%s\n' "$image_registry"
-            printf 'BAKE_TAG=%s\n' "$bake_tag"
-            printf 'CI_COMMIT_SHA=%s\n' "$source_sha"
-            printf 'FASTEMBED_CACHE_CONTEXT=%s\n' "$fastembed_cache_dir"
-            printf 'FASTEMBED_CACHE_DIR=%s\n' "$fastembed_cache_dir"
-            printf 'DOCKER_BAKE_ALLOW_FS_READ=%s\n' "$fastembed_cache_dir"
-            printf 'FASTEMBED_MODEL_REPO=%s\n' "qdrant/all-MiniLM-L6-v2-onnx"
-            printf 'FASTEMBED_MODEL_REVISION=%s\n' "main"
-            printf 'PUBLISH_IMAGES=%s\n' "$publish_images"
-          } >> "$GITHUB_ENV"
-          {
-            printf 'image_registry=%s\n' "$image_registry"
-            printf 'image_tag=%s\n' "$bake_tag"
-            printf 'publish_images=%s\n' "$publish_images"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Prepare fastembed model cache directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "${FASTEMBED_CACHE_DIR}"
-          touch "${FASTEMBED_CACHE_DIR}/.cache-context"
-
-      - name: Restore fastembed model cache
-        id: fastembed-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ${{ runner.temp }}/fastembed-cache
-          key: fastembed-qdrant-all-MiniLM-L6-v2-onnx-main-v1
-
-      - name: Install uv for fastembed model cache
-        if: steps.fastembed-cache.outputs.cache-hit != 'true'
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          cache-dependency-glob: uv.lock
-
-      - name: Populate fastembed model cache
-        if: steps.fastembed-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          HF_HUB_DISABLE_UPDATE_CHECK=1 uv run --no-project --with 'huggingface-hub>=1.0.1,<2.0.0' hf download \
-            "${FASTEMBED_MODEL_REPO}" \
-            --revision "${FASTEMBED_MODEL_REVISION}" \
-            --cache-dir "${FASTEMBED_CACHE_DIR}" \
-            --format quiet
-          find "${FASTEMBED_CACHE_DIR}/models--qdrant--all-MiniLM-L6-v2-onnx/snapshots" \
-            -mindepth 1 -maxdepth 1 -type d -print -quit | grep -q .
-
-      - name: Log in to GHCR
-        if: env.PUBLISH_IMAGES == 'true'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-
-      - name: Print Docker bake graph
-        shell: bash
-        run: |
-          target=docker-cpu
-          if [ "${PUBLISH_IMAGES}" = "true" ]; then
-            target=docker-cpu-ci
-          fi
-          make docker-print TARGET="${target}"
-
-      - name: Build CPU images
-        if: env.PUBLISH_IMAGES != 'true'
-        shell: bash
-        run: make docker-load TARGET=docker-cpu
-
-      - name: Build and publish CPU images
-        if: env.PUBLISH_IMAGES == 'true'
-        shell: bash
-        run: make docker-push TARGET=docker-cpu-ci
-
-      - name: Save fastembed model cache
-        if: steps.fastembed-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/fastembed-cache
-          key: fastembed-qdrant-all-MiniLM-L6-v2-onnx-main-v1
+  build-gym-host-image:
+    name: Build Gym host image
+    needs: [changes]
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-gym-host == 'true') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: gym-host
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
   build-garak-test-image:
     name: Build garak test image
@@ -365,6 +388,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      packages: write
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -386,13 +410,22 @@ jobs:
         with:
           name: nhx-builder
           driver: docker-container
-          cleanup: true
+          cleanup: false
+
+      - name: Resolve bake cache branch
+        id: cache-branch
+        uses: ./.github/actions/bake-cache-branch
+        with:
+          base-ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref || github.base_ref || github.ref_name }}
+          event-name: ${{ github.event_name }}
 
       - name: Configure bake variables
         shell: bash
         env:
           INPUT_IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CACHE_SOURCE_BRANCH: ${{ steps.cache-branch.outputs.source-branch }}
+          CACHE_TARGET_BRANCH: ${{ steps.cache-branch.outputs.target-branch }}
         run: |
           set -euo pipefail
 
@@ -406,7 +439,17 @@ jobs:
             printf 'CACHE_REGISTRY=%s\n' "$image_registry"
             printf 'BAKE_TAG=%s\n' "$bake_tag"
             printf 'CI_COMMIT_SHA=%s\n' "$source_sha"
+            printf 'BAKE_CACHE_SOURCE_BRANCH=%s\n' "$CACHE_SOURCE_BRANCH"
+            printf 'BAKE_CACHE_TARGET_BRANCH=%s\n' "$CACHE_TARGET_BRANCH"
           } >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Print Docker bake graph
         shell: bash
@@ -428,6 +471,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      packages: write
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -453,13 +497,22 @@ jobs:
         with:
           name: nhx-builder
           driver: docker-container
-          cleanup: true
+          cleanup: false
+
+      - name: Resolve bake cache branch
+        id: cache-branch
+        uses: ./.github/actions/bake-cache-branch
+        with:
+          base-ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref || github.base_ref || github.ref_name }}
+          event-name: ${{ github.event_name }}
 
       - name: Configure bake variables
         shell: bash
         env:
           INPUT_IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CACHE_SOURCE_BRANCH: ${{ steps.cache-branch.outputs.source-branch }}
+          CACHE_TARGET_BRANCH: ${{ steps.cache-branch.outputs.target-branch }}
         run: |
           set -euo pipefail
 
@@ -473,7 +526,17 @@ jobs:
             printf 'CACHE_REGISTRY=%s\n' "$image_registry"
             printf 'BAKE_TAG=%s\n' "$bake_tag"
             printf 'CI_COMMIT_SHA=%s\n' "$source_sha"
+            printf 'BAKE_CACHE_SOURCE_BRANCH=%s\n' "$CACHE_SOURCE_BRANCH"
+            printf 'BAKE_CACHE_TARGET_BRANCH=%s\n' "$CACHE_TARGET_BRANCH"
           } >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Print Docker bake graph
         shell: bash
@@ -482,284 +545,6 @@ jobs:
       - name: Build Safe Synthesizer image
         shell: bash
         run: make docker-build TARGET=docker-gpu
-
-  kind-cpu-e2e:
-    name: Kind CPU e2e
-    needs: [changes, build-cpu-smoke-images]
-    if: >
-      !cancelled() && needs.changes.outputs.post-merge == 'true' &&
-      needs.build-cpu-smoke-images.result == 'success' &&
-      needs.build-cpu-smoke-images.outputs.publish_images == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read
-    env:
-      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-kind-e2e
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-
-      - name: Setup Kind cluster with NeMo Helix
-        uses: ./.github/actions/setup-kind-cluster
-        with:
-          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-          kind-image-pull-token: ${{ github.token }}
-          kind-image-pull-user: ${{ github.actor }}
-
-      - name: Pre-pull agent E2E image into Kind
-        shell: bash
-        env:
-          KIND_IMAGE_PULL_TOKEN: ${{ github.token }}
-          KIND_IMAGE_PULL_USER: ${{ github.actor }}
-          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          NHX_E2E_IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-        run: |
-          e2e/k8s/scripts/prepull_kind_images.sh \
-            "${NHX_E2E_IMAGE_REGISTRY}/nhx-agents-deepagents-e2e:${NHX_E2E_IMAGE_TAG}"
-
-      # Includes the job-secret and generic-model lifecycle smoke tests; do not
-      # provision a second identical cluster just to execute those tests again.
-      - name: Run CPU e2e tests (including smoke tests)
-        shell: bash
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
-          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
-          NGC_API_KEY: not-used-for-ghcr-cpu-e2e
-          # Let the k8s-mode agent deployment e2e (test_nemo_agents_k8s.py) learn
-          # the agent image ref. The Helm platform is configured with a k8s
-          # deployments executor (e2e/k8s/values/kind.yaml) and this same
-          # nhx-agents-deepagents-e2e image is pre-pulled into the kind nodes, so the agent pod
-          # resolves it node-locally under IfNotPresent.
-          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          NHX_E2E_IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-        run: |
-          test -n "${NHX_E2E_CLUSTER_URL}"
-          export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
-          uv run --frozen pytest \
-            e2e \
-            -v \
-            -m "not gym_e2e and not full_e2e and not customization_auth_e2e" \
-            --run-e2e \
-            --no-cov \
-            --junitxml=report-kubernetes-e2e.xml
-
-      - name: Finalize Kind e2e
-        if: always()
-        uses: ./.github/actions/finalize-kind-e2e
-        with:
-          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          artifact-name: kind-e2e-kubernetes-artifacts
-          junit-report: report-kubernetes-e2e.xml
-          services-log-dir: ${{ runner.temp }}/e2e-services-logs
-
-  kind-gym-e2e:
-    name: Kind Gym agent-evaluate e2e
-    needs: [changes, build-cpu-smoke-images]
-    if: >
-      !cancelled() && needs.changes.outputs.post-merge == 'true' &&
-      needs.build-cpu-smoke-images.result == 'success' &&
-      needs.build-cpu-smoke-images.outputs.publish_images == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read
-    env:
-      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-kind-gym-e2e
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-
-      - name: Setup Kind cluster for Gym evaluation
-        uses: ./.github/actions/setup-kind-cluster
-        with:
-          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-          kind-image-pull-token: ${{ github.token }}
-          kind-image-pull-user: ${{ github.actor }}
-
-      - name: Pre-pull Gym task image
-        shell: bash
-        env:
-          KIND_IMAGE_PULL_TOKEN: ${{ github.token }}
-          KIND_IMAGE_PULL_USER: ${{ github.actor }}
-          IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-        run: e2e/k8s/scripts/prepull_kind_images.sh "${IMAGE_REGISTRY}/nhx-gym-tasks:${IMAGE_TAG}"
-
-      - name: Run GRPO sandbox workspace permissions regression
-        shell: bash
-        env:
-          NHX_GYM_WORKSPACE_KIND: ${{ env.KIND_CLUSTER_NAME }}
-        run: |
-          uv run --frozen pytest \
-            -c pytest.ini \
-            services/rl/tests/test_gym_workspace_kubernetes_integration.py \
-            -v -s \
-            --no-cov \
-            --junitxml=report-kubernetes-gym-workspace.xml
-
-      - name: Run Gym agent-evaluate e2e test
-        shell: bash
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
-          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
-        run: |
-          test -n "${NHX_E2E_CLUSTER_URL}"
-          export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
-          uv run --frozen pytest \
-            e2e/test_evaluator_plugin.py \
-            -v \
-            -m gym_e2e \
-            --run-e2e \
-            --no-cov \
-            --junitxml=report-kubernetes-gym-e2e.xml
-
-      - name: Finalize Kind Gym e2e
-        if: always()
-        uses: ./.github/actions/finalize-kind-e2e
-        with:
-          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          artifact-name: kind-gym-e2e-kubernetes-artifacts
-          junit-report: report-kubernetes-gym-*.xml
-          services-log-dir: ${{ runner.temp }}/e2e-services-logs
-
-  kind-customizer-auth-e2e:
-    name: Kind customizer auth e2e
-    needs: [changes, build-cpu-smoke-images]
-    if: >
-      !cancelled() && needs.changes.outputs.post-merge == 'true' &&
-      needs.build-cpu-smoke-images.result == 'success' &&
-      needs.build-cpu-smoke-images.outputs.publish_images == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.customization-auth == 'true')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read
-    env:
-      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-kind-customizer-auth
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-
-      - name: Setup Kind cluster with auth enabled
-        uses: ./.github/actions/setup-kind-cluster
-        with:
-          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-          kind-image-pull-token: ${{ github.token }}
-          kind-image-pull-user: ${{ github.actor }}
-          helm-extra-args: -f e2e/k8s/values/auth-overlay.yaml
-
-      - name: Run customizer auth e2e tests
-        shell: bash
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
-          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
-        run: |
-          test -n "${NHX_E2E_CLUSTER_URL}"
-          export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
-          uv run --frozen pytest \
-            e2e/test_customization_auth.py \
-            -v \
-            -m customization_auth_e2e \
-            --run-e2e \
-            --no-cov \
-            --junitxml=report-kubernetes-customizer-auth-e2e.xml
-
-      - name: Finalize Kind customizer auth e2e
-        if: always()
-        uses: ./.github/actions/finalize-kind-e2e
-        with:
-          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          artifact-name: kind-customizer-auth-e2e-kubernetes-artifacts
-          junit-report: report-kubernetes-customizer-auth-e2e.xml
-          services-log-dir: ${{ runner.temp }}/e2e-services-logs
-
-  kind-network-policy-smoke:
-    name: Kind NetworkPolicy smoke
-    needs: [changes, build-cpu-smoke-images]
-    if: >
-      !cancelled() && needs.changes.outputs.post-merge == 'true' &&
-      needs.build-cpu-smoke-images.result == 'success' &&
-      needs.build-cpu-smoke-images.outputs.publish_images == 'true' && (
-        github.event_name == 'workflow_dispatch' ||
-        needs.changes.outputs.helm == 'true' ||
-        needs.changes.outputs.e2e == 'true'
-      )
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read
-    env:
-      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-network-policy
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-
-      - name: Setup Kind cluster with NetworkPolicy enforcement
-        uses: ./.github/actions/setup-kind-cluster
-        with:
-          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-          kind-image-pull-token: ${{ github.token }}
-          kind-image-pull-user: ${{ github.actor }}
-          kind-enable-gateway: "false"
-          kind-enable-network-policies: "true"
-          helm-extra-args: -f e2e/k8s/values/network-policies.yaml
-          wait-for-api: "false"
-
-      - name: Run NetworkPolicy smoke test
-        shell: bash
-        env:
-          NAMESPACE: nemo-helix
-          CHAINSAW_REPORT_FORMAT: XML
-          CHAINSAW_REPORT_NAME: report-network-policy-smoke
-          CHAINSAW_REPORT_PATH: .
-        run: |
-          if e2e/k8s/scripts/test_network_policies.sh; then
-            if [ ! -f report-network-policy-smoke.xml ]; then
-              printf '<testsuite name="network-policy-smoke" tests="1" failures="0"/>%s' $'\n' > report-network-policy-smoke.xml
-            fi
-            exit 0
-          fi
-          status="$?"
-          if [ ! -f report-network-policy-smoke.xml ]; then
-            cat > report-network-policy-smoke.xml <<'EOF'
-          <testsuite name="network-policy-smoke" tests="1" failures="1">
-            <testcase name="network-policy-smoke">
-              <failure message="network policy smoke test failed">See the workflow log and Kubernetes artifact bundle.</failure>
-            </testcase>
-          </testsuite>
-          EOF
-          fi
-          exit "${status}"
-
-      - name: Finalize Kind e2e
-        if: always()
-        uses: ./.github/actions/finalize-kind-e2e
-        with:
-          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          artifact-name: kind-network-policy-smoke-artifacts
-          junit-report: report-network-policy-smoke.xml
-          services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
   helm-lint:
     name: Helm lint
@@ -952,17 +737,16 @@ jobs:
           enable-cache: true
           python-version: "3.13"
           cache-dependency-glob: uv.lock
-      - name: Install nodejs
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pnpm via corepack
-        run: |
-          npm i -g corepack@0.31.0
-          corepack enable pnpm
-      - name: Install web dependencies
+      - name: Set up web dependencies
+        uses: ./.github/actions/setup-web
+      # Unit tests skip the vendor bundler; exercise the same production mode
+      # as the Studio image so asset/loader failures are caught before merge.
+      - name: Build Studio production assets
         working-directory: web
-        run: pnpm install --frozen-lockfile
+        timeout-minutes: 5
+        env:
+          NODE_ENV: production
+        run: pnpm --filter nemo-studio-ui --fail-if-no-match build:fastapi
       - name: Run Lint
         uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
         env:
@@ -1051,8 +835,7 @@ jobs:
           path: report.xml
 
   python-unit-test:
-    name: Python unit tests (py${{ matrix.python-version }})
-    needs: [policy-wasm]
+    name: Python unit tests (py${{ matrix.python-version }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1063,16 +846,34 @@ jobs:
         # the only one that answers "does the code work here". Packaging and install are
         # covered elsewhere; running them is not the same as running the tests.
         python-version: ["3.12", "3.13", "3.14"]
+        # Path-based groups balanced by JUnit durations (tests/unit_groups.py); each group
+        # loads only its own test directories and their conftests.
+        group: [core, core-services, plugins, misc]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      # Each leg gets its own WASM instead of waiting for the policy-wasm job's artifact.
+      # The key covers every input of build_policy_wasm.sh (Rego sources, the script that pins
+      # OPA_VERSION, the OPA Flox env), and there are no restore-keys, so a hit is always a WASM
+      # built from this commit's policies.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
+      - name: Save policy WASM
+        # One leg saves; the others would only race it for the same key.
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true' && strategy.job-index == 0
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: ${{ steps.policy-wasm-cache.outputs.cache-primary-key }}
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1086,30 +887,37 @@ jobs:
           EXTRA: cpu
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           PYTEST_WORKERS: "4"
+          PYTEST_EXTRA: --unit-group=${{ matrix.group }}
+          # coverage-comment reads only py3.14; tracing the other legs only slows them. With
+          # `branch = true`, coverage can use sys.monitoring only on 3.14+; 3.12 and 3.13 fall
+          # back to the much slower CTracer.
+          PYTEST_COVERAGE: ${{ matrix.python-version == '3.14' }}
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
       - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: python-unit-test-results-py${{ matrix.python-version }}
+          name: python-unit-test-results-py${{ matrix.python-version }}-${{ matrix.group }}
           retention-days: 30
+          include-hidden-files: true
           path: |
             report.xml
             coverage.xml
             coverage.json
             coverage-html/
+            .coverage
       - name: Upload worker crash dumps
         # Separate artifact so coverage-comment keeps receiving exactly the files it expects.
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: python-unit-crash-dumps-py${{ matrix.python-version }}
+          name: python-unit-crash-dumps-py${{ matrix.python-version }}-${{ matrix.group }}
           retention-days: 30
           if-no-files-found: ignore
           path: crash-dumps/
 
   # The `main-and-release-checks` ruleset requires a check named exactly "Python unit tests".
-  # Now that the job is a matrix, its legs report "Python unit tests (py3.12)" and friends, and
+  # Now that the job is a matrix, its legs report "Python unit tests (py3.12, core)" and friends, and
   # nothing carries the bare name -- the required check would sit on "Expected — Waiting for
   # status to be reported" forever. This job reports that name, and is red whenever any leg is.
   # Removing it means updating the ruleset, which needs repository admin.
@@ -1142,17 +950,15 @@ jobs:
           printf '%s\n' "${NEEDS_JSON}" \
             | jq -e 'to_entries | map(.value.result) | all(. as $result | ["success", "skipped"] | any($result == .))'
 
-  # The scaled-evals plugin stays out of `enabled-plugins`, so `python-unit-test` cannot
-  # import it and skips its tests. Installing it into that shared run is not an option:
-  # the platform then discovers the service and waits on a Postgres that is not there,
-  # which slowed the suite roughly sixfold and broke timing-sensitive daemon tests. Give
-  # it its own environment instead.
-  python-unit-test-scaled-evals:
-    name: Python unit tests (scaled-evals plugin)
+  # The automodel service loads checkpoint configs with transformers, which only its training image
+  # ships. `python-unit-test` reads them from JSON instead. Load them for real here through the opt-in
+  # `automodel-tests` group, so the regular install does not carry transformers.
+  python-unit-test-automodel:
+    name: Python unit tests (automodel, with transformers)
     needs: [changes]
     if: >
       !cancelled() &&
-      (needs.changes.outputs.deps == 'true' || needs.changes.outputs.scaled-evals == 'true')
+      (needs.changes.outputs.deps == 'true' || needs.changes.outputs.automodel == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1168,10 +974,36 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Run scaled-evals plugin tests
-        run: uv run --frozen --group scaled-evals pytest plugins/_temporary-scaled-evals/tests -v
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
+      - name: Run automodel tests
+        run: uv run --frozen --group automodel-tests pytest services/automodel/tests -v
+
+  # nhx-sandbox tests that need environments the shared `python-unit-test` run does not have: the
+  # opt-in OpenSandbox server, and one venv per supported Harbor runner.
+  python-unit-test-nhx-sandbox-ext:
+    name: Python unit tests (nhx-sandbox OpenSandbox extension and Harbor runners)
+    needs: [changes]
+    if: >
+      !cancelled() &&
+      (needs.changes.outputs.deps == 'true' || needs.changes.outputs.nhx-sandbox-ext == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      # The OpenSandbox server extension is tested against the real opensandbox-server package, which only
+      # the opt-in `opensandbox-ext` group installs; without it these tests skip themselves.
+      - name: Run OpenSandbox server extension tests
+        run: uv run --frozen --group opensandbox-ext pytest packages/nhx_sandbox/tests/opensandbox_ext -v
       # The workspace venv carries a single Harbor release, but NemoOpenSandboxEnvironment must run on
       # every runner harbor_opensandbox accepts: those whose requirements pin the OpenSandbox SDK.
       # Build each runner's venv from its own requirements, as the image does, and run the tests there.
@@ -1188,7 +1020,10 @@ jobs:
             # install to the workspace .venv.
             uv pip install --python "$venv/bin/python" -r "$requirements" . pytest pytest-asyncio
             echo "::group::Harbor $version"
-            "$venv/bin/python" -m pytest -p no:cacheprovider -v \
+            # The repository's shared-patch guard, with nhx_sandbox counted as first-party although
+            # this venv installs it as a wheel.
+            PYTHONPATH="$GITHUB_WORKSPACE" "$venv/bin/python" -m pytest -p no:cacheprovider -v \
+              -p tests.shared_patch_guard --shared-patch-guard=strict -o shared_patch_first_party=nhx_sandbox \
               tests/test_harbor_opensandbox_environment.py tests/test_harbor_opensandbox_driver.py \
               tests/test_harbor_opensandbox_compose_services.py
             echo "::endgroup::"
@@ -1325,13 +1160,13 @@ jobs:
 
   python-integration-test:
     name: Python integration tests (${{ matrix.group }})
-    needs: [policy-wasm]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # Whole-package allocation based on JUnit durations; see tests/integration_groups.py.
-        group: [services, platform]
+        # Path-prefix allocation balanced on JUnit durations; see tests/integration_groups.py. The
+        # coverage-comment job lists the same groups.
+        group: [shard-1, shard-2, shard-3, shard-4]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -1339,11 +1174,21 @@ jobs:
           persist-credentials: false
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
+          # Peak disk use is about 6 GiB (measured in PR #4352) plus 20 GiB; a runner starts with about 86 free.
+          min_free_gb: "26"
+      # Restore the WASM like the unit-test legs instead of waiting for the policy-wasm job: same
+      # key and no restore-keys, so a hit is always a WASM built from this commit's policies. The
+      # unit legs save it; a miss here builds it.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1394,13 +1239,15 @@ jobs:
           if-no-files-found: ignore
           path: crash-dumps/
 
+  # The evaluator integration lane runs as three jobs, one per suite, so it takes as long as the
+  # longest suite, not all three in a row. Each suite starts its own platforms, so the jobs share
+  # nothing. All three are required (see ci-status). The repo-wide `python-integration-test` job
+  # stays advisory, so this does not make every team's integration suite blocking. They are
+  # path-filtered and skip on PRs that do not touch the evaluator. Skips count as pass. Keep each
+  # job's `if:` in step with the filters it names.
   evaluator-integration-test:
     name: Evaluator integration tests
-    # Required (see ci-status), unlike the repo-wide `python-integration-test` job, which stays
-    # advisory so this does not make every team's integration suite blocking. Path-filtered, so it
-    # skips -- and skips count as pass -- on PRs that do not touch the evaluator. Also hosts the
-    # opt-in Harbor taskset integration step so its failures gate merges too.
-    needs: [changes, policy-wasm]
+    needs: [changes]
     if: >-
       !cancelled() && (
         github.event_name == 'workflow_dispatch' ||
@@ -1416,11 +1263,30 @@ jobs:
           persist-credentials: false
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
+          # All three suites together peak at about 6 GiB (measured in PR #4352) plus
+          # 20 GiB. A runner starts with about 86 free.
+          min_free_gb: "26"
+      # The platforms' auth service loads the policy WASM. Each job restores or builds its own,
+      # as the unit-test legs do, instead of waiting for the policy-wasm job's artifact. The key covers
+      # every input of build_policy_wasm.sh and there are no restore-keys, so a hit is always a WASM
+      # built from this commit's policies.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
+      - name: Save policy WASM
+        # Only this job saves; the other two evaluator jobs would only race it for the same key.
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: ${{ steps.policy-wasm-cache.outputs.cache-primary-key }}
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1434,18 +1300,117 @@ jobs:
           -m integration -n 4 --dist loadgroup -v
         env:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
-      # Run separately from xdist: the shared platform fixture binds one port.
-      # Keep opt-in and plugin isolation scoped to this step, not the general suite.
+
+  # test_taskset_run_controller.py tests platforms it does not start, so it skips in
+  # evaluator-integration-test. The script hosts one per auth mode at the URLs below and runs only
+  # that file against them. Every test has to run here, and a skip fails the step.
+  taskset-run-controller-integration-test:
+    name: Taskset-run controller integration tests
+    needs: [changes]
+    # Same condition as evaluator-integration-test, which ran this suite as a step before the split.
+    if: >-
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.evaluator-integration == 'true' ||
+        needs.changes.outputs.harbor-integration == 'true' ||
+        needs.changes.outputs.deps == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+        with:
+          # Same bound as evaluator-integration-test, whose peak covered all three suites.
+          min_free_gb: "26"
+      # Restored or built as in evaluator-integration-test; keep the key in step with it.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      # The script starts both platforms with `uv run` at once; sync first so they don't both build the environment.
+      - name: Sync Python environment
+        run: uv sync --frozen
+      - name: Run taskset-run controller integration
+        id: controller-integration
+        timeout-minutes: 20
+        run: bash .github/scripts/run-taskset-run-controller-integration.sh
+        env:
+          NHX_AGENT_BASE_URL: http://localhost:18090
+          NHX_AGENT_AUTH_BASE_URL: http://localhost:18092
+          UV_FROZEN: "1"
+          _TYPER_FORCE_DISABLE_TERMINAL: "1"
+      - name: Upload taskset-run controller diagnostics
+        if: ${{ !cancelled() && steps.controller-integration.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: taskset-run-controller-results
+          retention-days: 14
+          if-no-files-found: warn
+          # Logs and results only: the platforms' data directories sit beside them.
+          path: |
+            ${{ runner.temp }}/controller-platforms/*.log
+            ${{ runner.temp }}/controller-platforms/junit.xml
+
+  # Run separately from xdist: the shared platform fixture binds one port.
+  # Keep opt-in and plugin isolation scoped to this job, not the general suite.
+  harbor-taskset-integration-test:
+    name: Harbor taskset integration tests
+    needs: [changes]
+    # Directory/file patterns live in .github/actions/changes/action.yaml.
+    # Dependency changes can also affect Harbor; manual runs always exercise it.
+    # Narrower than evaluator-integration-test's condition. It is the condition this suite had as a step there.
+    if: >-
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.deps == 'true' ||
+        needs.changes.outputs.harbor-integration == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+        with:
+          # Same bound as evaluator-integration-test, whose peak covered all three suites.
+          min_free_gb: "26"
+      # Restored or built as in evaluator-integration-test; keep the key in step with it.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
       - name: Run Harbor taskset integration
         id: harbor-integration
-        # Directory/file patterns live in .github/actions/changes/action.yaml.
-        # Dependency changes can also affect Harbor; manual runs always exercise it.
-        if: >
-          !cancelled() && (
-            github.event_name == 'workflow_dispatch' ||
-            needs.changes.outputs.deps == 'true' ||
-            needs.changes.outputs.harbor-integration == 'true'
-          )
         timeout-minutes: 10
         run: |
           uv sync --frozen --package nemohelix --package nemo-evals-plugin --extra harbor
@@ -1520,168 +1485,6 @@ jobs:
             coverage.xml
             coverage.json
 
-  python-auth-idp-e2e-test:
-    name: Python auth-idp ${{ matrix.runtime }} tests
-    needs:
-      [
-        changes,
-        policy-wasm,
-        build-cpu-smoke-images,
-        python-auth-idp-static-test,
-      ]
-    if: >
-      !cancelled() && needs.changes.outputs.post-merge == 'true' && (
-        github.event_name == 'workflow_dispatch' ||
-        needs.changes.outputs.cpu-smoke == 'true' ||
-        needs.changes.outputs.auth-idp == 'true'
-      ) &&
-      needs.policy-wasm.result == 'success' &&
-      needs.build-cpu-smoke-images.result == 'success' &&
-      needs.build-cpu-smoke-images.outputs.publish_images == 'true' &&
-      needs.python-auth-idp-static-test.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - provider: authentik
-            runtime: authentik-compose
-            backend: compose
-            command: test compose --gateway-port 18080
-            namespace: nemo-authentik
-          - provider: authentik
-            runtime: authentik-kubernetes
-            backend: kubernetes
-            command: test k8s --runtime kind --gateway-port 18082
-            namespace: nemo-authentik
-          - provider: zitadel
-            runtime: zitadel-kubernetes
-            backend: kubernetes
-            command: test k8s --runtime kind --gateway-port 18084
-            namespace: nemo-zitadel
-    env:
-      AUTH_IDP_K8S_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runtime }}
-      AUTH_IDP_K8S_NAMESPACE: ${{ matrix.namespace }}
-      NHX_AUTHENTIK_K8S_RUNTIME: kind
-      NHX_AUTHENTIK_K8S_NAMESPACE: ${{ matrix.namespace }}
-      NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET: ghcr-pull
-      NHX_AUTHENTIK_K8S_NGC_EXISTING_SECRET: ngc-api
-      NHX_AUTHENTIK_K8S_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runtime }}
-      NHX_AUTHENTIK_K8S_REUSE_CLUSTER: "1"
-      NHX_ZITADEL_K8S_RUNTIME: kind
-      NHX_ZITADEL_K8S_NAMESPACE: ${{ matrix.namespace }}
-      NHX_ZITADEL_K8S_IMAGE_PULL_SECRET: ghcr-pull
-      NHX_ZITADEL_K8S_NGC_EXISTING_SECRET: ngc-api
-      NHX_ZITADEL_K8S_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runtime }}
-      NHX_ZITADEL_K8S_REUSE_CLUSTER: "1"
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - name: Free disk space
-        uses: ./.github/actions/free-disk-space
-      - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: "3.13"
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-      - name: Install auth browser
-        run: uv run --frozen --group auth-idp-e2e playwright install --with-deps chromium
-      - name: Setup Kind cluster
-        if: matrix.backend == 'kubernetes'
-        uses: ./.github/actions/setup-kind-cluster
-        with:
-          kind-cluster-name: ${{ env.AUTH_IDP_K8S_CLUSTER_NAME }}
-          install-nemo-helix: "false"
-          kube-namespace: ${{ env.AUTH_IDP_K8S_NAMESPACE }}
-          image-registry: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          image-tag: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-          kind-image-pull-token: ${{ github.token }}
-          kind-image-pull-user: ${{ github.actor }}
-      - name: Log in to GHCR
-        if: matrix.backend == 'compose' && needs.build-cpu-smoke-images.outputs.publish_images == 'true'
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Install Helm
-        if: matrix.backend == 'kubernetes'
-        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
-      - name: Lint Authentik umbrella Helm chart
-        if: matrix.provider == 'authentik' && matrix.backend == 'kubernetes'
-        shell: bash
-        run: |
-          helm repo add authentik https://charts.goauthentik.io --force-update
-          helm dependency build k8s/helm
-          helm dependency build contrib/auth/authentik/helm
-          helm lint --strict contrib/auth/authentik/helm
-      - name: Verify official Authentik Helm chart is reachable
-        if: matrix.provider == 'authentik' && matrix.backend == 'kubernetes'
-        shell: bash
-        run: |
-          helm show chart authentik --repo https://charts.goauthentik.io --version 2026.5.4
-      - name: Lint ZITADEL umbrella Helm chart
-        if: matrix.provider == 'zitadel' && matrix.backend == 'kubernetes'
-        shell: bash
-        run: |
-          helm repo add zitadel https://charts.zitadel.com --force-update
-          helm dependency build k8s/helm
-          helm dependency build contrib/auth/zitadel/helm
-          helm lint --strict contrib/auth/zitadel/helm
-      - name: Verify official ZITADEL Helm chart is reachable
-        if: matrix.provider == 'zitadel' && matrix.backend == 'kubernetes'
-        shell: bash
-        run: |
-          helm show chart zitadel --repo https://charts.zitadel.com --version 10.0.6
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
-      - name: Run auth-idp ${{ matrix.runtime }} tests
-        run: >
-          contrib/auth/${{ matrix.provider }}/run.sh
-          ${{ matrix.command }}
-          --image "${IMAGE_REGISTRY}/nhx-api:${BAKE_TAG}"
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
-          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
-          IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-          BAKE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-          NHX_AUTHENTIK_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
-          NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET }}
-          NHX_AUTHENTIK_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-cpu-smoke-images.outputs.publish_images == 'true' && '1' || '0' }}
-          NHX_ZITADEL_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
-          NHX_ZITADEL_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_ZITADEL_K8S_IMAGE_PULL_SECRET }}
-          NHX_ZITADEL_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-cpu-smoke-images.outputs.publish_images == 'true' && '1' || '0' }}
-      # run.sh writes cluster diagnostics into E2E_SERVICES_LOG_DIR before it deletes the cluster.
-      - name: Upload test artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: python-auth-idp-${{ matrix.runtime }}-test-results
-          retention-days: 30
-          if-no-files-found: ignore
-          path: |
-            report-auth-idp-${{ matrix.runtime }}.xml
-            ${{ runner.temp }}/e2e-services-logs/
-      - name: Delete kind cluster
-        if: always() && matrix.backend == 'kubernetes'
-        shell: bash
-        run: |
-          docker rm -f "cloud-provider-kind-${AUTH_IDP_K8S_CLUSTER_NAME}" || true
-          kind delete cluster --name "${AUTH_IDP_K8S_CLUSTER_NAME}" || true
-
-  # Keep interpreter coverage parallel, but share setup/build/install work for
-  # both packages and both CLI install methods within each interpreter's job.
   wheel-build:
     name: Wheel build and install tests (py${{ matrix.python-version }})
     needs: [policy-wasm]
@@ -1761,152 +1564,20 @@ jobs:
           WHEEL: ${{ steps.plugin.outputs.wheel-path }}
         run: bash tests/packaging/test-wheel-install.sh nemo-helix-plugin venv
 
-  # E2E tests: start services from the workspace venv and run the e2e
-  # suite against the real process.
-  python-e2e-test:
-    name: Python e2e tests
-    needs: [changes, policy-wasm]
-    if: >
-      !cancelled() && needs.changes.outputs.post-merge == 'true' &&
-      needs.policy-wasm.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
-      - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: "3.13"
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-      - name: Run e2e tests
-        # Two workers, one services pool per worker (see register_services_pool_items).
-        run: make test-e2e PYTEST_EXTRA='-m "not full_e2e" -n 2 --dist loadgroup --durations=25'
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
-          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
-          NGC_API_KEY: ${{ secrets.NGC_REGISTRY_READ_TOKEN }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          NHX_FILES_HF_RETRY_ATTEMPTS: "7"
-          NHX_FILES_HF_RETRY_INITIAL_DELAY_SECONDS: "1"
-          NHX_FILES_HF_RETRY_MAX_DELAY_SECONDS: "30"
-      - name: Dump server logs
-        if: always()
-        run: |
-          echo "::group::Server logs"
-          for f in "${{ runner.temp }}/e2e-services-logs"/*.log; do
-            [ -f "$f" ] && echo "--- $(basename "$f") ---" && cat "$f" || echo "No server logs found"
-          done
-          echo "::endgroup::"
-      - name: Upload test artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: python-e2e-test-results
-          retention-days: 30
-          path: |
-            report.xml
-            ${{ runner.temp }}/e2e-services-logs/
-
-  # E2E tests that run on the subprocess harness but need the prebuilt
-  # DeepAgents image available in the local Docker daemon. Marked
-  # `needs_agents_e2e_image`; the plain python-e2e-test job skips them because
-  # NHX_E2E_IMAGE_REGISTRY / NHX_E2E_IMAGE_TAG are unset there.
-  python-e2e-image-test:
-    name: Python e2e tests (prebuilt image)
-    needs: [changes, policy-wasm, build-cpu-smoke-images]
-    if: >
-      !cancelled() && needs.changes.outputs.post-merge == 'true' &&
-      needs.build-cpu-smoke-images.result == 'success' &&
-      needs.build-cpu-smoke-images.outputs.publish_images == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: read
-    env:
-      NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-cpu-smoke-images.outputs.image_registry }}
-      NHX_E2E_IMAGE_TAG: ${{ needs.build-cpu-smoke-images.outputs.image_tag }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
-      - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: "3.13"
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-      - name: Log in to GHCR
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Pull agent E2E image (timed)
-        shell: bash
-        run: |
-          image="${NHX_E2E_IMAGE_REGISTRY}/nhx-agents-deepagents-e2e:${NHX_E2E_IMAGE_TAG}"
-          echo "Pulling ${image}"
-          start=$(date +%s)
-          docker pull "$image"
-          echo "agent E2E image pull took $(( $(date +%s) - start ))s"
-      - name: Run e2e tests (needs_agents_e2e_image)
-        run: make test-e2e PYTEST_EXTRA="-m needs_agents_e2e_image"
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
-          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
-      - name: Dump server logs
-        if: always()
-        run: |
-          echo "::group::Server logs"
-          for f in "${{ runner.temp }}/e2e-services-logs"/*.log; do
-            [ -f "$f" ] && echo "--- $(basename "$f") ---" && cat "$f" || echo "No server logs found"
-          done
-          echo "::endgroup::"
-      - name: Upload test artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: python-e2e-image-test-results
-          retention-days: 30
-          path: |
-            report.xml
-            ${{ runner.temp }}/e2e-services-logs/
-
-  post-merge-image-e2e-status:
-    name: Post-merge image and e2e status
+  post-merge-image-status:
+    name: Post-merge image status
     needs:
       - changes
       - policy-wasm
       - python-auth-idp-static-test
-      - build-cpu-smoke-images
+      - build-api-images
+      - build-task-images
+      - build-tooling-images
+      - build-gym-host-image
       - build-garak-test-image
       - build-safe-synthesizer-test-image
-      - kind-cpu-e2e
-      - kind-gym-e2e
-      - kind-customizer-auth-e2e
-      - kind-network-policy-smoke
-      - python-auth-idp-e2e-test
-      - python-e2e-test
-      - python-e2e-image-test
-    # Independent of ci-status: image builds and auth/image e2e are not all in
-    # that gate's needs list. Still report when a prerequisite prevents e2e.
+    # E2E runs in its own workflow; this notification covers only CI image builds
+    # and prerequisites. E2E has its own main-push notification.
     if: >
       always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -1922,6 +1593,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
+          CHECKS_NAME: image
           SLACK_ALERTS_WEBHOOK: ${{ secrets.SLACK_ALERTS_WEBHOOK }}
         with:
           script: |
@@ -1941,14 +1613,8 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pnpm via corepack
-        run: npm i -g corepack@0.31.0 && corepack enable pnpm
-      - name: Install dependencies
-        working-directory: web
-        run: pnpm install --frozen-lockfile
+      - name: Set up web dependencies
+        uses: ./.github/actions/setup-web
       - name: Test GitHub JavaScript scripts
         run: node --test .github/scripts/tests/*.test.cjs
       - name: Lint GitHub JavaScript scripts
@@ -1974,36 +1640,15 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pnpm via corepack
-        run: npm i -g corepack@0.31.0 && corepack enable pnpm
-      - name: Install dependencies
-        id: deps
-        run: pnpm install --frozen-lockfile
-      # Check the committed sources before generation can modify them.
+      - name: Set up web dependencies
+        uses: ./.github/actions/setup-web
+      # Covers @nemo/sdk too. Its generated tree is built fresh, or restored only when
+      # generated/.input-hash matches the current specs and generator.
       - name: Typecheck web packages
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ needs.changes.outputs.openapi }}" != "true" ]; then
-            git fetch origin "${{ github.base_ref }}" --depth=1
-            pnpm --filter="...[origin/${{ github.base_ref }}]" run --parallel --if-present typecheck
-          else
-            pnpm run --recursive --parallel --if-present typecheck
-          fi
-      - name: Generate SDK from OpenAPI specs
-        id: sdk
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        run: pnpm --filter @nemo/sdk gen:all-force
-      - name: Typecheck SDK generated output
-        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
-        run: pnpm --filter @nemo/sdk typecheck
-      - name: Typecheck web packages against regenerated SDK
-        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         run: pnpm run --recursive --parallel --if-present typecheck
 
   web-test:
-    name: Web tests
+    name: Web tests (${{ matrix.shard }})
     needs: [changes]
     if: >
       !cancelled() && (
@@ -2011,6 +1656,12 @@ jobs:
         needs.changes.outputs.web-studio == 'true'
       )
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Studio splits four ways. The other packages (mostly @nemo/common, ~170 s) get their own
+        # job: run before a Studio shard, they made that shard the last web job in most runs.
+        shard: [studio 1/4, studio 2/4, studio 3/4, studio 4/4, other packages]
     defaults:
       run:
         working-directory: web
@@ -2019,15 +1670,13 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pnpm via corepack
-        run: npm i -g corepack@0.31.0 && corepack enable pnpm
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Set up web dependencies
+        uses: ./.github/actions/setup-web
       - name: Test changed packages
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
+          filters=(--recursive)
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git fetch origin "${{ github.base_ref }}" --depth=1
             filters=(--filter="...[origin/${{ github.base_ref }}]")
@@ -2036,9 +1685,13 @@ jobs:
             if [ "${{ needs.changes.outputs.customizer-skill-references }}" = "true" ]; then
               filters+=(--filter=nemo-studio-ui)
             fi
-            pnpm "${filters[@]}" run --parallel --if-present test:ci
+          fi
+          if [ "${SHARD}" = "other packages" ]; then
+            pnpm "${filters[@]}" --filter='!nemo-studio-ui' run --parallel --if-present test:ci
+          elif pnpm "${filters[@]}" ls --depth -1 --json | jq -e 'any(.[]; .name == "nemo-studio-ui")' > /dev/null; then
+            pnpm --filter nemo-studio-ui run test:ci --shard="${SHARD#studio }"
           else
-            pnpm run --recursive --parallel --if-present test:ci
+            echo "nemo-studio-ui is unaffected by this change; skipping."
           fi
 
   web-static:
@@ -2058,14 +1711,9 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pnpm via corepack
-        run: npm i -g corepack@0.31.0 && corepack enable pnpm
-      - name: Install dependencies
+      - name: Set up web dependencies
         id: deps
-        run: pnpm install --frozen-lockfile
+        uses: ./.github/actions/setup-web
       - name: Check formatting
         run: pnpm format
       - name: Lint
@@ -2080,37 +1728,6 @@ jobs:
           pnpm --filter @nemo/common types:plugin
           # Out-of-tree plugins vendor this artifact; it must stay current.
           git diff --exit-code -- packages/common/plugin-types
-
-  web-studio-e2e:
-    name: Studio UI E2E tests
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-        shell: bash
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pnpm via corepack
-        run: npm i -g corepack@0.31.0 && corepack enable pnpm
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Playwright browsers
-        run: pnpm --filter nemo-studio-ui exec playwright install --with-deps
-      - name: Run E2E tests
-        run: CI=1 pnpm --filter nemo-studio-ui test:e2e
-      - name: Upload E2E artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: studio-e2e-results
-          retention-days: 7
-          path: web/packages/studio/playwright-report/
 
   agents-mini-swe-agent-tests:
     name: Mini-SWE-Agent adapter integration tests
@@ -2263,6 +1880,38 @@ jobs:
           ADAPTER_PYTHON: ${{ github.workspace }}/.venv-hermes/bin/python
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
 
+  go-test:
+    name: Go tests (${{ matrix.module }})
+    needs: [changes]
+    if: >
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.go == 'true'
+      )
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.changes.outputs.go-modules) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NHX_GO_MODULE: ${{ matrix.module }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Flox
+        uses: flox/install-flox-action@c94e7e1ab56ae14fe98bae4fd84384fd135f0c2a # v2.4.0
+        with:
+          disable-metrics: "true"
+      - name: Test and vet Go module
+        uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
+        with:
+          dir: ./tools/go
+          command: >-
+            bash -euc 'cd "$NHX_GO_MODULE" && go test -race ./... && go vet ./...'
+
   openshell-tests:
     # Share setup between backend suites while retaining each suite's path filter.
     name: OpenShell backend tests
@@ -2316,10 +1965,12 @@ jobs:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
 
   guardrails-benchmark:
-    # Parallel matrix jobs (one NHX per variant) so the two sweeps don't
-    # share mocks or contend on :8080. `guardrails-benchmark-analyze` merges
-    # the artifacts and prints the comparison.
-    name: nemo-guardrails plugin benchmark (${{ matrix.variant }})
+    # Parallel matrix jobs (one NHX each) so sweeps don't share mocks or
+    # contend on :8080. Each shard runs one variant at two concurrency levels;
+    # both variants run the same level groups so every with/without pair stays
+    # comparable. `guardrails-benchmark-analyze` merges the artifacts, prints
+    # the comparison and fails if any checked level is missing.
+    name: nemo-guardrails plugin benchmark (${{ matrix.variant }}, c=${{ matrix.levels.concurrency }})
     needs: [changes]
     if: >
       !cancelled() && (
@@ -2334,6 +1985,12 @@ jobs:
       fail-fast: false
       matrix:
         variant: [with-guardrails, without-guardrails]
+        # Must cover `CONCURRENCIES_TO_VALIDATE` in analyze.py; the analyzer
+        # fails on any level missing from either variant.
+        levels:
+          - { name: c1-2, concurrency: "1,2" }
+          - { name: c4-8, concurrency: "4,8" }
+          - { name: c16-32, concurrency: "16,32" }
     steps:
       - name: Checkout nemo-helix
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -2361,12 +2018,13 @@ jobs:
           PYTORCH_DEPS: cpu
       - name: Run benchmark sweep
         working-directory: nemo-helix
-        # Pin both variants to the same `--run-id` so when the analyze job
-        # downloads both artifacts into one `runs/` parent, they merge into
+        # Pin every shard to the same `--run-id` so when the analyze job
+        # downloads all artifacts into one `runs/` parent, they merge into
         # a single run directory the analyzer can read normally.
         run: |
           make benchmark-guardrails BENCHMARK_ARGS="\
             --variant ${{ matrix.variant }} \
+            --concurrency ${{ matrix.levels.concurrency }} \
             --run-id ci-${{ github.run_id }}-${{ github.run_attempt }}"
         env:
           NEMO_GUARDRAILS_REPO_ROOT: ${{ github.workspace }}/NeMo-Guardrails
@@ -2375,14 +2033,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          # Ensure we use a unique artifact name per benchmark variant.
-          name: guardrails-benchmark-results-${{ matrix.variant }}
+          # Unique per shard; the analyze job downloads them by this prefix.
+          name: guardrails-benchmark-shard-${{ matrix.variant }}-${{ matrix.levels.name }}
           retention-days: 30
           path: |
             nemo-helix/plugins/nemo-guardrails/benchmarks/artifacts/runs/
 
   guardrails-benchmark-analyze:
-    # Merge both variant artifacts and print the comparison table.
+    # Merge every shard's artifact and print the comparison table.
     name: nemo-guardrails plugin benchmark analysis
     needs: [changes, guardrails-benchmark]
     if: >
@@ -2399,19 +2057,15 @@ jobs:
         with:
           path: nemo-helix
           persist-credentials: false
-      - name: Download with-guardrails artifact
-        # If a variant failed entirely it may have uploaded no artifact;
-        # the analyzer handles the single-variant case so don't fail here.
+      - name: Download benchmark shard artifacts
+        # A failed shard may have uploaded no artifact. Don't fail here: the
+        # analyzer's `--strict` check fails on, and names, every checked
+        # level missing from either variant.
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: guardrails-benchmark-results-with-guardrails
-          path: nemo-helix/plugins/nemo-guardrails/benchmarks/artifacts/runs/
-      - name: Download without-guardrails artifact
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: guardrails-benchmark-results-without-guardrails
+          pattern: guardrails-benchmark-shard-*
+          merge-multiple: true
           path: nemo-helix/plugins/nemo-guardrails/benchmarks/artifacts/runs/
       - name: Print benchmark comparison
         working-directory: nemo-helix
@@ -2456,11 +2110,10 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          # One interpreter's results, so the coverage table stays a single number. Pinned
-          # rather than globbed: this download is `continue-on-error`, so a name that stops
-          # matching would quietly render "N/A" instead of failing.
-          name: python-unit-test-results-py3.12
-          path: unit-coverage
+          # One interpreter's groups, so the coverage table stays a single number. The combine
+          # step below renders "N/A" unless every group's data is present.
+          pattern: python-unit-test-results-py3.14-*
+          path: unit-coverage/groups
       - name: Download integration test coverage
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -2473,12 +2126,25 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: false
+      - name: Combine unit coverage
+        # Never report one group's coverage as coverage of the whole suite.
+        # Report on the interpreter that measured: 3.14 compiles no code for bare class-body
+        # annotations (PEP 649), so an older parser counts them as statements that never ran.
+        continue-on-error: true
+        shell: bash
+        run: |
+          for group in core core-services plugins misc; do
+            test -s "unit-coverage/groups/python-unit-test-results-py3.14-${group}/.coverage"
+          done
+          uvx --python 3.14 --from coverage==7.15.3 coverage combine --keep unit-coverage/groups/*/.coverage
+          uvx --python 3.14 --from coverage==7.15.3 coverage xml -o unit-coverage/coverage.xml
       - name: Combine integration coverage
+        id: combine-integration
         # Never report one group's coverage as coverage of the whole suite.
         continue-on-error: true
         shell: bash
         run: |
-          for group in services platform; do
+          for group in shard-1 shard-2 shard-3 shard-4; do
             test -s "integration-coverage/groups/python-integration-test-results-${group}/.coverage"
           done
           uvx --from coverage==7.15.3 coverage combine --keep integration-coverage/groups/*/.coverage
@@ -2514,6 +2180,12 @@ jobs:
         with:
           header: coverage-report
           path: summary.md
+      - name: Fail when an integration group's coverage is missing
+        # The comment above shows N/A rather than a partial number; this makes the job red too.
+        if: steps.combine-integration.outcome == 'failure'
+        run: |
+          echo "::error::Integration coverage is missing for at least one group; see 'Combine integration coverage'."
+          exit 1
 
   # Required-check pin: branch protection should require this final aggregate.
   # Skipped jobs count as pass so conditional jobs can remain optional.
@@ -2521,24 +2193,28 @@ jobs:
     name: CI status
     needs:
       - changes
+      - release-package-access
       - actionlint
       - uv-lock
       - docker-bake-graph
-      - build-cpu-smoke-images
-      - kind-cpu-e2e
-      - kind-gym-e2e
-      - kind-customizer-auth-e2e
-      - kind-network-policy-smoke
+      - build-api-images
+      - build-task-images
+      - build-tooling-images
+      - build-gym-host-image
       - helm-lint
       - helm-chart-verifier
       - lint
       - evaluator-integration-test
+      - taskset-run-controller-integration-test
+      - harbor-taskset-integration-test
       - ngc-metadata-test
+      - nightly-taskset-runs-report-test
       - test-gates
       - policy-wasm
       - python-unit-test-tools
       - python-unit-test
-      - python-unit-test-scaled-evals
+      - python-unit-test-nhx-sandbox-ext
+      - python-unit-test-automodel
       - agents-mini-swe-agent-tests
       - agents-nooa-tests
       - agents-claude-tests
@@ -2549,12 +2225,12 @@ jobs:
       # Enable if you want this required
       # - python-integration-test
       - wheel-build
-      - python-e2e-test
+      - python-auth-idp-static-test
       - github-scripts
       - web-typecheck
       - web-test
       - web-static
-      - web-studio-e2e
+      - go-test
       - openshell-tests
       - guardrails-benchmark
       - guardrails-benchmark-analyze
@@ -2581,6 +2257,22 @@ jobs:
 
           printf '%s\n' "${NEEDS_JSON}" \
             | jq -e 'to_entries | map(.value.result) | all(. as $result | ["success", "skipped"] | any($result == .))'
+
+      - name: Verify selected CPU image jobs ran
+        env:
+          API_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-api == 'true' || needs.changes.outputs.auth-idp == 'true') }}
+          TASKS_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-tasks == 'true' || needs.changes.outputs.auth-idp == 'true') }}
+          TOOLS_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-build-tools == 'true' || needs.changes.outputs.builder-e2e == 'true') }}
+          GYM_HOST_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-gym-host == 'true') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          jq -e --arg api "$API_REQUIRED" --arg tasks "$TASKS_REQUIRED" \
+            --arg tools "$TOOLS_REQUIRED" --arg gym "$GYM_HOST_REQUIRED" '
+            ($api != "true" or ."build-api-images".result == "success") and
+            ($tasks != "true" or ."build-task-images".result == "success") and
+            ($tools != "true" or ."build-tooling-images".result == "success") and
+            ($gym != "true" or ."build-gym-host-image".result == "success")
+          ' <<< "$NEEDS_JSON"
 
       - name: Check OPA policy test outcome
         if: always()

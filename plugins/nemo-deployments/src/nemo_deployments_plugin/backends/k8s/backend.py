@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
+from types import ModuleType
 from typing import Any
 
 from nemo_deployments_plugin.backends.base import (
@@ -17,6 +19,7 @@ from nemo_deployments_plugin.backends.base import (
 from nemo_deployments_plugin.backends.k8s.client import KubernetesClients
 from nemo_deployments_plugin.backends.k8s.config import K8sExecutorConfig
 from nemo_deployments_plugin.backends.labels import deployment_identity_labels
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import Deployment, DeploymentConfig
 from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_secret_env
 from nemo_helix_plugin.auth import AuthContext
@@ -30,6 +33,10 @@ _K8S_INSTALL_HINT = (
     "kubernetes package is required for K8sDeploymentBackend. "
     "Install with: uv sync --package nemo-deployments-plugin --extra k8s"
 )
+
+
+def _import_kubernetes() -> ModuleType:
+    return importlib.import_module("kubernetes")
 
 
 def _prefer_failed_delete_result(*results: BackendStatusUpdate) -> BackendStatusUpdate:
@@ -50,7 +57,7 @@ class K8sDeploymentBackend(DeploymentBackend):
 
     def init(self) -> None:
         try:
-            import kubernetes  # noqa: F401
+            _import_kubernetes()
         except ImportError as exc:
             raise RuntimeError(_K8S_INSTALL_HINT) from exc
 
@@ -88,7 +95,8 @@ class K8sDeploymentBackend(DeploymentBackend):
         return self._clients
 
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
-        return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
+        return resolve_deployment_auth_config(config)
 
     async def _load_deployment_context(
         self,

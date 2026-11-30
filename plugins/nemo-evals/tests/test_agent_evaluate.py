@@ -18,14 +18,14 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from nemo_agents_plugin.jobs import gateway_proxy
+from harbor.models.trial.config import TrialConfig
 from nemo_evals.api.schemas import AgentRef, MetadataItem, MetricInline, TaskInputs, TasksetRef
 from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefinition
 from nemo_evals.cli import EvaluatorPluginCLI
 from nemo_evals.config import EvaluatorConfig
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
-from nemo_evals.jobs import agent_evaluate
+from nemo_evals.jobs import agent_evaluate, run_outcome
 from nemo_evals.jobs.agent_compiler import _environment
 from nemo_evals.jobs.agent_evaluate import (
     AGENT_BUNDLE_DIR,
@@ -52,6 +52,7 @@ from nemo_evals.jobs.agent_spec import (
     ResolvedTask,
     Target,
 )
+from nemo_evals.jobs.attempt_tasks import TASKS_DIGEST_KEY, TASKS_FROM_ATTEMPT, TASKS_FROM_KEY, frozen_tasks_digest
 from nemo_evals.jobs.gateway_models import TrialRoute
 from nemo_evals.jobs.gym_sandbox import (
     GYM_SANDBOX_PLAN_ENVVAR,
@@ -65,11 +66,14 @@ from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.jobs.publication_spec import IntakePublicationSpec, PublicationSpec
 from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY
 from nemo_evals.jobs.secret_env import JobEnvSecretSource, SecretEnvError
+from nemo_evals.jobs.trial_counter import GymTrialCounter, TrialCounter
 from nemo_evals.metric_refs import MetricRef
 from nemo_evals.shared.metric_bundles.bundles import MetricBundle, bundle_metric
 from nemo_evals.shared.metric_bundles.hybrid import HybridMetricBundlePackager
 from nemo_evals.tasks.agent_evaluate import main as agent_eval_task_main
 from nemo_evals.tasks.runner import SDK_INITIALIZATION_EXIT_CODE
+from nemo_evals.taskset_runs.trials import TRIAL_COUNTS_STATUS_KEY
+from nemo_helix_plugin.client import auth_proxy_server
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import InternalServerError, NemoResponseValidationError, NemoTransportError
@@ -103,7 +107,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import (
     SandboxedGymRuntimeConfig,
 )
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import harbor_env_templates
-from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner
+from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import (
@@ -334,7 +338,7 @@ def test_agent_eval_job_runs_gateway_judges_as_the_job_and_records_the_resolved_
     monkeypatch.setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "/job/proof-token")
     monkeypatch.setenv("NHX_BASE_URL", httpserver.url_for(""))
     monkeypatch.setattr(
-        gateway_proxy, "resolve_workload_exchange_provider", Mock(return_value=StaticToken("job-access-token"))
+        auth_proxy_server, "resolve_workload_exchange_provider", Mock(return_value=StaticToken("job-access-token"))
     )
     resolved = "http://nemo-api:8080/apis/inference-gateway/v2/workspaces/default/model/judge/-/v1"
     judge = LLMJudgeMetric(
@@ -453,9 +457,14 @@ def test_agent_eval_job_reconstructs_tasks_and_persists_bundle(tmp_path: Path, m
     fake = _FakeEvaluator()
     mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=fake)
     ctx = _job_context(tmp_path)
+    save = mocker.spy(ctx.results, "save")
 
     spec = AgentEvalSpec(tasks=[_task_spec()], target=_runner_target("openai/gpt-5.4"))
     result = AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+
+    # Only the bundle, whose evidence agent runtimes may still change, is staged before upload.
+    staged = {call.args[0]: call.kwargs.get("stage", False) for call in save.call_args_list}
+    assert staged == {DEFAULT_RESULT_NAME: True, SUMMARY_RESULT_NAME: False}
 
     # The job reconstructed runtime tasks (bundled metric round-tripped) before handing off.
     assert [task.id for task in fake.received_tasks] == ["task-1"]
@@ -470,6 +479,108 @@ def test_agent_eval_job_reconstructs_tasks_and_persists_bundle(tmp_path: Path, m
     assert (ctx.storage.persistent / "results" / DEFAULT_RESULT_NAME).exists()
     assert (ctx.storage.persistent / "results" / SUMMARY_RESULT_NAME).exists()
     assert result["artifact"]["name"] == DEFAULT_RESULT_NAME
+
+
+class _EvidenceWritingEvaluator(_FakeEvaluator):
+    """Writes runner evidence into the run's work directory, which the job saves as the bundle."""
+
+    def run_sync(
+        self,
+        *,
+        tasks: Sequence[AgentEvalTask],
+        trials: Sequence[AgentEvalTrial] | None = None,
+        target: AgentEvalTarget | None = None,
+        config: AgentEvalRunConfig | None = None,
+    ) -> AgentEvalResult:
+        """Create plugin checkout fixtures in the native bundle before returning trials."""
+        assert config is not None and config.work_dir is not None
+        for relative in (
+            "evidence/home/.tmp/plugins/catalog.json",
+            "evidence/home/.tmp/plugins-clone-a1/catalog.json",
+            "evidence/home/.tmp/plugins.sha",
+        ):
+            path = config.work_dir / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(relative)
+        return super().run_sync(tasks=tasks, trials=trials, target=target, config=config)
+
+
+def test_agent_eval_job_leaves_ignored_paths_out_of_the_saved_bundle(tmp_path: Path, mocker: MockerFixture) -> None:
+    """Filter only the authored directory roots while retaining core bundle files."""
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_EvidenceWritingEvaluator())
+    ctx = _job_context(tmp_path)
+
+    spec = AgentEvalSpec(
+        tasks=[_task_spec()],
+        target=_runner_target("openai/gpt-5.4"),
+        result_ignore_patterns=["evidence/home/.tmp/plugins*/"],
+    )
+    AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+
+    saved = ctx.storage.persistent / "results" / DEFAULT_RESULT_NAME
+    assert (saved / "trials.jsonl").exists()
+    assert (saved / "evidence/home/.tmp/plugins.sha").exists()
+    assert not (saved / "evidence/home/.tmp/plugins").exists()
+    assert not (saved / "evidence/home/.tmp/plugins-clone-a1").exists()
+
+
+def test_agent_eval_spec_rejects_an_empty_result_ignore_pattern() -> None:
+    """Reject ambiguous empty patterns before a job can be submitted."""
+    with pytest.raises(ValidationError, match="result_ignore_patterns"):
+        AgentEvalSpec(tasks=[_task_spec()], target=_runner_target("openai/gpt-5.4"), result_ignore_patterns=[""])
+
+
+def test_agent_eval_job_keeps_every_bundle_file_by_default(tmp_path: Path, mocker: MockerFixture) -> None:
+    """Preserve all evidence unless the caller opts into exclusions."""
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_EvidenceWritingEvaluator())
+    ctx = _job_context(tmp_path)
+    spec = AgentEvalSpec(tasks=[_task_spec()], target=_runner_target())
+
+    AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+
+    saved = ctx.storage.persistent / "results" / DEFAULT_RESULT_NAME
+    assert (saved / "evidence/home/.tmp/plugins/catalog.json").is_file()
+    assert (saved / "evidence/home/.tmp/plugins-clone-a1/catalog.json").is_file()
+
+
+async def test_result_ignore_patterns_survive_spec_resolution() -> None:
+    """Carry exclusions from the authoring spec into the resolved job spec."""
+    input_spec = AgentEvalInputSpec(
+        tasks=[AgentEvalTaskInput(id="task-1", intent="Answer.", inputs=_task_inputs(), metrics=[_inline_metric()])],
+        target=_runner_target(),
+        result_ignore_patterns=["evidence/home/.tmp/plugins*/"],
+    )
+
+    spec = await AgentEvalJob.to_spec(
+        input_spec, workspace="dev", entity_client=None, async_sdk=_async_sdk(), is_local=True
+    )
+
+    assert isinstance(spec, AgentEvalSpec)
+    assert spec.result_ignore_patterns == input_spec.result_ignore_patterns
+
+
+def test_cli_agent_evaluate_forwards_result_ignore_patterns(tmp_path: Path, mocker: MockerFixture) -> None:
+    """Pass configured exclusions through generated CLI spec-file submission."""
+    spec = AgentEvalInputSpec(
+        tasks=[AgentEvalTaskInput(id="task-1", intent="Answer.", inputs=_task_inputs(), metrics=[_inline_metric()])],
+        target=_runner_target(),
+        result_ignore_patterns=["evidence/home/.tmp/plugins*/"],
+    )
+    spec_file = tmp_path / "job.json"
+    spec_file.write_text(spec.model_dump_json())
+    submit = mocker.patch(
+        "nemo_helix_plugin.scheduler.NemoJobScheduler.submit_remote", autospec=True, return_value={"id": "job-123"}
+    )
+    cli = EvaluatorPluginCLI()
+    app = cli.get_cli()
+    add_job_commands(app, {"evals.agent-evaluate": AgentEvalJob}, cli=cli)
+
+    result = CliRunner().invoke(app, ["agent-evaluate", "--spec-file", str(spec_file), "--workspace", "dev"])
+
+    assert result.exit_code == 0, result.output
+    submit.assert_called_once()
+    submitted_spec = submit.call_args.args[2]
+    assert submitted_spec["result_ignore_patterns"] == spec.result_ignore_patterns
 
 
 def _run_sandboxed_gym_job(ctx: JobContext, mocker: MockerFixture) -> Path:
@@ -530,6 +641,36 @@ def test_agent_eval_job_keeps_sandboxed_gym_evidence_inside_the_downloadable_bun
         assert (downloaded / ref).is_file()
     capture = (downloaded / refs["ng_trajectory"]).read_text(encoding="utf-8")
     assert json.loads(capture)["model_call_id"] == "c0"
+
+
+def test_a_gym_job_counts_its_rollouts_in_its_status_details(tmp_path: Path, mocker: MockerFixture) -> None:
+    _run_sandboxed_gym_job(_job_context(tmp_path), mocker)
+
+    resolve = AgentEvalJob._resolve_target
+    assert isinstance(resolve, Mock)
+    progress = resolve.call_args.kwargs["gym_progress"]
+    assert isinstance(progress, GymTrialCounter)
+    assert progress._reward_key == "reward"
+
+
+async def test_an_agent_eval_job_counts_its_harbor_trials_without_listing_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reported: list[dict[str, Any]] = []
+    monkeypatch.setattr(run_outcome, "report_status_details", lambda details, **kwargs: reported.append(details))
+    harbor_job = MagicMock()
+    harbor_job._existing_trial_results = []
+    harbor_job._remaining_trial_configs = [TrialConfig.model_construct(trial_name="hello__a")]
+
+    scope = AsyncAgentEvalJob()._trial_progress_scope(HarborRuntimeConfig(), _job_context(tmp_path), MagicMock())
+    assert scope is not None
+    async with scope(harbor_job):
+        pass
+
+    # The writer keeps only the newest pending snapshot; the last, written before the scope exits, is the final count.
+    assert reported[-1] == {
+        TRIAL_COUNTS_STATUS_KEY: {"total": 1, "phases": {"cancelled": 1}, "rewarded": 0, "reward": None, "errors": {}}
+    }
 
 
 def _fabric_evidence_path(runtime: FabricAgentRuntime, task: AgentEvalTask, config: AgentEvalRunConfig) -> Path:
@@ -613,8 +754,8 @@ def test_agent_eval_job_retry_replaces_a_failed_attempts_bundle(tmp_path: Path, 
 
 
 def test_agent_eval_job_survives_result_persistence_failure(tmp_path: Path, mocker: MockerFixture) -> None:
-    # The queryable result record is a best-effort convenience index; the authoritative output (bundle
-    # + summary artifacts) is already saved. A persistence failure must not fail a successful eval.
+    # The queryable result record is a best-effort convenience index; the authoritative bundle
+    # is already saved. A persistence failure must not fail a successful eval.
     mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_FakeEvaluator())
     persist = mocker.patch(
         "nemo_evals.jobs.agent_evaluate.persist_agent_eval_result",
@@ -915,8 +1056,10 @@ def test_resolve_target_builds_gym_runtime_from_runner_target(tmp_path: Path) ->
         hydra_params={"model": {"temperature": 0.7}},
         env_secrets={"OPENAI_API_KEY": SecretRef("dev/openai-key")},
     )
-    target, prompt_template, params = AgentEvalJob._resolve_target(gym_target, ctx)
+    progress = GymTrialCounter(AsyncMock(), reward_key="score")
+    target, prompt_template, params = AgentEvalJob._resolve_target(gym_target, ctx, gym_progress=progress)
     assert isinstance(target, GymAgentTaskRunner)
+    assert target._progress is progress
     assert target._config.agent == "simple_agent"
     assert target._config.resources_server == "mcqa"
     assert target._config.num_repeats == 2
@@ -969,10 +1112,12 @@ def test_resolve_target_passes_job_storage_to_sandboxed_gym(
         environment=FilesetRef(root="dev/custom-environment"),
     )
     monkeypatch.setenv(GYM_SANDBOX_PLAN_ENVVAR, _sandbox_plan().model_dump_json())
+    progress = GymTrialCounter(AsyncMock(), reward_key="reward")
 
-    target, prompt_template, params = AgentEvalJob._resolve_target(gym_target, ctx)
+    target, prompt_template, params = AgentEvalJob._resolve_target(gym_target, ctx, gym_progress=progress)
 
     assert isinstance(target, SessionBackedGymRunner)
+    assert target._progress is progress
     assert target._persistent_storage_path == ctx.storage.persistent
     assert target._workspace == ctx.workspace
     assert prompt_template is None
@@ -1249,12 +1394,13 @@ def test_build_evaluator_without_identity_headers_forwards_no_headers() -> None:
     assert AgentEvalJob._build_evaluator(sdk, target).default_headers is None
 
 
-def _capture_evaluator_headers(mocker: MockerFixture) -> dict[str, dict[str, str] | None]:
-    """Swap in a fake ``AgentEvaluator`` that records the headers ``_build_evaluator`` computed."""
-    captured: dict[str, dict[str, str] | None] = {}
+def _capture_evaluator_headers(mocker: MockerFixture) -> dict[str, Any]:
+    """Swap in a fake ``AgentEvaluator`` that records the headers and progress ``_build_evaluator`` passed."""
+    captured: dict[str, Any] = {}
 
-    def _factory(*, default_headers: dict[str, str] | None = None) -> _FakeEvaluator:
+    def _factory(*, default_headers: dict[str, str] | None = None, progress: object = None) -> _FakeEvaluator:
         captured["default_headers"] = default_headers
+        captured["progress"] = progress
         return _FakeEvaluator()
 
     mocker.patch("nemo_evals.jobs.agent_evaluate.AgentEvaluator", _factory)
@@ -1327,6 +1473,18 @@ def test_run_sends_no_identity_to_a_third_party_target_via_typed_async_client(
 
     assert result["status"] == "completed"
     assert captured["default_headers"] is None
+    assert isinstance(captured["progress"], TrialCounter)
+
+
+def test_a_fabric_job_counts_its_trials_as_each_task_finishes(tmp_path: Path) -> None:
+    progress = TrialCounter(AsyncMock())
+
+    runtime, _, _ = AgentEvalJob._resolve_target(
+        _runner_target("openai/gpt-5.4"), _job_context(tmp_path), fabric_progress=progress
+    )
+
+    assert isinstance(runtime, FabricAgentRuntime)
+    assert runtime._progress is progress
 
 
 def test_input_spec_accepts_stored_metric_reference() -> None:
@@ -1483,7 +1641,8 @@ async def test_checked_fabric_spec_transforms_and_compiles() -> None:
     _assert_agent_eval_step_entrypoint(job_spec)
     config = cast(dict[str, Any], job_spec.steps[0].config)
     assert config["target"]["kind"] == "fabric"
-    assert config["tasks"][0]["spec"]["metrics"][0]["payload"]["kind"] == "inline"
+    assert "tasks" not in config
+    assert config[TASKS_DIGEST_KEY] == frozen_tasks_digest(spec.model_dump(mode="json"))
 
 
 def _patch_execution_profiles(mocker: MockerFixture, profiles: list[BaseExecutionProfile]) -> None:
@@ -1595,7 +1754,8 @@ async def test_compile_produces_cpu_task_step_carrying_each_target(
         expected_entrypoint=expected_entrypoint,
     )
     config = cast(dict[str, Any], step.config)
-    assert len(config["tasks"]) == 1
+    assert config[TASKS_FROM_KEY] == TASKS_FROM_ATTEMPT
+    assert "tasks" not in config
     assert config["target"]["kind"] == expected_kind
     if expected_endpoint_name is not None:
         endpoint = config["target"].get("model") or config["target"].get("agent")
@@ -3180,3 +3340,155 @@ def test_trials_of_an_agent_whose_models_cannot_all_be_named_get_an_open_policy_
     assert issuer is not None
     assert issuer._policy == ModelPolicy(model_access=ModelAccess.OPEN)
     assert "aren't limited to the models it configures" in caplog.text
+
+
+@pytest.mark.parametrize("summary_fails", [False, True])
+def test_bundle_failure_attempts_summary_and_preserves_the_original_error(
+    tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture, summary_fails: bool
+) -> None:
+    """Attempt the summary after a bundle error and raise that same error without wrapping it."""
+    ctx = _job_context(tmp_path)
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_FakeEvaluator())
+    persist = mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
+    publish = mocker.patch(
+        "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
+        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="eval-a"),
+    )
+    original = ctx.results.save
+    attempted = []
+    upload_error = OSError("bundle upload failed")
+
+    def save(name, path, **kwargs):
+        """Always fail the bundle and optionally fail its independent summary copy."""
+        attempted.append(name)
+        if name == DEFAULT_RESULT_NAME:
+            raise upload_error
+        if summary_fails:
+            raise OSError("summary upload failed")
+        return original(name, path, **kwargs)
+
+    mocker.patch.object(ctx.results, "save", side_effect=save)
+    spec = AgentEvalSpec(
+        tasks=[_task_spec()],
+        target=_runner_target(),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+    )
+    with pytest.raises(OSError, match="bundle upload failed") as raised:
+        AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+    assert attempted == [DEFAULT_RESULT_NAME, SUMMARY_RESULT_NAME]
+    publish.assert_not_called()
+    persist.assert_not_called()
+    assert raised.value is upload_error
+    assert upload_error.__notes__ == [f"Failed to save result {DEFAULT_RESULT_NAME!r}"]
+    if summary_fails:
+        assert "summary upload failed" in caplog.text
+    else:
+        assert (ctx.storage.persistent / "results" / SUMMARY_RESULT_NAME).is_file()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_summary_failure_preserves_the_run_outcome_publication_and_cleanup(
+    tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture, failed: bool
+) -> None:
+    """Keep summary-copy failure nonfatal and complete publication and snapshot cleanup once."""
+    ctx = _job_context(tmp_path)
+    evaluator = _FakeEvaluator(failed=failed)
+    run = mocker.spy(evaluator, "run_sync")
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=evaluator)
+    persist = mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
+    report = mocker.patch("nemo_evals.jobs.agent_evaluate.report_run_outcome")
+    publish = mocker.patch(
+        "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
+        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="eval-a"),
+    )
+    (ctx.storage.persistent / agent_evaluate.ENVIRONMENT_STORAGE_DIR).mkdir()
+    discard = mocker.patch("nemo_evals.jobs.agent_evaluate.discard_snapshot_sync")
+    original = ctx.results.save
+
+    def save(name, path, **kwargs):
+        """Retain the authoritative bundle and fail only its redundant summary copy."""
+        if name == SUMMARY_RESULT_NAME:
+            raise OSError("summary upload failed")
+        return original(name, path, **kwargs)
+
+    save_result = mocker.patch.object(ctx.results, "save", side_effect=save)
+    spec = AgentEvalSpec(
+        tasks=[_task_spec()],
+        target=_runner_target(),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+    )
+    client = _sync_sdk_with_identity()
+
+    output = AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=client)
+
+    assert output["status"] == ("failed" if failed else "completed")
+    assert output[STATUS_DETAILS_KEY]["failed"] is failed
+    assert report.call_args.args[0].failed is failed
+    assert output["publication"]["evaluation_id"] == "eval-a"
+    bundle = ctx.storage.persistent / "results" / DEFAULT_RESULT_NAME
+    assert (bundle / "summary.json").is_file()
+    assert "the bundle contains summary.json" in caplog.text
+    assert "summary upload failed" in caplog.text
+    assert save_result.call_count == 2
+    run.assert_called_once()
+    persist.assert_called_once()
+    publish.assert_called_once()
+    discard.assert_called_once_with(spec.target, client)
+
+
+@pytest.mark.parametrize("failed_step", ["publish", "client"])
+def test_summary_failure_does_not_mask_publication_errors(
+    tmp_path: Path, mocker: MockerFixture, failed_step: str
+) -> None:
+    """Log summary-copy failures while propagating the original publication or client error."""
+    ctx = _job_context(tmp_path)
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_FakeEvaluator())
+    mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
+    upload_error = OSError("summary upload failed")
+    publication_error = RuntimeError("publication failed")
+    publish = mocker.patch("nemo_evals.jobs.agent_evaluate.publish_agent_eval_result", side_effect=publication_error)
+    if failed_step == "client":
+        mocker.patch.object(AsyncIntakeClient, "from_client", side_effect=publication_error)
+    original = ctx.results.save
+
+    def save(name, path, **kwargs):
+        """Retain the bundle and fail only the redundant summary copy."""
+        if name == SUMMARY_RESULT_NAME:
+            raise upload_error
+        return original(name, path, **kwargs)
+
+    mocker.patch.object(ctx.results, "save", side_effect=save)
+    spec = AgentEvalSpec(
+        tasks=[_task_spec()],
+        target=_runner_target(),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+    )
+    with pytest.raises(RuntimeError, match="publication failed") as raised:
+        AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+    assert raised.value is publication_error
+    assert publish.call_count == (1 if failed_step == "publish" else 0)
+
+
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt, asyncio.CancelledError])
+@pytest.mark.parametrize("interrupted_result", [DEFAULT_RESULT_NAME, SUMMARY_RESULT_NAME])
+def test_result_upload_does_not_swallow_cancellation(
+    tmp_path: Path, mocker: MockerFixture, interruption: type[BaseException], interrupted_result: str
+) -> None:
+    """Stop immediately on interruption during either save without entering publication."""
+    ctx = _job_context(tmp_path)
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_FakeEvaluator())
+    original = ctx.results.save
+
+    def save_result(name, path, **kwargs):
+        """Interrupt the selected save and retain any earlier result normally."""
+        if name == interrupted_result:
+            raise interruption
+        return original(name, path, **kwargs)
+
+    save = mocker.patch.object(ctx.results, "save", side_effect=save_result)
+    publish = mocker.patch("nemo_evals.jobs.agent_evaluate.publish_agent_eval_result")
+    spec = AgentEvalSpec(tasks=[_task_spec()], target=_runner_target())
+    with pytest.raises(interruption):
+        AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+    assert save.call_count == (1 if interrupted_result == DEFAULT_RESULT_NAME else 2)
+    publish.assert_not_called()

@@ -18,6 +18,7 @@ import respx
 from fastapi.testclient import TestClient
 from nemo_helix_plugin.client.auth import StaticToken, TokenProviderAuth
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
+from nhx.common.auth import AuthContext
 from nhx.common.auth.principal_identifier import InvalidPrincipalIdentifier
 from nhx.common.auth.workload_proxy import main as workload_proxy_main
 from nhx.common.auth.workload_proxy.main import build_app
@@ -181,13 +182,31 @@ def test_forward_omits_on_behalf_of_when_not_configured() -> None:
     assert "x-nhx-principal-on-behalf-of" not in {k.lower() for k in sent.headers}
 
 
+def test_forward_rejects_context_for_a_different_creator() -> None:
+    with pytest.raises(ValueError, match="does not match"):
+        build_app(
+            base_url="http://platform.test",
+            principal="models",
+            on_behalf_of="user:alice",
+            auth_context=AuthContext(principal_id="user:mallory", principal_groups=["admins"]),
+        )
+
+
 @respx.mock
 @pytest.mark.parametrize("upstream", ["https://nemo-helix-api:8080", "http://127.0.0.1:15001"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/apis/entities/v2/workspaces",
+        "/apis/files/v2/hf/api/models/default/model/revision/main",
+        "/apis/files/v2/hf/default/model/resolve/main/model.safetensors",
+    ],
+)
 def test_forward_uses_workload_identity_bearer_for_secure_or_loopback_upstream(
-    monkeypatch: pytest.MonkeyPatch, upstream: str
+    monkeypatch: pytest.MonkeyPatch, upstream: str, path: str
 ) -> None:
     token_file = Path("/var/run/secrets/nemo-helix/workload/token")
-    route = respx.get(f"{upstream}/apis/entities/v2/workspaces").mock(return_value=httpx.Response(200, json={}))
+    route = respx.get(f"{upstream}{path}").mock(return_value=httpx.Response(200, json={}))
     monkeypatch.setenv(WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR, str(token_file))
     with patch(
         "nhx.common.auth.workload_proxy.main.resolve_workload_exchange_provider",
@@ -197,7 +216,7 @@ def test_forward_uses_workload_identity_bearer_for_secure_or_loopback_upstream(
     client = TestClient(app)
 
     client.get(
-        "/apis/entities/v2/workspaces",
+        path,
         headers={
             "authorization": "Bearer inbound-ignored",
             "x-nhx-principal-id": "service:attacker",
@@ -361,7 +380,7 @@ def test_lifespan_closes_upstream_client() -> None:
         created.append(client)
         return client
 
-    with patch("nhx.common.auth.workload_proxy.main.httpx.AsyncClient", side_effect=_tracking_client):
+    with patch("nemo_helix_plugin.client.auth_proxy.AsyncClient", side_effect=_tracking_client):
         app = build_app(base_url="http://nemo-helix-api:8080", principal="agents")
 
     assert len(created) == 1
@@ -395,7 +414,7 @@ def test_run_registers_and_unregisters_healthy_loop_for_health_reporting(monkeyp
             while not self.should_exit:
                 threading.Event().wait(timeout=0.05)
 
-    monkeypatch.setattr(workload_proxy_main.uvicorn, "Server", _FakeServer)
+    monkeypatch.setattr(workload_proxy_main, "Server", _FakeServer)
 
     manager = ControllerManager.get_instance()
     for _ in range(2):
@@ -437,7 +456,7 @@ def test_run_leaves_controller_tracked_when_uvicorn_thread_outlives_shutdown(
             server_started.set()
             hang_forever.wait(timeout=5)
 
-    monkeypatch.setattr(workload_proxy_main.uvicorn, "Server", _HangingFakeServer)
+    monkeypatch.setattr(workload_proxy_main, "Server", _HangingFakeServer)
 
     manager = ControllerManager.get_instance()
     stop_signal = threading.Event()
@@ -470,7 +489,7 @@ def test_run_leaves_controller_tracked_when_uvicorn_thread_outlives_shutdown(
             while not self.should_exit:
                 threading.Event().wait(timeout=0.001)
 
-    monkeypatch.setattr(workload_proxy_main.uvicorn, "Server", _RestartedFakeServer)
+    monkeypatch.setattr(workload_proxy_main, "Server", _RestartedFakeServer)
 
     second_stop_signal = threading.Event()
     second_run_thread = threading.Thread(
@@ -545,7 +564,7 @@ def test_build_server_allows_explicit_non_loopback_override(monkeypatch: pytest.
     monkeypatch.setenv("NHX_AUTH_PROXY_ALLOW_NON_LOOPBACK", "true")
     monkeypatch.setattr(workload_proxy_main, "build_app", lambda **_kwargs: object())
     sentinel_server = object()
-    monkeypatch.setattr(workload_proxy_main.uvicorn, "Server", lambda _config: sentinel_server)
+    monkeypatch.setattr(workload_proxy_main, "Server", lambda _config: sentinel_server)
 
     _, _, _, host, _, server = workload_proxy_main._build_server()
 
@@ -570,7 +589,7 @@ def test_run_registration_failure_never_starts_server_and_remains_unhealthy(
             while not self.should_exit:
                 threading.Event().wait(timeout=0.01)
 
-    monkeypatch.setattr(workload_proxy_main.uvicorn, "Server", _FakeServer)
+    monkeypatch.setattr(workload_proxy_main, "Server", _FakeServer)
     manager = ControllerManager.get_instance()
 
     def _fail_registration(_name: str, _loop: object) -> None:
@@ -591,15 +610,14 @@ def test_run_uvicorn_thread_start_failure_removes_registered_loop_and_remains_un
     monkeypatch.setenv("NHX_AUTH_PROXY_PRINCIPAL", "agents")
     monkeypatch.setenv("NEMO_BASE_URL", "http://nemo-helix-api:8080")
 
-    real_start = threading.Thread.start
+    class _UnstartableThread(threading.Thread):
+        def start(self) -> None:
+            if self.name != "auth-proxy-uvicorn":
+                super().start()
+            else:
+                raise RuntimeError("thread start failed")
 
-    def _start(thread: threading.Thread) -> None:
-        if thread.name != "auth-proxy-uvicorn":
-            real_start(thread)
-        else:
-            raise RuntimeError("thread start failed")
-
-    monkeypatch.setattr(threading.Thread, "start", _start)
+    monkeypatch.setattr(workload_proxy_main, "Thread", _UnstartableThread)
     manager = ControllerManager.get_instance()
 
     with pytest.raises(RuntimeError, match="thread start failed"):
@@ -630,7 +648,7 @@ def test_run_health_loop_start_failure_tracks_uvicorn_until_delayed_exit(
     def _fail_health_loop_start(_loop: Loop) -> None:
         raise RuntimeError("health loop start failed")
 
-    monkeypatch.setattr(workload_proxy_main.uvicorn, "Server", _HangingFakeServer)
+    monkeypatch.setattr(workload_proxy_main, "Server", _HangingFakeServer)
     monkeypatch.setattr(Loop, "start", _fail_health_loop_start)
     manager = ControllerManager.get_instance()
 

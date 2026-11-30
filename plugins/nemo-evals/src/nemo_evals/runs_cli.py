@@ -26,9 +26,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
+from harbor.registry.client.git_repo import GitRepoRegistryClient
+from harbor.registry.client.package import PackageDatasetClient
 from nemo_evals.api.fields import TaskRef, TasksetRef
 from nemo_evals.api.schemas import AgentEvalResult, TaskInput, TasksetInput
 from nemo_evals.api.taskset_run_schemas import TasksetRunInput, TasksetRunStatus, TasksetRunTask
@@ -43,6 +45,7 @@ from nemo_evals.taskset_runs.controller import MAX_BUNDLE_ATTEMPTS
 from nemo_evals.taskset_runs.entities import SETTLED_MEMBER_PHASES, MemberPhase
 from nemo_evals.taskset_runs.identifiers import bundle_job_name
 from nemo_evals.taskset_runs.progress import TasksetRunProgress
+from nemo_helix_plugin.cli_options import page_option, page_size_option
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nemo_helix_plugin.jobs.archive import safe_extract_tar
@@ -55,7 +58,7 @@ _NAME_UNSAFE = re.compile(r"[^a-z0-9-]+")
 
 
 class SelectionError(ValueError):
-    """``--tasks`` names a task that isn't there, or the same task twice."""
+    """``--tasks`` has an invalid index/range, an unknown or ambiguous name, or a repeated task."""
 
 
 @dataclass(frozen=True)
@@ -68,10 +71,10 @@ class Candidate:
 
 
 def select_tasks(candidates: Sequence[Candidate], tokens: str | None) -> list[Candidate]:
-    """Pick tasks by index (``0,5``) or name (``hello/sum-three`` or ``sum-three``); all when ``tokens`` is None.
+    """Pick tasks by zero-based index, inclusive range (``0-5``), or name; all when ``tokens`` is None.
 
     Raises:
-        SelectionError: An index is out of range, a name is unknown or ambiguous, or a task repeats.
+        SelectionError: An index/range is invalid, a name is unknown or ambiguous, or a task repeats.
     """
     if tokens is None:
         return list(candidates)
@@ -83,7 +86,19 @@ def select_tasks(candidates: Sequence[Candidate], tokens: str | None) -> list[Ca
             index = int(token)
             if index >= len(candidates):
                 raise SelectionError(f"task index {index} is out of range 0..{len(candidates) - 1}")
-            match = candidates[index]
+            matches = [candidates[index]]
+        elif bounds := re.fullmatch(r"([0-9]+)-([0-9]+)", token):
+            try:
+                start, end = map(int, bounds.groups())
+            except ValueError as exc:
+                raise SelectionError(
+                    f"invalid task range {token!r}: numeric endpoint exceeds the integer limit"
+                ) from exc
+            if start > end:
+                raise SelectionError(f"task range {token!r} is reversed; start must not exceed end")
+            if end >= len(candidates):
+                raise SelectionError(f"task range {token!r} is out of range 0..{len(candidates) - 1}")
+            matches = candidates[start : end + 1]
         else:
             matches = [
                 c
@@ -96,10 +111,10 @@ def select_tasks(candidates: Sequence[Candidate], tokens: str | None) -> list[Ca
                 raise SelectionError(f"no task named {token!r}; run with --list-tasks to see the names")
             if len({c.index for c in matches}) > 1:
                 raise SelectionError(f"{token!r} matches several tasks: {', '.join(c.native_id for c in matches)}")
-            match = matches[0]
-        if match in selected:
-            raise SelectionError(f"task {match.native_id} is selected twice")
-        selected.append(match)
+        for match in matches:
+            if match in selected:
+                raise SelectionError(f"task {match.native_id} is selected twice")
+            selected.append(match)
     if not selected:
         raise SelectionError("--tasks selects no task")
     return selected
@@ -121,8 +136,6 @@ def download_hub_tasks(dataset: str, names: str | None, output_dir: Path) -> tup
     Returns the dataset's name, its resolved version (``sha256:…``, also without ``@ref``) and the task
     directories, in the dataset's order.
     """
-    from harbor.registry.client.package import PackageDatasetClient
-
     client = PackageDatasetClient()
     metadata = asyncio.run(client.get_dataset_metadata(dataset))
     ids = sorted(metadata.task_ids, key=lambda task_id: task_id.get_name())
@@ -133,8 +146,6 @@ def download_hub_tasks(dataset: str, names: str | None, output_dir: Path) -> tup
 
 
 def list_hub_tasks(dataset: str) -> list[str]:
-    from harbor.registry.client.package import PackageDatasetClient
-
     metadata = asyncio.run(PackageDatasetClient().get_dataset_metadata(dataset))
     return sorted(task_id.get_name() for task_id in metadata.task_ids)
 
@@ -161,7 +172,7 @@ def download_git_tasks(source: str, names: str | None, output_dir: Path) -> tupl
     Raises:
         RuntimeError: The selected tasks didn't come from one commit.
     """
-    from harbor.registry.client.git_repo import GitRepoRegistryClient, resolve_repo_source
+    from harbor.registry.client.git_repo import resolve_repo_source
 
     check_git_source(source)
     repo = resolve_repo_source(source)
@@ -180,7 +191,7 @@ def download_git_tasks(source: str, names: str | None, output_dir: Path) -> tupl
 
 
 def list_git_tasks(source: str) -> list[str]:
-    from harbor.registry.client.git_repo import GitRepoRegistryClient, resolve_repo_source
+    from harbor.registry.client.git_repo import resolve_repo_source
 
     check_git_source(source)
     metadata = _run_git(GitRepoRegistryClient(resolve_repo_source(source)).get_dataset_metadata(""))
@@ -577,7 +588,11 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
             "With --taskset and --experiment only; `tasksets create` prints it. --harbor-hub and --harbor-git set "
             "it themselves.",
         ),
-        tasks: str | None = typer.Option(None, "--tasks", help="Indexes or names, comma-separated; default all."),
+        tasks: str | None = typer.Option(
+            None,
+            "--tasks",
+            help="Zero-based indexes, inclusive ranges, or names, comma-separated (e.g. 0-4,7,anko-example); default all.",
+        ),
         agent: str = typer.Option("oracle", "--agent", help="Harbor built-in agent (without --spec-file)."),
         sandbox_profile: str | None = typer.Option(
             None, "--sandbox-profile", help="Operator sandbox profile; default: the operator's (without --spec-file)."
@@ -783,8 +798,13 @@ def _is_stream(path: Path) -> bool:
     return (
         parts[:3] in {("/", "dev", "stdin"), ("/", "dev", "fd")}
         or (parts[:2] == ("/", "proc") and parts[3:4] == ("fd",))  # /proc/<pid or self>/fd/<n>
-        or not path.is_file()
+        or not _is_file(path)
     )
+
+
+def _is_file(path: Path) -> bool:
+    """``path.is_file()``, behind a seam so tests can fake a regular file under ``/dev`` or ``/proc``."""
+    return path.is_file()
 
 
 def _load_spec(spec_file: Path) -> dict[str, Any]:
@@ -1324,8 +1344,8 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
     def list_(
         active: bool = typer.Option(False, "--active", help="Only accepted and running runs."),
         mine: bool = typer.Option(False, "--mine", help="Only runs you created."),
-        page: int = typer.Option(1, "--page", min=1, help="One-based page number."),
-        page_size: int = typer.Option(20, "--page-size", min=1, max=1000, help="Runs per page."),
+        page: Annotated[int, page_option()] = 1,
+        page_size: Annotated[int, page_size_option()] = 20,
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace of the runs; default: configured."),
         output_json: bool = typer.Option(False, "--json", help="Print the API page as JSON."),
     ) -> None:
@@ -1382,8 +1402,8 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
     def tasks(
         run_id: str = typer.Argument(..., help="Run name, e.g. run-7f3a…"),
         phase: MemberPhase | None = typer.Option(None, "--phase", help="Only tasks in this phase."),
-        page: int = typer.Option(1, "--page", min=1, help="One-based page number."),
-        page_size: int = typer.Option(100, "--page-size", min=1, max=1000, help="Tasks per page."),
+        page: Annotated[int, page_option()] = 1,
+        page_size: Annotated[int, page_size_option()] = 100,
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace of the run; default: configured."),
         output_json: bool = typer.Option(False, "--json", help="Print the API page as JSON."),
     ) -> None:

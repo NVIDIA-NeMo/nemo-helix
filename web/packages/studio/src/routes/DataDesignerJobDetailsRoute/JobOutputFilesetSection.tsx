@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
+import { getDataViewEmptyStateVariant } from '@nemo/common/src/components/EntityEmptyState/getDataViewEmptyStateVariant';
 import { KVPair } from '@nemo/common/src/components/KVPair';
-import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import {
   getFilesListFilesetFilesQueryKey,
@@ -15,7 +16,7 @@ import { Empty } from '@studio/components/Empty';
 import { FilesetFilePreviewPanel } from '@studio/components/FilesetFilePreviewPanel';
 import type { FileSystemFile } from '@studio/components/FilesTable/utils';
 import { useDataDesignerArtifactsFileset } from '@studio/routes/DataDesignerJobDetailsRoute/useDataDesignerArtifactsFileset';
-import { getFilesetDetailsRoute } from '@studio/routes/utils';
+import { getFilesetDetailRoute } from '@studio/routes/utils';
 import { getHumanReadableFileSize } from '@studio/util/files';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -122,17 +123,17 @@ export const JobOutputFilesetSection: FC = () => {
     setPreviewFile(fileRowToSystemFile(row));
   }, []);
 
-  const filesetId = `${filesetWorkspace}/${filesetName}`;
-
   const handleDatasetClickFromPreview = useCallback(() => {
-    navigate(getFilesetDetailsRoute(filesetWorkspace, filesetId));
-  }, [navigate, filesetWorkspace, filesetId]);
+    navigate(getFilesetDetailRoute(filesetWorkspace, filesetName));
+  }, [navigate, filesetWorkspace, filesetName]);
 
   const handleFolderClickFromPreview = useCallback(
     (folderPath: string) => {
-      navigate(getFilesetDetailsRoute(filesetWorkspace, filesetId, folderPath));
+      navigate(
+        getFilesetDetailRoute(filesetWorkspace, filesetName, { folder: folderPath || undefined })
+      );
     },
-    [navigate, filesetWorkspace, filesetId]
+    [navigate, filesetWorkspace, filesetName]
   );
 
   const handleFileDeleteSuccess = useCallback(() => {
@@ -222,7 +223,7 @@ export const JobOutputFilesetSection: FC = () => {
               label="Fileset"
               value={
                 <Anchor>
-                  <Link to={getFilesetDetailsRoute(filesetWorkspace, filesetId)}>
+                  <Link to={getFilesetDetailRoute(filesetWorkspace, filesetName)}>
                     {filesetName}
                   </Link>
                 </Anchor>
@@ -246,11 +247,11 @@ export const JobOutputFilesetSection: FC = () => {
                 },
                 DataViewTableContent: {
                   className: 'studio-data-view-table',
-                  renderEmptyState: () => (
-                    <TableEmptyState
-                      className="py-4"
-                      header="No files yet"
-                      emptyMessage="This fileset has no files, or they are not visible yet."
+                  renderEmptyState: (state) => (
+                    <EntityEmptyState
+                      entity="dataDesignerJobOutput"
+                      workspace={filesetWorkspace}
+                      {...getDataViewEmptyStateVariant(state, dataViewState.resetFilters)}
                     />
                   ),
                 },

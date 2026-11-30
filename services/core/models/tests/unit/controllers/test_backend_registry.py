@@ -29,7 +29,7 @@ def test_backend_registry_from_config(mock_client, sample_backend_configs):
     registry = BackendRegistry.from_config(
         client=mock_client,
         backend_configs=sample_backend_configs,
-        huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+        huggingface_model_puller="registry/nhx-api:release",
     )
 
     assert isinstance(registry, BackendRegistry)
@@ -41,7 +41,7 @@ def test_backend_registry_get_default_backend(mock_client, sample_backend_config
     registry = BackendRegistry.from_config(
         client=mock_client,
         backend_configs=sample_backend_configs,
-        huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+        huggingface_model_puller="registry/nhx-api:release",
     )
 
     assert registry.get_backend() is not None
@@ -52,7 +52,7 @@ def test_backend_registry_get_backend_not_found(mock_client, sample_backend_conf
     registry = BackendRegistry.from_config(
         client=mock_client,
         backend_configs=sample_backend_configs,
-        huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+        huggingface_model_puller="registry/nhx-api:release",
     )
 
     with pytest.raises(KeyError, match="Backend 'unknown' not found"):
@@ -64,7 +64,7 @@ def test_backend_registry_list_backends(mock_client, sample_backend_configs):
     registry = BackendRegistry.from_config(
         client=mock_client,
         backend_configs=sample_backend_configs,
-        huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+        huggingface_model_puller="registry/nhx-api:release",
     )
 
     backends = registry.list_backends()
@@ -77,7 +77,7 @@ def test_backend_registry_empty_config_raises_error(mock_client):
         BackendRegistry.from_config(
             client=mock_client,
             backend_configs={},
-            huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+            huggingface_model_puller="registry/nhx-api:release",
         )
 
 
@@ -95,7 +95,7 @@ def test_backend_registry_unknown_backend_type(mock_client):
         BackendRegistry.from_config(
             client=mock_client,
             backend_configs=bad_config,
-            huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+            huggingface_model_puller="registry/nhx-api:release",
             available_backends={},
         )
 
@@ -117,7 +117,7 @@ def test_backend_config_from_yaml_to_registry(mock_client):
     registry = BackendRegistry.from_config(
         client=mock_client,
         backend_configs=parsed_configs,
-        huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+        huggingface_model_puller="registry/nhx-api:release",
     )
 
     assert registry.list_backends() == ["deployments_plugin"]
@@ -133,7 +133,7 @@ def test_backend_registry_no_enabled_backends_raises_error(mock_client):
         BackendRegistry.from_config(
             client=mock_client,
             backend_configs=config_with_no_enabled,
-            huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+            huggingface_model_puller="registry/nhx-api:release",
         )
 
 
@@ -148,31 +148,25 @@ def test_backend_registry_multiple_enabled_backends_raises_error(mock_client):
         BackendRegistry.from_config(
             client=mock_client,
             backend_configs=config_with_multiple_enabled,
-            huggingface_model_puller="nvcr.io/nvidia/nemo-microservices/nds-v2-huggingface-cli:25.10",
+            huggingface_model_puller="registry/nhx-api:release",
         )
 
 
 def test_deployments_plugin_missing_package_raises_guidance(mock_client):
     """Missing nemo-deployments-plugin should surface install guidance."""
-    import builtins
-
     from nhx.core.models.controllers.backends.registry import _resolve_backend_class, backend_classes
 
-    real_import = builtins.__import__
-
-    def mock_import(name: str, *args: object, **kwargs: object) -> object:
-        if name == "nhx.core.models.controllers.backends.deployments_plugin.backend":
-            raise ImportError("No module named 'nemo_deployments_plugin'")
-        return real_import(name, *args, **kwargs)
+    missing_plugin = ImportError("No module named 'nemo_deployments_plugin'")
+    registry_module = "nhx.core.models.controllers.backends.registry"
 
     with (
-        patch("builtins.__import__", side_effect=mock_import),
+        patch(f"{registry_module}._import_deployments_plugin_backend", side_effect=missing_plugin),
         pytest.raises(ImportError, match=r'pip install "nemo-helix\[all\]"'),
     ):
         _resolve_backend_class("deployments_plugin", backend_classes)
 
     with (
-        patch("builtins.__import__", side_effect=mock_import),
+        patch(f"{registry_module}._import_deployments_plugin_backend", side_effect=missing_plugin),
         pytest.raises(ImportError, match=r'pip install "nemo-helix\[all\]"'),
     ):
         BackendRegistry.from_config(
