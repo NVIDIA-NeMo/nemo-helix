@@ -27,18 +27,8 @@
         },
         {
           "package": {
-            "name": "aioboto3",
-            "version": "15.5.0",
-            "ecosystem": "PyPI"
-          },
-          "licenses": [
-            "Apache-2.0"
-          ]
-        },
-        {
-          "package": {
             "name": "aiobotocore",
-            "version": "2.25.1",
+            "version": "3.9.0",
             "ecosystem": "PyPI"
           },
           "licenses": [
@@ -288,7 +278,7 @@
         {
           "package": {
             "name": "boto3",
-            "version": "1.40.61",
+            "version": "1.43.46",
             "ecosystem": "PyPI"
           },
           "licenses": [
@@ -298,7 +288,7 @@
         {
           "package": {
             "name": "botocore",
-            "version": "1.40.61",
+            "version": "1.43.46",
             "ecosystem": "PyPI"
           },
           "licenses": [
@@ -1608,7 +1598,7 @@
         {
           "package": {
             "name": "litellm",
-            "version": "1.95.1",
+            "version": "1.100.4",
             "ecosystem": "PyPI"
           },
           "licenses": [
@@ -3268,7 +3258,7 @@
         {
           "package": {
             "name": "s3transfer",
-            "version": "0.14.0",
+            "version": "0.19.3",
             "ecosystem": "PyPI"
           },
           "licenses": [
@@ -3807,16 +3797,6 @@
         },
         {
           "package": {
-            "name": "types-aioboto3",
-            "version": "15.5.0",
-            "ecosystem": "PyPI"
-          },
-          "licenses": [
-            "MIT"
-          ]
-        },
-        {
-          "package": {
             "name": "types-aiobotocore",
             "version": "3.9.0",
             "ecosystem": "PyPI"
@@ -3828,7 +3808,7 @@
         {
           "package": {
             "name": "types-aiobotocore-s3",
-            "version": "2.25.2",
+            "version": "3.9.2",
             "ecosystem": "PyPI"
           },
           "licenses": [
@@ -3839,16 +3819,6 @@
           "package": {
             "name": "types-awscrt",
             "version": "0.34.1",
-            "ecosystem": "PyPI"
-          },
-          "licenses": [
-            "MIT"
-          ]
-        },
-        {
-          "package": {
-            "name": "types-s3transfer",
-            "version": "0.16.0",
             "ecosystem": "PyPI"
           },
           "licenses": [
