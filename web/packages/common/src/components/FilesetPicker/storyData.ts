@@ -105,7 +105,6 @@ export const retrieveFilesetHandler = (filesets: FilesetOutput[]) =>
       : HttpResponse.json({ detail: 'Not found' }, { status: 404 });
   });
 
-/** Adds each uploaded file to `filesByFileset`, so the listing handler returns it afterwards. */
 export const uploadFileHandler = (filesByFileset: Record<string, FilesetFileOutput[]>) =>
   http.put(
     '*/apis/files/v2/workspaces/:workspace/filesets/:name/-/*',

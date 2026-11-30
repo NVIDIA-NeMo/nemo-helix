@@ -18,20 +18,16 @@ type UploadItem = NonNullable<
 
 interface UploadState {
   item: UploadItem;
-  /** Aborts the request while it runs. */
   controller?: AbortController;
-  /** The fileset path, once uploaded. */
   path?: string;
 }
 
 export interface FilesetFileUploadProps {
   workspace: string;
   filesetName: string;
-  /** The fileset's current files, to refuse a name that is already taken. */
   files: readonly FilesetFileOutput[];
   acceptedFileExtensions?: readonly string[];
   uploadFile: UploadFilesetFile;
-  /** The picked file's path, or null. */
   selectedPath: string | null;
   onUploaded: (file: FilesetFileOutput) => void;
   onUploadedRemove: () => void;
@@ -54,7 +50,6 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
   const queryClient = useQueryClient();
   const [upload, setUpload] = useState<UploadState | null>(null);
 
-  // The card shows only while the selection is the uploaded file, or nothing before it finishes.
   const uploadCard = selectedPath === (upload?.path ?? null) ? upload : null;
   if (selectedPath && !uploadCard) {
     return null;
@@ -87,14 +82,18 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
       await queryClient.invalidateQueries({
         queryKey: getFilesetFilesQueryKey(workspace, filesetName),
       });
-      // Removed while the listing refreshed.
       if (controller.signal.aborted) {
+        setUpload(null);
         return;
       }
       setUpload({ item: { ...item, status: 'success' }, path: uploaded.path });
       onUploaded(uploaded);
     } catch (error) {
       if (controller.signal.aborted) {
+        void queryClient.invalidateQueries({
+          queryKey: getFilesetFilesQueryKey(workspace, filesetName),
+        });
+        setUpload(null);
         return;
       }
       const fallback = "Couldn't upload the file. Try again.";
@@ -133,7 +132,10 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
           }
         }}
         onFileRemove={() => {
-          uploadCard?.controller?.abort();
+          if (uploadCard?.controller) {
+            uploadCard.controller.abort();
+            return;
+          }
           setUpload(null);
           if (uploadCard?.path) {
             onUploadedRemove();
@@ -141,7 +143,6 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
         }}
         slotAnchor="Upload a file"
         attributes={{ UploadInputElement: { 'aria-label': 'Upload a file' } }}
-        // The file card takes the trigger's place, so only one upload affordance shows at a time.
         renderInput={(trigger) => (uploadCard ? null : trigger)}
       />
     </>
