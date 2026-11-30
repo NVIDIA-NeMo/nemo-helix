@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from nemo_agents_plugin.agent_config import AgentConfig
 from nemo_agents_plugin.agent_config_formats import AgentConfigFormatError, resolve_agent_config_for_deployment
 from nemo_agents_plugin.api.v2._perms import DeploymentPerms
-from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
+from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client, get_nemo_client
 from nemo_agents_plugin.authz import scope
 from nemo_agents_plugin.config import AgentsConfig
 from nemo_agents_plugin.entities import (
@@ -46,6 +46,7 @@ from nemo_agents_plugin.environment_resolution import (
     resolve_environment,
 )
 from nemo_agents_plugin.fabric.adapters import CUSTOM_IMAGE_HINT, UnknownAdapterError, validate_harness_kinds
+from nemo_agents_plugin.model_status import resolve_model_status
 from nemo_agents_plugin.plugin_managed_agents import derive_agent
 from nemo_agents_plugin.runner.deployments_backend import (
     image_entrypoint_unsupported_message,
@@ -56,6 +57,7 @@ from nemo_agents_plugin.schema import (
     DeploymentFilter,
     DeploymentModeAvailability,
     DeploymentModeList,
+    DeploymentModelStatusList,
     DeploymentPage,
 )
 from nemo_agents_plugin.spec_revision import SpecRevision, read_spec_revision
@@ -67,6 +69,7 @@ from nemo_helix_plugin.api.response_policy import PolicyRoutes
 from nemo_helix_plugin.auth import current_auth_context
 from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities import CLIENT_ERRORS
 from nemo_helix_plugin.entity_client import (
@@ -389,6 +392,26 @@ async def get_deployment(
         logger.exception("Failed to get deployment '%s'", name)
         raise HTTPException(status_code=500, detail="Failed to get deployment.") from exc
     return dep
+
+
+@router.get("/deployments/{name}/model-status", response_model=DeploymentModelStatusList, tags=["Agent Deployments"])
+@scope.read
+@path_rule(
+    callers=[CallerKind.PRINCIPAL],
+    permissions=[DeploymentPerms.READ],
+)
+async def get_deployment_model_status(
+    workspace: str,
+    name: str,
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    client: AsyncNemoClient = Depends(get_nemo_client),
+) -> DeploymentModelStatusList:
+    """Whether each model the deployment calls through the Inference Gateway can serve requests.
+
+    A ``running`` deployment only means the agent process is up; this checks the providers behind its models.
+    """
+    dep = await get_deployment(workspace=workspace, name=name, entity_client=entity_client)
+    return await resolve_model_status(client, dep.config)
 
 
 @router.delete("/deployments/{name}", status_code=204, tags=["Agent Deployments"])

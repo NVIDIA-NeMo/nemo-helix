@@ -604,6 +604,30 @@ class DeploymentModeAvailability(BaseModel):
     )
 
 
+ModelReadiness: TypeAlias = Literal["ready", "unavailable", "unknown"]
+
+
+class DeploymentModelStatus(BaseModel):
+    """Whether one model an agent deployment calls through the Inference Gateway can serve requests."""
+
+    model: str = Field(description="The `workspace/name` the agent calls, or its gateway URL when it names none.")
+    model_entity: str | None = Field(
+        default=None, description="The model entity the gateway routes it to, when it can be resolved statically."
+    )
+    provider: str | None = Field(default=None, description="The `workspace/name` of the provider that decided status.")
+    status: ModelReadiness = Field(
+        description="`unknown` when routing can't be resolved statically, such as through request middleware."
+    )
+    message: str = Field(default="", description="Why the model is not ready, when it isn't.")
+
+
+class DeploymentModelStatusList(BaseModel):
+    """Response for ``GET /v2/workspaces/{workspace}/deployments/{name}/model-status``."""
+
+    ready: bool = Field(description="False when any model is `unavailable`; `unknown` models don't count.")
+    data: list[DeploymentModelStatus]
+
+
 class DeploymentModeList(BaseModel):
     """Response for ``GET /v2/workspaces/{workspace}/deployment-modes``."""
 

@@ -633,6 +633,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/deployments/{name}/model-status:
+    get:
+      tags:
+      - Agent Deployments
+      summary: Get Deployment Model Status
+      description: 'Whether each model the deployment calls through the Inference
+        Gateway can serve requests.
+
+
+        A ``running`` deployment only means the agent process is up; this checks the
+        providers behind its models.'
+      operationId: get_deployment_model_status_apis_agents_v2_workspaces__workspace__deployments__name__model_status_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeploymentModelStatusList'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/agents/v2/workspaces/{workspace}/environment-specs:
     post:
       tags:
@@ -4100,6 +4138,61 @@ components:
       - data
       title: DeploymentModeList
       description: Response for ``GET /v2/workspaces/{workspace}/deployment-modes``.
+    DeploymentModelStatus:
+      properties:
+        model:
+          type: string
+          title: Model
+          description: The `workspace/name` the agent calls, or its gateway URL when
+            it names none.
+        model_entity:
+          title: Model Entity
+          description: The model entity the gateway routes it to, when it can be resolved
+            statically.
+          type: string
+        provider:
+          title: Provider
+          description: The `workspace/name` of the provider that decided status.
+          type: string
+        status:
+          type: string
+          enum:
+          - ready
+          - unavailable
+          - unknown
+          title: Status
+          description: '`unknown` when routing can''t be resolved statically, such
+            as through request middleware.'
+        message:
+          type: string
+          title: Message
+          description: Why the model is not ready, when it isn't.
+          default: ''
+      type: object
+      required:
+      - model
+      - status
+      title: DeploymentModelStatus
+      description: Whether one model an agent deployment calls through the Inference
+        Gateway can serve requests.
+    DeploymentModelStatusList:
+      properties:
+        ready:
+          type: boolean
+          title: Ready
+          description: False when any model is `unavailable`; `unknown` models don't
+            count.
+        data:
+          items:
+            $ref: '#/components/schemas/DeploymentModelStatus'
+          type: array
+          title: Data
+      type: object
+      required:
+      - ready
+      - data
+      title: DeploymentModelStatusList
+      description: Response for ``GET /v2/workspaces/{workspace}/deployments/{name}/model-status``.
     Endpoint:
       properties:
         name:

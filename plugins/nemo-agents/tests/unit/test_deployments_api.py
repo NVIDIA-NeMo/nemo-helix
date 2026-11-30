@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nemo_agents_plugin.api.v2 import deployments as deployments_router_module
-from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
+from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client, get_nemo_client
 from nemo_agents_plugin.config import AgentsConfig
 from nemo_agents_plugin.entities import (
     NAT_WORKFLOW_CONFIG_FORMAT,
@@ -28,6 +28,7 @@ from nemo_agents_plugin.entities import (
     ComputeResources,
     DeploymentStatus,
 )
+from nemo_agents_plugin.schema import DeploymentModelStatusList
 from nemo_deployments_plugin.config import DeploymentsConfig, ExecutorConfigEntry
 from nemo_deployments_plugin.entities import Deployment
 from nemo_helix_plugin.agents.types import ReferenceConfig
@@ -122,7 +123,9 @@ def _github_storage(revision: str, original_revision: str) -> GithubStorageConfi
     return GithubStorageConfig(owner="acme", repo="agents", revision=revision, original_revision=original_revision)
 
 
-def _test_client(mock_entity_client: AsyncMock, mock_files_client: AsyncMock | None = None) -> TestClient:
+def _test_client(
+    mock_entity_client: AsyncMock, mock_files_client: AsyncMock | None = None, nemo_client: object = None
+) -> TestClient:
     app = FastAPI()
     app.include_router(
         deployments_router_module.router,
@@ -130,6 +133,7 @@ def _test_client(mock_entity_client: AsyncMock, mock_files_client: AsyncMock | N
     )
     app.dependency_overrides[get_entity_client] = lambda: mock_entity_client
     app.dependency_overrides[get_files_client] = lambda: mock_files_client or _files_client()
+    app.dependency_overrides[get_nemo_client] = lambda: nemo_client
 
     return TestClient(app, raise_server_exceptions=False)
 
@@ -1149,3 +1153,29 @@ def test_inline_provider_secret_admission(
     assert "provider secret" in response.json()["detail"]
     assert "sensitive upstream" not in response.text
     entity_client.create.assert_not_awaited()
+
+
+def test_model_status_resolves_the_deployment_config() -> None:
+    entity_client = AsyncMock()
+    deployment = _make_deployment(status="running")
+    deployment.config = {"models": {"default": {"model": "default/llama"}}}
+    entity_client.get = AsyncMock(return_value=deployment)
+    client = _test_client(entity_client, nemo_client="platform-client")
+    resolved = DeploymentModelStatusList(ready=False, data=[])
+
+    with patch.object(deployments_router_module, "resolve_model_status", AsyncMock(return_value=resolved)) as resolve:
+        response = client.get("/apis/agents/v2/workspaces/default/deployments/fabric-dep/model-status")
+
+    assert response.status_code == 200
+    assert response.json() == {"ready": False, "data": []}
+    resolve.assert_awaited_once_with("platform-client", deployment.config)
+
+
+def test_model_status_404s_for_a_missing_deployment() -> None:
+    entity_client = AsyncMock()
+    entity_client.get = AsyncMock(side_effect=NemoEntityNotFoundError("missing"))
+    client = _test_client(entity_client, nemo_client="platform-client")
+
+    response = client.get("/apis/agents/v2/workspaces/default/deployments/missing/model-status")
+
+    assert response.status_code == 404

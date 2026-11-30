@@ -19,4 +19,4 @@ def get_files_client(client: AsyncNemoClient = Depends(get_nemo_client)) -> Asyn
     return AsyncFilesClient.from_client(client)
 
 
-__all__ = ["get_entity_client", "get_files_client"]
+__all__ = ["get_entity_client", "get_files_client", "get_nemo_client"]

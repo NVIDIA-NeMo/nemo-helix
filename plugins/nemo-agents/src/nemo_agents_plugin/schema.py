@@ -51,6 +51,12 @@ from nemo_helix_plugin.agents.types import (
     DeploymentModeList as DeploymentModeList,
 )
 from nemo_helix_plugin.agents.types import (
+    DeploymentModelStatus as DeploymentModelStatus,
+)
+from nemo_helix_plugin.agents.types import (
+    DeploymentModelStatusList as DeploymentModelStatusList,
+)
+from nemo_helix_plugin.agents.types import (
     RegisterAgentRequest as RegisterAgentRequest,
 )
 from nemo_helix_plugin.api.filter import ComparisonOperation, FilterOperation, LogicalOperation
