@@ -1344,8 +1344,8 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
     def list_(
         active: bool = typer.Option(False, "--active", help="Only accepted and running runs."),
         mine: bool = typer.Option(False, "--mine", help="Only runs you created."),
-        page: Annotated[int, page_option(help="One-based page number.", min=1)] = 1,
-        page_size: Annotated[int, page_size_option(help="Runs per page.", min=1, max=1000)] = 20,
+        page: Annotated[int, page_option()] = 1,
+        page_size: Annotated[int, page_size_option()] = 20,
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace of the runs; default: configured."),
         output_json: bool = typer.Option(False, "--json", help="Print the API page as JSON."),
     ) -> None:
@@ -1402,8 +1402,8 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
     def tasks(
         run_id: str = typer.Argument(..., help="Run name, e.g. run-7f3a…"),
         phase: MemberPhase | None = typer.Option(None, "--phase", help="Only tasks in this phase."),
-        page: Annotated[int, page_option(help="One-based page number.", min=1)] = 1,
-        page_size: Annotated[int, page_size_option(help="Tasks per page.", min=1, max=1000)] = 100,
+        page: Annotated[int, page_option()] = 1,
+        page_size: Annotated[int, page_size_option()] = 100,
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace of the run; default: configured."),
         output_json: bool = typer.Option(False, "--json", help="Print the API page as JSON."),
     ) -> None:

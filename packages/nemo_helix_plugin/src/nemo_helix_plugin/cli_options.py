@@ -216,22 +216,41 @@ def _reject_page_with_all_pages(ctx: typer.Context, param: typer.CallbackParam, 
     )
 
 
-def page_option(*, help: str = "Page number.", min: int | None = None) -> Any:
-    """Build the ``--page`` option, for a command whose ``--page`` help or bounds differ from :data:`PageOption`.
+# Every list route takes ``page >= 1`` and ``page_size >= 1``
+# (``nemo_helix_plugin.api.pagination.make_page_dep``), so the CLI checks the
+# same lower bound up front. The upper bound on ``page_size`` differs per route
+# and only the server knows it, so the CLI leaves that check to the server.
+_PAGE_MIN = 1
 
-    Use inside ``Annotated`` (``page: Annotated[int | None, page_option(help=...)] = None``).
+
+def _with_note(help: str, note: str | None) -> str:
+    return f"{help} {note}" if note else help
+
+
+def page_option(*, note: str | None = None) -> Any:
+    """Build the ``--page`` option, for a command that adds a note to its help or defaults to a page number.
+
+    *note* follows the standard help, e.g. ``page_option(note="Ignored with --agent.")``.
+    Use inside ``Annotated`` (``page: Annotated[int | None, page_option(note=...)] = None``).
     """
     return typer.Option(
-        "--page", help=help, min=min, rich_help_panel=PAGINATION_PANEL, callback=_reject_page_with_all_pages
+        "--page",
+        help=_with_note("Page number.", note),
+        min=_PAGE_MIN,
+        rich_help_panel=PAGINATION_PANEL,
+        callback=_reject_page_with_all_pages,
     )
 
 
-def page_size_option(*, help: str = "Page size.", min: int | None = None, max: int | None = None) -> Any:
-    """Build the ``--page-size`` option, for a command whose help or bounds differ from :data:`PageSizeOption`.
+def page_size_option(*, note: str | None = None) -> Any:
+    """Build the ``--page-size`` option, for a command that adds a note to its help or defaults to a page size.
 
-    Use inside ``Annotated`` (``page_size: Annotated[int | None, page_size_option(help=...)] = None``).
+    *note* follows the standard help. A default page size is the command's own choice; leave
+    it out (``None``) to get the route's default.
     """
-    return typer.Option("--page-size", help=help, min=min, max=max, rich_help_panel=PAGINATION_PANEL)
+    return typer.Option(
+        "--page-size", help=_with_note("Page size.", note), min=_PAGE_MIN, rich_help_panel=PAGINATION_PANEL
+    )
 
 
 # ``page: PageOption = None``, ``page_size: PageSizeOption = None``, ``all_pages: AllPagesOption = False``.
@@ -242,7 +261,7 @@ AllPagesOption = Annotated[
     bool,
     typer.Option(
         "--all-pages",
-        help="Fetch all pages",
+        help="Fetch all pages.",
         rich_help_panel=PAGINATION_PANEL,
         callback=_reject_page_with_all_pages,
     ),

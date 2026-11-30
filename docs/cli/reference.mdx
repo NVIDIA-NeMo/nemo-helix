@@ -332,8 +332,8 @@ nemo auth access-keys list [OPTIONS]
 
 **Pagination Options:**
 
-* `--page <INTEGER RANGE>`: Page number to retrieve. [default: 1]
-* `--page-size <INTEGER RANGE>`: Number of keys to retrieve per page. [default: 100]
+* `--page <INTEGER RANGE>`: Page number. [default: 1]
+* `--page-size <INTEGER RANGE>`: Page size. [default: 100]
 
 ##### nemo auth access-keys revoke
 
@@ -1661,9 +1661,9 @@ Filter filesets by name, description, purpose, storage_type, created_at, and upd
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo files filesets refresh
 
@@ -2087,9 +2087,9 @@ Filter deployment configs by workspace, project, model_entity_id, name, descript
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference deployment-configs get
 
@@ -2431,9 +2431,9 @@ Filter deployments by workspace, project, status, config, model_provider_id, nam
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference deployments list-models
 
@@ -3533,9 +3533,9 @@ Filter prompts by workspace, project, name, description, created_at, and updated
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference prompts get
 
@@ -3758,9 +3758,9 @@ Filter model providers by workspace, project, status, model_deployment_id, name,
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference providers get
 
@@ -4044,9 +4044,9 @@ Filter virtual models by workspace, project, name, default_model_entity, guardra
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number (1-indexed).
-* `--page-size <INTEGER>`: Number of results per page.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference virtual-models patch
 
@@ -4302,7 +4302,7 @@ nemo jobs get-logs [OPTIONS] NAME
 
 * `--limit <INTEGER>`: Maximum number of logs to return
 * `--page-cursor`: Page cursor
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 #### nemo jobs get-status
 
@@ -4373,9 +4373,9 @@ Filter jobs by workspace, project, name, status, source, created_at, and updated
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo jobs list-execution-profiles
 
@@ -4677,7 +4677,7 @@ nemo jobs attempts list [OPTIONS] JOB
 
 * `--page <INTEGER RANGE>`: Page number.
 * `--page-size <INTEGER RANGE>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo jobs attempts get
 
@@ -4918,9 +4918,9 @@ Filter steps by job, status, and source.
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo jobs steps get
 
@@ -5284,9 +5284,9 @@ Filter models by name, project, workspace, base_model, adapters, finetuning_type
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo models get
 
@@ -5661,9 +5661,9 @@ nemo secrets list [OPTIONS]
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo secrets get
 
@@ -5970,9 +5970,9 @@ nemo workspaces list [OPTIONS]
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo workspaces get
 
@@ -6424,8 +6424,8 @@ nemo agents optimize list-jobs [OPTIONS]
 **Pagination Options:**
 
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
-* `--all-pages`: Fetch all pages
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents optimize run-strategy
 
@@ -6536,7 +6536,7 @@ nemo agents list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 #### nemo agents get
 
@@ -6833,7 +6833,7 @@ nemo agents deployments list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents deployments get
 
@@ -6986,7 +6986,7 @@ nemo agents environment-specs list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents environment-specs get
 
@@ -7114,7 +7114,7 @@ nemo agents environments list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents environments get
 
@@ -7236,7 +7236,7 @@ nemo agents compute-specs list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents compute-specs get
 
@@ -7397,7 +7397,7 @@ nemo agents sessions list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents sessions get
 
@@ -7487,8 +7487,8 @@ nemo agents list-jobs [OPTIONS]
 **Pagination Options:**
 
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
-* `--all-pages`: Fetch all pages
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo agents evaluate
 
@@ -8226,8 +8226,8 @@ nemo data-designer list-jobs [OPTIONS]
 **Pagination Options:**
 
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
-* `--all-pages`: Fetch all pages
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo data-designer create
 
@@ -8773,9 +8773,9 @@ Filter guardrail configs by name, description, project, created_at, and updated_
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo guardrail configs get
 
@@ -8959,7 +8959,7 @@ nemo garak configs list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo garak configs get
 
@@ -9103,7 +9103,7 @@ nemo garak targets list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo garak targets get
 
@@ -9211,8 +9211,8 @@ nemo garak list-jobs [OPTIONS]
 **Pagination Options:**
 
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
-* `--all-pages`: Fetch all pages
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo garak audit
 
@@ -9403,8 +9403,8 @@ nemo anonymizer list-jobs [OPTIONS]
 **Pagination Options:**
 
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
-* `--all-pages`: Fetch all pages
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo anonymizer run
 
@@ -9585,8 +9585,8 @@ nemo evals runs list [OPTIONS]
 
 **Pagination Options:**
 
-* `--page <INTEGER RANGE>`: One-based page number. [default: 1]
-* `--page-size <INTEGER RANGE>`: Runs per page. [default: 20]
+* `--page <INTEGER RANGE>`: Page number. [default: 1]
+* `--page-size <INTEGER RANGE>`: Page size. [default: 20]
 
 ##### nemo evals runs status
 
@@ -9639,8 +9639,8 @@ nemo evals runs tasks [OPTIONS] RUN_ID
 
 **Pagination Options:**
 
-* `--page <INTEGER RANGE>`: One-based page number. [default: 1]
-* `--page-size <INTEGER RANGE>`: Tasks per page. [default: 100]
+* `--page <INTEGER RANGE>`: Page number. [default: 1]
+* `--page-size <INTEGER RANGE>`: Page size. [default: 100]
 
 ##### nemo evals runs cancel
 
@@ -9850,8 +9850,8 @@ nemo evals list-jobs [OPTIONS]
 **Pagination Options:**
 
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
-* `--all-pages`: Fetch all pages
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo evals agent-evaluate
 
@@ -10530,8 +10530,8 @@ nemo customization list-jobs [OPTIONS]
 **Pagination Options:**
 
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
-* `--all-pages`: Fetch all pages
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo customization automodel.jobs
 
@@ -10969,9 +10969,9 @@ nemo compass analysis status [OPTIONS]
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number (1-indexed). Ignored with `--agent`. [default: 1]
-* `--page-size <INTEGER>`: Items per page. Ignored with `--agent`. [default: 100]
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Ignored with `--agent`. [default: 1]
+* `--page-size <INTEGER RANGE>`: Page size. Ignored with `--agent`. [default: 100]
+* `--all-pages`: Fetch all pages.
 
 ### nemo safe-synthesizer
 
@@ -11030,8 +11030,8 @@ nemo safe-synthesizer list-jobs [OPTIONS]
 **Pagination Options:**
 
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
-* `--all-pages`: Fetch all pages
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo safe-synthesizer generate
 
@@ -11308,9 +11308,9 @@ Filter experiments by name, insight_id, is_favorite, show_evaluations_over_time,
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo experiments get
 
@@ -11550,9 +11550,9 @@ Filter annotations by span_id, session_id, kind, name, created_by, and created_a
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo intake annotations get
 
@@ -11691,9 +11691,9 @@ Filter evaluator results by span_id, session_id, name, data_type, created_by, va
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo intake evaluator-results get
 
@@ -12050,9 +12050,9 @@ Filter spans by session_id, trace_id, parent_span_id, project, evaluation_name, 
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo intake spans get
 
@@ -12198,9 +12198,9 @@ Filter spans by the same fields as the span list endpoint, then group matching s
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo intake traces
 
@@ -12308,9 +12308,9 @@ Filter root-span-backed traces by id, session_id, root status, root span started
 
 **Pagination Options:**
 
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo intake traces get
 

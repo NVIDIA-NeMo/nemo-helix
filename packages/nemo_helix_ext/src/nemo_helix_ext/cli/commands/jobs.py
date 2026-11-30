@@ -58,8 +58,6 @@ from nemo_helix_ext.cli.core.types import (
     PageOption,
     PageSizeOption,
     StreamOutputOption,
-    page_option,
-    page_size_option,
 )
 from nemo_helix_ext.cli.core.waiters import wait_for_platform_job
 
@@ -1405,8 +1403,8 @@ def list_attempts(
     job: Annotated[str, typer.Argument(help="Job name or ID.")],
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
     filter: Annotated[str | None, typer.Option("--filter", metavar="FILTER_JSON")] = None,
-    page: Annotated[int | None, page_option(min=1)] = None,
-    page_size: Annotated[int | None, page_size_option(min=1)] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["seq", "-seq"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,

@@ -46,9 +46,9 @@ from nemo_helix_ext.cli.core.types import (
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
-    page_option,
-    page_size_option,
 )
 
 app = create_typer_app(name="virtual_models", help="Manage virtual_models")
@@ -233,8 +233,8 @@ def list_virtual_models(
     filter_workspace: Annotated[
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, page_option(help="Page number (1-indexed).")] = None,
-    page_size: Annotated[int | None, page_size_option(help="Number of results per page.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         str | None, typer.Option("--sort", help="Sort field. Prefix with `-` for descending order.")
     ] = None,

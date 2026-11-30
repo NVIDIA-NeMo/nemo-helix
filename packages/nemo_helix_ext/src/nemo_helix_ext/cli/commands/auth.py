@@ -938,8 +938,8 @@ def create_access_key(
 @handle_errors
 def list_access_keys(
     ctx: typer.Context,
-    page: Annotated[int, page_option(help="Page number to retrieve.", min=1)] = 1,
-    page_size: Annotated[int, page_size_option(help="Number of keys to retrieve per page.", min=1, max=100)] = 100,
+    page: Annotated[int, page_option()] = 1,
+    page_size: Annotated[int, page_size_option()] = 100,
 ) -> None:
     """List Scoped Access Keys owned by the currently authenticated user.
 
