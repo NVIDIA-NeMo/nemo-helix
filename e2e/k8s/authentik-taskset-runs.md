@@ -99,8 +99,8 @@ The evidence JSON in `E2E_SERVICES_LOG_DIR` records each step. These are the out
 ## 5. Tear down
 
 ```bash
-kill "$(cat ~/.cache/nhx-e2e/nhx-authentik-reuse/port-forward.pid)"
-kind delete cluster --name nhx-authentik-reuse
+(source e2e/k8s/scripts/authentik_lib.sh && gateway_stop)   # stops only the gateway's port-forwards
+kind delete cluster --name "${KIND_CLUSTER_NAME:-nhx-authentik-reuse}"
 ```
 
 ## Friction
