@@ -37,10 +37,12 @@ from nemo_helix_ext.cli.core.help_formatter import collect_warnings, create_type
 from nemo_helix_ext.cli.core.pagination import PaginationType, collect_offset_pages, warn_if_more_pages
 from nemo_helix_ext.cli.core.stdin_utils import build_request_body, pop_exist_ok, validate_required_fields
 from nemo_helix_ext.cli.core.types import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
     StreamOutputOption,
 )
 from nemo_helix_ext.cli.core.waiters import wait_for_inference_deployment
@@ -268,7 +270,7 @@ def list_deployments(
     filter_workspace: Annotated[
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
+    page: PageOption = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
     sort: Annotated[
         str | None,
@@ -280,7 +282,7 @@ def list_deployments(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List ModelDeployments for a specific workspace.
 

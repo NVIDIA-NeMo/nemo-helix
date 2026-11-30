@@ -20,10 +20,12 @@ from nemo_helix_plugin.cli_input import (
 )
 from nemo_helix_plugin.cli_kwargs import build_kwargs, merge_filter_dict
 from nemo_helix_plugin.cli_options import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
     StreamOutputOption,
 )
 from nemo_helix_plugin.cli_output import (
@@ -201,7 +203,7 @@ def list_configs(
     ] = None,
     filter_name: Annotated[str | None, typer.Option("--filter.name", rich_help_panel="Filter Options")] = None,
     filter_project: Annotated[str | None, typer.Option("--filter.project", rich_help_panel="Filter Options")] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
+    page: PageOption = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
     sort: Annotated[
         GuardrailConfigSortField | None,
@@ -213,7 +215,7 @@ def list_configs(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List available guardrail configs.
 

@@ -22,9 +22,11 @@ from nemo_helix_plugin.cli_options import (
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
     StreamOutputOption,
     TimestampFormat,
     TimestampFormatOption,
+    page_option,
 )
 
 from nemo_helix_ext.cli.core.autocomplete import autocomplete_workspace
@@ -39,10 +41,12 @@ __all__ = [
     "ListOutputFormatOption",
     "NoTruncateOption",
     "OutputColumnsOption",
+    "PageOption",
     "StreamOutputOption",
     "TimestampFormat",
     "TimestampFormatOption",
     "WorkspaceFilterOption",
+    "page_option",
 ]
 
 WorkspaceFilterOption = Annotated[

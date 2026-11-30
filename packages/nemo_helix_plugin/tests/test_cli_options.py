@@ -18,6 +18,8 @@ reports something that looks broken but is not.
 from __future__ import annotations
 
 import inspect
+from collections.abc import Callable
+from typing import Annotated
 
 import pytest
 import typer
@@ -25,9 +27,12 @@ from nemo_helix_plugin._spec_flags import kw
 from nemo_helix_plugin.cli_options import (
     WORKSPACE_HELP,
     WORKSPACE_RESOLUTION,
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
+    PageOption,
     WorkspaceOption,
+    page_option,
     workspace_help,
     workspace_option,
 )
@@ -181,3 +186,57 @@ class TestOutputFormatOptions:
 
         result = runner.invoke(app, ["-f", "table"])
         assert result.exit_code == 2
+
+
+def _app_with_pagination() -> typer.Typer:
+    app = typer.Typer()
+
+    @app.command()
+    def show(page: PageOption = None, all_pages: AllPagesOption = False) -> None:
+        typer.echo(f"page={page} all_pages={all_pages}")
+
+    return app
+
+
+def _app_with_default_page() -> typer.Typer:
+    """A command whose ``--page`` defaults to 1, as some plugin lists do."""
+    app = typer.Typer()
+
+    @app.command()
+    def show(page: Annotated[int, page_option()] = 1, all_pages: AllPagesOption = False) -> None:
+        typer.echo(f"page={page} all_pages={all_pages}")
+
+    return app
+
+
+class TestPageWithAllPages:
+    """``--all-pages`` starts at page 1, so an explicit ``--page`` with it would silently drop earlier pages."""
+
+    @pytest.mark.parametrize(
+        "args", [["--page", "2", "--all-pages"], ["--all-pages", "--page", "2"], ["--page", "1", "--all-pages"]]
+    )
+    def test_explicit_page_with_all_pages_is_a_usage_error(self, args: list[str]) -> None:
+        result = runner.invoke(_app_with_pagination(), args)
+        assert result.exit_code == 2, result.output
+        assert "--page" in result.output
+        assert "can't be combined with --all-pages" in result.output
+
+    def test_explicit_page_is_rejected_even_when_it_has_a_default(self) -> None:
+        result = runner.invoke(_app_with_default_page(), ["--all-pages", "--page", "3"])
+        assert result.exit_code == 2, result.output
+
+    @pytest.mark.parametrize(
+        ("app_factory", "args", "expected"),
+        [
+            (_app_with_pagination, ["--page", "2"], "page=2 all_pages=False"),
+            (_app_with_pagination, ["--all-pages"], "page=None all_pages=True"),
+            (_app_with_pagination, [], "page=None all_pages=False"),
+            (_app_with_default_page, ["--all-pages"], "page=1 all_pages=True"),
+        ],
+    )
+    def test_either_option_alone_is_accepted(
+        self, app_factory: Callable[[], typer.Typer], args: list[str], expected: str
+    ) -> None:
+        result = runner.invoke(app_factory(), args)
+        assert result.exit_code == 0, result.output
+        assert result.output.strip() == expected

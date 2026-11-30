@@ -36,6 +36,7 @@ from nemo_helix_plugin.cli_options import (
     NoTruncateOption,
     OutputColumnsOption,
     WorkspaceOption,
+    page_option,
 )
 from nemo_helix_plugin.cli_output import Column, check_output_columns_with_format, format_output
 from nemo_helix_plugin.cli_pagination import (
@@ -88,7 +89,7 @@ JobSortOption = Annotated[
     JobsSort | None,
     typer.Option("--sort", help="Sort field. Prefix with '-' for descending. Default: -created_at."),
 ]
-PageOption = Annotated[int | None, typer.Option("--page", help="Page number. Needs exactly one job type.", min=1)]
+PageOption = Annotated[int | None, page_option(help="Page number. Needs exactly one job type.", min=1)]
 PageSizeOption = Annotated[int | None, typer.Option("--page-size", help="Number of jobs per page.", min=1)]
 
 

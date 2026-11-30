@@ -49,11 +49,14 @@ from nemo_helix_ext.cli.core.pagination import (
 )
 from nemo_helix_ext.cli.core.stdin_utils import read_data_input_with_flags, read_payload, validate_required_fields
 from nemo_helix_ext.cli.core.types import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
     StreamOutputOption,
+    page_option,
 )
 from nemo_helix_ext.cli.core.waiters import wait_for_platform_job
 
@@ -788,7 +791,7 @@ def get_logs_jobs(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """Get paginated logs for a platform job."""
     state: CLIContext = ctx.obj
@@ -901,7 +904,7 @@ def list_jobs(
     filter_workspace: Annotated[
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
+    page: PageOption = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
     sort: Annotated[
         Literal["created_at", "-created_at", "updated_at", "-updated_at", "source", "-source"] | None,
@@ -913,7 +916,7 @@ def list_jobs(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List platform jobs with filtering and pagination."""
     state: CLIContext = ctx.obj
@@ -1394,14 +1397,14 @@ def list_attempts(
     job: Annotated[str, typer.Argument(help="Job name or ID.")],
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
     filter: Annotated[str | None, typer.Option("--filter", metavar="FILTER_JSON")] = None,
-    page: Annotated[int | None, typer.Option("--page", min=1)] = None,
+    page: Annotated[int | None, page_option(min=1)] = None,
     page_size: Annotated[int | None, typer.Option("--page-size", min=1)] = None,
     sort: Annotated[Literal["seq", "-seq"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List execution attempts for a job."""
     state: CLIContext = ctx.obj
@@ -1711,7 +1714,7 @@ def list_steps(
     ] = None,
     filter_job: Annotated[str | None, typer.Option("--filter.job", rich_help_panel="Filter Options")] = None,
     filter_source: Annotated[str | None, typer.Option("--filter.source", rich_help_panel="Filter Options")] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
+    page: PageOption = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
     sort: Annotated[
         Literal["created_at", "-created_at", "updated_at", "-updated_at"] | None,
@@ -1723,7 +1726,7 @@ def list_steps(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List job steps with pagination and filtering."""
     state: CLIContext = ctx.obj

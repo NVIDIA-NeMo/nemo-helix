@@ -19,10 +19,12 @@ from nemo_helix_plugin.cli_input import (
 )
 from nemo_helix_plugin.cli_kwargs import build_kwargs, merge_filter_dict
 from nemo_helix_plugin.cli_options import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
     StreamOutputOption,
 )
 from nemo_helix_plugin.cli_output import (
@@ -243,7 +245,7 @@ def list_experiments(
     filter_show_evaluations_over_time: Annotated[
         bool | None, typer.Option("--filter.show-evaluations-over-time", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
+    page: PageOption = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
     sort: Annotated[
         Literal["-created_at", "created_at", "-updated_at", "updated_at", "-name", "name"] | None,
@@ -253,7 +255,7 @@ def list_experiments(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Experiments"""
     state = cli_state(ctx)

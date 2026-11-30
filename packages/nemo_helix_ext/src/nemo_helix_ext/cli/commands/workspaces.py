@@ -39,10 +39,12 @@ from nemo_helix_ext.cli.core.stdin_utils import (
     validate_required_fields,
 )
 from nemo_helix_ext.cli.core.types import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
     StreamOutputOption,
 )
 
@@ -282,14 +284,14 @@ def list_workspaces(
             help='Query filter expression. Supports text and JSON syntaxes:\n- Text: name:"value" AND status>500 with operators : ~ > >= < <= IN NOT IN AND OR and negation prefix -\n- Object (JSON): {"name":{"$like":"value"}} with operators $eq, $like, $lt, $lte, $gt, $gte, $in, $nin, $and, $or, $not',
         ),
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number")] = None,
+    page: PageOption = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Items per page")] = None,
     sort: Annotated[WorkspaceSortField | None, typer.Option("--sort", help="Sort field")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List all workspaces with pagination.
 
