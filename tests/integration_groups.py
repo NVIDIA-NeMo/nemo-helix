@@ -1,38 +1,106 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Package-based integration groups, balanced using CI JUnit durations.
+"""Path-based integration groups, balanced using CI JUnit durations.
 
-Select after normal collection/marker filtering so pytest.ini remains the source
-of discovery paths. Default/local integration runs still execute the whole suite.
+``--integration-group`` makes a CI runner collect only its own group's test files, and of those
+only the files that can hold integration tests (see ``may_hold_integration_tests``). Collecting the
+whole suite on every xdist worker to keep a few percent of it took about 4 minutes per group.
+Default/local integration runs still collect and run the whole suite.
 """
 
-from collections.abc import Generator
-from pathlib import Path
+from collections.abc import Generator, Iterable
+from fnmatch import fnmatch
+from functools import cache
+from pathlib import Path, PurePath
 
 import pytest
 
+#: Each group's path prefixes, relative to the repo root. The longest matching prefix wins; a path no
+#: prefix claims belongs to ``DEFAULT_GROUP``. Rebalance with CI JUnit durations when one group
+#: becomes the lane's long pole.
+INTEGRATION_GROUPS: dict[str, tuple[str, ...]] = {
+    "services": ("services",),
+    # Secrets joins platform tests to balance the groups.
+    "platform": ("services/core/secrets",),
+}
+DEFAULT_GROUP = "platform"
 
-def integration_group(path: Path) -> str:
-    """Assign a test path; secrets joins platform tests to balance the groups."""
-    if path.parts[:1] == ("services",) and path.parts[:3] != ("services", "core", "secrets"):
-        return "services"
-    return "platform"
+#: Every conftest that auto-marks integration tests does so for files under a directory of this name.
+_INTEGRATION_DIR = "/integration/"
+
+
+def integration_group(path: PurePath) -> str:
+    """Assign a path relative to the repo root to its group."""
+    posix = path.as_posix()
+    best, best_length = DEFAULT_GROUP, -1
+    for group, prefixes in INTEGRATION_GROUPS.items():
+        for prefix in prefixes:
+            if (posix == prefix or posix.startswith(f"{prefix}/")) and len(prefix) > best_length:
+                best, best_length = group, len(prefix)
+    return best
+
+
+@cache
+def may_hold_integration_tests(path: Path) -> bool:
+    """Whether a test file can collect integration tests.
+
+    The conftests mark tests under an ``integration`` directory; anywhere else, the file has to name
+    the mark itself (``pytestmark = pytest.mark.integration`` or ``@pytest.mark.integration``).
+    ``pytest_deselected`` below fails any collection that finds an integration test this misses.
+    """
+    return _INTEGRATION_DIR in str(path) or b"mark.integration" in path.read_bytes()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--integration-group",
-        choices=("services", "platform"),
+        choices=tuple(INTEGRATION_GROUPS),
         default=None,
         help="Run one duration-balanced integration group (requires -m integration).",
     )
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    group = config.getoption("integration_group")
+    if group is None:
+        return None
+    # Files only: directories stay collected, so every conftest still loads. Some conftests mark
+    # tests outside their own directory (xdist groups, service pools).
+    if not any(fnmatch(collection_path.name, pattern) for pattern in config.getini("python_files")):
+        return None
+    if integration_group(collection_path.relative_to(config.rootpath)) != group:
+        return True
+    return None if may_hold_integration_tests(collection_path) else True
+
+
+def _check_skippable_files_hold_no_integration_tests(items: Iterable[pytest.Item]) -> None:
+    missed = sorted(
+        {
+            str(item.path)
+            for item in items
+            if item.get_closest_marker("integration") is not None and not may_hold_integration_tests(item.path)
+        }
+    )
+    if missed:
+        raise pytest.UsageError(
+            "--integration-group would skip these files, yet they hold integration tests: "
+            + ", ".join(missed)
+            + ". Name the mark in the file (pytestmark = pytest.mark.integration) or move it under an"
+            " integration/ directory."
+        )
+
+
+def pytest_deselected(items: list[pytest.Item]) -> None:
+    # Unit runs deselect every integration test, so the required unit lane checks the whole suite.
+    _check_skippable_files_hold_no_integration_tests(items)
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> Generator[None, None, None]:
     # Run last, after auto-marking, -m deselection, and service-pool expansion.
     yield
+    _check_skippable_files_hold_no_integration_tests(items)
     group = config.getoption("integration_group")
     if group is None:
         return
