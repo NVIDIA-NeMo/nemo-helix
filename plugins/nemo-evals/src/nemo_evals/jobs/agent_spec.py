@@ -1174,9 +1174,9 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
     """
 
     # Replies describe an accepted job, not a request: an offline job whose trials are in its tasks file shows
-    # neither `target` nor `trials`, so the request-side ``oneOf`` doesn't apply. Unknown fields are ignored,
-    # so a stored spec from a later release still renders, and a client parsing replies keeps working when a
-    # field is added.
+    # neither `target` nor `trials`, so the request-side ``oneOf`` doesn't apply. Unknown top-level fields are
+    # ignored, so a stored spec from a later release that adds one still renders, and a client parsing replies
+    # keeps working. The nested models (targets, tasks) still refuse unknown fields.
     model_config = ConfigDict(json_schema_extra=None, extra="ignore")
 
     tasks: Annotated[list[ResolvedTask], Field(min_length=1)] | None = Field(
@@ -1198,7 +1198,7 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         default=None,
         exclude_if=lambda value: value is None,
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
-        "record. Helix doesn't delete it.",
+        "record. Helix deletes it once the job succeeds.",
     )
 
     @model_validator(mode="after")

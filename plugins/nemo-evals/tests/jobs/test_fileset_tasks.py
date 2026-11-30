@@ -253,7 +253,7 @@ def test_the_worker_loads_the_tasks_the_job_froze(ctx: ClientContext, snapshot: 
     [config] = [step.config for step in attempt.platform_spec.steps if TASKS_FROM_KEY in step.config]
     job_ctx = MagicMock(spec=JobContext, workspace="default", job_id=attempt.job, attempt_id=attempt.id)
 
-    loaded = load_attempt_tasks(config, ctx=job_ctx, client=ctx.client)
+    loaded = load_attempt_tasks(config, ctx=job_ctx, client=ctx.client).config
 
     assert loaded["tasks"] == frozen
     assert all((task["spec"].get("provenance") is not None) == (snapshot is not None) for task in loaded["tasks"])

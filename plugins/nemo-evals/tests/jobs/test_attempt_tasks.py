@@ -3,21 +3,23 @@
 
 """Agent-evaluate step configs leave their tasks on the job attempt, and workers read them back."""
 
+import asyncio
 import hashlib
 import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 from nemo_evals.jobs import agent_compiler
+from nemo_evals.jobs import agent_evaluate as agent_evaluate_module
 from nemo_evals.jobs import attempt_tasks as attempt_tasks_module
 from nemo_evals.jobs.agent_compiler import compile_agent_eval_job
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob, AsyncAgentEvalJob
-from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec
+from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec, FrozenTasksRef
 from nemo_evals.jobs.attempt_tasks import (
     FROZEN_TASKS_PATH,
     TASK_SERVICE_NAME,
@@ -25,6 +27,7 @@ from nemo_evals.jobs.attempt_tasks import (
     TASKS_FROM_ATTEMPT,
     TASKS_FROM_KEY,
     AttemptTasksError,
+    discard_frozen_tasks_file,
     freeze_tasks_in_file,
     frozen_tasks_bytes,
     frozen_tasks_digest,
@@ -45,7 +48,7 @@ from nemo_evals.taskset_runs.plan_storage import (
     StoredPlan,
 )
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
-from nemo_helix_plugin.client.errors import PermissionDeniedError
+from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.types import HelixJobAttemptResponse, HelixJobSpec, HelixJobStatus
@@ -115,12 +118,12 @@ class _Platform:
 class _TaskClients:
     """Stands in for the platform's client provider and records each task client it builds."""
 
-    def __init__(self, platform: _Platform) -> None:
-        self.platform = platform
+    def __init__(self, sync_client: Callable[[], NemoClient]) -> None:
+        self.sync_client = sync_client
         self.built: list[tuple[str, str | None, NemoClient]] = []
 
     def __call__(self, service_name: str, *, workspace: str | None = None) -> NemoClient:
-        client = self.platform.sync_client()
+        client = self.sync_client()
         self.built.append((service_name, workspace, client))
         return client
 
@@ -211,9 +214,10 @@ def _stored_and_compiled(spec: AgentEvalSpec) -> tuple[dict, HelixJobSpec, dict]
 def test_a_marked_config_gets_its_tasks_back_from_its_own_attempt(harbor_spec: AgentEvalSpec) -> None:
     stored, compiled, config = _stored_and_compiled(harbor_spec)
     platform = _Platform(_attempt_body(stored, compiled))
-    restored = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client())
+    restored, tasks_file = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client())
     assert platform.paths == [f"/apis/jobs/v2/workspaces/default/jobs/{JOB}/attempts/{ATTEMPT}"]
     assert AgentEvalSpec.model_validate(restored) == harbor_spec
+    assert tasks_file is None
 
 
 @pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])
@@ -236,7 +240,7 @@ def test_both_workers_run_the_attempts_tasks(
         AgentEvalJob().run(config, ctx=_ctx(), client=platform.sync_client())
     else:
         monkeypatch.setattr(AsyncAgentEvalJob, "_run_with_client", run)
-        monkeypatch.setattr(attempt_tasks_module, "get_task_nemo_client", _TaskClients(platform))
+        monkeypatch.setattr(attempt_tasks_module, "get_task_nemo_client", _TaskClients(platform.sync_client))
         AsyncAgentEvalJob().run(config, ctx=_ctx(), async_client=MagicMock(spec=AsyncNemoClient))
     assert seen == [harbor_spec]
     assert len(platform.paths) == 1
@@ -250,7 +254,7 @@ def test_the_async_worker_reads_through_a_provider_built_task_client(
     The async worker's own client is never used for it: a loop-local copy of it would lose those settings.
     """
     stored, compiled, config = _stored_and_compiled(harbor_spec)
-    task_clients = _TaskClients(_Platform(_attempt_body(stored, compiled)))
+    task_clients = _TaskClients(_Platform(_attempt_body(stored, compiled)).sync_client)
     monkeypatch.setattr(attempt_tasks_module, "get_task_nemo_client", task_clients)
     async_client = MagicMock(spec=AsyncNemoClient)
     monkeypatch.setattr(AsyncAgentEvalJob, "_run_with_client", lambda self, config, **_: {"status": "completed"})
@@ -265,7 +269,8 @@ def test_the_async_worker_reads_through_a_provider_built_task_client(
 
 def test_a_config_without_the_marker_reads_nothing(harbor_spec: AgentEvalSpec) -> None:
     config = harbor_spec.model_dump(mode="json")
-    assert load_attempt_tasks(config, ctx=_ctx(job_id=None, attempt_id=None), client=None) is config
+    loaded = load_attempt_tasks(config, ctx=_ctx(job_id=None, attempt_id=None), client=None)
+    assert loaded.config is config and loaded.tasks_file is None
 
 
 def test_tasks_that_dont_match_the_digest_are_refused(harbor_spec: AgentEvalSpec) -> None:
@@ -348,10 +353,11 @@ def test_a_job_stored_with_its_tasks_in_a_file_gets_them_back_from_that_file(
     stored, body = _frozen(harbor_spec.model_dump(mode="json"))
     platform = _FrozenPlatform(_attempt_body(stored, compiled), body)
 
-    restored = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client())
+    restored, tasks_file = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client())
 
     assert platform.paths == [f"/apis/jobs/v2/workspaces/default/jobs/{JOB}/attempts/{ATTEMPT}", FILE_PATH]
     assert AgentEvalSpec.model_validate(restored) == harbor_spec
+    assert tasks_file == FrozenTasksRef.model_validate(stored["frozen_tasks"])
 
 
 def test_a_job_stored_with_its_tasks_in_a_file_replies_with_their_count_and_the_file(
@@ -418,10 +424,11 @@ def test_a_null_pointer_leaves_the_tasks_inline(harbor_spec: AgentEvalSpec) -> N
     stored["frozen_tasks"] = None
     platform = _Platform(_attempt_body(stored, compiled))
 
-    restored = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client())
+    restored, tasks_file = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client())
 
     assert platform.paths == [f"/apis/jobs/v2/workspaces/default/jobs/{JOB}/attempts/{ATTEMPT}"]
     assert AgentEvalSpec.model_validate(restored) == harbor_spec
+    assert tasks_file is None
 
 
 def test_an_offline_jobs_trials_come_back_from_the_file_too(harbor_spec: AgentEvalSpec) -> None:
@@ -431,7 +438,7 @@ def test_an_offline_jobs_trials_come_back_from_the_file_too(harbor_spec: AgentEv
     # Any compiled job serves as the attempt's platform spec; the worker reads only the attempt's spec.
     platform = _FrozenPlatform(_attempt_body(stored, _compiled(harbor_spec)), body)
 
-    restored = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client())
+    restored = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client()).config
 
     assert restored["tasks"] == spec["tasks"] and restored["trials"] == spec["trials"]
 
@@ -468,7 +475,7 @@ def test_a_frozen_tasks_file_at_another_path_is_read_by_its_digest(harbor_spec: 
     other_path = f"/apis/files/v2/workspaces/default/filesets/{FILESET}/-/frozen/other.json"
     platform = _FrozenPlatform(_attempt_body(stored, compiled), body, file_path=other_path)
 
-    restored = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client())
+    restored = load_attempt_tasks(config, ctx=_ctx(), client=platform.sync_client()).config
 
     assert AgentEvalSpec.model_validate(restored) == harbor_spec
 
@@ -524,6 +531,163 @@ def test_the_file_bytes_hash_to_the_step_config_digest(harbor_spec: AgentEvalSpe
 
 
 # --- Freezing a new job's tasks in a file ----------------------------------------------------------------
+
+
+# --- Deleting the tasks file once the run succeeds -----------------------------------------------------------
+
+
+def _attempt_platform(spec: AgentEvalSpec, *, in_file: bool) -> tuple[dict, Callable[[], NemoClient]]:
+    """The step config of a job that keeps ``spec``'s tasks in a file or inline, and a client that serves its attempt."""
+    stored, compiled, config = _stored_and_compiled(spec)
+    if not in_file:
+        return config, _Platform(_attempt_body(stored, compiled)).sync_client
+    stored, body = _frozen(spec.model_dump(mode="json"))
+    return config, _FrozenPlatform(_attempt_body(stored, compiled), body).sync_client
+
+
+def _run_worker(
+    job_class: type[AgentEvalJob | AsyncAgentEvalJob],
+    config: dict,
+    sync_client: Callable[[], NemoClient],
+    monkeypatch: pytest.MonkeyPatch,
+    run: Callable[..., dict],
+    discarded: list[tuple[object, FrozenTasksRef]],
+) -> None:
+    """Run ``job_class``'s worker over ``config`` with ``run`` in place of the evaluation, recording what it deletes."""
+    monkeypatch.setattr(
+        agent_evaluate_module,
+        "discard_frozen_tasks_file",
+        lambda client, tasks_file: discarded.append((client, tasks_file)),
+    )
+    if job_class is AgentEvalJob:
+        monkeypatch.setattr(AgentEvalJob, "_run_sync", run)
+        client = sync_client()
+        AgentEvalJob().run(config, ctx=_ctx(), client=client)
+    else:
+        monkeypatch.setattr(AsyncAgentEvalJob, "_run_with_client", run)
+        monkeypatch.setattr(attempt_tasks_module, "get_task_nemo_client", _TaskClients(sync_client))
+        client = MagicMock(spec=AsyncNemoClient)
+        AsyncAgentEvalJob().run(config, ctx=_ctx(), async_client=client)
+    assert all(used is client for used, _ in discarded), "deleted through another client than the worker's"
+
+
+@pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])
+def test_a_run_that_succeeded_deletes_its_tasks_file(
+    harbor_spec: AgentEvalSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    job_class: type[AgentEvalJob | AsyncAgentEvalJob],
+) -> None:
+    config, sync_client = _attempt_platform(harbor_spec, in_file=True)
+
+    discarded: list[tuple[object, FrozenTasksRef]] = []
+
+    _run_worker(
+        job_class, config, sync_client, monkeypatch, lambda self, config, **_: {"status": "completed"}, discarded
+    )
+
+    assert [tasks_file.ref for _, tasks_file in discarded] == [FILE_REF]
+
+
+@pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])
+def test_a_run_that_scored_nothing_keeps_its_tasks_file_for_the_rerun(
+    harbor_spec: AgentEvalSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    job_class: type[AgentEvalJob | AsyncAgentEvalJob],
+) -> None:
+    # `status: failed` exits the step non-zero, so the job ends in error and can be rerun.
+    config, sync_client = _attempt_platform(harbor_spec, in_file=True)
+
+    discarded: list[tuple[object, FrozenTasksRef]] = []
+
+    _run_worker(job_class, config, sync_client, monkeypatch, lambda self, config, **_: {"status": "failed"}, discarded)
+
+    assert discarded == []
+
+
+@pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])
+def test_a_run_that_raised_keeps_its_tasks_file_for_the_rerun(
+    harbor_spec: AgentEvalSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    job_class: type[AgentEvalJob | AsyncAgentEvalJob],
+) -> None:
+    config, sync_client = _attempt_platform(harbor_spec, in_file=True)
+
+    def run(self: object, config: dict, **_: object) -> dict:
+        raise RuntimeError("the bundle didn't save")
+
+    discarded: list[tuple[object, FrozenTasksRef]] = []
+
+    with pytest.raises(RuntimeError, match="the bundle didn't save"):
+        _run_worker(job_class, config, sync_client, monkeypatch, run, discarded)
+
+    assert discarded == []
+
+
+@pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])
+def test_a_job_with_its_tasks_inline_has_no_file_to_delete(
+    harbor_spec: AgentEvalSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    job_class: type[AgentEvalJob | AsyncAgentEvalJob],
+) -> None:
+    config, sync_client = _attempt_platform(harbor_spec, in_file=False)
+    discarded: list[tuple[object, FrozenTasksRef]] = []
+
+    _run_worker(
+        job_class, config, sync_client, monkeypatch, lambda self, config, **_: {"status": "completed"}, discarded
+    )
+
+    assert discarded == []
+
+
+_TASKS_FILE = FrozenTasksRef(ref=FILE_REF, digest="0" * 64)
+
+
+def test_deleting_a_tasks_file_deletes_its_fileset_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = MagicMock()
+    monkeypatch.setattr(attempt_tasks_module, "FilesClient", MagicMock(from_client=MagicMock(return_value=files)))
+
+    discard_frozen_tasks_file(MagicMock(spec=NemoClient), _TASKS_FILE)
+
+    files.delete_fileset.assert_called_once_with(workspace="default", name=FILESET)
+
+
+def test_the_async_worker_deletes_its_tasks_file_through_an_isolated_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = MagicMock()
+    files.delete_fileset = AsyncMock()
+    monkeypatch.setattr(attempt_tasks_module, "AsyncFilesClient", MagicMock(from_client=MagicMock(return_value=files)))
+    worker_client = MagicMock(spec=AsyncNemoClient)
+    isolated: list[object] = []
+
+    def run_isolated(client: object, fn: Callable[[Any], Any]) -> Any:
+        isolated.append(client)
+        return asyncio.run(fn(MagicMock(spec=AsyncNemoClient)))
+
+    monkeypatch.setattr(attempt_tasks_module, "run_with_isolated_async_client", run_isolated)
+
+    discard_frozen_tasks_file(worker_client, _TASKS_FILE)
+
+    assert isolated == [worker_client]
+    files.delete_fileset.assert_awaited_once_with(workspace="default", name=FILESET)
+
+
+@pytest.mark.parametrize(
+    ("error", "warned"),
+    [
+        (NotFoundError(httpx.Response(404, request=httpx.Request("DELETE", BASE))), False),
+        (RuntimeError("files are down"), True),
+    ],
+    ids=["already deleted", "delete failed"],
+)
+def test_a_tasks_file_that_cannot_be_deleted_leaves_the_run_as_it_ended(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception, warned: bool
+) -> None:
+    files = MagicMock()
+    files.delete_fileset.side_effect = error
+    monkeypatch.setattr(attempt_tasks_module, "FilesClient", MagicMock(from_client=MagicMock(return_value=files)))
+
+    discard_frozen_tasks_file(MagicMock(spec=NemoClient), _TASKS_FILE)
+
+    assert ("Failed to delete frozen tasks file" in caplog.text) is warned
 
 
 def _offline(spec: AgentEvalSpec) -> AgentEvalSpec:

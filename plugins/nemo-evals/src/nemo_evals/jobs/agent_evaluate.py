@@ -55,6 +55,7 @@ from nemo_evals.jobs.agent_spec import (
     AgentTarget,
     FabricRunnerTarget,
     FilesetTaskSource,
+    FrozenTasksRef,
     GymRunnerTarget,
     HarborRunnerTarget,
     ModelTarget,
@@ -65,7 +66,7 @@ from nemo_evals.jobs.agent_spec import (
     registered_agent_files_receipt,
     validate_task_collection,
 )
-from nemo_evals.jobs.attempt_tasks import freeze_tasks_in_file, load_attempt_tasks
+from nemo_evals.jobs.attempt_tasks import discard_frozen_tasks_file, freeze_tasks_in_file, load_attempt_tasks
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
 from nemo_evals.jobs.fileset_tasks import authorize_snapshot_publish, load_task_inputs, publish_snapshot
 from nemo_evals.jobs.gateway_models import (
@@ -1039,6 +1040,18 @@ def _trial_gateway(target: Target | None) -> tuple[ModelRef, list[str]] | None:
     return None
 
 
+def _discard_tasks_file_after_success(
+    tasks_file: FrozenTasksRef | None, output: dict, client: NemoClient | AsyncNemoClient
+) -> None:
+    """Delete the job's tasks file once its run has succeeded.
+
+    The evaluation is the job's last step. A run that scored nothing returns ``status: failed``, which ends the job
+    in error, and the Jobs service reruns such a job from the same tasks, so the file stays for it.
+    """
+    if tasks_file is not None and output.get("status") == "completed":
+        discard_frozen_tasks_file(client, tasks_file)
+
+
 class AgentEvalJob(_AgentEvalJobBase):
     """Public/local agent-evaluation job that runs through sync typed clients."""
 
@@ -1050,7 +1063,10 @@ class AgentEvalJob(_AgentEvalJobBase):
         client: NemoClient,
     ) -> dict:
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
-        return self._run_sync(load_attempt_tasks(config, ctx=ctx, client=client), ctx=ctx, client=client)
+        loaded = load_attempt_tasks(config, ctx=ctx, client=client)
+        output = self._run_sync(loaded.config, ctx=ctx, client=client)
+        _discard_tasks_file_after_success(loaded.tasks_file, output, client)
+        return output
 
 
 class AsyncAgentEvalJob(_AgentEvalJobBase):
@@ -1064,5 +1080,7 @@ class AsyncAgentEvalJob(_AgentEvalJobBase):
         async_client: AsyncNemoClient,
     ) -> dict:
         """Run the agent evaluation in a task container and persist async side effects."""
-        config = load_attempt_tasks(config, ctx=ctx)
-        return self._run_with_client(config, ctx=ctx, platform_client=async_client, async_client=async_client)
+        loaded = load_attempt_tasks(config, ctx=ctx)
+        output = self._run_with_client(loaded.config, ctx=ctx, platform_client=async_client, async_client=async_client)
+        _discard_tasks_file_after_success(loaded.tasks_file, output, async_client)
+        return output

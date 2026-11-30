@@ -3931,7 +3931,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/FrozenTasksRef'
           description: The file that holds the job's tasks and trials, set when the
-            job keeps them outside its record. Helix doesn't delete it.
+            job keeps them outside its record. Helix deletes it once the job succeeds.
       type: object
       title: AgentEvalOutputSpec
       description: 'An agent evaluation as its job stores and returns it.

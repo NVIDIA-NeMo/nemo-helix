@@ -20,20 +20,23 @@ its exact bytes; the worker downloads it and checks those bytes against the step
 them.
 
 The job route freezes a new job's tasks in a file (:func:`freeze_tasks_in_file`): ``tasks.json`` in a new
-fileset of the job's workspace with a random name, which the job's replies show. Helix never deletes that
-fileset; deleting it is left to the user.
+fileset of the job's workspace with a random name, which the job's replies show. The worker deletes that fileset
+once the run has succeeded (:func:`discard_frozen_tasks_file`). A job that ends in error keeps it, because the Jobs
+service reruns such a job from the same tasks.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 from functools import partial
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from filesets import parse_fileset_ref
 from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec, FrozenTasksRef
+from nemo_evals.jobs.utils import run_with_isolated_async_client
 from nemo_evals.taskset_runs.plan_storage import (
     PlanDigestMismatchError,
     delete_fileset_ref,
@@ -41,12 +44,15 @@ from nemo_evals.taskset_runs.plan_storage import (
     store_in_new_fileset,
 )
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.client_provider import get_task_nemo_client
 from nemo_helix_plugin.files.client import AsyncFilesClient, FilesClient
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.types import StoredJobSpec
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+logger = logging.getLogger(__name__)
 
 TASKS_FROM_KEY: Final = "tasks_from"
 TASKS_DIGEST_KEY: Final = "tasks_digest"
@@ -74,6 +80,14 @@ class FrozenTasks(BaseModel):
 
     tasks: list[Any]
     trials: list[Any] | None = None
+
+
+class AttemptTasks(NamedTuple):
+    """A step config with its frozen tasks restored, and the file they were read from, if any."""
+
+    config: dict
+    #: The job's tasks file; ``None`` when the tasks came from the attempt's spec or the config already held them.
+    tasks_file: FrozenTasksRef | None
 
 
 class StoredAttemptSpec(BaseModel):
@@ -154,8 +168,8 @@ def step_config_without_tasks(spec: dict) -> dict:
     return config
 
 
-def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | None = None) -> dict:
-    """``config`` with its frozen tasks and trials restored from the job attempt it runs in.
+def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | None = None) -> AttemptTasks:
+    """``config`` with its frozen tasks and trials restored from the job attempt it runs in, and the file they came from.
 
     A config without :data:`TASKS_FROM_KEY` (a local run, a taskset-run task Job, a job compiled before
     the tasks moved out) is returned unchanged, and nothing is read.
@@ -169,7 +183,7 @@ def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | No
             attempt; the read fails; or the attempt's tasks don't match the digest.
     """
     if TASKS_FROM_KEY not in config:
-        return config
+        return AttemptTasks(config, None)
     rest = dict(config)
     source = rest.pop(TASKS_FROM_KEY)
     expected = rest.pop(TASKS_DIGEST_KEY, None)
@@ -182,10 +196,12 @@ def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | No
     job, attempt_id = ctx.job_id, ctx.attempt_id
     try:
         if client is not None:
-            frozen = _frozen_tasks(client, workspace=ctx.workspace, job=job, attempt=attempt_id, expected=expected)
+            frozen, tasks_file = _frozen_tasks(
+                client, workspace=ctx.workspace, job=job, attempt=attempt_id, expected=expected
+            )
         else:
             with get_task_nemo_client(TASK_SERVICE_NAME, workspace=ctx.workspace) as task_client:
-                frozen = _frozen_tasks(
+                frozen, tasks_file = _frozen_tasks(
                     task_client, workspace=ctx.workspace, job=job, attempt=attempt_id, expected=expected
                 )
     except AttemptTasksError:
@@ -193,14 +209,46 @@ def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | No
     except Exception as exc:
         raise AttemptTasksError(f"could not read the tasks of job {job!r} from its attempt {attempt_id!r}") from exc
     rest.update(frozen.model_dump())
-    return rest
+    return AttemptTasks(rest, tasks_file)
 
 
-def _frozen_tasks(client: NemoClient, *, workspace: str, job: str, attempt: str, expected: str) -> FrozenTasks:
-    """The attempt's tasks and trials, from its spec or from the file its spec names, checked against ``expected``."""
+def discard_frozen_tasks_file(client: NemoClient | AsyncNemoClient, tasks_file: FrozenTasksRef) -> None:
+    """Delete the fileset that holds a job's frozen tasks, logging rather than raising.
+
+    For a job whose run has succeeded: the Jobs service reruns only a job that ended in error, and the run's
+    result bundle keeps its tasks and trials (``tasks.jsonl``, ``trials.jsonl``), so nothing reads the file again.
+    """
+    try:
+        workspace, name, _ = parse_fileset_ref(tasks_file.ref, workspace_fallback=None)
+        if isinstance(client, AsyncNemoClient):
+            run_with_isolated_async_client(
+                client,
+                lambda async_client: AsyncFilesClient.from_client(async_client).delete_fileset(
+                    workspace=workspace, name=name
+                ),
+            )
+        else:
+            FilesClient.from_client(client).delete_fileset(workspace=workspace, name=name)
+    except NotFoundError:
+        # Already gone: the user deleted it.
+        return
+    except Exception:
+        logger.warning(
+            "Failed to delete frozen tasks file %s; it can be removed by hand", tasks_file.ref, exc_info=True
+        )
+
+
+def _frozen_tasks(
+    client: NemoClient, *, workspace: str, job: str, attempt: str, expected: str
+) -> tuple[FrozenTasks, FrozenTasksRef | None]:
+    """The attempt's tasks and trials, from its spec or from the file its spec names, checked against ``expected``.
+
+    Also returns that file, or ``None`` when the spec holds the tasks.
+    """
     spec = _attempt_spec(client, workspace=workspace, job=job, attempt=attempt)
     if spec.frozen_tasks is not None:
-        return _read_frozen_tasks_file(client, spec.frozen_tasks, workspace=workspace, expected=expected)
+        frozen = _read_frozen_tasks_file(client, spec.frozen_tasks, workspace=workspace, expected=expected)
+        return frozen, spec.frozen_tasks
     if spec.tasks is None:
         raise AttemptTasksError(f"attempt {attempt!r} of job {job!r} has no task list in its spec")
     frozen = FrozenTasks(tasks=spec.tasks, trials=spec.trials)
@@ -210,7 +258,7 @@ def _frozen_tasks(client: NemoClient, *, workspace: str, job: str, attempt: str,
             f"the tasks on attempt {attempt!r} of job {job!r} don't match its step config "
             f"(expected {expected}, got {actual}); refusing to run them"
         )
-    return frozen
+    return frozen, None
 
 
 def _read_frozen_tasks_file(
@@ -262,9 +310,11 @@ __all__ = [
     "TASKS_FROM_ATTEMPT",
     "TASKS_FROM_KEY",
     "TASK_SERVICE_NAME",
+    "AttemptTasks",
     "AttemptTasksError",
     "FrozenTasks",
     "StoredAttemptSpec",
+    "discard_frozen_tasks_file",
     "frozen_tasks_bytes",
     "freeze_tasks_in_file",
     "frozen_tasks_digest",
