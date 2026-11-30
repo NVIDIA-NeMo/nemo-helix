@@ -47,14 +47,26 @@ authentik_admin() {
     return "${status}"
 }
 
-# The gateway on GATEWAY_URL, restarted whenever kubectl port-forward drops (it does, under load).
-gateway_keepalive() {
-    local pid_file="${STATE_DIR}/port-forward.pid"
-    [[ -f "${pid_file}" ]] && kill "$(cat "${pid_file}")" 2>/dev/null || true
-    # run.sh's own port-forward holds the port.
+# Free the gateway port: stop gateway_keepalive's loop and the kubectl it runs, and run.sh's own port-forward.
+gateway_stop() {
+    local pid_file="${STATE_DIR}/port-forward.pid" loop children
+    if [[ -f "${pid_file}" ]]; then
+        loop="$(cat "${pid_file}")"
+        children="$(pgrep -P "${loop}" || true)"
+        kill "${loop}" 2>/dev/null || true
+        # shellcheck disable=SC2086 # one PID per word
+        [[ -n "${children}" ]] && kill ${children} 2>/dev/null || true
+        rm -f "${pid_file}"
+    fi
     [[ -f "${CLUSTER_DIR}/port-forward.pid" ]] && kill "$(cat "${CLUSTER_DIR}/port-forward.pid")" 2>/dev/null || true
     rm -f "${CLUSTER_DIR}/port-forward.pid"
     sleep 1
+}
+
+# The gateway on GATEWAY_URL, restarted whenever kubectl port-forward drops (it does, under load).
+gateway_keepalive() {
+    local pid_file="${STATE_DIR}/port-forward.pid"
+    gateway_stop
     nohup bash -c "while true; do
         kubectl --kubeconfig '${KUBECONFIG}' --context '${KUBE_CONTEXT}' -n '${NAMESPACE}' \
             port-forward svc/nemo-helix-envoy '${GATEWAY_PORT}:8080'

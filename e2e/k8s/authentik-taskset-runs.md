@@ -25,8 +25,12 @@ authenticate through token exchange, so it doesn't run without it.
 
 The platform images must match your node's architecture:
 
-- **amd64:** use CI's published images. Set `NHX_E2E_IMAGE_REGISTRY=ghcr.io/nvidia-nemo/nemo-helix` and set
-  `NHX_E2E_IMAGE_TAG` to a commit SHA on `main`. Log in to `ghcr.io` first.
+- **amd64:** use CI's published images. Log in to `ghcr.io` first, then:
+
+  ```bash
+  export NHX_E2E_IMAGE_REGISTRY=ghcr.io/nvidia-nemo/nemo-helix NHX_E2E_IMAGE_TAG=<a commit SHA on main>
+  ```
+
 - **arm64 (Apple silicon):** CI publishes amd64 images only, and an arm64 node can't run them. Build the four
   images locally (15–25 min the first time):
 
@@ -36,14 +40,16 @@ The platform images must match your node's architecture:
       DOCKER_PLATFORMS=linux/arm64 IMAGE_REGISTRY=local BAKE_TAG="${tag}"
   ```
 
-  Then set `NHX_E2E_IMAGE_REGISTRY=local`, `NHX_E2E_IMAGE_TAG="${tag}"` and `NHX_E2E_LOAD_IMAGES=1`, so the setup
-  loads the images into kind.
+  Then export the variables; `NHX_E2E_LOAD_IMAGES=1` makes the setup load the images into kind:
+
+  ```bash
+  export NHX_E2E_IMAGE_REGISTRY=local NHX_E2E_IMAGE_TAG="${tag}" NHX_E2E_LOAD_IMAGES=1
+  ```
 
 ## 2. Set up the cluster
 
 ```bash
-NHX_E2E_IMAGE_REGISTRY=local NHX_E2E_IMAGE_TAG="${tag}" NHX_E2E_LOAD_IMAGES=1 \
-    e2e/k8s/scripts/setup_authentik_taskset_runs.sh
+e2e/k8s/scripts/setup_authentik_taskset_runs.sh   # uses the image variables exported in section 1
 ```
 
 On an existing cluster this takes about 3 minutes; a new one takes longer. The setup creates the kind cluster
@@ -59,13 +65,14 @@ These are the builder registry's password, the signing key, app passwords and to
 ## 3. Run the test
 
 ```bash
-state=~/.cache/nhx-e2e/nhx-authentik-reuse
-set -a; source "${state}/env"; set +a   # KUBECONFIG, kube context, gateway URL, gateway CA
+state=~/.cache/nhx-e2e/${KIND_CLUSTER_NAME:-nhx-authentik-reuse}
+set -a; source "${state}/env"; set +a   # cluster name, KUBECONFIG, kube context, gateway URL, gateway CA
 e2e/k8s/scripts/authentik_user_token.sh nemo-user "${state}/nemo-user.token"
 NHX_E2E_ACCESS_TOKEN="$(cat "${state}/nemo-user.token")" NHX_E2E_WORKLOAD_TOKEN_EXCHANGE=true \
     _TYPER_FORCE_DISABLE_TERMINAL=1 E2E_SERVICES_LOG_DIR="${state}/runs/latest" \
     uv run --frozen pytest e2e/test_taskset_runs.py --kubernetes --cluster-url "${NHX_E2E_CLUSTER_URL}" \
-    --feature taskset-runs -m taskset_runs_e2e -v --no-cov --junitxml="${state}/runs/latest/junit.xml"
+    --feature taskset-runs --feature taskset-runs-cancel -m "taskset_runs_e2e or taskset_runs_cancel_e2e" \
+    -v --no-cov --junitxml="${state}/runs/latest/junit.xml"
 ```
 
 - **The user:** `nemo-user` is a non-admin editor, the case the Job-identity bugs are about. To see whether an

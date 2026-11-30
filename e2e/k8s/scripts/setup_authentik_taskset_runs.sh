@@ -45,6 +45,7 @@ log "run.sh up k8s on ${CLUSTER} with $(image nhx-api)"
 helm repo add authentik https://charts.goauthentik.io --force-update >/dev/null
 helm dependency build k8s/helm >/dev/null
 helm dependency build contrib/auth/authentik/helm >/dev/null
+gateway_stop  # a previous setup's gateway holds the port run.sh checks
 NHX_AUTHENTIK_K8S_CLUSTER_NAME="${CLUSTER}" contrib/auth/authentik/run.sh up k8s --runtime kind --image "$(image nhx-api)"
 [[ -f "${KUBECONFIG}" ]] || die "run.sh wrote no kubeconfig at ${KUBECONFIG}"
 
@@ -116,6 +117,8 @@ key="${STATE_DIR}/builder-signing-key.pem"
 )
 
 exports=(
+    # The token script and other helpers find this cluster's CA and state by it.
+    "KIND_CLUSTER_NAME=${CLUSTER}"
     "KUBECONFIG=${KUBECONFIG}"
     "KUBE_CONTEXT=${KUBE_CONTEXT}"
     "NHX_E2E_KUBE_CONTEXT=${KUBE_CONTEXT}"
