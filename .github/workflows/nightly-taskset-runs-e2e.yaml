@@ -59,6 +59,7 @@ jobs:
       source_sha: ${{ steps.plan.outputs.source_sha }}
       copies: ${{ steps.plan.outputs.copies }}
       families: ${{ steps.bake.outputs.families }}
+      auths: ${{ steps.rows.outputs.auths }}
     steps:
       - id: plan
         shell: bash
@@ -80,6 +81,19 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ steps.plan.outputs.source_sha }}
+
+      # A revision from before the auth rows has no harness for them: run only its auth-off row.
+      - name: Select rows
+        id: rows
+        shell: bash
+        run: |
+          set -euo pipefail
+          auths='["off", "on"]'
+          if [[ ! -f e2e/k8s/scripts/setup_authentik_taskset_runs.sh ]]; then
+            echo "::notice::No auth-row harness at this revision: running the auth-off row only"
+            auths='["off"]'
+          fi
+          echo "auths=${auths}" >> "${GITHUB_OUTPUT}"
 
       - name: Select Bake image families
         id: bake
@@ -184,7 +198,8 @@ jobs:
       fail-fast: false
       matrix:
         copy: ${{ fromJSON(needs.plan.outputs.copies) }}
-        auth: ["off", "on"]
+        # ["off", "on"]; ["off"] for a revision without the auth-row harness (see Plan).
+        auth: ${{ fromJSON(needs.plan.outputs.auths) }}
         workload_token_exchange: [true, false]
         exclude:
           - auth: "off"

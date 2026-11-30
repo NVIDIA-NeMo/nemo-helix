@@ -62,13 +62,11 @@ kubectl -n "${NAMESPACE}" create secret docker-registry builder-registry-pull \
     --docker-server="nemo-helix-builder-registry.${NAMESPACE}.svc.cluster.local:5000" \
     --docker-username=builder --docker-password="$(cat "${password_file}")" \
     --dry-run=client -o yaml | kubectl -n "${NAMESPACE}" apply -f - >/dev/null
-if kubectl -n opensandbox-system get deploy opensandbox-server >/dev/null 2>&1; then
-    log "OpenSandbox already installed"
-else
-    log "installing OpenSandbox"
-    KUBE_NAMESPACE="${NAMESPACE}" BATCHSANDBOX_TEMPLATE=e2e/k8s/values/batchsandbox-kind-template.yaml \
-        SANDBOX_PULL_SECRET=builder-registry-pull e2e/k8s/scripts/install_opensandbox_minikube.sh
-fi
+# Always: the installer is idempotent, and a server another setup left may point at another namespace or lack the
+# pull secret and API key this one needs.
+log "installing OpenSandbox"
+KUBE_NAMESPACE="${NAMESPACE}" BATCHSANDBOX_TEMPLATE=e2e/k8s/values/batchsandbox-kind-template.yaml \
+    SANDBOX_PULL_SECRET=builder-registry-pull e2e/k8s/scripts/install_opensandbox_minikube.sh
 
 # 4. Evals, builder and taskset runs. No --wait: a hook can hold it for its whole timeout with every pod ready.
 log "helm upgrade with e2e/k8s/values/authentik-taskset-runs.yaml"

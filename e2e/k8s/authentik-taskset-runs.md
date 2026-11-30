@@ -25,10 +25,15 @@ authenticate through token exchange, so it doesn't run without it.
 
 The platform images must match your node's architecture:
 
-- **amd64:** use CI's published images. Log in to `ghcr.io` first, then:
+- **amd64:** use CI's published images. Log in to `ghcr.io` first, then pull the four images; the setup loads
+  them from the local Docker into kind, which has no `ghcr.io` credentials:
 
   ```bash
-  export NHX_E2E_IMAGE_REGISTRY=ghcr.io/nvidia-nemo/nemo-helix NHX_E2E_IMAGE_TAG=<a commit SHA on main>
+  export NHX_E2E_IMAGE_REGISTRY=ghcr.io/nvidia-nemo/nemo-helix NHX_E2E_IMAGE_TAG=<a commit SHA on main> \
+      NHX_E2E_LOAD_IMAGES=1
+  for image in nhx-api nhx-tasks nhx-builder-tasks nhx-kaniko; do
+      docker pull "${NHX_E2E_IMAGE_REGISTRY}/${image}:${NHX_E2E_IMAGE_TAG}"
+  done
   ```
 
 - **arm64 (Apple silicon):** CI publishes amd64 images only, and an arm64 node can't run them. Build the four
@@ -68,7 +73,9 @@ These are the builder registry's password, the signing key, app passwords and to
 state=~/.cache/nhx-e2e/${KIND_CLUSTER_NAME:-nhx-authentik-reuse}
 set -a; source "${state}/env"; set +a   # cluster name, KUBECONFIG, kube context, gateway URL, gateway CA
 e2e/k8s/scripts/authentik_user_token.sh nemo-user "${state}/nemo-user.token"
-NHX_E2E_ACCESS_TOKEN="$(cat "${state}/nemo-user.token")" NHX_E2E_WORKLOAD_TOKEN_EXCHANGE=true \
+token="$(cat "${state}/nemo-user.token")"
+NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}" NHX_ACCESS_TOKEN="${token}" NHX_E2E_ACCESS_TOKEN="${token}" \
+    NHX_E2E_WORKLOAD_TOKEN_EXCHANGE=true \
     _TYPER_FORCE_DISABLE_TERMINAL=1 E2E_SERVICES_LOG_DIR="${state}/runs/latest" \
     uv run --frozen pytest e2e/test_taskset_runs.py --kubernetes --cluster-url "${NHX_E2E_CLUSTER_URL}" \
     --feature taskset-runs --feature taskset-runs-cancel -m "taskset_runs_e2e or taskset_runs_cancel_e2e" \
@@ -81,6 +88,8 @@ NHX_E2E_ACCESS_TOKEN="$(cat "${state}/nemo-user.token")" NHX_E2E_WORKLOAD_TOKEN_
 - **The cancel test:** the command runs it too, as the nightly does. It builds its own images and adds up to 15
   minutes; drop `taskset_runs_cancel_e2e` from `-m` to skip it.
 - **The token:** it expires after 1 hour, so mint a new one for each run.
+- **The platform and the user:** the command sets `NHX_BASE_URL` and `NHX_ACCESS_TOKEN` itself. The E2E fixtures
+  keep any your shell already exports, which would run the test on another platform or as another user.
 
 ## 4. Read the result
 

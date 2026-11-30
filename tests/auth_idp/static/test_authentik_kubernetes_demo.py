@@ -2123,9 +2123,13 @@ def test_authentik_taskset_runs_overlay_extends_the_demo_and_the_kind_values() -
 def test_nightly_taskset_run_matrix_covers_only_supported_auth_modes() -> None:
     workflow = _load_yaml(Path(".github/workflows/nightly-taskset-runs-e2e.yaml"))
     matrix = workflow["jobs"]["kind-taskset-runs-e2e"]["strategy"]["matrix"]
+    # Plan picks the auth axis: both when the revision has the auth-row harness, as this one does.
+    assert matrix["auth"] == "${{ fromJSON(needs.plan.outputs.auths) }}"
+    (select_rows,) = [step for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "rows"]
+    assert """auths='["off", "on"]'""" in select_rows["run"]
     rows = {
         (auth, exchange)
-        for auth in matrix["auth"]
+        for auth in ("off", "on")
         for exchange in matrix["workload_token_exchange"]
         if not any(
             {"auth": auth, "workload_token_exchange": exchange}.items() >= exclusion.items()

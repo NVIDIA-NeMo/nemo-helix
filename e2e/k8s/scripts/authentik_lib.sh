@@ -15,7 +15,6 @@ NAMESPACE="${NHX_AUTHENTIK_K8S_NAMESPACE:-nemo-authentik}"
 RELEASE="${NHX_AUTHENTIK_K8S_HELM_RELEASE:-authentik-demo}"
 GATEWAY_PORT="${NHX_AUTHENTIK_K8S_GATEWAY_PORT:-18082}"
 GATEWAY_URL="https://127.0.0.1:${GATEWAY_PORT}"
-AUTHENTIK_API_PORT="${AUTHENTIK_API_PORT:-19000}"
 STATE_DIR="${NHX_E2E_STATE_DIR:-${HOME}/.cache/nhx-e2e/${CLUSTER}}"
 GENERATED_DIR="${REPO_ROOT}/contrib/auth/authentik/.generated"
 CLUSTER_DIR="${GENERATED_DIR}/k8s/${CLUSTER}"
@@ -29,21 +28,37 @@ log() { printf '[authentik-e2e] %s\n' "$*" >&2; }
 die() { printf '[authentik-e2e] error: %s\n' "$*" >&2; exit 1; }
 
 # authentik_admin <command> <args...>: authentik_admin.py through a short-lived port-forward to the Authentik
-# server. The bootstrap token comes from run.sh's generated authentik.env and never reaches the log.
+# server. The bootstrap token comes from run.sh's generated authentik.env and never reaches the log. kubectl picks a
+# free loopback port and reports it once bound, so the token only ever goes to this forward, never to whatever else
+# may listen on a fixed port.
 authentik_admin() {
-    kubectl --context "${KUBE_CONTEXT}" -n "${NAMESPACE}" port-forward svc/authentik-server "${AUTHENTIK_API_PORT}:80" \
-        >/dev/null 2>&1 &
+    local out port="" status=0
+    out="$(mktemp)"
+    kubectl --context "${KUBE_CONTEXT}" -n "${NAMESPACE}" port-forward --address 127.0.0.1 svc/authentik-server :80 \
+        >"${out}" 2>&1 &
     local forward=$!
-    local status=0
-    for _ in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:${AUTHENTIK_API_PORT}/" && break; sleep 1; done
+    for _ in $(seq 1 30); do
+        port="$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) .*/\1/p' "${out}" | head -1)"
+        [[ -n "${port}" ]] && break
+        kill -0 "${forward}" 2>/dev/null || break
+        sleep 1
+    done
+    if [[ -z "${port}" ]]; then
+        kill "${forward}" 2>/dev/null || true
+        local reason
+        reason="$(tail -2 "${out}")"
+        rm -f "${out}"
+        die "Authentik port-forward did not start: ${reason}"
+    fi
     (
         set -a
         # shellcheck disable=SC1091
         source "${GENERATED_DIR}/authentik.env"
         set +a
-        AUTHENTIK_API="http://127.0.0.1:${AUTHENTIK_API_PORT}" python3 "${REPO_ROOT}/e2e/k8s/scripts/authentik_admin.py" "$@"
+        AUTHENTIK_API="http://127.0.0.1:${port}" python3 "${REPO_ROOT}/e2e/k8s/scripts/authentik_admin.py" "$@"
     ) || status=$?
     kill "${forward}" 2>/dev/null || true
+    rm -f "${out}"
     return "${status}"
 }
 

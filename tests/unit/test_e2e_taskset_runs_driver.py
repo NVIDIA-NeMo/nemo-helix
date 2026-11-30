@@ -12,6 +12,7 @@ reject, and a model change breaks the factories on the PR that makes it. Their v
 deployed namespace.
 """
 
+import base64
 import json
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -63,6 +64,7 @@ from e2e.taskset_runs_driver import (
     parse_results,
     parse_status,
     read_bundle,
+    token_identity,
 )
 
 RUN = "run-0123456789abcdef"
@@ -1057,8 +1059,21 @@ def job_body(name: str, status: str, job_id: str, created_at: str = NOW) -> dict
     }
 
 
-def pod_body(name: str, job: str, *, service_account: str = WORKLOAD_SERVICE_ACCOUNT, token: bool = True) -> dict:
+SUBMITTER = "nemo-user@example.com"
+
+
+def pod_body(
+    name: str,
+    job: str,
+    *,
+    service_account: str = WORKLOAD_SERVICE_ACCOUNT,
+    token: bool = True,
+    principal: dict[str, Any] | str | None = None,
+) -> dict:
     env = [{"name": "NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "value": "/var/run/token"}] if token else []
+    if principal is not None:
+        value = principal if isinstance(principal, str) else json.dumps(principal)
+        env.append({"name": "NHX_PRINCIPAL", "value": value})
     return {
         "metadata": {"namespace": "nemo", "name": name, "labels": {"nhx.nvidia.com/job_id": job}},
         "spec": {"serviceAccountName": service_account, "containers": [{"name": "main", "env": env}]},
@@ -1223,6 +1238,7 @@ def test_check_workload_identity_passes_when_every_pod_runs_as_the_job_service_a
         ([pod_body("p1", "j1", service_account="default")], "ServiceAccount 'default'"),
         ([pod_body("p1", "j1", token=False)], "workload token missing"),
         ([pod_body("p1", "j1"), pod_body("p2", "j2", token=False)], "p2 ran as .*workload token missing"),
+        ([pod_body("p1", "j1", principal={"email": SUBMITTER})], f"NHX_PRINCIPAL '{SUBMITTER}'"),
     ],
 )
 def test_check_workload_identity_fails_on_a_pod_acting_as_the_submitter(pods: list[dict], message: str) -> None:
@@ -1230,14 +1246,64 @@ def test_check_workload_identity_fails_on_a_pod_acting_as_the_submitter(pods: li
         check_workload_identity(parse_job_pods({"items": pods}), exchange=True)
 
 
-def test_check_workload_identity_without_exchange_wants_no_workload_token() -> None:
-    check_workload_identity(parse_job_pods({"items": [pod_body("p1", "j1", token=False)]}), exchange=False)
-    with pytest.raises(AssertionError, match=r"exchange is off, but \['p2'\] mounted the workload token"):
-        check_workload_identity(
-            parse_job_pods({"items": [pod_body("p1", "j1", token=False), pod_body("p2", "j2")]}), exchange=False
-        )
-    with pytest.raises(AssertionError, match="no Job pods"):
-        check_workload_identity([], exchange=False)
+def as_submitter(name: str, job: str, **principal: Any) -> dict:
+    return pod_body(name, job, token=False, principal={"id": SUBMITTER, "email": SUBMITTER, **principal})
+
+
+def test_check_workload_identity_without_exchange_passes_when_every_pod_acts_as_the_submitter() -> None:
+    pods = parse_job_pods({"items": [as_submitter("p1", "j1"), as_submitter("p2", "j2")]})
+
+    check_workload_identity(pods, exchange=False, submitter=SUBMITTER)
+
+
+@pytest.mark.parametrize(
+    ("pods", "message"),
+    [
+        ([], "no Job pods"),
+        (
+            [as_submitter("p1", "j1"), pod_body("p2", "j2", principal={"email": SUBMITTER})],
+            r"p2 \(workload token mounted",
+        ),
+        ([pod_body("p1", "j1", token=False)], r"p1 .*principal None"),
+        ([as_submitter("p1", "j1", email="admin@example.com")], r"principal 'admin@example.com'"),
+        ([as_submitter("p1", "j1", on_behalf_of="someone-else")], r"on behalf of 'someone-else'"),
+        ([pod_body("p1", "j1", token=False, principal="not json")], r"principal '<unreadable>'"),
+    ],
+)
+def test_check_workload_identity_without_exchange_fails_on_a_pod_not_acting_as_the_submitter(
+    pods: list[dict], message: str
+) -> None:
+    with pytest.raises(AssertionError, match=message):
+        check_workload_identity(parse_job_pods({"items": pods}), exchange=False, submitter=SUBMITTER)
+
+
+def test_check_workload_identity_without_exchange_needs_the_submitter() -> None:
+    with pytest.raises(AssertionError, match="needs the submitter"):
+        check_workload_identity(parse_job_pods({"items": [as_submitter("p1", "j1")]}), exchange=False)
+
+
+def test_parse_job_pods_falls_back_to_the_principal_id() -> None:
+    (pod,) = parse_job_pods({"items": [pod_body("p1", "j1", token=False, principal={"id": "svc-1"})]})
+
+    assert (pod.principal, pod.on_behalf_of) == ("svc-1", None)
+
+
+def unsigned_jwt(claims: dict[str, Any]) -> str:
+    def part(value: dict[str, Any]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+    return f"{part({'alg': 'none'})}.{part(claims)}."
+
+
+def test_token_identity_reads_the_email_then_the_subject() -> None:
+    assert token_identity(unsigned_jwt({"sub": "abc", "email": SUBMITTER})) == SUBMITTER
+    assert token_identity(unsigned_jwt({"sub": "abc"})) == "abc"
+
+
+@pytest.mark.parametrize("token", ["opaque-token", unsigned_jwt({"aud": "x"}), "a.bm90IGpzb24.c"])
+def test_token_identity_rejects_a_token_without_an_identity(token: str) -> None:
+    with pytest.raises(ValueError):
+        token_identity(token)
 
 
 def test_check_workload_discovery() -> None:

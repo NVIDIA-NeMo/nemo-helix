@@ -65,6 +65,7 @@ from e2e.taskset_runs_driver import (
     cli_contexts,
     evidence_dir,
     login_hint,
+    token_identity,
 )
 
 pytestmark = [
@@ -177,7 +178,11 @@ def test_taskset_run_on_kubernetes(
             pods = driver.job_pods()  # image-build and task Jobs; their pods outlive the test (TTL 1 h)
             driver.evidence.record("test_1", job_pods=pods)
             assert os.environ.get("NHX_E2E_KUBE_CONTEXT"), "[identity] needs NHX_E2E_KUBE_CONTEXT"
-            check_workload_identity(pods, exchange=exchange)
+            # Whom the row meant to submit as: an inherited NHX_ACCESS_TOKEN could have submitted as someone else.
+            token = os.environ.get("NHX_E2E_ACCESS_TOKEN")
+            submitter = token_identity(token) if token else None
+            driver.evidence.record("test_1", submitter=submitter)
+            check_workload_identity(pods, exchange=exchange, submitter=submitter)
 
     with subtests.test("task jobs"):
         jobs, attempts = driver.task_jobs(status)
@@ -226,7 +231,12 @@ def _created_ref(driver: RunDriver, dataset: Path, tasks: str) -> str:
     out = driver.cli("evals", "tasksets", "create", "--harbor-dir", str(dataset), "--tasks", tasks, cap=120)
     assert out.returncode == 0, f"[build] `tasksets create` exited {out.returncode}: {out.stderr.strip()}"
     ref = out.stdout.strip().splitlines()[-1]  # without --json the last line is the ref
-    built = driver.cli("evals", "tasksets", "build-images", ref, "--wait", cap=900)
+    try:
+        built = driver.cli("evals", "tasksets", "build-images", ref, "--wait", cap=900)
+    except subprocess.TimeoutExpired as exc:  # a failed build Job can leave the wait hanging; name it if there is one
+        if failure := driver.build_failure("build", since):
+            raise AssertionError(failure) from exc
+        raise
     if built.returncode != 0 and (failure := driver.build_failure("build", since)):
         raise AssertionError(failure)
     assert built.returncode == 0, f"[build] `build-images {ref}` exited {built.returncode}: {built.stdout[-2000:]}"

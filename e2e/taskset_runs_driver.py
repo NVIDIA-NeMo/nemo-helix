@@ -14,6 +14,7 @@ fails at the boundary, and ``ty`` checks every field a checker reads.
 This module must not import ``e2e.conftest``: the unit tests load it without the e2e harness.
 """
 
+import base64
 import json
 import os
 import re
@@ -74,6 +75,8 @@ _CLEANUP_RESERVE = 60.0  # of CLEANUP, kept for the cancels however slow the dia
 _JOB_WORKSPACE_LABEL = "nhx.nvidia.com/job_workspace_id"
 _JOB_ID_LABEL = "nhx.nvidia.com/job_id"
 WORKLOAD_SERVICE_ACCOUNT = "nemo-helix-jobs"
+#: How the Jobs controller passes the submitter to a Job when workload token exchange is off.
+NHX_PRINCIPAL = "NHX_PRINCIPAL"
 #: The last ``SomethingError: message`` in a Job's log; stops at a JSON string's escapes and quotes.
 _EXCEPTION = re.compile(r"[\w.]+(?:Error|Exception): [^\n\"\\]*")
 #: Failed ``runs status`` polls in a row that ``wait`` rides out, such as a gateway 502 or a dropped port-forward.
@@ -173,6 +176,10 @@ class JobPod:
     phase: str
     service_account: str
     workload_token: bool  # the container gets NHX_WORKLOAD_IDENTITY_TOKEN_FILE
+    # Without the workload token the Jobs controller passes the submitter as NHX_PRINCIPAL: its email (or ID), and
+    # whom it acts for. None when no container has NHX_PRINCIPAL.
+    principal: str | None = None
+    on_behalf_of: str | None = None
 
 
 #: Each task's newest image build, by task name.
@@ -241,7 +248,9 @@ def parse_job_pods(body: Mapping[str, Any]) -> list[JobPod]:
     pods = []
     for item in body.get("items", []):
         spec = item.get("spec") or {}
-        env = {var.get("name") for container in spec.get("containers", []) for var in container.get("env") or []}
+        variables = [var for container in spec.get("containers", []) for var in container.get("env") or []]
+        env = {var.get("name") for var in variables}
+        principal = next((_principal(var.get("value")) for var in variables if var.get("name") == NHX_PRINCIPAL), {})
         pods.append(
             JobPod(
                 namespace=item["metadata"].get("namespace", ""),
@@ -250,9 +259,33 @@ def parse_job_pods(body: Mapping[str, Any]) -> list[JobPod]:
                 phase=(item.get("status") or {}).get("phase", ""),
                 service_account=spec.get("serviceAccountName", ""),
                 workload_token=WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR in env,
+                principal=(principal.get("email") or principal.get("id")) if principal else None,
+                on_behalf_of=principal.get("on_behalf_of") if principal else None,
             )
         )
     return pods
+
+
+def _principal(value: str | None) -> dict[str, Any]:
+    """``NHX_PRINCIPAL``'s JSON; a value the pod spec doesn't carry inline counts as a principal of unknown identity."""
+    try:
+        parsed = json.loads(value or "")
+    except json.JSONDecodeError:
+        parsed = None
+    return parsed if isinstance(parsed, dict) else {"id": "<unreadable>"}
+
+
+def token_identity(token: str) -> str:
+    """The email, else the subject, an access token was issued for. Read without verifying: the platform checked it."""
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (IndexError, ValueError) as exc:
+        raise ValueError("not a JWT") from exc
+    identity = (claims.get("email") or claims.get("sub")) if isinstance(claims, dict) else None
+    if not isinstance(identity, str) or not identity:
+        raise ValueError("the token has neither an email nor a subject")
+    return identity
 
 
 def last_exception(log: str) -> str | None:
@@ -879,21 +912,27 @@ def check_workload_discovery(config: NHXOIDCConfig, *, exchange: bool) -> None:
     )
 
 
-def check_workload_identity(pods: Sequence[JobPod], *, exchange: bool) -> None:
+def check_workload_identity(pods: Sequence[JobPod], *, exchange: bool, submitter: str | None = None) -> None:
     """Every Job pod ran as the row expects.
 
-    With exchange, as the Job ServiceAccount with the workload token. Without it, with no workload token: the Job
-    acts as its submitter.
+    With exchange, as the Job ServiceAccount with the workload token, and with no NHX_PRINCIPAL. Without it, with no
+    workload token and as ``submitter`` itself: NHX_PRINCIPAL names the submitter and acts for no one else.
     """
     assert pods, "[identity] no Job pods found in the workspace"
     if not exchange:
-        with_token = [pod.name for pod in pods if pod.workload_token]
-        assert not with_token, f"[identity] workload token exchange is off, but {with_token} mounted the workload token"
+        assert submitter, "[identity] without workload token exchange the check needs the submitter"
+        wrong = [
+            f"{pod.name} (workload token {'mounted' if pod.workload_token else 'absent'}, principal "
+            f"{pod.principal!r}, on behalf of {pod.on_behalf_of!r})"
+            for pod in pods
+            if pod.workload_token or pod.principal != submitter or pod.on_behalf_of
+        ]
+        assert not wrong, f"[identity] workload token exchange is off; Jobs must act as {submitter} itself: {wrong}"
         return
     for pod in pods:
-        assert pod.service_account == WORKLOAD_SERVICE_ACCOUNT and pod.workload_token, (
+        assert pod.service_account == WORKLOAD_SERVICE_ACCOUNT and pod.workload_token and pod.principal is None, (
             f"[identity] {pod.name} ran as ServiceAccount {pod.service_account!r}, "
-            f"workload token {'mounted' if pod.workload_token else 'missing'}"
+            f"workload token {'mounted' if pod.workload_token else 'missing'}, NHX_PRINCIPAL {pod.principal!r}"
         )
 
 
