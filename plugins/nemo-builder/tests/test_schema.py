@@ -328,19 +328,20 @@ def test_the_spec_schema_takes_every_spelling_a_spec_does(platform: str) -> None
     assert re.fullmatch(pattern, platform)
 
 
-class TestRole:
-    def test_only_helper_is_a_role(self) -> None:
-        assert BuildSpec.model_validate({**_spec("x").model_dump(), "role": "helper"}).role == "helper"
+class TestLabels:
+    def test_a_role_label_can_only_be_helper(self) -> None:
+        labels = {"role": "helper", "team": "evals"}
+        assert BuildSpec.model_validate({**_spec("x").model_dump(), "labels": labels}).labels == labels
         with pytest.raises(ValidationError):
-            BuildSpec.model_validate({**_spec("x").model_dump(), "role": "main"})
+            BuildSpec.model_validate({**_spec("x").model_dump(), "labels": {"role": "main"}})
 
-    def test_a_spec_without_a_role_keeps_its_request_digest(self) -> None:
+    def test_a_spec_without_labels_keeps_its_request_digest(self) -> None:
         before = BuildSet(name="demo", revision=1, build_specs=[_spec("a")])
-        assert "role" not in before.model_dump(mode="json")["build_specs"][0]
+        assert "labels" not in before.model_dump(mode="json")["build_specs"][0]
         same = BuildSet.model_validate(
-            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "role": None}]}
+            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "labels": {}}]}
         )
         helper = BuildSet.model_validate(
-            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "role": "helper"}]}
+            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "labels": {"role": "helper"}}]}
         )
         assert request_digest(same) == request_digest(before) != request_digest(helper)

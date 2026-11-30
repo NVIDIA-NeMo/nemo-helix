@@ -322,5 +322,6 @@ def _remove_redacting_filters() -> None:
 
 def test_the_role_reaches_the_service(tmp_path: Path) -> None:
     service, rows = FakeService(), FakeRows("a")
-    assert _driver(service, rows, images=[_image("a").model_copy(update={"role": "helper"})]).run(tmp_path) == 0
-    assert [build.role for build in service.builds] == ["helper"]
+    image = _image("a").model_copy(update={"labels": {"role": "helper"}})
+    assert _driver(service, rows, images=[image]).run(tmp_path) == 0
+    assert [build.labels for build in service.builds] == [{"role": "helper"}]
