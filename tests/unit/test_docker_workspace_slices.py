@@ -199,11 +199,18 @@ def test_safe_synthesizer_generation_stack_uses_patched_upstream_release() -> No
     project = _load_pyproject(ROOT / "plugins/nemo-safe-synthesizer/pyproject.toml")
     assert "nemo-safe-synthesizer>=0.2.0" in project["project"]["dependencies"]
     dockerfile = ROOT / "docker/Dockerfile.nhx-safe-synthesizer-tasks"
-    assert "nemo-safe-synthesizer[engine,cu129]==0.1.17" in dockerfile.read_text()
+    source = _load_pyproject(ROOT / "pyproject.toml")["tool"]["uv"]["sources"]["nemo-safe-synthesizer"]
+    assert f"ARG SAFE_SYNTHESIZER_REV={source['rev']}\n" in dockerfile.read_text()
+    assert (
+        f"nemo-safe-synthesizer[engine,cu129] @ git+{source['git']}@${{SAFE_SYNTHESIZER_REV}}" in dockerfile.read_text()
+    )
+    assert "--no-install-package nemo-safe-synthesizer " in dockerfile.read_text()
+    constraints = ROOT / "plugins/nemo-safe-synthesizer/constraints.txt"
+    assert _package_specs(constraints, "gliner2") == ["gliner2==2.1.0"]
+    assert _package_specs(constraints, "gliner") == []
     assert "https://wheels.vllm.ai/0.32.0/cu129" in dockerfile.read_text()
     assert _package_specs(dockerfile, "vllm") == ["vllm==0.32.0+cu129"]
     assert _package_specs(dockerfile, "setuptools") == ["setuptools>=83.0.0"]
-    constraints = ROOT / "plugins/nemo-safe-synthesizer/constraints.txt"
     assert _package_specs(constraints, "setuptools") == ["setuptools>=83.0.0"]
     for name in ("flashinfer-python", "flashinfer-cubin"):
         assert _package_specs(dockerfile, name) == [f"{name}==0.7.0.post1"]
