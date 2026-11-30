@@ -204,6 +204,33 @@ def client(test_app: FastAPI) -> TestClient:
 
 
 class TestProxyByDeploymentName:
+    @pytest.mark.parametrize(
+        ("override", "env_timeout", "expected"),
+        [(900, "45", 900), (None, "12.5", 12.5), (None, None, 300)],
+    )
+    def test_gateway_read_timeout(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+        override: int | None,
+        env_timeout: str | None,
+        expected: float,
+    ) -> None:
+        if env_timeout is None:
+            monkeypatch.delenv("NEMO_AGENTS_GATEWAY_READ_TIMEOUT", raising=False)
+        else:
+            monkeypatch.setenv("NEMO_AGENTS_GATEWAY_READ_TIMEOUT", env_timeout)
+        deployment = _make_deployment()
+        deployment.gateway_read_timeout_seconds = override
+        mock_entity_client.get.return_value = deployment
+
+        with patch.object(gateway_module, "AsyncClient", return_value=_make_httpx_mock(200)) as upstream:
+            response = client.get("/apis/agents/v2/workspaces/default/deployments/calc-dep/-/health")
+
+        assert response.status_code == 200
+        assert upstream.call_args.kwargs["timeout"].read == expected
+
     def test_2xx_passed_through(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
         dep = _make_deployment(status="running", endpoint="http://localhost:9001")
         mock_entity_client.get = AsyncMock(return_value=dep)
