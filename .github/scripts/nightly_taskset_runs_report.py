@@ -99,16 +99,26 @@ class Run:
         return f"{self.server_url}/{self.repo}/actions/runs/{run_id}"
 
 
+#: The image build jobs; runs from before the split have one, ``build-images``.
+IMAGE_JOBS = ("build-api-images", "build-task-images", "build-tooling-images")
+
+
+def _image_jobs(needs: Mapping[str, Mapping[str, Any]]) -> tuple[str, ...]:
+    # Older workflow runs can still be classified through workflow_dispatch.
+    return ("build-images",) if "build-images" in needs else IMAGE_JOBS
+
+
 def images_ready(needs: Mapping[str, Mapping[str, Any]]) -> bool:
     """This run built the images, or skipped the build because ``find-images`` found them in GHCR."""
-    build = (needs.get("build-images") or {}).get("result")
+    results = [(needs.get(job) or {}).get("result") for job in _image_jobs(needs)]
     found = ((needs.get("find-images") or {}).get("outputs") or {}).get("found") == "true"
-    return build == "success" or (build == "skipped" and found)
+    return all(result == "success" for result in results) or (found and all(r == "skipped" for r in results))
 
 
 def is_green(needs: Mapping[str, Mapping[str, Any]]) -> bool:
     """Every job succeeded, but for a build skipped for images already in GHCR."""
-    jobs_green = all(job.get("result") == "success" for name, job in needs.items() if name != "build-images")
+    image_jobs = _image_jobs(needs)
+    jobs_green = all(job.get("result") == "success" for name, job in needs.items() if name not in image_jobs)
     return jobs_green and images_ready(needs)
 
 
