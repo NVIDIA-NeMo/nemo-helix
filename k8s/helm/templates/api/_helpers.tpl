@@ -58,7 +58,9 @@ but their values are opaque to the chart.
 {{- if include "nhx-api.hasServiceSelectionExtraArgs" . -}}
 true
 {{- else if and (kindIs "slice" $services) $services -}}
-{{- if has "intake" $services -}}true{{- end -}}
+{{- /* Match the CLI's comma splitting (without whitespace trimming). */ -}}
+{{- $names := splitList "," (join "," $services) -}}
+{{- if has "intake" $names -}}true{{- end -}}
 {{- else if ne (toString .Values.api.serviceGroup) "core" -}}
 true
 {{- end -}}

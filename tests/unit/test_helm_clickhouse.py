@@ -197,6 +197,64 @@ def test_selected_intake_requires_complete_external_clickhouse(
     assert f"externalClickhouse.{missing} is required" in stderr
 
 
+def test_comma_packed_services_match_split_intake_configuration() -> None:
+    configurations = []
+    for services in ('["guardrails", "intake"]', '["guardrails,intake"]'):
+        documents = _helm_template(
+            "--set-json",
+            f"api.services={services}",
+            "--set",
+            "clickhouse.enabled=false",
+            "--set",
+            "externalClickhouse.host=clickhouse.example.internal",
+            "--set",
+            "externalClickhouse.existingSecret=credentials",
+            "--set",
+            "externalClickhouse.existingSecretPasswordKey=password",
+        )
+        container = _api_container(documents)
+        assert "--services=guardrails,intake" in container["args"]
+        configurations.append(
+            {
+                name: value
+                for name, value in _env_by_name(container).items()
+                if name.startswith("NHX_INTAKE_CLICKHOUSE_")
+            }
+        )
+    assert len(configurations[0]) == 4
+    assert configurations[0] == configurations[1]
+
+
+@pytest.mark.parametrize(
+    ("external", "missing"),
+    [
+        ((), "host"),
+        (("--set", "externalClickhouse.host=clickhouse.example.internal"), "existingSecret"),
+        (
+            (
+                "--set",
+                "externalClickhouse.host=clickhouse.example.internal",
+                "--set",
+                "externalClickhouse.existingSecret=credentials",
+            ),
+            "existingSecretPasswordKey",
+        ),
+    ],
+)
+def test_comma_packed_intake_requires_external_configuration(external: tuple[str, ...], missing: str) -> None:
+    stderr = _helm_template_failure(
+        "--set-json", 'api.services=["guardrails,intake"]', "--set", "clickhouse.enabled=false", *external
+    )
+    assert f"externalClickhouse.{missing} is required" in stderr
+
+
+def test_comma_packed_services_without_intake_omit_clickhouse() -> None:
+    documents = _helm_template(
+        "--set-json", 'api.services=["guardrails,entities"]', "--set", "clickhouse.enabled=false"
+    )
+    assert not any(name.startswith("NHX_INTAKE_CLICKHOUSE_") for name in _env_by_name(_api_container(documents)))
+
+
 def test_api_services_override_default_service_group() -> None:
     documents = _helm_template(
         "--set",
