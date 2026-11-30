@@ -32,7 +32,10 @@ from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nemo_helix_plugin.auth import platform_auth_enabled
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError
 from nemo_helix_plugin.client_provider import get_async_nemo_client
-from nemo_helix_plugin.jobs.constants import OPENSHELL_JOB_TASK_IMAGE
+from nemo_helix_plugin.jobs.constants import (
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+    OPENSHELL_JOB_TASK_IMAGE,
+)
 from nemo_helix_plugin.jobs.execution_profiles import (
     OpenShellJobEgressConfig,
 )
@@ -368,6 +371,8 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
                     step.fileset,
                     loopback_address=loopback_address,
                 ),
+                # Prevent an image ENV from enabling the Kubernetes task I/O exporter here.
+                NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR: "",
                 NEMO_JOB_SECRETS_ENVVAR: self.get_secrets_environment_variable_for_injection(step),
             }
         )

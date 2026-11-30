@@ -13,6 +13,7 @@ from nhx.core.jobs.controllers.backends.kubernetes import (
     VolcanoJobExecutionProfile,
     VolcanoJobExecutionProfileConfig,
 )
+from nhx.core.jobs.controllers.backends.kubernetes.common import BaseKubernetesExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.subprocess import (
     SubprocessJobExecutionProfile,
     SubprocessJobExecutionProfileConfig,
@@ -197,6 +198,14 @@ def merge_executor_profiles(
                 continue
             merged_config_data = default_executor.config.model_dump()
             merged_config_data.update(custom_executor.config.model_dump(exclude_unset=True))
+            if isinstance(default_executor.config, BaseKubernetesExecutionProfileConfig) and isinstance(
+                custom_executor.config, BaseKubernetesExecutionProfileConfig
+            ):
+                # This setting is excluded from serialized profiles but still participates in the server config merge.
+                config = custom_executor.config
+                if "task_io_otlp_logs_endpoint" not in config.model_fields_set:
+                    config = default_executor.config
+                merged_config_data["task_io_otlp_logs_endpoint"] = config.task_io_otlp_logs_endpoint
             merged_config = type(default_executor.config)(**merged_config_data)
             merged_executors[key] = custom_executor.model_copy(update={"config": merged_config})
         # Otherwise, just add the custom executor
