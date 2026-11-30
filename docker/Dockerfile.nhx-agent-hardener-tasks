@@ -60,16 +60,19 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     done
 
 FROM ${NHX_CPU_TASKS_BASE} AS runtime
-COPY --chown=1000:1000 --from=builder /opt/agent-hardener/python /opt/agent-hardener/python
-COPY --chown=1000:1000 --from=builder /opt/agent-hardener/venv /opt/agent-hardener/venv
-COPY --chown=1000:1000 --from=builder /opt/agent-hardener/garak-venv /opt/agent-hardener/garak-venv
+# nhx-tasks changes with every workspace change. --link keeps these layers (the garak venv alone is about
+# 3 GB) independent of it, so a cached build reuses them as they are instead of copying, compressing and
+# pushing them again. A linked COPY creates /opt owned by the --chown user; the RUN below returns it to root.
+COPY --link --chown=1000:1000 --from=builder /opt/agent-hardener/python /opt/agent-hardener/python
+COPY --link --chown=1000:1000 --from=builder /opt/agent-hardener/venv /opt/agent-hardener/venv
+COPY --link --chown=1000:1000 --from=builder /opt/agent-hardener/garak-venv /opt/agent-hardener/garak-venv
 COPY --chown=1000:1000 --from=builder /opt/agent-hardener/.source-distributions/ /usr/share/nemo-helix/source-distributions/nhx-agent-hardener-tasks/
 COPY --from=builder /usr/local/bin/openshell /usr/local/bin/openshell
 ENV NEMO_AGENT_HARDENER_VENV_PATH=/opt/agent-hardener/venv \
     NEMO_AGENT_HARDENER_GARAK_VENV_PATH=/opt/agent-hardener/garak-venv
 # The base image's root build steps leave root-owned dirs under HOME; garak writes ~/.cache/garak on import.
 # The OpenSSH client, which `openshell sandbox upload` runs, refuses to start for a uid with no passwd entry.
-RUN mkdir -p /home/nvs/.cache && chown -R 1000:1000 /home/nvs && \
+RUN chown 0:0 /opt && mkdir -p /home/nvs/.cache && chown -R 1000:1000 /home/nvs && \
     (getent passwd 1000 >/dev/null || echo "nvs:x:1000:0:nvs:/home/nvs:/bin/sh" >> /etc/passwd)
 # agent-hardener keeps per-run state under <cwd>/.agent-hardener; /app is the root-owned venv.
 WORKDIR /home/nvs
@@ -78,7 +81,8 @@ FROM runtime AS smoke-test
 # The war-game fails minutes in, after the run record exists, when any of these is missing, so check
 # them at build time as the uid task pods run as: the task entrypoints import, both venvs run, the
 # openshell CLI accepts the plain and mTLS registrations the job makes (an unreachable endpoint only
-# warns), its ssh client can start (sandbox uploads run it), and the per-run state dir is writable.
+# warns), its ssh client can start (sandbox uploads run it), the per-run state dir is writable, and /opt
+# is not.
 USER 1000
 RUN set -eux; \
     python -c "import nemo_agent_hardener_plugin.tasks.war_game.__main__, nemo_agent_hardener_plugin.tasks.synth_benign.__main__, nemo_agent_hardener_plugin.tasks.victim_context.__main__"; \
@@ -94,6 +98,7 @@ RUN set -eux; \
     test -f "${cfg}/mtls/openshell/gateways/auto-defender/metadata.json"; \
     rm -rf "${cfg}"; \
     ssh -G sandbox >/dev/null; \
-    echo ok > .w && rm .w
+    echo ok > .w && rm .w; \
+    test ! -w /opt
 
 FROM runtime
