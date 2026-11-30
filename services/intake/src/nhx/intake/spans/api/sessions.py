@@ -38,7 +38,7 @@ async def get_session(workspace: str, id: str, service: SpansServiceDep) -> Sess
         403: {"description": "Insufficient permission or write scope"},
         404: {"description": "Session not found"},
         409: {"description": "Session has a protected evaluation or conflicting trace-index ownership"},
-        503: {"description": "Telemetry storage unavailable; retry deletion to finish cleanup"},
+        503: {"description": "Telemetry writes busy or unavailable; interrupted writes may require recovery"},
     },
 )
 async def delete_session(workspace: str, id: str, service: SpansServiceDep) -> None:

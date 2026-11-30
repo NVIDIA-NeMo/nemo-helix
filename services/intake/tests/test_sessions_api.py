@@ -16,6 +16,7 @@ from nhx.intake.repository.session import SessionRepository, TraceIndexCollision
 from nhx.intake.spans.api.sessions import delete_session, get_session
 from nhx.intake.spans.domain import IntakeSession, SpanStatus
 from nhx.intake.spans.service import IntakeSpansService, SessionInEvaluationError, SessionNotFoundError
+from nhx.intake.spans.write_coordination import IntakeWriteCoordinator
 
 
 @pytest.mark.asyncio
@@ -90,6 +91,7 @@ async def test_delete_session_service_checks_existence_and_evaluation(exists: bo
         session_repository=cast(SessionRepository, repository),
         evaluator_results_repository=AsyncMock(),
         annotations_repository=AsyncMock(),
+        write_coordinator=IntakeWriteCoordinator(AsyncMock()),
     )
 
     if exists and not has_evaluation:
@@ -167,6 +169,7 @@ async def test_delete_session_requires_all_evaluations_to_be_confirmed_deleted(s
         session_repository=cast(SessionRepository, repository),
         evaluator_results_repository=AsyncMock(),
         annotations_repository=AsyncMock(),
+        write_coordinator=IntakeWriteCoordinator(AsyncMock()),
         entity_client=cast(EntityClient, client),
     )
 
@@ -195,6 +198,7 @@ async def test_delete_session_does_not_delete_when_evaluation_lookup_fails() -> 
         session_repository=cast(SessionRepository, repository),
         evaluator_results_repository=AsyncMock(),
         annotations_repository=AsyncMock(),
+        write_coordinator=IntakeWriteCoordinator(AsyncMock()),
         entity_client=cast(EntityClient, client),
     )
     with pytest.raises(RuntimeError, match="entity store unavailable"):

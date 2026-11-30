@@ -13,7 +13,7 @@ from nhx.common.entities.client import EntityClient, EntityNotFoundError
 from nhx.intake.entities.experiments import Experiment as Evaluation
 from nhx.intake.repository.annotations import AnnotationsRepository
 from nhx.intake.repository.evaluator_results import EvaluatorResultsRepository
-from nhx.intake.repository.session import SessionRepository
+from nhx.intake.repository.session import SessionRepository, TraceIndexCollisionError
 from nhx.intake.repository.span import SpanRepository
 from nhx.intake.repository.trace import TraceRepository
 from nhx.intake.spans.domain import (
@@ -33,6 +33,7 @@ from nhx.intake.spans.domain import (
     TraceMetricPoint,
     TraceMode,
 )
+from nhx.intake.spans.write_coordination import IntakeWriteCoordinator
 
 
 class SpanNotFoundError(Exception):
@@ -86,6 +87,8 @@ class IntakeSpansService:
         session_repository: SessionRepository,
         evaluator_results_repository: EvaluatorResultsRepository,
         annotations_repository: AnnotationsRepository,
+        *,
+        write_coordinator: IntakeWriteCoordinator,
         entity_client: EntityClient | None = None,
     ) -> None:
         self._spans = span_repository
@@ -94,11 +97,14 @@ class IntakeSpansService:
         self._evaluator_results = evaluator_results_repository
         self._annotations = annotations_repository
         self._entity_client = entity_client
+        self._write_coordinator = write_coordinator
 
     async def ingest_batch(self, batch: TraceBatch) -> None:
-        await self._spans.save_spans(batch.spans)
-        if batch.evaluator_results:
-            await self._evaluator_results.save_evaluator_results(batch.evaluator_results)
+        async with self._write_coordinator.hold(span.workspace for span in batch.spans) as claim:
+            claim.start_writes()
+            await self._spans.save_spans(batch.spans)
+            if batch.evaluator_results:
+                await self._evaluator_results.save_evaluator_results(batch.evaluator_results)
 
     async def ingest_prepared_batch(
         self,
@@ -114,9 +120,12 @@ class IntakeSpansService:
         sequential, so a failure between them can leave spans stored without
         their evaluator results; stable ids make a producer retry converge.
         """
-        await self._spans.insert_span_rows(span_rows)
-        if evaluator_result_rows:
-            await self._evaluator_results.insert_evaluator_result_rows(evaluator_result_rows)
+        # The prepared-row contract puts workspace first (SPAN_INSERT_COLUMNS).
+        async with self._write_coordinator.hold(str(row[0]) for row in span_rows) as claim:
+            claim.start_writes()
+            await self._spans.insert_span_rows(span_rows)
+            if evaluator_result_rows:
+                await self._evaluator_results.insert_evaluator_result_rows(evaluator_result_rows)
 
     async def list_spans(
         self,
@@ -204,6 +213,17 @@ class IntakeSpansService:
         return session
 
     async def delete_session(self, *, workspace: str, session_id: str) -> None:
+        async with self._write_coordinator.hold([workspace]) as claim:
+            await self._check_session_deletion(workspace=workspace, session_id=session_id)
+            claim.start_writes()
+            try:
+                await self._sessions.delete_session(workspace=workspace, session_id=session_id)
+            except TraceIndexCollisionError:
+                # The repository raises this only before its first write.
+                claim.writes_started = False
+                raise
+
+    async def _check_session_deletion(self, *, workspace: str, session_id: str) -> None:
         session = await self._sessions.get_session(workspace=workspace, session_id=session_id)
         if session is None and not await self._sessions.has_live_trace_index(
             workspace=workspace, session_id=session_id
@@ -222,12 +242,13 @@ class IntakeSpansService:
                 raise SessionInEvaluationError(workspace, session_id) from exc
             if not evaluation.is_deleted:
                 raise SessionInEvaluationError(workspace, session_id)
-        await self._sessions.delete_session(workspace=workspace, session_id=session_id)
 
     async def rename_evaluation_references(self, *, workspace: str, original_name: str, deleted_name: str) -> None:
-        await self._sessions.rename_evaluation_references(
-            workspace=workspace, original_name=original_name, deleted_name=deleted_name
-        )
+        async with self._write_coordinator.hold([workspace]) as claim:
+            claim.start_writes()
+            await self._sessions.rename_evaluation_references(
+                workspace=workspace, original_name=original_name, deleted_name=deleted_name
+            )
 
     async def delete_evaluation_sessions(self, *, workspace: str, evaluation_name: str) -> None:
         """Delete eligible sessions after an evaluation is soft-deleted.

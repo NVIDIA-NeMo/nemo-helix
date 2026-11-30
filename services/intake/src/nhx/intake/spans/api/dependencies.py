@@ -25,6 +25,7 @@ from nhx.intake.repository.span import SpanRepository
 from nhx.intake.repository.trace import TraceRepository
 from nhx.intake.spans.clickhouse_client import ClickHouseSpanClient
 from nhx.intake.spans.service import IntakeSpansService
+from nhx.intake.spans.write_coordination import IntakeWriteCoordinator
 
 
 async def require_workspace_access(
@@ -106,6 +107,7 @@ def get_spans_service(
         session_repository,
         evaluator_results_repository,
         annotations_repository,
+        write_coordinator=IntakeWriteCoordinator(entity_client.as_service("intake", internal=True)),
         entity_client=entity_client,
     )
 

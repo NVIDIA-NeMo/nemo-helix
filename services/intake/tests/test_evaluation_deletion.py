@@ -16,6 +16,7 @@ from nhx.intake.entities.experiments import Experiment as Evaluation
 from nhx.intake.repository.clickhouse.executor import ClickHouseQueryError
 from nhx.intake.repository.session import TraceIndexCollisionError
 from nhx.intake.spans.service import IntakeSpansService, SessionInEvaluationError, SessionNotFoundError
+from nhx.intake.spans.write_coordination import IntakeWriteCoordinator, IntakeWriteUnavailableError
 
 
 def _evaluation(*, deleted: bool = False) -> Evaluation:
@@ -90,6 +91,22 @@ async def test_delete_evaluation_failure_can_be_retried(failure: Exception, stat
 
 
 @pytest.mark.asyncio
+async def test_write_contention_releases_evaluation_claim_for_retry() -> None:
+    entity = _evaluation()
+    client = _client(entity)
+    service = SimpleNamespace(
+        delete_evaluation_sessions=AsyncMock(side_effect=[IntakeWriteUnavailableError(), None]),
+        rename_evaluation_references=AsyncMock(),
+    )
+    with pytest.raises(IntakeWriteUnavailableError):
+        await delete_evaluation("default", "evaluation", cast(EntityClient, client), cast(IntakeSpansService, service))
+    assert entity.deletion_owner is None
+    assert entity.name == "evaluation"
+    await delete_evaluation("default", "evaluation", cast(EntityClient, client), cast(IntakeSpansService, service))
+    assert entity.name == entity.deletion_name
+
+
+@pytest.mark.asyncio
 async def test_partial_relink_reuses_durable_destination_name() -> None:
     entity = _evaluation()
     client = _client(entity)
@@ -119,7 +136,14 @@ async def test_partial_relink_reuses_durable_destination_name() -> None:
 async def test_cleanup_pages_past_protected_and_concurrently_deleted_sessions() -> None:
     repository = AsyncMock()
     repository.list_evaluation_session_ids.side_effect = [["a", "b"], ["c", "d"], []]
-    service = IntakeSpansService(AsyncMock(), AsyncMock(), repository, AsyncMock(), AsyncMock())
+    service = IntakeSpansService(
+        AsyncMock(),
+        AsyncMock(),
+        repository,
+        AsyncMock(),
+        AsyncMock(),
+        write_coordinator=IntakeWriteCoordinator(AsyncMock()),
+    )
     service.delete_session = AsyncMock(
         side_effect=[SessionInEvaluationError("default", "a"), None, SessionNotFoundError("default", "c"), None]
     )
@@ -140,7 +164,14 @@ async def test_cleanup_pages_past_protected_and_concurrently_deleted_sessions() 
 async def test_cleanup_propagates_storage_failures() -> None:
     repository = AsyncMock()
     repository.list_evaluation_session_ids.return_value = ["a", "b"]
-    service = IntakeSpansService(AsyncMock(), AsyncMock(), repository, AsyncMock(), AsyncMock())
+    service = IntakeSpansService(
+        AsyncMock(),
+        AsyncMock(),
+        repository,
+        AsyncMock(),
+        AsyncMock(),
+        write_coordinator=IntakeWriteCoordinator(AsyncMock()),
+    )
     service.delete_session = AsyncMock(side_effect=ClickHouseQueryError("sessions.delete"))
 
     with pytest.raises(ClickHouseQueryError):

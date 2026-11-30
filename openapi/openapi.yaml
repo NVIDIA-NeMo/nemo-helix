@@ -6643,7 +6643,8 @@ paths:
           description: Session has a protected evaluation or conflicting trace-index
             ownership
         '503':
-          description: Telemetry storage unavailable; retry deletion to finish cleanup
+          description: Telemetry writes busy or unavailable; interrupted writes may
+            require recovery
         '422':
           description: Validation Error
           content:

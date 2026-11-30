@@ -276,7 +276,15 @@ Viewer and Editor cannot delete telemetry. Platform-admin access is preserved.
 Scoped requests require `intake:write` or `platform:write`; insufficient permissions
 or scopes return `403` before deletion runs.
 
-Session deletion follows these checks and writes in order:
+Session deletion first acquires an atomic `intake_write_lock` claim in the `system`
+workspace using Intake's service identity. All Intake workers acquire the same
+workspace claim before committing spans, including prepared ATIF batches. A
+workspace-wide claim also covers colliding trace-index keys from other sessions
+and source formats. Writes within a workspace are serialized; different workspaces
+can continue independently. A competing request waits up to five seconds before
+returning `503` with `Retry-After: 5`.
+
+While holding the claim, deletion follows these checks and writes in order:
 
 1. Find live spans or live trace-index rows for the workspace/session. Return `404`
    only when neither remains, including after an earlier successful deletion.
@@ -296,17 +304,29 @@ Session deletion follows these checks and writes in order:
 | Spans and index cleanup complete | `204` | No retry is needed. |
 | No live spans or index rows remain | `404` | The session is missing or fully removed. |
 | Evaluation protection or conflicting ownership | `409` | Resolve the protection/conflict before retrying. |
-| Storage failure, including an index failure after span tombstones commit | `503` | Retry the same DELETE; it repairs remaining live index rows even if session detail returns `404`. |
+| Coordination contention | `503` | Retry after the current writer finishes. |
+| Storage failure before writes begin | `503` | Retry the same DELETE. |
+| Failure or cancellation after writes begin, including an index failure after span tombstones commit | `503` or interrupted connection | Recover the retained workspace claim before retrying the same DELETE; it repairs remaining live index rows even if session detail returns `404`. |
 
 Evaluation cleanup also discovers retained span references so these repairs are
 retried. Evaluator results and annotations keep their independent retention policies.
 Deletion is logical; physical disk-space reclamation follows ClickHouse retention.
 
-The collision and evaluation checks precede the insert and are not a transaction with
-concurrent ingestion. New telemetry or a new collision can arrive between those operations.
-Coordinated ingestion or a separately reviewed storage migration is needed to close that
-race. Later ingestion into the same session ID is permitted. No single-trace DELETE
-endpoint or ingestion blocking is included.
+The claim spans the evaluation/ownership checks and both tombstone writes, so
+ingestion cannot change either condition between the checks and writes. Successful
+operations and rejected checks release the claim with its immutable ID and database
+version. After a write starts, failures retain the claim because a lost response
+does not prove ClickHouse has stopped executing. Claims never expire automatically.
+
+To recover, stop the old writer and confirm its ClickHouse operations have completed
+or been cancelled, then delete only its `intake_write_lock` entity in `system` using
+the immutable ID and expected database version. The retained-claim log records its
+ID and owner token; the entity records the target workspace and acquisition time.
+Do not clear an active writer's claim. Retry the original operation after recovery.
+This applies to interrupted ingestion and evaluation-reference updates as well.
+
+Later ingestion into the same session ID is permitted after successful deletion.
+No single-trace DELETE endpoint is included.
 
 ## Evaluation deletion
 
@@ -342,8 +362,9 @@ Evaluation cleanup advances through these states:
 Failure handling depends on the state:
 
 - **Known storage failure (`503`) or ownership collision (`409`):** release the
-  claim but reserve the original name. Retrying DELETE resumes session cleanup and
-  reference updates using the same destination name.
+  evaluation claim but reserve the original name. A storage failure after writes
+  began also retains the workspace write claim described above; recover that claim
+  before retrying. Retrying DELETE resumes cleanup using the same destination name.
 - **Experiment cleanup fails:** retain its original name until member cleanup
   succeeds, so its DELETE can also be retried.
 - **Cancellation, worker death, or unexpected failure:** retain the claim. Claims
@@ -358,9 +379,10 @@ For a retained claim, an operator must complete these recovery steps:
    version-checked entity update. Preserve `name`, `is_deleted`, and `deletion_name`.
 3. Retry the original DELETE.
 
-Cleanup and reference updates span separate storage systems and retain the
-concurrent-ingestion limitation above. Large retained telemetry sets can make the
-synchronous reference updates take longer.
+Cleanup and reference updates span separate storage systems. The shared write claim
+protects each session cleanup and reference mutation, but does not permanently
+reject later telemetry. Large retained telemetry sets can make the synchronous
+reference updates take longer.
 
 ## Trace identity and historical collisions
 

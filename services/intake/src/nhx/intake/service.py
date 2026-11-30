@@ -11,7 +11,8 @@ from multiprocessing import get_context
 from pathlib import Path
 from typing import ClassVar, List
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from nhx.common.entities.client import EntityClient
 from nhx.common.service import RouterConfig, Service
 from nhx.common.service.dependencies import service_instance_dependency
@@ -31,6 +32,7 @@ from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickH
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.spans.clickhouse_client import ClickHouseSettings, ClickHouseSpanClient
 from nhx.intake.spans.ingest.atif_offload import atif_ingest_worker_hold, atif_ingest_worker_ready
+from nhx.intake.spans.write_coordination import IntakeWriteUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,14 @@ LOCAL_CLICKHOUSE_RECONCILE_RETRY_SECONDS = 5.0
 ATIF_INGEST_POOL_START_METHOD = "spawn"
 # Long enough that each warm-up task lands on a fresh worker, so startup spawns the full pool.
 ATIF_INGEST_WARMUP_HOLD_SECONDS = 0.05
+
+
+async def _write_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Telemetry writes are busy or need recovery. Retry later or contact an administrator."},
+        headers={"Retry-After": "5"},
+    )
 
 
 class _LocalClickHouseProvisioner(BackgroundWorker):
@@ -152,6 +162,7 @@ class IntakeService(Service[IntakeConfig]):
     def _setup_dependencies(self, app: FastAPI) -> None:
         super()._setup_dependencies(app)
         service_instance_dependency(self.name, IntakeService).bind(app, self)
+        app.add_exception_handler(IntakeWriteUnavailableError, _write_unavailable_handler)
 
     @property
     def title(self) -> str:

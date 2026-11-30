@@ -67,6 +67,7 @@ from nhx.intake.spans.api.dependencies import SpansServiceDep, require_workspace
 from nhx.intake.spans.domain import SpanStatus
 from nhx.intake.spans.service import IntakeSpansService
 from nhx.intake.spans.storage import make_pagination
+from nhx.intake.spans.write_coordination import IntakeWriteUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -983,8 +984,10 @@ async def _cleanup_evaluation_sessions(
     except TraceIndexCollisionError as exc:
         await _release_evaluation_cleanup(entity_client, entity, original_name)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except ClickHouseQueryError as exc:
+    except (ClickHouseQueryError, IntakeWriteUnavailableError) as exc:
         await _release_evaluation_cleanup(entity_client, entity, original_name)
+        if isinstance(exc, IntakeWriteUnavailableError):
+            raise
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=CLICKHOUSE_UNAVAILABLE_MESSAGE
         ) from exc
