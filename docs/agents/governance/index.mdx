@@ -137,11 +137,11 @@ already carries the Agent Hardener and garak virtual environments and the
 `nemo agent-hardener setup`. Studio submits these jobs. The CLI's `run` and
 `synth-benign` still run on your own machine, with its Docker and OpenShell.
 
-A job there cannot build the victim, and OpenShell creates a sandbox only from
-an image the cluster can pull. So each manifest needs a victim image that you
-build yourself, the same way you build an agent image for a Kubernetes
-deployment. Until a manifest has one, submitting a job for it fails right away
-with the steps below.
+OpenShell creates a sandbox only from an image the cluster can pull, so each
+manifest needs a victim image. Build it in the cluster with the builder plugin,
+as described below, or build and push it yourself, the same way you build an
+agent image for a Kubernetes deployment. Until a manifest has one, submitting a
+job for it fails right away with the steps below.
 
 Instead of the host prerequisites above, you need:
 

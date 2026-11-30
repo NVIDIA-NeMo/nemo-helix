@@ -503,10 +503,13 @@ CLI-only. `uv tool uninstall openshell`, then use the curl installer above.
 All `NEMO_AGENT_HARDENER_*` values can also be set via Helm `platformConfig.agent_hardener.*`. On Helm, war-game and
 benign-suite jobs are refused unless `container_jobs` is `true`. When enabled, the jobs run in the
 `nhx-agent-hardener-tasks` image, which ships both venvs and the `openshell` CLI, so `setup` is not needed; see
-`k8s/helm/examples/openshell/agent-hardener-values.yaml`. Such a job cannot build the victim, and OpenShell only creates a
-sandbox from a pullable image, so each manifest needs a `victim_image`: stage its build context (`nemo agent-hardener
-stage`, or **Stage Build Context** in Studio), build and push it, then `nemo agent-hardener manifest set <manifest>
---victim-image <ref>`. Submitting a job for a manifest without one fails with those steps.
+`k8s/helm/examples/openshell/agent-hardener-values.yaml`. OpenShell only creates a sandbox from a
+pullable image, so each manifest needs a `victim_image`. Build it in the cluster with the builder plugin (`nemo
+agent-hardener stage --manifest-id <manifest> --build`, or **Build in Cluster** in Studio; needs `builder.enabled` and
+`platformConfig.builder.registry`), which records the digest-pinned image on the manifest. Or stage its build context
+(`nemo agent-hardener stage`, or **Stage Build Context** in Studio), build and push it yourself, then `nemo
+agent-hardener manifest set <manifest> --victim-image <ref>`. Submitting a job for a manifest without one fails with
+those steps.
 
 ---
 

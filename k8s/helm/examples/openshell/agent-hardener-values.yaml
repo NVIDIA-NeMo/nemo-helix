@@ -3,9 +3,10 @@
 
 # Preview: opt-in Agent Hardener war-games against an independently installed OpenShell gateway.
 # Jobs run in the nhx-agent-hardener-tasks image and register this gateway with the openshell CLI.
-# A job here cannot build the victim, so each manifest needs a victim image: run `agent-hardener stage`
-# on it, build and push that context to a registry the gateway can pull from, and set the image on the
-# manifest. That needs agent-hardener 0.0.18 or later in the task image.
+# Each manifest needs a victim image the gateway can pull: build it in the cluster with
+# `nemo agent-hardener stage --manifest-id <manifest> --build` (needs builder.enabled and
+# platformConfig.builder.registry), or stage the context, build and push it yourself, and set the image
+# on the manifest. That needs agent-hardener 0.0.18 or later in the task image.
 # This plaintext endpoint is for an isolated evaluation gateway only; for an https:// endpoint also set
 # openshell_ca_secret, openshell_client_cert_secret and openshell_client_key_secret (NeMo Secret names).
 platformConfig:
