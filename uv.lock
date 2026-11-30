@@ -6921,7 +6921,7 @@ requires-dist = [
     { name = "pydantic", marker = "extra == 'nemo-agent-optimization-plugin'", specifier = ">=2.12.0" },
     { name = "pydantic", marker = "extra == 'nemo-automodel-plugin'", specifier = ">=2.10.6" },
     { name = "pydantic", marker = "extra == 'nemo-bedrock-plugin'", specifier = ">=2.0.0" },
-    { name = "pydantic", marker = "extra == 'nemo-builder-plugin'", specifier = ">=2.0.0" },
+    { name = "pydantic", marker = "extra == 'nemo-builder-plugin'", specifier = ">=2.12.0" },
     { name = "pydantic", marker = "extra == 'nemo-compass-plugin'", specifier = ">=2.12.0" },
     { name = "pydantic", marker = "extra == 'nemo-customizer-plugin'", specifier = ">=2.10.6" },
     { name = "pydantic", marker = "extra == 'nemo-deployments-plugin'", specifier = ">=2.10.6" },
