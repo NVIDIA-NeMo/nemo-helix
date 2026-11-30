@@ -809,7 +809,8 @@ def main() -> int:
 `RetryableError` for failures worth retrying and `PermanentError` for the rest. `upload_context`
 and `start` must be safe to repeat with the same `key`. The context arrives as a `.tar.gz` of plain
 files and directories with `Dockerfile` at the root. If the service takes its own timeout, pass it
-`timeout_seconds`.
+`timeout_seconds`. `role` is `helper` for an image the request marked as one, such as a sidecar;
+treat any other value as no role.
 
 **What the driver does.** For each image still `queued` or `pending`, it uploads the context,
 starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels

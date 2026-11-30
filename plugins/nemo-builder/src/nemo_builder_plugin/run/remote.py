@@ -69,7 +69,8 @@ class RemoteBuild:
     #: ``builder.remote.settings``, which the builder doesn't read.
     settings: Mapping[str, str] = field(default_factory=dict)
     #: ``helper`` for an image that isn't a workload's main container, such as a sidecar; None otherwise. A client
-    #: may skip checks that start the image as a main container.
+    #: may skip checks that start the image as a main container: test ``role == "helper"`` and treat any other value
+    #: as None.
     role: str | None = None
 
 
