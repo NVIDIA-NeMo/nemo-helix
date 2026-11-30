@@ -176,6 +176,7 @@ runs:
             - 'plugins/nemo-evals/src/nemo_evals/api/**'
             - 'plugins/nemo-evals/src/nemo_evals/task_refs.py'
             - 'plugins/nemo-evals/src/nemo_evals/task_identity.py'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/evals/**'  # test_harbor_taskset.py imports the evals client
             - 'packages/nhx_evals_sdk/src/nhx_evals_sdk/agent_eval/**'
             - 'packages/nhx_evals_sdk/tests/agent_eval/test_harbor_*.py'
             - 'packages/nhx_evals_sdk/pyproject.toml'
