@@ -27,6 +27,7 @@ from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError, probe_docker
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import (
     DockerJobExecutionProfile as PluginDockerJobExecutionProfile,
 )
@@ -887,6 +888,8 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     step.workspace,
                     step.fileset,
                 ),
+                # Prevent an image ENV from enabling the Kubernetes task I/O exporter here.
+                NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR: "",
                 # Inject secret environment variable mappings for the jobs-launcher to fetch
                 NEMO_JOB_SECRETS_ENVVAR: self.get_secrets_environment_variable_for_injection(step),
             }
