@@ -247,7 +247,8 @@ class BuildSpec(BaseModel):
     @field_validator("labels")
     @classmethod
     def _role_is_helper(cls, labels: dict[str, str]) -> dict[str, str]:
-        if labels.get("role", "helper") != "helper":
+        # A main image sets no `role` label; only a `role` that is set must be `helper`.
+        if "role" in labels and labels["role"] != "helper":
             raise ValueError("labels.role can only be `helper`")
         return labels
 
