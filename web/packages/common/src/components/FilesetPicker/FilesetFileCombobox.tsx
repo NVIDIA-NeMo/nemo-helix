@@ -23,6 +23,29 @@ export interface FilesetFileComboboxProps {
   id?: string;
 }
 
+const getEmptyMessage = ({
+  isError,
+  isLoading,
+  fileCount,
+  noun,
+}: {
+  isError: boolean;
+  isLoading: boolean;
+  fileCount: number;
+  noun: FilesetPickerNoun;
+}): string => {
+  if (isError) {
+    return "Couldn't load files";
+  }
+  if (isLoading) {
+    return 'Loading files…';
+  }
+  if (fileCount === 0) {
+    return `This ${noun.one} has no files`;
+  }
+  return 'No files match';
+};
+
 export const FilesetFileCombobox: FC<FilesetFileComboboxProps> = ({
   files,
   isLoading,
@@ -59,13 +82,7 @@ export const FilesetFileCombobox: FC<FilesetFileComboboxProps> = ({
     [files, acceptedFileExtensions, ineligibleReason]
   );
 
-  const emptyMessage = isError
-    ? "Couldn't load files"
-    : isLoading
-      ? 'Loading files…'
-      : files.length === 0
-        ? `This ${noun.one} has no files`
-        : 'No files match';
+  const emptyMessage = getEmptyMessage({ isError, isLoading, fileCount: files.length, noun });
 
   return (
     <Combobox

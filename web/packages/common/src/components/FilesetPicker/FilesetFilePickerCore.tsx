@@ -14,9 +14,11 @@ import {
   DEFAULT_FILESET_PICKER_NOUN,
   type FilesetFileSelection,
   type FilesetFileValue,
+  type FilesetPickerNoun,
 } from '@nemo/common/src/components/FilesetPicker/types';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { isAcceptedFileType } from '@nemo/common/src/utils/file';
+import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import { FormField, Stack } from '@nvidia/foundations-react-core';
 import { useQuery } from '@tanstack/react-query';
 import { type FC, type ReactNode, useId, useMemo } from 'react';
@@ -34,6 +36,24 @@ export interface FilesetFilePickerCoreProps extends Omit<
   /** Shown on the file field once a fileset is picked, otherwise on the fileset field. */
   errorText?: string;
 }
+
+const getFileHelp = (
+  files: readonly FilesetFileOutput[],
+  acceptedFileExtensions: readonly string[] | undefined,
+  noun: FilesetPickerNoun
+): string | undefined => {
+  if (files.length === 0) {
+    return `This ${noun.one} has no files`;
+  }
+  const extensions = acceptedFileExtensions?.join(' or ');
+  if (!extensions) {
+    return undefined;
+  }
+  if (!files.some((file) => isAcceptedFileType(file.path, acceptedFileExtensions))) {
+    return `This ${noun.one} has no ${extensions} files`;
+  }
+  return `Select a ${extensions} file`;
+};
 
 /** Takes its fetchers so plugins can run it on `host.sdk`; Studio code uses `FilesetFilePicker`. */
 export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
@@ -58,20 +78,8 @@ export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
     [data]
   );
 
-  const extensions = acceptedFileExtensions?.join(' or ');
-  const eligibleCount = files.filter((file) =>
-    isAcceptedFileType(file.path, acceptedFileExtensions)
-  ).length;
   const fileHelp =
-    isLoading || isError
-      ? undefined
-      : files.length === 0
-        ? `This ${noun.one} has no files`
-        : eligibleCount === 0
-          ? `This ${noun.one} has no ${extensions} files`
-          : extensions
-            ? `Select a ${extensions} file`
-            : undefined;
+    isLoading || isError ? undefined : getFileHelp(files, acceptedFileExtensions, noun);
 
   return (
     <Stack gap="3">
