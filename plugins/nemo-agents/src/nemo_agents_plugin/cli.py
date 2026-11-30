@@ -170,6 +170,13 @@ _DEPLOYMENT_RESOLUTION_PAGE_SIZE = 100
 _LABELS_ADAPTER: TypeAdapter[dict[str, str]] = TypeAdapter(Labels)
 _T = TypeVar("_T")
 
+GatewayReadTimeoutOption = Annotated[
+    int | None,
+    typer.Option(
+        "--gateway-read-timeout-seconds", min=1, help="Maximum seconds the gateway waits between reads from the agent."
+    ),
+]
+
 _AGENT_LIST_COLUMNS = [
     Column("name"),
     Column("workspace"),
@@ -1243,6 +1250,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 "snapshotted onto the deployment at create time."
             ),
         ),
+        gateway_read_timeout_seconds: GatewayReadTimeoutOption = None,
         wait: bool = typer.Option(
             True,
             "--wait/--no-wait",
@@ -1306,6 +1314,8 @@ def _register_platform_commands(app: typer.Typer) -> None:
             payload["use_image_entrypoint"] = True
         if environment is not None:
             payload["environment"] = environment
+        if gateway_read_timeout_seconds is not None:
+            payload["gateway_read_timeout_seconds"] = gateway_read_timeout_seconds
         resp = _run_sdk(
             "POST agent API",
             lambda: _json_from_response(
@@ -1393,6 +1403,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 "an empty string to deploy with no environment."
             ),
         ),
+        gateway_read_timeout_seconds: GatewayReadTimeoutOption = None,
         wait: bool = typer.Option(
             True,
             "--wait/--no-wait",
@@ -1497,6 +1508,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
         resolved_image = _detect("image", image, default=None)
         resolved_use_entrypoint = bool(_detect("use_image_entrypoint", use_image_entrypoint, default=False))
         resolved_environment = _detect("environment", environment, default=None)
+        resolved_read_timeout = _detect("gateway_read_timeout_seconds", gateway_read_timeout_seconds, default=None)
 
         valid_modes: tuple[str, ...] = ("subprocess", *sorted(CONTAINER_DEPLOYMENT_MODES))
         if resolved_mode not in valid_modes:
@@ -1587,6 +1599,8 @@ def _register_platform_commands(app: typer.Typer) -> None:
             payload["use_image_entrypoint"] = True
         if resolved_environment is not None:
             payload["environment"] = resolved_environment
+        if resolved_read_timeout is not None:
+            payload["gateway_read_timeout_seconds"] = resolved_read_timeout
         try:
             resp = _run_sdk(
                 "POST agent API",

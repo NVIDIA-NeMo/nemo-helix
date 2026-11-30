@@ -499,7 +499,14 @@ def test_redeploy_autodetects_mode_from_existing_deployment(tmp_path: Path, make
 
     rec = _CapturingRecorder(
         deployments=[
-            {"name": "dep-1", "agent": "my-agent", "status": "running", "deployment_mode": "docker", "image": "img:1"}
+            {
+                "name": "dep-1",
+                "agent": "my-agent",
+                "status": "running",
+                "deployment_mode": "docker",
+                "image": "img:1",
+                "gateway_read_timeout_seconds": 900,
+            }
         ]
     )
     app = AgentsCLI().get_cli()
@@ -521,6 +528,7 @@ def test_redeploy_autodetects_mode_from_existing_deployment(tmp_path: Path, make
     assert result.exit_code == 0, result.output
     assert posted.get("deployment_mode") == "docker"
     assert posted.get("image") == "img:1"
+    assert posted["gateway_read_timeout_seconds"] == 900
 
 
 def test_redeploy_explicit_flag_overrides_detection(tmp_path: Path, make_cli_state) -> None:
