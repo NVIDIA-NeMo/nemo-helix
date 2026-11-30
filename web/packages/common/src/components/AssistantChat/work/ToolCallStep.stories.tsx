@@ -106,6 +106,36 @@ export const AliasedFileChanges: Story = {
   ),
 };
 
+/** An Edit shows its replaced and replacement text; a MultiEdit shows one numbered pair per edit. */
+export const EditBeforeAfter: Story = {
+  render: () => (
+    <LabeledSteps
+      steps={[
+        {
+          toolName: 'Edit',
+          defaultOpen: true,
+          args: {
+            file_path: 'src/config.ts',
+            old_string: 'const retries = 1;\n',
+            new_string: 'const retries = 3;\nconst backoffMs = 500;\n',
+          },
+        },
+        {
+          toolName: 'MultiEdit',
+          defaultOpen: true,
+          args: {
+            file_path: 'src/limits.ts',
+            edits: [
+              { old_string: 'const max = 10;', new_string: 'const max = 20;' },
+              { old_string: 'const min = 1;', new_string: 'const min = 0;' },
+            ],
+          },
+        },
+      ]}
+    />
+  ),
+};
+
 /** Variants of one tool fold into a single repeated step. */
 export const GroupedVariants: Story = {
   render: () => {

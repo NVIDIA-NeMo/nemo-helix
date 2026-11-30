@@ -17,6 +17,7 @@ import {
 } from '@nemo/common/src/components/AssistantChat/toolCall/fileChangeShape';
 import type {
   FileChangeSummary,
+  FileEditText,
   SubtleToolAction,
   SubtleToolActionGroup,
 } from '@nemo/common/src/components/AssistantChat/toolCall/types';
@@ -180,6 +181,20 @@ const getEditStats = (args: Record<string, unknown>): { additions: number; delet
   deletions: getLineCount(getRawStringArg(args, OLD_STRING_ARG_KEYS) ?? ''),
 });
 
+const getEditText = (args: Record<string, unknown>): FileEditText | undefined => {
+  const before = getRawStringArg(args, OLD_STRING_ARG_KEYS) || undefined;
+  const after = getRawStringArg(args, NEW_STRING_ARG_KEYS) || undefined;
+  return before === undefined && after === undefined ? undefined : { after, before };
+};
+
+/** The before/after text of each edit, or undefined when none carries any text to show. */
+const getEditTexts = (
+  edits: readonly Record<string, unknown>[]
+): readonly FileEditText[] | undefined => {
+  const texts = edits.flatMap((edit) => getEditText(edit) ?? []);
+  return texts.length > 0 ? texts : undefined;
+};
+
 const getAskUserQuestionSummary = (args: AssistantToolArgs): string | undefined => {
   const questions = args.questions;
   const firstQuestion = Array.isArray(questions) ? questions.find(isPlainObject) : undefined;
@@ -221,6 +236,7 @@ export const getFileChangeSummary = (
     return {
       action: 'Edited',
       ...getEditStats(args),
+      edits: getEditTexts([args]),
       inferred: true,
       path: inferred.path,
       reviewContent: formatArgs(args, argsText),
@@ -247,6 +263,7 @@ export const getFileChangeSummary = (
     return {
       action: 'Edited',
       ...getEditStats(args),
+      edits: getEditTexts([args]),
       path,
       reviewContent: formatArgs(args, argsText),
     };
@@ -270,6 +287,7 @@ export const getFileChangeSummary = (
     return {
       action: 'Edited',
       ...stats,
+      edits: getEditTexts(edits.filter(isPlainObject)),
       path,
       reviewContent: formatArgs(args, argsText),
     };

@@ -199,6 +199,79 @@ describe('ToolCallStep', () => {
     expect(within(step).getByTestId('assistant-work-edit-stats')).toHaveTextContent('+1 −2');
   });
 
+  it('shows an Edit as before and after snippets', async () => {
+    await renderStep({
+      args: {
+        file_path: 'src/config.ts',
+        new_string: 'const retries = 3;',
+        old_string: 'const retries = 1;',
+      },
+      toolName: 'Edit',
+    });
+
+    const step = screen.getByTestId('assistant-work-file-edit');
+    expect(within(step).getByText('src/config.ts · before')).toBeInTheDocument();
+    expect(within(step).getByText('src/config.ts · after')).toBeInTheDocument();
+    expect(step).toHaveTextContent('const retries = 1;');
+    expect(step).toHaveTextContent('const retries = 3;');
+    expect(step).not.toHaveTextContent('old_string');
+  });
+
+  it('shows only the after snippet for an Edit without replaced text', async () => {
+    await renderStep({
+      args: { file_path: 'src/config.ts', new_string: 'const added = true;', old_string: '' },
+      toolName: 'Edit',
+    });
+
+    const step = screen.getByTestId('assistant-work-file-edit');
+    expect(within(step).queryByText('src/config.ts · before')).not.toBeInTheDocument();
+    expect(within(step).getByText('src/config.ts · after')).toBeInTheDocument();
+  });
+
+  it('numbers one before/after pair per MultiEdit edit', async () => {
+    await renderStep({
+      args: {
+        edits: [
+          { new_string: 'let a = 2;', old_string: 'let a = 1;' },
+          { new_string: 'let b = 4;', old_string: 'let b = 3;' },
+        ],
+        file_path: 'src/vars.ts',
+      },
+      toolName: 'MultiEdit',
+    });
+
+    const step = screen.getByTestId('assistant-work-file-edit');
+    expect(within(step).getByText('src/vars.ts · before (1/2)')).toBeInTheDocument();
+    expect(within(step).getByText('src/vars.ts · after (1/2)')).toBeInTheDocument();
+    expect(within(step).getByText('src/vars.ts · before (2/2)')).toBeInTheDocument();
+    expect(within(step).getByText('src/vars.ts · after (2/2)')).toBeInTheDocument();
+    expect(step).toHaveTextContent('let b = 4;');
+  });
+
+  it('shows an aliased edit tool as before and after snippets', async () => {
+    await renderStep({
+      args: { file_path: 'src/a.ts', new_string: 'const x = 2;', old_string: 'const x = 1;' },
+      toolName: 'edit_file',
+    });
+
+    const step = screen.getByTestId('assistant-work-file-edit');
+    expect(within(step).getByText('src/a.ts · before')).toBeInTheDocument();
+    expect(within(step).getByText('src/a.ts · after')).toBeInTheDocument();
+  });
+
+  it('keeps the arguments for a failed Edit', async () => {
+    await renderStep({
+      args: { file_path: 'src/a.ts', new_string: 'b', old_string: 'a' },
+      isError: true,
+      result: 'String not found',
+      toolName: 'Edit',
+    });
+
+    const step = screen.getByTestId('assistant-work-tool-call');
+    expect(within(step).getByText('Arguments')).toBeInTheDocument();
+    expect(within(step).queryByText('src/a.ts · before')).not.toBeInTheDocument();
+  });
+
   it('shows a running Write with its running action', async () => {
     await renderStep({
       args: { content: 'export const value = 1;\n', file_path: 'src/NewFile.tsx' },

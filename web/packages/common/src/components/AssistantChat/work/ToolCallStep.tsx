@@ -14,7 +14,10 @@ import {
   getSubtleToolMessage,
   resolveToolName,
 } from '@nemo/common/src/components/AssistantChat/toolCall/helpers';
-import type { FileChangeSummary } from '@nemo/common/src/components/AssistantChat/toolCall/types';
+import type {
+  FileChangeSummary,
+  FileEditText,
+} from '@nemo/common/src/components/AssistantChat/toolCall/types';
 import {
   type AssistantToolArgs,
   toAssistantToolArgs,
@@ -25,6 +28,7 @@ import { WORK_ICON_SIZE, WorkStep } from '@nemo/common/src/components/AssistantC
 import { getLanguageFromFilePath } from '@nemo/common/src/utils/codeSnippet';
 import { DocumentNew, Pencil } from '@nemo/icons/icons';
 import { Stack, Text } from '@nvidia/foundations-react-core';
+import { Fragment } from 'react';
 
 const DETAIL_CLASS =
   'text-subtle group-hover/step:text-secondary group-data-[state=open]/step:text-secondary';
@@ -98,6 +102,43 @@ const getStepIcon = (toolName: string, fileChange: FileChangeSummary | undefined
   return fileChange.action === 'Wrote' ? DocumentNew : Pencil;
 };
 
+/** The replaced and replacement text of each edit, numbered when there is more than one. */
+const EditSnippets = ({
+  edits,
+  path,
+}: {
+  readonly edits: readonly FileEditText[];
+  readonly path: string;
+}) => {
+  const language = getLanguageFromFilePath(path) ?? 'text';
+  return (
+    <>
+      {edits.map((edit, index) => {
+        const suffix = edits.length > 1 ? ` (${index + 1}/${edits.length})` : '';
+        return (
+          // Edits have no id and never reorder, so the index is a stable key.
+          <Fragment key={index}>
+            {edit.before ? (
+              <WorkCodeSnippet
+                label={`${path} · before${suffix}`}
+                language={language}
+                value={edit.before}
+              />
+            ) : null}
+            {edit.after ? (
+              <WorkCodeSnippet
+                label={`${path} · after${suffix}`}
+                language={language}
+                value={edit.after}
+              />
+            ) : null}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+};
+
 export const ToolCallStep = ({
   args,
   argsText,
@@ -157,15 +198,19 @@ export const ToolCallStep = ({
     >
       {fileChange ? (
         <Stack gap="density-md">
-          <WorkCodeSnippet
-            label={fileChange.path}
-            language={
-              fileChange.action === 'Wrote'
-                ? (getLanguageFromFilePath(fileChange.path) ?? 'text')
-                : 'json'
-            }
-            value={fileChange.reviewContent}
-          />
+          {fileChange.edits ? (
+            <EditSnippets edits={fileChange.edits} path={fileChange.path} />
+          ) : (
+            <WorkCodeSnippet
+              label={fileChange.path}
+              language={
+                fileChange.action === 'Wrote'
+                  ? (getLanguageFromFilePath(fileChange.path) ?? 'text')
+                  : 'json'
+              }
+              value={fileChange.reviewContent}
+            />
+          )}
           {/* A shape-based match can be wrong, so keep its result reachable. */}
           {fileChange.inferred && resultPayload ? (
             <WorkCodeSnippet
