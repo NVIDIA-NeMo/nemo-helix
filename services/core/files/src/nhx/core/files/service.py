@@ -3,7 +3,9 @@
 
 """Files service implementation."""
 
+import asyncio
 import logging
+from contextlib import suppress
 from typing import ClassVar, List
 
 import sniffio
@@ -16,7 +18,9 @@ from nhx.core.files.api.v2.hf import endpoints as hf
 from nhx.core.files.api.v2.otlp import endpoints as otlp
 from nhx.core.files.app.backends import storage_impl_factory
 from nhx.core.files.app.http_session import close_http_session
+from nhx.core.files.app.retained_bytes import RetainedBytesInventory
 from nhx.core.files.config import FilesConfig
+from opentelemetry import metrics
 from starlette import status
 from starlette.responses import JSONResponse
 
@@ -31,6 +35,7 @@ class FilesService(Service[FilesConfig]):
     def __init__(self):
         """Initialize the files service."""
         super().__init__(name="files", module_name="nhx.core.files")
+        self._inventory_task: asyncio.Task[None] | None = None
 
     def get_routers(self) -> List[RouterConfig]:
         """Return routers for the files service."""
@@ -64,8 +69,18 @@ class FilesService(Service[FilesConfig]):
         impl = storage_impl_factory(self._service_config.default_storage_config)
         await impl.validate_storage()
 
+        if (interval := self._service_config.retained_bytes_refresh_seconds) is not None:
+            storage = storage_impl_factory(self._service_config.default_storage_config.copy_config("filesets"))
+            inventory = RetainedBytesInventory(storage, meter=metrics.get_meter(__name__))
+            self._inventory_task = asyncio.create_task(inventory.run(interval))
+
     async def on_shutdown(self) -> None:
         """Clean up resources on shutdown."""
+        if self._inventory_task is not None:
+            self._inventory_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._inventory_task
+            self._inventory_task = None
         await close_http_session()
         await super().on_shutdown()
 

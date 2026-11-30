@@ -283,6 +283,9 @@ class S3StorageImpl(StorageImpl):
             yield client
 
     async def list_files(self, path: str | None = None) -> list[FileInfo]:
+        return [file async for file in self.iter_files(path)]
+
+    async def iter_files(self, path: str | None = None) -> AsyncIterator[FileInfo]:
         """List files in the S3 bucket under the given path.
 
         The query prefix is the fileset's storage boundary (``prefix/``) plus
@@ -298,7 +301,6 @@ class S3StorageImpl(StorageImpl):
         boundary = self._storage_boundary()
         prefix = boundary + (path or "")
 
-        files = []
         async with self._client() as client:
             try:
                 paginator = client.get_paginator("list_objects_v2")
@@ -313,11 +315,9 @@ class S3StorageImpl(StorageImpl):
 
                         # Skip "directory" markers (keys ending with /)
                         if relative_path and not relative_path.endswith("/"):
-                            files.append(FileInfo(path=relative_path, size=obj["Size"]))
+                            yield FileInfo(path=relative_path, size=obj["Size"])
             except ClientError as e:
                 _raise_for_s3_error(e, f"listing bucket {self.config.bucket}")
-
-        return files
 
     async def download(self, path: str, byte_range: ByteRange | None) -> AsyncIterator[bytes]:
         """Download a file from S3 using a presigned URL."""
