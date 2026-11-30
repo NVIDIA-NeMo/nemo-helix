@@ -310,9 +310,10 @@ class TestDownloadAdapter:
         with pytest.raises(ValueError, match="staging directory"):
             AdaptersController()
 
-    def test_a_peft_source_symlinked_to_the_staging_dir_is_rejected(self, tmp_path, monkeypatch):
-        (tmp_path / ".lora-staging").mkdir()
-        (tmp_path / "peft").symlink_to(tmp_path / ".lora-staging")
+    @pytest.mark.parametrize("target", [".lora-staging", ".lora-staging/loras"], ids=["the-staging-dir", "inside-it"])
+    def test_a_peft_source_symlinked_onto_the_staging_dir_is_rejected(self, tmp_path, monkeypatch, target):
+        (tmp_path / target).mkdir(parents=True)
+        (tmp_path / "peft").symlink_to(tmp_path / target)
         monkeypatch.setenv("NIM_PEFT_SOURCE", str(tmp_path / "peft"))
 
         with pytest.raises(ValueError, match="staging directory"):
