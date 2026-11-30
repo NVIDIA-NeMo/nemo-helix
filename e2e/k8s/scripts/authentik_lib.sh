@@ -53,8 +53,11 @@ is_gateway_forward() {
     local pid="$1" args
     [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
     args="$(ps -p "${pid}" -o args= 2>/dev/null)" || return 1
-    [[ "${args}" == *"port-forward svc/nemo-helix-envoy"* && "${args}" == *"${GATEWAY_PORT}:8080"* \
-        && "${args}" == *"${KUBE_CONTEXT}"* ]]
+    # Whole arguments: the loop's command line quotes them and breaks lines, so drop quotes and fold whitespace.
+    # shellcheck disable=SC1003 # a backslash in the set, not an escaped quote
+    args=" $(tr -d "'\"" <<<"${args}" | tr -s '\n\t\\' '   ') "
+    [[ "${args}" == *" --context ${KUBE_CONTEXT} "* \
+        && "${args}" == *" port-forward svc/nemo-helix-envoy ${GATEWAY_PORT}:8080 "* ]]
 }
 
 kill_port_forward() {
