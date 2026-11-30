@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,8 @@ from harbor.models.trial.result import ExceptionInfo, StepResult, TrialResult
 from harbor.models.verifier.result import VerifierResult
 from harbor.trial.hooks import HookCallback, TrialEvent, TrialHookEvent
 from nemo_evals.harbor.trial_progress import TrialProgressReporter, trial_error, trial_reward
-from nemo_evals.taskset_runs.trials import TRIALS_STATUS_KEY, TrialPhase, TrialProgress
+from nemo_evals.taskset_runs.trials import TRIAL_COUNTS_STATUS_KEY, TRIALS_STATUS_KEY, TrialPhase, TrialProgress
+from nhx_evals_sdk.agent_eval.trials import UNKNOWN_ERROR_TYPE
 
 STARTED = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 
@@ -67,6 +69,7 @@ class Harbor:
         )
         for hook in self.hooks.get(event, []):
             await hook(hook_event)
+        await _reported()
 
     async def run(self, config: TrialConfig, *, error: str | None = None, reward: float | None = 1.0) -> None:
         """One attempt: started, agent, verifier, ended."""
@@ -75,9 +78,12 @@ class Harbor:
         await self.fire(TrialEvent.END, config, _result(error=error, reward=reward))
 
 
-def _result(*, error: str | None = None, reward: float | None = None, trial_name: str = "") -> TrialResult:
+def _result(
+    *, error: str | None = None, reward: float | None = None, trial_name: str = "", trial_dir: Path = Path("/no-trial")
+) -> TrialResult:
     return TrialResult.model_construct(
         trial_name=trial_name,
+        trial_uri=trial_dir.as_uri(),
         started_at=STARTED,
         finished_at=STARTED.replace(minute=5),
         exception_info=_error(error) if error is not None else None,
@@ -85,10 +91,23 @@ def _result(*, error: str | None = None, reward: float | None = None, trial_name
     )
 
 
+def _stopped_sandbox(trial_dir: Path, cause: str) -> Path:
+    """A trial directory holding the record NeMo's OpenSandbox environment writes for a sandbox that stopped."""
+    trial_dir.mkdir(parents=True)
+    record = {"role": "agent", "sandbox_id": "sbx-1", "cause": cause, "detail": f"the sandbox stopped: {cause}"}
+    (trial_dir / "nemo-sandbox-termination-sbx-1.json").write_text(json.dumps(record))
+    return trial_dir
+
+
 def _error(kind: str) -> ExceptionInfo:
     return ExceptionInfo(
         exception_type=kind, exception_message=f"{kind}: boom", exception_traceback="", occurred_at=STARTED
     )
+
+
+async def _reported() -> None:
+    """Let the reports the hooks scheduled in the background reach ``publish``."""
+    await asyncio.sleep(0)
 
 
 class Reports:
@@ -121,6 +140,7 @@ async def test_every_planned_trial_is_reported_pending_with_its_session(job: Job
     configs = job._remaining_trial_configs
 
     async with _reporter(reports).job_scope()(job):
+        await _reported()
         trials = reports.last()
 
     assert [trial.trial for trial in trials] == [config.trial_name for config in configs]
@@ -196,12 +216,68 @@ async def test_an_error_is_retrying_until_harbor_stops_retrying_it(job: Job, har
     assert (timed_out.phase, timed_out.attempts, timed_out.reward) == (TrialPhase.ERRORED, 1, 0.0)
 
 
+async def test_a_trial_whose_sandbox_stopped_reports_the_error_type_its_final_result_has(
+    job: Job, harbor: Harbor, tmp_path: Path
+) -> None:
+    """Harbor reports whichever call hit the dead sandbox; the final result names the sandbox, and so must live progress.
+
+    Retrying still follows Harbor's own exception, since that is what Harbor's retry rule matches.
+    """
+    reports = Reports()
+    first, second = job._remaining_trial_configs
+    out_of_memory = _stopped_sandbox(tmp_path / "first", "out_of_memory")
+    evicted = _stopped_sandbox(tmp_path / "second", "evicted")
+
+    async with _reporter(reports).job_scope()(job):
+        await harbor.fire(TrialEvent.END, first, _result(error="ExecInterrupted", trial_dir=out_of_memory))
+        await harbor.fire(TrialEvent.END, second, _result(error="ExecInterrupted", trial_dir=evicted))
+        oom, stopped = reports.last()
+
+    assert (oom.phase, oom.error_type) == (TrialPhase.RETRYING, "SandboxOutOfMemory")
+    assert oom.error == (
+        "agent sandbox sbx-1 out_of_memory: the sandbox stopped: out_of_memory. "
+        "Harbor then reported ExecInterrupted: ExecInterrupted: boom"
+    )
+    assert stopped.error_type == "SandboxTerminated"
+
+
+@pytest.mark.parametrize("kind", ["", "  "], ids=["empty", "blank"])
+async def test_an_error_without_a_type_is_reported_as_unknown_as_its_final_result_is(
+    job: Job, harbor: Harbor, kind: str
+) -> None:
+    reports = Reports()
+    first, _ = job._remaining_trial_configs
+
+    async with _reporter(reports).job_scope()(job):
+        await harbor.fire(TrialEvent.END, first, _result(error=kind))
+        reported, _ = reports.last()
+
+    assert reported.error_type == UNKNOWN_ERROR_TYPE
+
+
+async def test_a_resumed_trial_whose_sandbox_stopped_reports_the_error_type_its_final_result_has(
+    job: Job, tmp_path: Path
+) -> None:
+    reports = Reports()
+    first, _ = job._remaining_trial_configs
+    trial_dir = _stopped_sandbox(tmp_path / "first", "out_of_memory")
+    job._existing_trial_results = [_result(error="ExecInterrupted", trial_name=first.trial_name, trial_dir=trial_dir)]
+    job._remaining_trial_configs = []
+
+    async with _reporter(reports).job_scope()(job):
+        pass
+
+    (resumed,) = reports.last()
+    assert (resumed.phase, resumed.error_type) == (TrialPhase.ERRORED, "SandboxOutOfMemory")
+
+
 async def test_an_error_only_a_step_recorded_is_not_retried_and_stays_errored(job: Job, harbor: Harbor) -> None:
     """Harbor retries on the trial's own exception; a multi-step trial's step-only error ends the trial."""
     reports = Reports()
     first, _ = job._remaining_trial_configs
     step_only = TrialResult.model_construct(
         trial_name=first.trial_name,
+        trial_uri=Path("/no-trial").as_uri(),
         started_at=STARTED,
         finished_at=STARTED.replace(minute=5),
         exception_info=None,
@@ -284,3 +360,65 @@ def test_reward_and_error_are_read_off_the_attempts_result() -> None:
     multi_step = TrialResult.model_construct(exception_info=None, step_results=[StepResult.model_construct(), step])
 
     assert trial_error(multi_step) == step.exception_info
+
+
+async def test_a_job_with_many_trials_reports_their_counts_without_the_list(job: Job, harbor: Harbor) -> None:
+    """An agent-evaluate job's status shows its trials finished, failed and total as each one moves."""
+    reports = Reports()
+    first, second = job._remaining_trial_configs
+    reporter = TrialProgressReporter(reports, reward_key="reward", report_trials=False)
+
+    async with reporter.job_scope()(job):
+        await harbor.run(first, reward=1.0)
+        await harbor.fire(TrialEvent.START, second)
+
+    published = reports.published
+    assert all(TRIALS_STATUS_KEY not in details for details in published)
+    assert published[0][TRIAL_COUNTS_STATUS_KEY]["phases"] == {"pending": 2}
+    assert published[-2][TRIAL_COUNTS_STATUS_KEY] == {
+        "total": 2,
+        "phases": {"succeeded": 1, "starting": 1},
+        "rewarded": 1,
+        "reward": 1.0,
+        "errors": {},
+    }
+    # The job stopped before the second trial ended.
+    assert published[-1][TRIAL_COUNTS_STATUS_KEY]["phases"] == {"succeeded": 1, "cancelled": 1}
+
+
+async def test_a_hook_returns_before_a_slow_report_is_written(job: Job, harbor: Harbor) -> None:
+    """Harbor waits for each hook before the trial moves on, so a slow status write never holds up the trials."""
+    first, _ = job._remaining_trial_configs
+    release = asyncio.Event()
+    written: list[dict[str, Any]] = []
+
+    async def slow(details: dict[str, Any]) -> None:
+        await release.wait()
+        written.append(details)
+
+    reporter = TrialProgressReporter(slow, reward_key="reward", report_trials=False)
+    scope = reporter.job_scope()(job)
+    await scope.__aenter__()
+
+    await asyncio.wait_for(harbor.run(first), timeout=1)  # every hook returned while no write had finished
+
+    assert written == []
+    release.set()
+    await scope.__aexit__(None, None, None)
+    assert len(written) == 6  # planned, started, agent, verifying, ended, then the unrun trial cancelled at exit
+
+
+async def test_the_last_report_is_written_before_the_scope_exits(job: Job, harbor: Harbor) -> None:
+    """The job's final counts reach its status details even when every write is slow."""
+    first, second = job._remaining_trial_configs
+    written: list[dict[str, Any]] = []
+
+    async def slow(details: dict[str, Any]) -> None:
+        await asyncio.sleep(0.01)
+        written.append(details)
+
+    async with TrialProgressReporter(slow, reward_key="reward", report_trials=False).job_scope()(job):
+        await harbor.run(first)
+        await harbor.run(second, reward=0.0)
+
+    assert written[-1][TRIAL_COUNTS_STATUS_KEY]["phases"] == {"succeeded": 2}
