@@ -10,40 +10,19 @@ from unittest.mock import AsyncMock
 import pytest
 import yaml
 from fastapi.testclient import TestClient
-from nhx.common.service.dependencies import get_entity_client
 from nhx.core.auth.app.embedded_pdp import set_policy_data
 from nhx.intake.config import ClickHouseConfig, IntakeConfig
-from nhx.intake.entities.experiments import Experiment as Evaluation
-from nhx.intake.entities.experiments import ExperimentGroup
 from nhx.intake.service import IntakeService
 from nhx.intake.spans.api.dependencies import get_spans_service, require_workspace_access
 from nhx.testing import create_test_client
 
 
-@pytest.mark.parametrize("resource", ["sessions", "evaluations", "experiments", "experiment-groups"])
-def test_session_delete_authorization_precedes_storage(monkeypatch: pytest.MonkeyPatch, resource: str) -> None:
+def test_session_delete_authorization_precedes_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     # This test exercises Intake's static rules, independent of optional plugins
     # installed in the developer's environment.
     monkeypatch.setattr("nemo_helix_plugin.authz_discovery.discover_plugin_authz", lambda: [])
     monkeypatch.setattr(IntakeService, "is_ready", AsyncMock(return_value=True))
-    service = SimpleNamespace(
-        delete_session=AsyncMock(), delete_evaluation_sessions=AsyncMock(), rename_evaluation_references=AsyncMock()
-    )
-    entity = (
-        Evaluation(name="target", workspace="default", experiment_ids=["group"], dataset_name="test")
-        if resource == "evaluations"
-        else ExperimentGroup(name="target", workspace="default")
-    )
-    entity_client = SimpleNamespace(
-        get=AsyncMock(return_value=entity),
-        get_by_id=AsyncMock(
-            side_effect=lambda kind, entity_id: (
-                entity if kind is Evaluation else SimpleNamespace(is_deleted=False, baseline_evaluation_name=None)
-            )
-        ),
-        list=AsyncMock(return_value=SimpleNamespace(data=[])),
-        update=AsyncMock(return_value=entity),
-    )
+    service = SimpleNamespace(delete_session=AsyncMock())
     config = IntakeConfig(clickhouse_config=ClickHouseConfig(url="http://127.0.0.1:1"))
     authz_path = Path(__file__).parents[2] / "core/auth/src/nhx/core/auth/assets/static-authz.yaml"
     policy = yaml.safe_load(authz_path.read_text())
@@ -64,7 +43,6 @@ def test_session_delete_authorization_precedes_storage(monkeypatch: pytest.Monke
         service_configs={IntakeService: config},
         dependency_overrides={
             get_spans_service: lambda: service,
-            get_entity_client: lambda: entity_client,
             require_workspace_access: lambda: None,
         },
     ) as client:
@@ -86,28 +64,13 @@ def test_session_delete_authorization_precedes_storage(monkeypatch: pytest.Monke
             # service's background policy-data refresh.
             set_policy_data(policy)
             service.delete_session.reset_mock()
-            service.delete_evaluation_sessions.reset_mock()
-            service.rename_evaluation_references.reset_mock()
-            entity_client.update.reset_mock()
-            entity.is_deleted = False
-            entity.name = "target"
             response = client.delete(
-                f"/apis/intake/v2/workspaces/{workspace}/{resource}/target",
+                f"/apis/intake/v2/workspaces/{workspace}/sessions/target",
                 headers={"X-NHX-Principal-Id": principal, "X-NHX-Scopes": scope},
             )
             assert response.status_code == expected, (principal, workspace, scope, response.text)
             if expected == 204:
-                if resource == "sessions":
-                    service.delete_session.assert_awaited_once_with(workspace=workspace, session_id="target")
-                else:
-                    assert entity_client.update.await_count == (3 if resource == "evaluations" else 1)
-                    if resource == "evaluations":
-                        service.delete_evaluation_sessions.assert_awaited_once_with(
-                            workspace=workspace, evaluation_name="target"
-                        )
+                service.delete_session.assert_awaited_once_with(workspace=workspace, session_id="target")
             else:
                 assert response.json() == {"detail": "Forbidden"}
                 service.delete_session.assert_not_awaited()
-                service.delete_evaluation_sessions.assert_not_awaited()
-                service.rename_evaluation_references.assert_not_awaited()
-                entity_client.update.assert_not_awaited()

@@ -10,13 +10,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from nhx.common.entities.client import EntityClient, EntityNotFoundError
-from nhx.intake.entities.experiments import Experiment as Evaluation
 from nhx.intake.repository.session import SessionRepository, TraceIndexCollisionError
 from nhx.intake.spans.api.sessions import delete_session, get_session
 from nhx.intake.spans.domain import IntakeSession, SpanStatus
 from nhx.intake.spans.service import IntakeSpansService, SessionInEvaluationError, SessionNotFoundError
 from nhx.intake.spans.write_coordination import IntakeWriteCoordinator
+
+
+def _coordinator() -> IntakeWriteCoordinator:
+    client = AsyncMock()
+    client.list.return_value = SimpleNamespace(data=[])
+    return IntakeWriteCoordinator(client)
 
 
 @pytest.mark.asyncio
@@ -91,7 +95,7 @@ async def test_delete_session_service_checks_existence_and_evaluation(exists: bo
         session_repository=cast(SessionRepository, repository),
         evaluator_results_repository=AsyncMock(),
         annotations_repository=AsyncMock(),
-        write_coordinator=IntakeWriteCoordinator(AsyncMock()),
+        write_coordinator=_coordinator(),
     )
 
     if exists and not has_evaluation:
@@ -110,6 +114,25 @@ async def test_delete_session_service_checks_existence_and_evaluation(exists: bo
 
 
 @pytest.mark.asyncio
+async def test_evaluation_reference_on_remaining_index_still_blocks_deletion() -> None:
+    repository = AsyncMock()
+    repository.get_session.return_value = None
+    repository.has_live_trace_index.return_value = True
+    repository.get_evaluation_names.return_value = ["evaluation-that-no-longer-exists"]
+    service = IntakeSpansService(
+        AsyncMock(),
+        AsyncMock(),
+        repository,
+        AsyncMock(),
+        AsyncMock(),
+        write_coordinator=_coordinator(),
+    )
+    with pytest.raises(SessionInEvaluationError):
+        await service.delete_session(workspace="workspace-a", session_id="session-a")
+    repository.delete_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_delete_session_returns_409_when_part_of_evaluation() -> None:
     service = SimpleNamespace(
         delete_session=AsyncMock(side_effect=SessionInEvaluationError("workspace-a", "session-a"))
@@ -120,7 +143,7 @@ async def test_delete_session_returns_409_when_part_of_evaluation() -> None:
 
     assert error.value.status_code == 409
     assert error.value.detail == (
-        "Session workspace-a/session-a is associated with an undeleted or unresolved evaluation and cannot be deleted"
+        "Session workspace-a/session-a is associated with an evaluation and cannot be deleted"
     )
 
 
@@ -136,71 +159,3 @@ async def test_delete_session_returns_409_when_trace_index_key_has_conflicting_o
     assert error.value.detail == (
         "Session workspace-a/session-a cannot be deleted because its root spans have conflicting trace-index ownership"
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("states", [[True], [True, True], [False], [True, False], [None], [True, None]])
-async def test_delete_session_requires_all_evaluations_to_be_confirmed_deleted(states: list[bool | None]) -> None:
-    names = [f"evaluation-{index}" for index in range(len(states))]
-    repository = SimpleNamespace(
-        get_session=AsyncMock(return_value=object()),
-        get_evaluation_names=AsyncMock(return_value=names),
-        delete_session=AsyncMock(),
-    )
-    client = SimpleNamespace(
-        get=AsyncMock(
-            side_effect=[
-                EntityNotFoundError("missing")
-                if state is None
-                else Evaluation(
-                    name=name,
-                    workspace="workspace-a",
-                    experiment_ids=["group-a"],
-                    dataset_name="test",
-                    is_deleted=state,
-                )
-                for name, state in zip(names, states, strict=True)
-            ]
-        )
-    )
-    service = IntakeSpansService(
-        span_repository=AsyncMock(),
-        trace_repository=AsyncMock(),
-        session_repository=cast(SessionRepository, repository),
-        evaluator_results_repository=AsyncMock(),
-        annotations_repository=AsyncMock(),
-        write_coordinator=IntakeWriteCoordinator(AsyncMock()),
-        entity_client=cast(EntityClient, client),
-    )
-
-    if all(state is True for state in states):
-        await service.delete_session(workspace="workspace-a", session_id="session-a")
-        repository.delete_session.assert_awaited_once_with(workspace="workspace-a", session_id="session-a")
-        assert client.get.await_count == len(names)
-    else:
-        with pytest.raises(SessionInEvaluationError):
-            await service.delete_session(workspace="workspace-a", session_id="session-a")
-        repository.delete_session.assert_not_awaited()
-    client.get.assert_any_await(Evaluation, workspace="workspace-a", name=names[0])
-
-
-@pytest.mark.asyncio
-async def test_delete_session_does_not_delete_when_evaluation_lookup_fails() -> None:
-    repository = SimpleNamespace(
-        get_session=AsyncMock(return_value=object()),
-        get_evaluation_names=AsyncMock(return_value=["evaluation-a"]),
-        delete_session=AsyncMock(),
-    )
-    client = SimpleNamespace(get=AsyncMock(side_effect=RuntimeError("entity store unavailable")))
-    service = IntakeSpansService(
-        span_repository=AsyncMock(),
-        trace_repository=AsyncMock(),
-        session_repository=cast(SessionRepository, repository),
-        evaluator_results_repository=AsyncMock(),
-        annotations_repository=AsyncMock(),
-        write_coordinator=IntakeWriteCoordinator(AsyncMock()),
-        entity_client=cast(EntityClient, client),
-    )
-    with pytest.raises(RuntimeError, match="entity store unavailable"):
-        await service.delete_session(workspace="workspace-a", session_id="session-a")
-    repository.delete_session.assert_not_awaited()

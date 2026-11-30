@@ -9,8 +9,6 @@ from datetime import datetime
 from typing import Any
 
 from nhx.common.api.common import PaginatedResult
-from nhx.common.entities.client import EntityClient, EntityNotFoundError
-from nhx.intake.entities.experiments import Experiment as Evaluation
 from nhx.intake.repository.annotations import AnnotationsRepository
 from nhx.intake.repository.evaluator_results import EvaluatorResultsRepository
 from nhx.intake.repository.session import SessionRepository, TraceIndexCollisionError
@@ -66,10 +64,7 @@ class SessionNotFoundError(Exception):
 
 class SessionInEvaluationError(Exception):
     def __init__(self, workspace: str, session_id: str) -> None:
-        super().__init__(
-            f"Session {workspace}/{session_id} is associated with an undeleted or unresolved evaluation "
-            "and cannot be deleted"
-        )
+        super().__init__(f"Session {workspace}/{session_id} is associated with an evaluation and cannot be deleted")
 
 
 class AnnotationNotFoundError(Exception):
@@ -89,18 +84,16 @@ class IntakeSpansService:
         annotations_repository: AnnotationsRepository,
         *,
         write_coordinator: IntakeWriteCoordinator,
-        entity_client: EntityClient | None = None,
     ) -> None:
         self._spans = span_repository
         self._traces = trace_repository
         self._sessions = session_repository
         self._evaluator_results = evaluator_results_repository
         self._annotations = annotations_repository
-        self._entity_client = entity_client
         self._write_coordinator = write_coordinator
 
     async def ingest_batch(self, batch: TraceBatch) -> None:
-        async with self._write_coordinator.hold(span.workspace for span in batch.spans) as claim:
+        async with self._write_coordinator.ingesting(span.workspace for span in batch.spans) as claim:
             claim.start_writes()
             await self._spans.save_spans(batch.spans)
             if batch.evaluator_results:
@@ -121,7 +114,7 @@ class IntakeSpansService:
         their evaluator results; stable ids make a producer retry converge.
         """
         # The prepared-row contract puts workspace first (SPAN_INSERT_COLUMNS).
-        async with self._write_coordinator.hold(str(row[0]) for row in span_rows) as claim:
+        async with self._write_coordinator.ingesting(str(row[0]) for row in span_rows) as claim:
             claim.start_writes()
             await self._spans.insert_span_rows(span_rows)
             if evaluator_result_rows:
@@ -232,43 +225,8 @@ class IntakeSpansService:
         evaluation_names = await self._sessions.get_evaluation_names(
             workspace=workspace, session_id=session_id, include_deleted=session is None
         )
-        for name in evaluation_names:
-            if self._entity_client is None:
-                raise SessionInEvaluationError(workspace, session_id)
-            try:
-                evaluation = await self._entity_client.get(Evaluation, workspace=workspace, name=name)
-            except EntityNotFoundError as exc:
-                # A missing/renamed entity is not evidence of a confirmed deletion.
-                raise SessionInEvaluationError(workspace, session_id) from exc
-            if not evaluation.is_deleted:
-                raise SessionInEvaluationError(workspace, session_id)
-
-    async def rename_evaluation_references(self, *, workspace: str, original_name: str, deleted_name: str) -> None:
-        async with self._write_coordinator.hold([workspace]) as claim:
-            claim.start_writes()
-            await self._sessions.rename_evaluation_references(
-                workspace=workspace, original_name=original_name, deleted_name=deleted_name
-            )
-
-    async def delete_evaluation_sessions(self, *, workspace: str, evaluation_name: str) -> None:
-        """Delete eligible sessions after an evaluation is soft-deleted.
-
-        Keyset pagination advances past protected shared sessions as well as deleted
-        ones. Retained span references also discover sessions whose source deletion
-        committed before an index write failed.
-        """
-        after = None
-        while session_ids := await self._sessions.list_evaluation_session_ids(
-            workspace=workspace, evaluation_name=evaluation_name, after=after, limit=100
-        ):
-            for session_id in session_ids:
-                try:
-                    await self.delete_session(workspace=workspace, session_id=session_id)
-                except (SessionInEvaluationError, SessionNotFoundError):
-                    # Shared/unresolved ownership stays protected. A concurrent
-                    # deletion can also remove a session between listing and deletion.
-                    continue
-            after = session_ids[-1]
+        if evaluation_names:
+            raise SessionInEvaluationError(workspace, session_id)
 
     async def create_evaluator_result(self, result: EvaluatorResult) -> EvaluatorResult:
         """Persist one evaluator_result. Loose target — no span existence check."""

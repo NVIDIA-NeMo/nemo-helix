@@ -127,7 +127,7 @@ def test_delete_session_removes_telemetry_and_preserves_independent_records(clie
 
 @pytest.mark.parametrize("evaluation_deleted", [False, True])
 @pytest.mark.parametrize("child_only", [False, True])
-def test_delete_session_requires_evaluation_deletion(
+def test_delete_session_rejects_any_evaluation_association(
     client: TestClient, make_otlp_request, evaluation_deleted: bool, child_only: bool
 ) -> None:
     group = client.post(f"{BASE}/experiments", json={"name": "protected-session-group"})
@@ -164,27 +164,28 @@ def test_delete_session_requires_evaluation_deletion(
         assert ingested.json() == {"errors": []}
     if evaluation_deleted:
         assert client.delete(f"{BASE}/evaluations/{evaluation_name}").status_code == 204
-        # Evaluation deletion cascades to the session's traces and spans.
+        # Deleting an evaluation never cascades to session telemetry.
         before = client.get(f"{BASE}/sessions/protected-session")
-        assert before.status_code == 404, before.text
+        assert before.status_code == 200, before.text
 
     response = client.delete(f"{BASE}/sessions/protected-session")
 
     session = client.get(f"{BASE}/sessions/protected-session")
-    if evaluation_deleted:
-        assert response.status_code == 404, response.text
-        assert session.status_code == 404, session.text
-    else:
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"] == (
-            "Session default/protected-session is associated with an undeleted or unresolved evaluation "
-            "and cannot be deleted"
-        )
-        assert session.status_code == 200, session.text
-        assert session.json()["span_count"] == 4
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == (
+        "Session default/protected-session is associated with an evaluation and cannot be deleted"
+    )
+    assert session.status_code == 200, session.text
+    assert session.json()["span_count"] == 4
     traces = client.get(f"{BASE}/traces", params={"filter[session_id]": "protected-session"})
     assert traces.status_code == 200, traces.text
-    assert len(traces.json()["data"]) == (0 if evaluation_deleted else 2)
+    assert len(traces.json()["data"]) == 2
     stored_spans = client.get(f"{BASE}/spans", params={"filter[session_id]": "protected-session"})
     assert stored_spans.status_code == 200, stored_spans.text
-    assert len(stored_spans.json()["data"]) == (0 if evaluation_deleted else 4)
+    assert len(stored_spans.json()["data"]) == 4
+    # Rejecting a session DELETE must not change the evaluation's metadata.
+    if not evaluation_deleted:
+        current = client.get(f"{BASE}/evaluations/{evaluation_name}")
+        assert current.status_code == 200, current.text
+        for field in ("id", "name", "dataset_name", "status", "updated_at"):
+            assert current.json()[field] == evaluation.json()[field]

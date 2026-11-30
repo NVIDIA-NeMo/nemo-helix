@@ -108,7 +108,6 @@ def get_spans_service(
         evaluator_results_repository,
         annotations_repository,
         write_coordinator=IntakeWriteCoordinator(entity_client.as_service("intake", internal=True)),
-        entity_client=entity_client,
     )
 
 

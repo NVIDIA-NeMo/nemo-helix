@@ -267,122 +267,40 @@ Run `make refresh-openapi` after Intake route or schema changes.
 
 ## Session deletion
 
-`DELETE /apis/intake/v2/workspaces/{workspace}/sessions/{id}` soft-deletes all current
-traces and spans belonging to the session in this workspace. It returns `204` on
-success and `404` for a missing or already-deleted session. Other sessions remain intact.
+`DELETE /apis/intake/v2/workspaces/{workspace}/sessions/{id}` removes only the
+requested session's current telemetry. Evaluations and experiments are never
+deleted, renamed, or updated. Any evaluation association blocks deletion,
+including historical attribute spellings and references to deleted or missing
+evaluation records. Evaluator results and annotations retain their own policies.
 
-Deletion requires `intake.sessions.delete`, granted by default to workspace Admin.
-Viewer and Editor cannot delete telemetry. Platform-admin access is preserved.
-Scoped requests require `intake:write` or `platform:write`; insufficient permissions
-or scopes return `403` before deletion runs.
+The caller needs `intake.sessions.delete` (workspace Admin by default), workspace
+access, and an intake/platform write scope. Insufficient permission returns `403`.
+Existing evaluation/experiment deletion permissions and behavior are unchanged.
 
-Session deletion first acquires an atomic `intake_write_lock` claim in the `system`
-workspace using Intake's service identity. All Intake workers acquire the same
-workspace claim before committing spans, including prepared ATIF batches. A
-workspace-wide claim also covers colliding trace-index keys from other sessions
-and source formats. Writes within a workspace are serialized; different workspaces
-can continue independently. A competing request waits up to five seconds before
-returning `503` with `Retry-After: 5`.
+Normal uploads run concurrently. Each upload publishes an independent activity
+record before checking for a deletion gate. Deletion creates the gate first and
+then checks for uploads. It immediately returns `409` if intake is active; it
+does not wait for uploads to finish. New uploads arriving during deletion return
+`503` and can retry. Workspace scope covers colliding root-index keys from other
+sessions/source formats. Activity registration adds entity-store calls per batch,
+but ordinary uploads do not acquire an exclusive lock or wait for each other.
 
-While holding the claim, deletion follows these checks and writes in order:
+Deletion checks session existence and evaluation references, verifies root-index
+ownership, then writes scoped span and index tombstones. The separate index write
+repairs historical roots and partial failures. A missing session returns `404`;
+an evaluation association, active intake/deletion, or root ownership conflict
+returns `409`; successful deletion returns `204`. Storage failures return `503`.
+Later ingestion may recreate the session. Physical reclamation follows retention.
 
-1. Find live spans or live trace-index rows for the workspace/session. Return `404`
-   only when neither remains, including after an earlier successful deletion.
-2. Require every associated evaluation to be confirmed soft-deleted. An undeleted
-   or unresolved evaluation returns `409`, including an older renamed evaluation
-   whose association cannot be resolved.
-3. Check the exact root-span trace-index keys against current spans and raw index
-   history, including retained tombstones. Conflicting session/source owners return
-   `409` for the entire request before any write. Repeated versions of the same
-   owner and sessions without roots pass; lookup failures prevent deletion.
-4. Tombstone the spans and explicitly tombstone the session's trace-index rows.
-   The explicit write also covers historical roots that have since become children;
-   cleanup does not rely solely on the root-only materialized view.
-
-| Outcome | Response | Next step |
-| --- | --- | --- |
-| Spans and index cleanup complete | `204` | No retry is needed. |
-| No live spans or index rows remain | `404` | The session is missing or fully removed. |
-| Evaluation protection or conflicting ownership | `409` | Resolve the protection/conflict before retrying. |
-| Coordination contention | `503` | Retry after the current writer finishes. |
-| Storage failure before writes begin | `503` | Retry the same DELETE. |
-| Failure or cancellation after writes begin, including an index failure after span tombstones commit | `503` or interrupted connection | Recover the retained workspace claim before retrying the same DELETE; it repairs remaining live index rows even if session detail returns `404`. |
-
-Evaluation cleanup also discovers retained span references so these repairs are
-retried. Evaluator results and annotations keep their independent retention policies.
-Deletion is logical; physical disk-space reclamation follows ClickHouse retention.
-
-The claim spans the evaluation/ownership checks and both tombstone writes, so
-ingestion cannot change either condition between the checks and writes. Successful
-operations and rejected checks release the claim with its immutable ID and database
-version. After a write starts, failures retain the claim because a lost response
-does not prove ClickHouse has stopped executing. Claims never expire automatically.
-
-To recover, stop the old writer and confirm its ClickHouse operations have completed
-or been cancelled, then delete only its `intake_write_lock` entity in `system` using
-the immutable ID and expected database version. The retained-claim log records its
-ID and owner token; the entity records the target workspace and acquisition time.
-Do not clear an active writer's claim. Retry the original operation after recovery.
-This applies to interrupted ingestion and evaluation-reference updates as well.
-
-Later ingestion into the same session ID is permitted after successful deletion.
-No single-trace DELETE endpoint is included.
-
-## Evaluation deletion
-
-Deleting an evaluation automatically soft-deletes its eligible sessions' current
-spans and traces through the existing session deletion service. Discovery includes
-child spans and historical evaluation attribute names. Sessions shared with another
-live or unresolved evaluation stay protected until every association is confirmed
-deleted. Evaluator results and annotations remain retained.
-
-Deleting an experiment also cleans sessions for evaluations deleted with their last
-experiment membership. These routes additionally require `intake.sessions.delete`,
-so workspace Admin access is required under the default roles.
-
-Evaluation cleanup advances through these states:
-
-1. **Reserve the name:** save the generated destination name on the soft-deleted
-   evaluation, while retaining its original name until cleanup finishes.
-2. **Claim cleanup:** reload by immutable evaluation ID and acquire a persisted
-   `deletion_owner` using an entity-version check. Competing requests return `409`.
-   Stale requests whose cleanup already finished skip relinking, protecting any
-   replacement evaluation that reused the original name.
-3. **Delete eligible sessions:** remove their current spans and traces. Shared
-   sessions remain protected by any other live or unresolved evaluation.
-4. **Relink retained references:** rewrite `nemo.evaluation.name` and historical
-   `nemo.experiment.id` span attributes, plus the index's `evaluation_name`, to the
-   generated deleted name. This includes live rows in shared sessions and retained
-   versions/tombstones. Other evaluations, attributes, workspaces, and deletion flags
-   stay unchanged. There is no separate session entity to update.
-5. **Release the name:** wait for both ClickHouse mutations to finish, then rename
-   the entity and clear the claim. Successful deletion returns `204`; a subsequent
-   DELETE using the old name returns `404` unless a new evaluation has claimed it.
-
-Failure handling depends on the state:
-
-- **Known storage failure (`503`) or ownership collision (`409`):** release the
-  evaluation claim but reserve the original name. A storage failure after writes
-  began also retains the workspace write claim described above; recover that claim
-  before retrying. Retrying DELETE resumes cleanup using the same destination name.
-- **Experiment cleanup fails:** retain its original name until member cleanup
-  succeeds, so its DELETE can also be retried.
-- **Cancellation, worker death, or unexpected failure:** retain the claim. Claims
-  never expire automatically, because a paused worker could otherwise resume after
-  another worker released the original name.
-
-For a retained claim, an operator must complete these recovery steps:
-
-1. Stop the old worker and confirm its outstanding ClickHouse operations have
-   finished or been cancelled. **Do not clear an active worker's claim.**
-2. Fetch the evaluation by immutable ID and clear only `deletion_owner` with a
-   version-checked entity update. Preserve `name`, `is_deleted`, and `deletion_name`.
-3. Retry the original DELETE.
-
-Cleanup and reference updates span separate storage systems. The shared write claim
-protects each session cleanup and reference mutation, but does not permanently
-reject later telemetry. Large retained telemetry sets can make the synchronous
-reference updates take longer.
+Activity and gate entities live in `system`, accessed using Intake's service
+identity. Successful operations and pre-write rejections remove their claims by
+immutable ID and expected version. Interrupted/uncertain writes retain claims:
+an upload's retained activity blocks deletion but does not block other uploads.
+Claims do not expire because ClickHouse cannot fence a paused old writer. For
+recovery, stop that writer, confirm its ClickHouse operations finished or were
+cancelled, and remove only its exact claim using ID and expected version before
+retrying. Logs record the claim ID and owner token. All Intake workers must use
+this admission protocol before deletion is enabled.
 
 ## Trace identity and historical collisions
 

@@ -67,33 +67,18 @@ def test_delete_cleans_historical_root_after_it_becomes_child(client: TestClient
     assert client.delete(f"{BASE}/sessions/target").status_code == 404
 
 
-@pytest.mark.parametrize("through_evaluation", [False, True])
 @pytest.mark.parametrize("failure_stage", ["sessions.delete", "sessions.delete_index"])
 def test_delete_retry_repairs_index_after_all_spans_are_tombstoned(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    through_evaluation: bool,
     failure_stage: str,
     intake_service: IntakeService,
     run_async,
 ) -> None:
-    evaluation = None
-    if through_evaluation:
-        group = client.post(f"{BASE}/experiments", json={"name": "group"}).json()
-        response = client.post(
-            f"{BASE}/evaluations",
-            json={
-                "name": "evaluation",
-                "experiment_group_id": group["id"],
-                "dataset_name": "test",
-            },
-        )
-        assert response.status_code == 201, response.text
-        evaluation = "evaluation"
     started = datetime.now(timezone.utc) - timedelta(minutes=5)
-    _ingest(client, started=started, evaluation=evaluation)
+    _ingest(client, started=started)
     # Leave a historical index root that the span MV cannot repair.
-    _ingest(client, started=started, evaluation=evaluation, parent="new-parent")
+    _ingest(client, started=started, parent="new-parent")
 
     execute = ClickHouseExecutor.execute
     failed = False
@@ -110,7 +95,7 @@ def test_delete_retry_repairs_index_after_all_spans_are_tombstoned(
         await execute(self, query)
 
     monkeypatch.setattr(ClickHouseExecutor, "execute", fail_index_once)
-    path = f"{BASE}/evaluations/evaluation" if through_evaluation else f"{BASE}/sessions/target"
+    path = f"{BASE}/sessions/target"
     response = client.delete(path)
     assert failed
     assert response.status_code == 503, response.text
