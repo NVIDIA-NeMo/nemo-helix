@@ -54,13 +54,9 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
   const queryClient = useQueryClient();
   const [upload, setUpload] = useState<UploadState | null>(null);
 
-  // Any other selection replaces the upload; adjusting state during render avoids an effect.
-  const stale = upload !== null && selectedPath !== (upload.path ?? null);
-  if (stale) {
-    setUpload(null);
-  }
-  const current = stale ? null : upload;
-  if (selectedPath && !current) {
+  // The card shows only while the selection is the uploaded file, or nothing before it finishes.
+  const uploadCard = selectedPath === (upload?.path ?? null) ? upload : null;
+  if (selectedPath && !uploadCard) {
     return null;
   }
 
@@ -123,13 +119,13 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
       )}
       <Upload
         // KUI has no controlled "empty" value, so remount when a file comes or goes.
-        key={current?.item.id ?? 'empty'}
+        key={uploadCard?.item.id ?? 'empty'}
         accept={acceptedFileExtensions?.join(',')}
         multiple={false}
         listKind="card"
         showPreview={false}
         disabled={disabled}
-        value={current?.item}
+        value={uploadCard?.item}
         // Removing the card calls this without an item, despite the type.
         onValueChange={(item: UploadItem | undefined) => {
           if (item) {
@@ -137,16 +133,16 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
           }
         }}
         onFileRemove={() => {
-          current?.controller?.abort();
+          uploadCard?.controller?.abort();
           setUpload(null);
-          if (current?.path) {
+          if (uploadCard?.path) {
             onUploadedRemove();
           }
         }}
         slotAnchor="Upload a file"
         attributes={{ UploadInputElement: { 'aria-label': 'Upload a file' } }}
         // The file card takes the trigger's place, so only one upload affordance shows at a time.
-        renderInput={(trigger) => (current ? null : trigger)}
+        renderInput={(trigger) => (uploadCard ? null : trigger)}
       />
     </>
   );
