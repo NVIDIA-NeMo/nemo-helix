@@ -258,7 +258,7 @@ class HttpImageBuilder:
         if mounts:
             options["mounts"] = list(mounts)
         if role is not None:
-            options["role"] = role
+            options["labels"] = {"role": role}
         spec = BuildSpec.model_validate({"source": source, **options})
         build_set = BuildSet(name=name, revision=revision, build_specs=[spec])
         return (await self._builder.submit_build(workspace=self._workspace, body=build_set)).data()
