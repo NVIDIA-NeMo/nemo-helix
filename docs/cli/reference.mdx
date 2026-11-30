@@ -326,14 +326,14 @@ ones they personally created.
 nemo auth access-keys list [OPTIONS]
 ```
 
-**Options:**
-
-* `--page <INTEGER RANGE>`: Page number to retrieve. [default: 1]
-* `--page-size <INTEGER RANGE>`: Number of keys to retrieve per page. [default: 100]
-
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number. [default: 1]
+* `--page-size <INTEGER RANGE>`: Page size. [default: 100]
 
 ##### nemo auth access-keys revoke
 
@@ -1633,10 +1633,7 @@ nemo files filesets list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: -created_at, created_at, -updated_at, updated_at, -name, name, -storage_type, storage_type]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -1661,6 +1658,12 @@ Filter filesets by name, description, purpose, storage_type, created_at, and upd
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo files filesets refresh
 
@@ -2055,10 +2058,7 @@ nemo inference deployment-configs list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort`: The field to sort by. To sort in decreasing order, use `-` in front of the field name.
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -2084,6 +2084,12 @@ Filter deployment configs by workspace, project, model_entity_id, name, descript
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference deployment-configs get
 
@@ -2394,10 +2400,7 @@ nemo inference deployments list [OPTIONS]
 
 * `--workspace`
 * `--all-versions`: If true, return all versions of each deployment. If false (default), return only the latest version.
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort`: The field to sort by. To sort in decreasing order, use `-` in front of the field name.
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -2425,6 +2428,12 @@ Filter deployments by workspace, project, status, config, model_provider_id, nam
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference deployments list-models
 
@@ -3496,10 +3505,7 @@ nemo inference prompts list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at, name, -name]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -3524,6 +3530,12 @@ Filter prompts by workspace, project, name, description, created_at, and updated
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference prompts get
 
@@ -3715,10 +3727,7 @@ nemo inference providers list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: name, -name, created_at, -created_at, updated_at, -updated_at, status, -status]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -3746,6 +3755,12 @@ Filter model providers by workspace, project, status, model_deployment_id, name,
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference providers get
 
@@ -4000,10 +4015,7 @@ nemo inference virtual-models list [OPTIONS]
 
 * `--workspace`
 * `--exclude-autoprovisioned`: When true, controller-managed (autoprovisioned) passthrough VirtualModels are excluded from the results.
-* `--page <INTEGER>`: Page number (1-indexed).
-* `--page-size <INTEGER>`: Number of results per page.
 * `--sort`: Sort field. Prefix with `-` for descending order.
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -4029,6 +4041,12 @@ Filter virtual models by workspace, project, name, default_model_entity, guardra
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo inference virtual-models patch
 
@@ -4265,12 +4283,9 @@ nemo jobs get-logs [OPTIONS] NAME
 
 * `--workspace`
 * `--attempt-id`: Filter logs by attempt ID or 'current'
-* `--limit <INTEGER>`: Maximum number of logs to return
-* `--page-cursor`: Page cursor
 * `--step-id`: Filter logs by step name
 * `--tail <INTEGER>`: Number of newest log lines to return
 * `--task-id`: Filter logs by task ID
-* `--all-pages`: Fetch all pages
 
 **Help:**
 
@@ -4282,6 +4297,12 @@ nemo jobs get-logs [OPTIONS] NAME
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--limit <INTEGER>`: Maximum number of logs to return
+* `--page-cursor`: Page cursor
+* `--all-pages`: Fetch all pages.
 
 #### nemo jobs get-status
 
@@ -4323,10 +4344,7 @@ nemo jobs list [OPTIONS]
 
 * `--workspace`
 * `--type, -t TYPE`: Only list jobs of this type: a plugin (e.g. 'evals', all its job types) or one job type (e.g. 'evals.evaluate'). Repeat for several. Lists through each job type's own route, so it can't be combined with a source filter or sort.
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at, source, -source]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -4352,6 +4370,12 @@ Filter jobs by workspace, project, name, status, source, created_at, and updated
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo jobs list-execution-profiles
 
@@ -4636,10 +4660,7 @@ nemo jobs attempts list [OPTIONS] JOB
 
 * `--workspace`
 * `--filter FILTER_JSON`
-* `--page <INTEGER RANGE>`
-* `--page-size <INTEGER RANGE>`
 * `--sort <CHOICE>`: [possible values: seq, -seq]
-* `--all-pages`: Fetch all pages
 
 **Help:**
 
@@ -4651,6 +4672,12 @@ nemo jobs attempts list [OPTIONS] JOB
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo jobs attempts get
 
@@ -4866,10 +4893,7 @@ nemo jobs steps list [OPTIONS] NAME
 
 * `--workspace`
 * `--attempt-id`: Attempt ID or 'current'
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -4891,6 +4915,12 @@ Filter steps by job, status, and source.
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo jobs steps get
 
@@ -5219,11 +5249,8 @@ nemo models list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at, name, -name]
 * `--verbose`: Whether to include full spec details
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -5254,6 +5281,12 @@ Filter models by name, project, workspace, base_model, adapters, finetuning_type
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo models get
 
@@ -5614,9 +5647,6 @@ nemo secrets list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
-* `--all-pages`: Fetch all pages
 
 **Help:**
 
@@ -5628,6 +5658,12 @@ nemo secrets list [OPTIONS]
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo secrets get
 
@@ -5919,10 +5955,7 @@ nemo workspaces list [OPTIONS]
 * `--filter`: Query filter expression. Supports text and JSON syntaxes:
 - Text: name:"value" AND status>500 with operators : ~ > >= &lt; &lt;= IN NOT IN AND OR and negation prefix -
 - Object (JSON): `{"name":{"$like":"value"}}` with operators `$eq`, `$like`, `$lt`, `$lte`, `$gt`, `$gte`, `$in`, `$nin`, `$and`, `$or`, `$not`
-* `--page <INTEGER>`: Page number
-* `--page-size <INTEGER>`: Items per page
 * `--sort <CHOICE>`: Sort field [possible values: created_at, -created_at, updated_at, -updated_at, name, -name]
-* `--all-pages`: Fetch all pages
 
 **Help:**
 
@@ -5934,6 +5967,12 @@ nemo workspaces list [OPTIONS]
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo workspaces get
 
@@ -6242,6 +6281,8 @@ nemo agents [OPTIONS] [COMMAND] [ARGS]...
 * `redeploy`: Redeploy an agent from a new config, in one command.
 * `logs`: Show logs for an agent deployment.
 * `undeploy`: Stop and remove a deployment (or all deployments for an...
+* `types`: List the plugin-managed agent types installed on the...
+* `create`: Create this workspace's agent of a plugin-managed agent...
 * `deployments`: Manage agent deployments.
 * `environment-specs`: Manage agent environment specs.
 * `environments`: Manage agent environments.
@@ -6362,8 +6403,6 @@ nemo agents optimize list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: run-strategy. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -6384,7 +6423,9 @@ nemo agents optimize list-jobs [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents optimize run-strategy
 
@@ -6495,7 +6536,7 @@ nemo agents list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 #### nemo agents get
 
@@ -6688,6 +6729,63 @@ nemo agents undeploy [OPTIONS] [NAME]
 
 * `--help, -h`: Show this message and exit.
 
+#### nemo agents types
+
+List the plugin-managed agent types installed on the platform.
+
+Each row shows the context a run takes (optional keys in brackets) and
+this workspace's agent of the type, if it has one. Create one with
+`nemo agents create <type>`, then run it with `nemo agents execute --agent <name>`.
+
+**Usage:**
+
+```shell
+nemo agents types [OPTIONS]
+```
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
+* `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
+
+#### nemo agents create
+
+Create this workspace's agent of a plugin-managed agent type.
+
+The type supplies the agent's config, so there is nothing to write: a
+workspace holds at most one agent of each type, and it stays current as
+the plugin is upgraded.
+
+**Usage:**
+
+```shell
+nemo agents create [OPTIONS] TYPE
+```
+
+**Arguments:**
+
+* `<TYPE>`: Plugin-managed agent type ID. List the installed types with `nemo agents types`.
+
+**Options:**
+
+* `--name, -n`: Agent name. Defaults to the type's default name.
+* `--description`: [default: ]
+* `--label, -l`: Agent label as KEY=VALUE, e.g. team=search. Repeatable. [default: ]
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
 #### nemo agents deployments
 
 Manage agent deployments.
@@ -6735,7 +6833,7 @@ nemo agents deployments list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents deployments get
 
@@ -6888,7 +6986,7 @@ nemo agents environment-specs list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents environment-specs get
 
@@ -7016,7 +7114,7 @@ nemo agents environments list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents environments get
 
@@ -7138,7 +7236,7 @@ nemo agents compute-specs list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents compute-specs get
 
@@ -7299,7 +7397,7 @@ nemo agents sessions list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo agents sessions get
 
@@ -7368,8 +7466,6 @@ nemo agents list-jobs [OPTIONS]
 * `--agent, -a AGENT`: Only list runs of this agent: NAME in the listing workspace, or WORKSPACE/NAME. Repeat for several. Lists execute jobs, the only jobs that record their agent. With `--workspace` -, use WORKSPACE/NAME.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -7390,7 +7486,9 @@ nemo agents list-jobs [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo agents evaluate
 
@@ -8107,8 +8205,6 @@ nemo data-designer list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: create, retrieval-generate, retrieval-prepare, retrieval-run. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -8129,7 +8225,9 @@ nemo data-designer list-jobs [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo data-designer create
 
@@ -8648,10 +8746,7 @@ nemo guardrail configs list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at, name, -name]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -8675,6 +8770,12 @@ Filter guardrail configs by name, description, project, created_at, and updated_
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo guardrail configs get
 
@@ -8858,7 +8959,7 @@ nemo garak configs list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo garak configs get
 
@@ -9002,7 +9103,7 @@ nemo garak targets list [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--all-pages`: Fetch all pages.
 
 ##### nemo garak targets get
 
@@ -9089,8 +9190,6 @@ nemo garak list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: audit. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -9111,7 +9210,9 @@ nemo garak list-jobs [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo garak audit
 
@@ -9281,8 +9382,6 @@ nemo anonymizer list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: run. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -9303,7 +9402,9 @@ nemo anonymizer list-jobs [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo anonymizer run
 
@@ -9475,14 +9576,17 @@ nemo evals runs list [OPTIONS]
 
 * `--active`: Only accepted and running runs.
 * `--mine`: Only runs you created.
-* `--page <INTEGER RANGE>`: One-based page number. [default: 1]
-* `--page-size <INTEGER RANGE>`: Runs per page. [default: 20]
 * `--workspace`: Workspace of the runs; default: configured.
 * `--json`: Print the API page as JSON.
 
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number. [default: 1]
+* `--page-size <INTEGER RANGE>`: Page size. [default: 20]
 
 ##### nemo evals runs status
 
@@ -9526,14 +9630,17 @@ nemo evals runs tasks [OPTIONS] RUN_ID
 **Options:**
 
 * `--phase <CHOICE>`: Only tasks in this phase. [possible values: image_preparing, image_ready, registered, succeeded, failed, cancelled, expired]
-* `--page <INTEGER RANGE>`: One-based page number. [default: 1]
-* `--page-size <INTEGER RANGE>`: Tasks per page. [default: 100]
 * `--workspace`: Workspace of the run; default: configured.
 * `--json`: Print the API page as JSON.
 
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number. [default: 1]
+* `--page-size <INTEGER RANGE>`: Page size. [default: 100]
 
 ##### nemo evals runs cancel
 
@@ -9722,8 +9829,6 @@ nemo evals list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: agent-evaluate, evaluate, retrieve-eval. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -9744,7 +9849,9 @@ nemo evals list-jobs [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo evals agent-evaluate
 
@@ -9969,6 +10076,7 @@ nemo customization [OPTIONS] [COMMAND] [ARGS]...
 
 * `list-jobs`: List this plugin's jobs, newest first.
 * `automodel.jobs`: Automodel SFT, retrieval, and knowledge-distillation...
+* `automodel.merge`: Merge a LoRA adapter into its base model and register the...
 * `rl.jobs`: NeMo-RL DPO and GRPO training jobs on the platform...
 * `unsloth.jobs`: Unsloth SFT (LoRA / full / merged) training jobs on the...
 
@@ -10145,6 +10253,7 @@ nemo customization automodel [OPTIONS] [COMMAND] [ARGS]...
 **Commands:**
 
 * `explain`: Show input/output schemas.
+* `merge`: Submit to a cluster.
 
 ##### nemo customization automodel explain
 
@@ -10163,6 +10272,44 @@ nemo customization automodel explain [OPTIONS]
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+##### nemo customization automodel merge
+
+Submit to a cluster.
+
+**Usage:**
+
+```shell
+nemo customization automodel merge [OPTIONS]
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Job Spec:**
+
+* `--model`: Base model entity the adapter was trained on ('name' or 'workspace/name').
+* `--adapter`: LoRA adapter entity to merge ('name' or 'workspace/name').
+* `--output.name`: Override `output.name` in the spec.
+* `--output.description`: Override `output.description` in the spec.
+* `--memory`: Memory the merge step requests and is limited to. The default fits any model whose checkpoint shards are a few GiB. An adapter that cannot be merged shard by shard (a module that is not one base tensor, modules_to_save, lora_bias) is merged through PEFT, which loads the whole model in bf16: set this to about 1.5 times the checkpoint's size, such as '400Gi' for a 120B model.
+
+**Spec Source:**
+
+* `--spec`: Spec as a JSON string. [default: \{}]
+* `--spec-file <PATH>`: Path to a YAML or JSON spec file (used as base; per-flag values override).
+
+**Submission:**
+
+* `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
+* `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
+* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
+* `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+Job Spec flags are generated from the AutomodelMergeSpec Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
+​
 
 #### nemo customization rl
 
@@ -10389,7 +10536,7 @@ nemo customization unsloth explain [OPTIONS]
 
 #### nemo customization list-jobs
 
-List this plugin's jobs, newest first. Job types: automodel.jobs, rl.jobs, unsloth.jobs.
+List this plugin's jobs, newest first. Job types: automodel.jobs, automodel.merge, rl.jobs, unsloth.jobs.
 
 **Usage:**
 
@@ -10399,11 +10546,9 @@ nemo customization list-jobs [OPTIONS]
 
 **Options:**
 
-* `--type, -t TYPE`: Only list jobs of this type, one of: automodel.jobs, rl.jobs, unsloth.jobs. Repeat for several. Default: all.
+* `--type, -t TYPE`: Only list jobs of this type, one of: automodel.jobs, automodel.merge, rl.jobs, unsloth.jobs. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -10424,7 +10569,9 @@ nemo customization list-jobs [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo customization automodel.jobs
 
@@ -10454,6 +10601,9 @@ nemo customization automodel.jobs [OPTIONS] [COMMAND] [ARGS]...
 * `--training.lora.use-triton`: Use the optimized Triton LoRA kernel.
 * `--training.lora.use-memory-efficient-lora`: Use Automodel's lower-memory LoRA path. Recommended for large MoE checkpoints. Omit to use Automodel's default, which is on.
 * `--training.max-seq-length <INTEGER>`: Override `training.max_seq_length` in the spec.
+* `--training.max-pixels <INTEGER>`: Shorthand for image_size.longest_edge. The compiler writes it as the processor size and does not pass this name to transformers. Unset keeps the checkpoint ceiling. Rejected for text checkpoints.
+* `--training.image-size.longest-edge <INTEGER>`: Maximum pixels (an area, not a side length) in a resized image. Larger images are scaled down, which loses fine detail. The same ceiling as max_pixels.
+* `--training.image-size.shortest-edge <INTEGER>`: Minimum pixels (an area, not a side length) in a resized image. Smaller images are scaled up, which adds no detail.
 * `--training.execution-profile`: Override `training.execution_profile` in the spec.
 * `--training.teacher-model`: Override `training.teacher_model` in the spec.
 * `--training.distillation-ratio <FLOAT>`: Override `training.distillation_ratio` in the spec.
@@ -10463,13 +10613,13 @@ nemo customization automodel.jobs [OPTIONS] [COMMAND] [ARGS]...
 * `--training.retrieval.eval-negative-size <INTEGER>`: Override `training.retrieval.eval_negative_size` in the spec.
 * `--training.retrieval.do-gradient-checkpointing`: Override `training.retrieval.do_gradient_checkpointing` in the spec.
 * `--training.retrieval.do-distributed-inbatch-negative`: Score each query against every passage in the global batch rather than only its own train_n_passages. Ignored for cross_encoder.
+* `--training.retrieval.normalize`: Scale bi_encoder embeddings to unit length, so a dot product equals cosine similarity. Omit to keep the base checkpoint's choice: normalize unless its Sentence Transformers files leave out Normalize. Ignored for cross_encoder.
 * `--training.retrieval.query-max-length <INTEGER>`: Override `training.retrieval.query_max_length` in the spec.
 * `--training.retrieval.passage-max-length <INTEGER>`: Override `training.retrieval.passage_max_length` in the spec.
 * `--training.retrieval.query-prefix`: Literal prefix prepended to each query. Empty string disables prefixing.
 * `--training.retrieval.passage-prefix`: Literal prefix prepended to each passage. Empty string disables prefixing.
 * `--training.retrieval.temperature <FLOAT>`: Softmax temperature of the training loss: contrastive for bi_encoder, listwise for cross_encoder. Omit for 0.02 (bi_encoder) or 1.0 (cross_encoder). A Qwen3 causal reranker scores with raw yes/no logits, so this is its only temperature setting.
 * `--training.retrieval.export.opset <INTEGER>`: Override `training.retrieval.export.opset` in the spec.
-* `--training.retrieval.export.normalize`: L2-normalize embeddings. Ignored for cross_encoder.
 * `--training.retrieval.export.dimensions`: Add a Matryoshka 'dimensions' input that truncates and renormalizes embeddings.
 * `--training.activation-checkpointing`: Recompute intermediate activations in the backward pass instead of storing them. Substantially lowers memory use for a modest slowdown, and is commonly enabled when training large MoE models.
 * `--training.mtp.num-nextn-predict-layers <INTEGER>`: How many tokens ahead to predict. Omit to keep the checkpoint's own value.
@@ -10539,7 +10689,7 @@ nemo customization automodel.jobs [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the AutomodelJobInput Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `training.training_type`, `training.recipe`, `training.finetuning_type`, `training.lora.target_modules`, `training.lora.exclude_modules`, `training.precision`, `training.attn_implementation`, `training.teacher_precision`, `training.retrieval.export.primary`, `training.retrieval.export.precision`, `training.retrieval.export.attn_implementation`, `training.retrieval.export.pooling`, `training.backend.attn`, `training.backend.linear`, `training.backend.rms_norm`, `training.backend.rope`, `training.backend.experts`, `training.backend.dispatcher`, `training.tokenizer_backend`, `schedule.checkpoint_selection`, `schedule.progress_reporting.time_series_metrics`, `optimizer.optimizer`, `optimizer.lr_decay_style`, `parallelism.pipeline.round_virtual_stages_to_pp_multiple`, `integrations.wandb.tags`, `integrations.mlflow.tags`, `deployment_config (other union forms)`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `training.training_type`, `training.recipe`, `training.finetuning_type`, `training.lora.target_modules`, `training.lora.exclude_modules`, `training.precision`, `training.attn_implementation`, `training.teacher_precision`, `training.retrieval.pooling`, `training.retrieval.export.primary`, `training.retrieval.export.precision`, `training.retrieval.export.attn_implementation`, `training.backend.attn`, `training.backend.linear`, `training.backend.rms_norm`, `training.backend.rope`, `training.backend.experts`, `training.backend.dispatcher`, `training.tokenizer_backend`, `training.freeze_modules`, `training.unfreeze_modules`, `schedule.checkpoint_selection`, `schedule.progress_reporting.time_series_metrics`, `optimizer.optimizer`, `optimizer.lr_decay_style`, `parallelism.pipeline.round_virtual_stages_to_pp_multiple`, `integrations.wandb.tags`, `integrations.mlflow.tags`, `deployment_config (other union forms)`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**
@@ -10554,6 +10704,66 @@ Show input/output schemas.
 
 ```shell
 nemo customization automodel.jobs explain [OPTIONS]
+```
+
+**Options:**
+
+* `--profile`: Annotate the bundle with this profile.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+#### nemo customization automodel.merge
+
+Merge a LoRA adapter into its base model and register the result as a new model.
+
+**Usage:**
+
+```shell
+nemo customization automodel.merge [OPTIONS] [COMMAND] [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Job Spec:**
+
+* `--model`: Base model entity the adapter was trained on ('name' or 'workspace/name').
+* `--adapter`: LoRA adapter entity to merge ('name' or 'workspace/name').
+* `--output.name`: Override `output.name` in the spec.
+* `--output.description`: Override `output.description` in the spec.
+* `--memory`: Memory the merge step requests and is limited to. The default fits any model whose checkpoint shards are a few GiB. An adapter that cannot be merged shard by shard (a module that is not one base tensor, modules_to_save, lora_bias) is merged through PEFT, which loads the whole model in bf16: set this to about 1.5 times the checkpoint's size, such as '400Gi' for a 120B model.
+
+**Spec Source:**
+
+* `--spec`: Spec as a JSON string. [default: \{}]
+* `--spec-file <PATH>`: Path to a YAML or JSON spec file (used as base; per-flag values override).
+
+**Submission:**
+
+* `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
+* `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
+* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
+* `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+Job Spec flags are generated from the AutomodelMergeSpec Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
+​
+
+**Commands:**
+
+* `explain`: Show input/output schemas.
+
+##### nemo customization automodel.merge explain
+
+Show input/output schemas.
+
+**Usage:**
+
+```shell
+nemo customization automodel.merge explain [OPTIONS]
 ```
 
 **Options:**
@@ -10721,7 +10931,7 @@ nemo customization unsloth.jobs [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the UnslothJobInput Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `model.dtype`, `model.device_map`, `model.rope_scaling`, `training.training_type`, `training.finetuning_type`, `training.lora.target_modules`, `training.lora.bias`, `training.lora.loftq_config`, `training.lora.modules_to_save`, `training.lora.layers_to_transform (other union forms)`, `training.lora.layer_replication`, `training.lora.init_lora_weights (other union forms)`, `training.use_gradient_checkpointing`, `schedule.lr_scheduler_type`, `schedule.progress_reporting.time_series_metrics`, `schedule.lr_scheduler_kwargs`, `optimizer.optim`, `hardware.precision`, `integrations.wandb.tags`, `integrations.mlflow.tags`, `output.save_method`, `deployment_config (other union forms)`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `model.dtype`, `model.device_map`, `model.rope_scaling`, `training.training_type`, `training.finetuning_type`, `training.lora.target_modules`, `training.lora.bias`, `training.lora.loftq_config`, `training.lora.modules_to_save`, `training.lora.layers_to_transform (other union forms)`, `training.lora.layer_replication`, `training.lora.init_lora_weights (other union forms)`, `training.use_gradient_checkpointing`, `training.freeze_modules`, `training.unfreeze_modules`, `schedule.lr_scheduler_type`, `schedule.progress_reporting.time_series_metrics`, `schedule.lr_scheduler_kwargs`, `optimizer.optim`, `hardware.precision`, `integrations.wandb.tags`, `integrations.mlflow.tags`, `output.save_method`, `deployment_config (other union forms)`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**
@@ -10763,7 +10973,6 @@ nemo compass [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `analysis`: Manage periodic agent analysis opt-in state.
-* `analysis-runs`: Submit and inspect on-demand analysis runs.
 
 #### nemo compass analysis
 
@@ -10800,7 +11009,7 @@ nemo compass analysis enable [OPTIONS]
 * `--agent`: Name of the agent to opt in to periodic analysis.
 * `--workspace, -w`: Workspace the agent belongs to. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--default-model`: Model Entity ref for analysis work. Default: the configured default model.
-* `--fast-model`: Model Entity ref for context summarization. Default: the configured fast model.
+* `--fast-model`: Faster Model Entity ref Compass uses for part of its analysis. Default: the configured fast model.
 
 **Help:**
 
@@ -10847,8 +11056,6 @@ nemo compass analysis status [OPTIONS]
 
 * `--agent`: Optional agent name. Omit to list all analysis configs.
 * `--workspace, -w`: Workspace to inspect. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
-* `--page <INTEGER>`: Page number (1-indexed). Ignored with `--agent`. [default: 1]
-* `--page-size <INTEGER>`: Items per page. Ignored with `--agent`. [default: 100]
 
 **Help:**
 
@@ -10862,126 +11069,9 @@ nemo compass analysis status [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
-
-#### nemo compass analysis-runs
-
-Submit and inspect on-demand analysis runs.
-
-**Usage:**
-
-```shell
-nemo compass analysis-runs [OPTIONS] COMMAND [ARGS]...
-```
-
-**Help:**
-
-* `--help, -h`: Show this message and exit.
-
-**Commands:**
-
-* `create`: Submit an analysis run for an agent.
-* `list`: List analysis runs.
-* `get`: Get one analysis run, joined with the live state of its...
-
-##### nemo compass analysis-runs create
-
-Submit an analysis run for an agent.
-
-The run is backed by an agents.execute job that shares its name.
-With `--wait`, exits non-zero if that job does not complete.
-
-**Usage:**
-
-```shell
-nemo compass analysis-runs create [OPTIONS]
-```
-
-**Options:**
-
-* `--agent`: Name of the agent whose telemetry should be analyzed.
-* `--workspace, -w`: Workspace the agent belongs to. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
-* `--default-model`: Model Entity ref for analysis work. Default: the configured default model.
-* `--fast-model`: Model Entity ref for context summarization. Default: the configured fast model.
-* `--since`: ISO-8601 lower bound enforced on Compass's trace/span reads.
-* `--ethos <PATH>`: Path to the agent's Ethos Markdown. Its contents are sent with the run.
-* `--evaluation-id`: Restrict the run to spans from one evaluation.
-* `--timeout-seconds <FLOAT>`: Timeout applied to the backing execute-agent job.
-* `--wait`: Poll the run until its backing job reaches a terminal state.
-* `--poll-timeout <FLOAT>`: How long `--wait` polls before giving up. [default: 900.0]
-* `--poll-interval <FLOAT>`: Seconds between `--wait` polls. [default: 5.0]
-
-**Help:**
-
-* `--help, -h`: Show this message and exit.
-
-**Output Options:**
-
-* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
-
-##### nemo compass analysis-runs list
-
-List analysis runs. Job state is not joined — read one run to get it.
-
-**Usage:**
-
-```shell
-nemo compass analysis-runs list [OPTIONS]
-```
-
-**Options:**
-
-* `--agent`: Only list runs that analyzed this agent.
-* `--workspace, -w`: Workspace to inspect. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
-* `--page <INTEGER>`: Page number (1-indexed). [default: 1]
-* `--page-size <INTEGER>`: Items per page. [default: 20]
-* `--sort`: Sort field; prefix with '-' for descending. [default: -created_at]
-
-**Help:**
-
-* `--help, -h`: Show this message and exit.
-
-**Output Options:**
-
-* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
-* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
-* `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
-
-**Pagination Options:**
-
-* `--all-pages`: Fetch all pages
-
-##### nemo compass analysis-runs get
-
-Get one analysis run, joined with the live state of its backing job.
-
-A null job means submission never landed: no job exists under the
-run's name, and the run can be resubmitted.
-
-**Usage:**
-
-```shell
-nemo compass analysis-runs get [OPTIONS] NAME
-```
-
-**Arguments:**
-
-* `<NAME>`: Name of the analysis run.
-
-**Options:**
-
-* `--workspace, -w`: Workspace the run belongs to. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
-* `--wait`: Poll until the run's backing job reaches a terminal state.
-* `--poll-timeout <FLOAT>`: How long `--wait` polls before giving up. [default: 900.0]
-* `--poll-interval <FLOAT>`: Seconds between `--wait` polls. [default: 5.0]
-
-**Help:**
-
-* `--help, -h`: Show this message and exit.
-
-**Output Options:**
-
-* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+* `--page <INTEGER RANGE>`: Page number. Ignored with `--agent`. [default: 1]
+* `--page-size <INTEGER RANGE>`: Page size. Ignored with `--agent`. [default: 100]
+* `--all-pages`: Fetch all pages.
 
 ### nemo safe-synthesizer
 
@@ -11019,8 +11109,6 @@ nemo safe-synthesizer list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: generate. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -11041,7 +11129,9 @@ nemo safe-synthesizer list-jobs [OPTIONS]
 
 **Pagination Options:**
 
-* `--all-pages`: Fetch all pages
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo safe-synthesizer generate
 
@@ -11289,10 +11379,7 @@ nemo experiments list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: Sort field; prefix with '-' for descending. [possible values: -created_at, created_at, -updated_at, updated_at, -name, name]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -11318,6 +11405,12 @@ Filter experiments by name, insight_id, is_favorite, show_evaluations_over_time,
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo experiments get
 
@@ -11527,10 +11620,7 @@ nemo intake annotations list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: [possible values: created_at, -created_at]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -11557,6 +11647,12 @@ Filter annotations by span_id, session_id, kind, name, created_by, and created_a
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo intake annotations get
 
@@ -11666,10 +11762,7 @@ nemo intake evaluator-results list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: [possible values: created_at, -created_at, value, -value]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -11695,6 +11788,12 @@ Filter evaluator results by span_id, session_id, name, data_type, created_by, va
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo intake evaluator-results get
 
@@ -12012,10 +12111,7 @@ nemo intake spans list [OPTIONS]
 
 * `--workspace`
 * `--mode <CHOICE>`: Response mode. summary omits payloads and raw attributes; preview includes input and output truncated to 300 characters; detailed returns full payloads and raw attributes. [possible values: summary, preview, detailed]
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: [possible values: started_at, -started_at]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -12051,6 +12147,12 @@ Filter spans by session_id, trace_id, parent_span_id, project, evaluation_name, 
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo intake spans get
 
@@ -12157,10 +12259,7 @@ nemo intake spans groups list [OPTIONS]
 
 * `--workspace`
 * `--by`: Comma-separated span fields to group by, e.g.
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: Sort groups by size or by start time. Use -started_at for the traces or sessions that began most recently, which answers 'what ran lately' in one call instead of paging through spans. A group's time is its earliest matching span, so this orders by when work started and not by when it was last active. [possible values: span_count, -span_count, started_at, -started_at]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -12196,6 +12295,12 @@ Filter spans by the same fields as the span list endpoint, then group matching s
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 #### nemo intake traces
 
@@ -12272,10 +12377,7 @@ nemo intake traces list [OPTIONS]
 
 * `--workspace`
 * `--mode <CHOICE>`: Response mode. summary returns root-span fields without payloads or rollups; preview adds token, cost, and span-count rollups plus 300-character input/output previews; detailed returns rollups and full payloads. [possible values: summary, preview, detailed]
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: [possible values: started_at, -started_at]
-* `--all-pages`: Fetch all pages
 
 **Filter Options:**
 
@@ -12303,6 +12405,12 @@ Filter root-span-backed traces by id, session_id, root status, root span started
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 * `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
 * `--stream`: Emit newline-delimited JSON, one record per line. Requires JSON or raw output.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
+* `--all-pages`: Fetch all pages.
 
 ##### nemo intake traces get
 
