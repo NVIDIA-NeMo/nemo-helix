@@ -36,13 +36,10 @@ def platform_auth_proxy() -> Generator[str | None, None, None]:
 
     Yields the origin to route platform calls through, or ``None`` when the job
     has no identity to forward -- an auth-disabled platform serializes an
-    anonymous principal into its jobs -- in which case callers reach the
-    platform directly, exactly as they did before any of this existed.
+    anonymous principal into its jobs.
 
     The identity is resolved here and never enters the agent's config or
-    environment. Under workload identity the token provider stays in this
-    process and re-exchanges as tokens expire, so nothing pins a run to the
-    lifetime of one token.
+    environment. Tokens are refreshed automatically.
     """
     token_file = os.environ.get(WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR)
     if not (token_file or get_env_access_token() or os.environ.get("NHX_PRINCIPAL")):
