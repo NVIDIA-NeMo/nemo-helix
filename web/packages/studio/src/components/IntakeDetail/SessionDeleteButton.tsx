@@ -80,7 +80,7 @@ export const SessionDeleteButton = ({
                 : status === 403
                   ? 'Deletion requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).'
                   : status === 409
-                    ? 'Deletion is blocked by an evaluation association, conflicting ownership, or competing cleanup. Resolve the reported conflict before retrying.'
+                    ? 'Deletion is blocked by an evaluation association, active intake, or conflicting ownership. Retry after intake completes. Sessions associated with evaluations cannot be deleted.'
                     : 'Deletion failed. You can retry with this same workspace and session.';
             setFailure(`${guidance} ${error instanceof Error ? getErrorMessage(error) : ''}`);
             return false;
