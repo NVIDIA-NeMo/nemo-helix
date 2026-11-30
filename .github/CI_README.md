@@ -114,8 +114,11 @@ in the required `CI status` aggregate; auth-IDP static tests remain in CI too.
 CI builds the API, task, tooling, and Gym host image families independently
 when their inputs change or on manual dispatch. These jobs feed the required
 `CI status` check and the main-push image failure notification. CI, E2E, and
-nightly taskset runs share the same build workflow and image tags. CI owns
-registry cache writes. E2E and nightly builds import the cache.
+nightly taskset runs share the same build workflow and image tags. CI and
+`refresh-image-cache.yaml` write the registry cache. E2E and nightly builds
+import it. `refresh-image-cache.yaml` rebuilds every family on `main` on
+Sundays at 08:15 UTC, right after `nhx-python-base` moves to a new week of
+Debian packages, so the week's first PR builds find the new cache.
 Fork PRs build locally without publishing; same-repository PRs, merge groups,
 and `main` pushes retain publication. Manual CI publication requires
 `publish: true`, and `image_tag` can override the default commit-SHA tag.

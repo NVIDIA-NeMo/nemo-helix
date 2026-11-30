@@ -39,8 +39,8 @@ variable "NHX_PYTHON_IMAGE" {
   default = "python:3.13.18-slim-trixie"
 }
 
-# Week whose Debian packages nhx-python-base installs, named by the date its week starts (Tuesday,
-# 15:00 UTC). Empty uses the current week, so the registry cache re-runs the OS package upgrade once a
+# Week whose Debian packages nhx-python-base installs, named by the date its week starts (Sunday,
+# 08:00 UTC). Empty uses the current week, so the registry cache re-runs the OS package upgrade once a
 # week. Set it to rebuild on a fixed package set.
 variable "NHX_OS_PACKAGES_WEEK" {
   default = ""
@@ -320,11 +320,11 @@ function "maybe_registry_cache_from" {
   ]
 }
 
-# Tuesday 15:00 UTC, when main merges are frequent, so main writes the refreshed cache soon after the
-# change and few pull requests build in between.
+# Weeks start on Sunday at 08:00 UTC. The scheduled refresh-image-cache workflow builds main right after
+# that and writes the new week's cache before anyone builds on Monday.
 function "os_packages_week_of" {
   params = [now]
-  result = formatdate("YYYY-MM-DD", timeadd(timeadd(now, "-15h"), format("-%dh", 24 * { Tue = 0, Wed = 1, Thu = 2, Fri = 3, Sat = 4, Sun = 5, Mon = 6 }[formatdate("EEE", timeadd(now, "-15h"))])))
+  result = formatdate("YYYY-MM-DD", timeadd(timeadd(now, "-8h"), format("-%dh", 24 * { Sun = 0, Mon = 1, Tue = 2, Wed = 3, Thu = 4, Fri = 5, Sat = 6 }[formatdate("EEE", timeadd(now, "-8h"))])))
 }
 
 function "os_packages_week" {
