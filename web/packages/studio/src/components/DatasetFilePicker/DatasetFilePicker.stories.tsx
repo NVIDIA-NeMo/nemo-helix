@@ -91,7 +91,7 @@ function Harness(): ReactElement {
 }
 
 const meta = {
-  title: 'UI/FilesetPicker',
+  title: 'Components/DatasetFilePicker',
   component: Harness,
   parameters: { msw: { handlers } },
 } satisfies Meta<typeof Harness>;
@@ -100,4 +100,4 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 /** Pick `sft-chat-v3` and a file, or "New dataset" and upload files to create one, then pick its file. */
-export const PickADatasetFile: Story = {};
+export const Default: Story = {};

@@ -31,7 +31,7 @@ function Harness(props: HarnessProps): ReactElement {
 }
 
 const meta = {
-  title: 'UI/FilesetPicker',
+  title: 'Studio Common/FilesetPicker',
   component: Harness,
   args: {
     workspace: 'default',
