@@ -16,8 +16,13 @@ _MOD = "nemo_deployments_plugin.auth_proxy"
 
 
 @pytest.mark.parametrize("exchange", [False, True])
-@pytest.mark.parametrize("ca_envvar", ["NHX_CLIENT_SSL_CERT_FILE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"])
-def test_sidecar_shares_only_workload_ca_paths_for_token_exchange(exchange: bool, ca_envvar: str) -> None:
+@pytest.mark.parametrize(
+    "ca_envvar,supported",
+    [("NHX_CLIENT_SSL_CERT_FILE", True), ("SSL_CERT_FILE", True), ("REQUESTS_CA_BUNDLE", False)],
+)
+def test_sidecar_shares_only_supported_workload_ca_paths_for_token_exchange(
+    exchange: bool, ca_envvar: str, supported: bool
+) -> None:
     config = _config(
         workload_identity=WorkloadIdentitySpec(enabled=exchange),
         containers=[
@@ -40,7 +45,7 @@ def test_sidecar_shares_only_workload_ca_paths_for_token_exchange(exchange: bool
         container = build_auth_proxy_container(config, auth_context=AuthContext(principal_id="user:alice"))
     assert container is not None
     env = {item.name: item.value for item in container.env}
-    assert env.get(ca_envvar) == ("/custom/trust/roots.pem" if exchange else None)
+    assert env.get(ca_envvar) == ("/custom/trust/roots.pem" if exchange and supported else None)
     assert "API_KEY" not in env
     assert env["NHX_BASE_URL"] == "https://gateway.example.test"
     assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "deployments"
