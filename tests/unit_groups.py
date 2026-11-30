@@ -16,15 +16,30 @@ from pathlib import Path
 
 import pytest
 
-UNIT_GROUPS = ("core", "plugins", "misc")
+UNIT_GROUPS = ("core", "core-services", "plugins", "misc")
+
+# Test directories assigned by more than their top-level prefix, so the legs finish together. Median
+# JUnit sums on py3.14 (the slowest leg: coverage on) over five main runs: services/core 1002 s,
+# misc 641 s, plugins 356 s, across 4 workers per leg. jobs (359 s) and files (216 s) each hold one
+# module of about 150-175 s that loadscope pins to a single worker, so they stay together in core.
+_ASSIGNED = {
+    ("services", "core", "auth"): "core-services",  # 284 s
+    ("services", "core", "entities"): "core-services",  # 54 s
+    ("services", "core", "inference-gateway"): "core-services",  # 31 s
+    ("services", "core", "secrets"): "core-services",  # 30 s
+    ("services", "core", "models"): "core-services",  # 28 s
+    ("services", "core", "mcp"): "core-services",  # 1 s
+    ("services", "core"): "core",
+    ("plugins",): "plugins",
+    ("packages", "nhx_evals_sdk"): "plugins",  # 115 s, next to plugins/nemo-evals
+}
 
 
 def unit_group(path: Path) -> str:
-    """Assign a test path relative to the repo root."""
-    if path.parts[:2] == ("services", "core"):
-        return "core"
-    if path.parts[:1] == ("plugins",):
-        return "plugins"
+    """Assign a test path relative to the repo root: the first matching prefix wins, else misc."""
+    for prefix, group in _ASSIGNED.items():
+        if path.parts[: len(prefix)] == prefix:
+            return group
     return "misc"
 
 

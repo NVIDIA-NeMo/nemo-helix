@@ -4,10 +4,31 @@
 """Check that unit groups neither drop nor duplicate collected tests, nor import other groups."""
 
 import json
+from pathlib import Path
 
 import pytest
 
+from tests.unit_groups import UNIT_GROUPS, unit_group
+
 pytest_plugins = ["pytester"]
+
+
+@pytest.mark.parametrize(
+    ("path", "group"),
+    [
+        ("services/core/jobs/tests/test_x.py", "core"),
+        ("services/core/files/tests/test_x.py", "core"),
+        ("services/core/tests/test_x.py", "core"),
+        ("services/core/auth/tests/test_x.py", "core-services"),
+        ("services/core/mcp/tests/unit/test_x.py", "core-services"),
+        ("plugins/nemo-evals/tests/test_x.py", "plugins"),
+        ("packages/nhx_evals_sdk/tests/test_x.py", "plugins"),
+        ("packages/nhx_common/tests/test_x.py", "misc"),
+        ("services/intake/tests/test_x.py", "misc"),
+    ],
+)
+def test_unit_group(path: str, group: str) -> None:
+    assert unit_group(Path(path)) == group
 
 
 def _collect(pytester: pytest.Pytester, *args: str) -> tuple[list[str], set[str]]:
@@ -27,7 +48,9 @@ def test_groups_partition_collection_without_importing_other_groups(pytester: py
         "    Path('selected.json').write_text(json.dumps([i.nodeid for i in session.items]))\n"
     )
     # Unique probe names: in-process pytester shares sys.modules with the outer suite.
-    for n, directory in enumerate(4 * ["services/core/jobs", "plugins/nemo-evals", "packages/nhx_common"]):
+    for n, directory in enumerate(
+        4 * ["services/core/jobs", "services/core/auth", "plugins/nemo-evals", "packages/nhx_common"]
+    ):
         path = pytester.path / directory / "tests" / f"test_unit_group_probe_{n}.py"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
@@ -36,9 +59,9 @@ def test_groups_partition_collection_without_importing_other_groups(pytester: py
         )
 
     baseline, all_imported = _collect(pytester)
-    groups = [_collect(pytester, f"--unit-group={group}") for group in ("core", "plugins", "misc")]
+    groups = [_collect(pytester, f"--unit-group={group}") for group in UNIT_GROUPS]
 
-    assert len(baseline) == 24 and len(all_imported) == 12
+    assert len(baseline) == 32 and len(all_imported) == 16
     assert sorted(sum((items for items, _ in groups), [])) == sorted(baseline)
     for items, imported in groups:
         assert len(items) == 8
@@ -46,8 +69,15 @@ def test_groups_partition_collection_without_importing_other_groups(pytester: py
 
 
 def test_group_loads_only_its_own_testpaths_conftests(pytester: pytest.Pytester) -> None:
-    directories = {"core": "services/core/jobs", "plugins": "plugins/nemo-evals", "misc": "packages/nhx_common"}
-    testpaths = "\n    ".join(["services/core/jobs/tests", "plugins/*/tests", "packages/nhx_common/tests"])
+    directories = {
+        "core": "services/core/jobs",
+        "core-services": "services/core/auth",
+        "plugins": "plugins/nemo-evals",
+        "misc": "packages/nhx_common",
+    }
+    testpaths = "\n    ".join(
+        ["services/core/jobs/tests", "services/core/auth/tests", "plugins/*/tests", "packages/nhx_common/tests"]
+    )
     pytester.makeini(
         f"[pytest]\naddopts = -p tests.unit_groups --import-mode=importlib\ntestpaths =\n    {testpaths}\n"
     )
