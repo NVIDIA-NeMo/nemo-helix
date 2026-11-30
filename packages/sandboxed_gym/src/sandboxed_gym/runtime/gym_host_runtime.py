@@ -12,6 +12,7 @@ is injected verbatim into the sandbox image, where ``nemo_rl`` may not be import
 
 import asyncio
 import atexit
+import base64
 import codecs
 import collections
 import collections.abc
@@ -56,8 +57,38 @@ from sandboxed_gym.environment_package import (
     load_environment_package,
     validate_environment_namespaces,
 )
+from sandboxed_gym.execd import EXECD_ACCESS_TOKEN_ENV
+from sandboxed_gym.runtime.agent_bundle import (
+    AGENT_BUNDLE_FEATURE,
+    AGENT_EXECUTABLE_ENV_KEY,
+    activate_agent_executable,
+)
+from sandboxed_gym.runtime.container_engine import prepare_container_engine
 
 GYM_GLOBAL_CONFIG_ENV_KEY = "NHX_GYM_GLOBAL_CONFIG"
+#: The job's own variables (``env_vars`` and resolved ``env_secrets``) as one JSON object. They travel
+#: in this one variable rather than as the container's environment because everything that starts as
+#: root in the sandbox, before the host drops to the container user, would otherwise run with them:
+#: a job's ``PATH``, ``LD_PRELOAD`` or ``PYTHONPATH`` would choose what root executes. Base64, so that
+#: Kubernetes, which expands ``$(NAME)`` in container variables, passes it through unchanged.
+JOB_ENV_ENV_KEY = "NHX_GYM_JOB_ENV"
+
+
+def encode_job_env(job_env: collections.abc.Mapping[str, str]) -> str:
+    """The value of ``JOB_ENV_ENV_KEY`` carrying ``job_env``."""
+    return base64.b64encode(json.dumps(dict(job_env), sort_keys=True).encode()).decode("ascii")
+
+
+def decode_job_env(raw: str) -> dict[str, str]:
+    """The job's variables from a ``JOB_ENV_ENV_KEY`` value."""
+    job_env = json.loads(base64.b64decode(raw, validate=True))
+    if not isinstance(job_env, dict) or not all(
+        isinstance(name, str) and isinstance(value, str) for name, value in job_env.items()
+    ):
+        raise ValueError(f"{JOB_ENV_ENV_KEY} must carry a JSON object of strings")
+    return job_env
+
+
 #: Set by the orchestrator when the caller supplied an explicit ``environment_path`` (a FileSet).
 #: ``NHX_ENVIRONMENT_PATH`` is also the host's environment *mount*, so it is ``/job/environment``
 #: for image-bundled Gym too; this flag is how a missing ``nemo-environment.yaml`` becomes a
@@ -95,6 +126,10 @@ _SERVER_TYPE_KEYS = ("responses_api_agents", "responses_api_models", "resources_
 COMPONENT_VENV_DIRNAME = ".venv"
 COMPONENT_VENV_ROOT_SUBDIR = "gym_venvs"
 UV_OFFLINE_ENV_KEY = "UV_OFFLINE"
+#: Set by an evaluation that wants each failed rollout back as Gym's failure row (``_ng_failure_class`` and
+#: the ``_ng_failure_*`` fields) instead of an error that fails every rollout in the batch. Off unless
+#: set: GRPO shares this host, and its consumers haven't been checked against failure rows.
+ROUTE_FAILURES_TO_SIDECAR_ENV_KEY = "NHX_GYM_ROUTE_FAILURES_TO_SIDECAR"
 NEMO_GYM_EXTRA_ROOTS_ENV_KEY = "NEMO_GYM_EXTRA_ROOTS"
 #: Writable copy of the image Gym checkout. ``gym_host.sh`` stages it here before this process starts.
 IMAGE_GYM_SRC_ENV_KEY = "SANDBOXED_GYM_SRC_DIR"
@@ -1278,16 +1313,32 @@ def _read_capture(capture_dir: str, result: dict, *, budget: int) -> tuple[list[
     return (calls, len(data)) if calls else ([], 0)
 
 
+def _route_failures_to_sidecar() -> bool:
+    """Whether this host was started with :data:`ROUTE_FAILURES_TO_SIDECAR_ENV_KEY` on."""
+    return os.environ.get(ROUTE_FAILURES_TO_SIDECAR_ENV_KEY, "").strip().lower() in {"1", "true", "yes"}
+
+
 async def _collect_rollout_results(
     examples: list[dict],
     head_server_config: Any,
     rollout_helper: Any,
     capture_dir: str | None = None,
     capture_budget: int = 0,
+    route_failures_to_sidecar: bool = False,
 ) -> list[dict]:
+    # Newer Gym exposes preprocessing separately from its low-level dispatcher.
+    # It stamps the task/rollout IDs required by legacy environment adapters.
+    # Published Gym 0.5.0 lacks this API, so keep its existing dispatch path.
+    preprocess = getattr(rollout_helper, "preprocess_examples", None)
+    if callable(preprocess):
+        examples = preprocess(examples)
     results: list[dict] = []
     remaining = capture_budget
-    for task in rollout_helper.run_examples(examples=examples, head_server_config=head_server_config):
+    # Gym's own switch (in Gym 0.7.0): a failed agent `/run` resolves to a failure row rather than raising, which
+    # would end every rollout still in flight and lose the batch. Passed only when on, so the call is
+    # unchanged for a host that leaves it off.
+    options = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
+    for task in rollout_helper.run_examples(examples=examples, head_server_config=head_server_config, **options):
         row, nemo_gym_result = await task
         result = _with_row_identity(nemo_gym_result, row)
         if capture_dir is not None:
@@ -1319,6 +1370,7 @@ def submit_rollouts(
     rollout_helper: Any,
     capture_dir: str | None = None,
     capture_budget: int = 0,
+    route_failures_to_sidecar: bool = False,
 ) -> concurrent.futures.Future[list[dict]]:
     """Start ``examples`` on the shared loop and return without waiting.
 
@@ -1328,7 +1380,9 @@ def submit_rollouts(
     # Handler threads hand work to the one loop, so concurrent /rollouts/run calls interleave on
     # it rather than each running a loop of its own.
     return asyncio.run_coroutine_threadsafe(
-        _collect_rollout_results(examples, head_server_config, rollout_helper, capture_dir, capture_budget),
+        _collect_rollout_results(
+            examples, head_server_config, rollout_helper, capture_dir, capture_budget, route_failures_to_sidecar
+        ),
         _ensure_event_loop(),
     )
 
@@ -1339,8 +1393,11 @@ def run_rollouts_sync(
     rollout_helper: Any,
     capture_dir: str | None = None,
     capture_budget: int = 0,
+    route_failures_to_sidecar: bool = False,
 ) -> list[dict]:
-    return submit_rollouts(examples, head_server_config, rollout_helper, capture_dir, capture_budget).result()
+    return submit_rollouts(
+        examples, head_server_config, rollout_helper, capture_dir, capture_budget, route_failures_to_sidecar
+    ).result()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1376,7 +1433,7 @@ class Handler(BaseHTTPRequestHandler):
         elif not _READY or _HEAD_SERVER_CONFIG is None or _ROLLOUT_HELPER is None:
             self._send_json(503, {"status": "starting"})
         else:
-            self._send_json(200, {"status": "ready"})
+            self._send_json(200, {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]})
 
     def do_POST(self) -> None:
         if not self.path.startswith("/rollouts/run"):
@@ -1433,6 +1490,7 @@ class Handler(BaseHTTPRequestHandler):
             # into "every result lost". Half leaves the records themselves the same room they
             # have today; past it, captures stop and rollouts still return.
             capture_budget=self.max_response_bytes // 2,
+            route_failures_to_sidecar=_route_failures_to_sidecar(),
         )
 
         # Committed to 200 before the work is done, so the first byte leaves immediately and no hop
@@ -1591,9 +1649,52 @@ class _Server(ThreadingHTTPServer):
         )
 
 
+def _apply_job_env(
+    raw: str | None,
+    environ: collections.abc.MutableMapping[str, str] = os.environ,
+    import_path: list[str] = sys.path,
+) -> None:
+    """Merge the job's variables, as carried in ``JOB_ENV_ENV_KEY``, into this process's environment.
+
+    Called after the container-engine setup and privilege drop, so the job's values reach Gym and the
+    servers it starts but nothing that ran before. They override the image's own variables, as they did
+    when they were the container's environment; the orchestrator already left out any name it sets itself.
+    The host starts isolated (``python -I``), so a job's ``PYTHONPATH`` reaches its import path here, where
+    the interpreter would have put it at startup.
+    """
+    if not raw:
+        return
+    job_env = decode_job_env(raw)
+    environ.update(job_env)
+    if job_env.get("PYTHONPATH"):
+        import_path[0:0] = [entry for entry in job_env["PYTHONPATH"].split(os.pathsep) if entry]
+
+
 def main() -> None:
     global _READY, _BOOTSTRAP_ERROR, _RUN_HELPER, _HEAD_SERVER_CONFIG, _ROLLOUT_HELPER
 
+    # execd's token reaches this process as the sandbox's own environment. Drop it before starting anything,
+    # so neither the container engine nor a Gym server inherits it: environment code that held it could run
+    # commands through execd, which keeps root after this process becomes the unprivileged container user.
+    os.environ.pop(EXECD_ACCESS_TOKEN_ENV, None)
+    # The job's variables, held aside so the privileged setup and the services it starts never see them.
+    job_env = os.environ.pop(JOB_ENV_ENV_KEY, None)
+    # The agent bundle's CLI, checked only once privileges are dropped: run before the setup, it would have
+    # root and SYS_ADMIN on the Docker-enabled image. Popped, so the Gym servers don't see the name.
+    agent_executable = os.environ.pop(AGENT_EXECUTABLE_ENV_KEY, None)
+
+    # Before any thread starts: dropping the capability bounding set and setting no_new_privs apply to the
+    # calling thread only, so a thread started earlier would keep them. A failure is reported below, once the
+    # output is captured; the job's variables are applied only when the setup succeeded.
+    setup_error: Exception | None = None
+    try:
+        prepare_container_engine()
+        activate_agent_executable(agent_executable)
+        _apply_job_env(job_env)
+    except Exception as exc:
+        setup_error = exc
+
+    # After the job's variables are applied, so the secrets among them are masked in what is captured.
     # Before bootstrap, so both host output and inherited component fd 1/2 are captured.
     # Do not enable Gym's `nemo_gym_log_dir`: in nemo-gym 0.5.0 it runs each component under
     # `set -o pipefail`, which kills any non-editable install whose requirements.txt has nothing
@@ -1607,6 +1708,8 @@ def main() -> None:
 
     _ensure_event_loop()
     try:
+        if setup_error is not None:
+            raise setup_error
         _RUN_HELPER, _HEAD_SERVER_CONFIG, _ROLLOUT_HELPER = bootstrap_gym_host()
     except Exception as exc:
         # Serve anyway. Exiting takes the sandbox down with its logs, and leaves the caller

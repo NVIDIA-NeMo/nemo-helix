@@ -30,7 +30,7 @@ from nhx.testing.pytest_outcomes import pytest_skip as skip_test  # noqa: E402
 
 from tests.auth_idp.xdist import append_xdist_group_suffix  # noqa: E402
 
-pytest_plugins = ["tests.integration_groups", "tests.shared_patch_guard"]
+pytest_plugins = ["tests.integration_groups", "tests.shared_patch_guard", "tests.unit_groups"]
 
 # Set test environment variables BEFORE any imports
 # This must happen at module level, before pytest even starts processing
@@ -250,7 +250,7 @@ def pytest_runtest_logstart(nodeid, location):
     del location
     _TEST_START_TIMES[nodeid] = time.monotonic()
     if _CRASH_DUMP_FILE is not None:
-        _CRASH_DUMP_FILE.write(f"--- entering {nodeid}\n")
+        _CRASH_DUMP_FILE.write(f"--- entering {nodeid} unix={time.time():.9f} monotonic={time.monotonic():.9f}\n")
 
 
 def pytest_runtest_logfinish(nodeid, location):
@@ -258,6 +258,7 @@ def pytest_runtest_logfinish(nodeid, location):
     del location
     _TEST_START_TIMES.pop(nodeid, None)
     if _CRASH_DUMP_FILE is not None:
+        _CRASH_DUMP_FILE.write(f"--- finished {nodeid} unix={time.time():.9f} monotonic={time.monotonic():.9f}\n")
         import faulthandler
 
         faulthandler.cancel_dump_traceback_later()

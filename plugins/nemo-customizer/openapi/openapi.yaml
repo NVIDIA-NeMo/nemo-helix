@@ -2451,12 +2451,14 @@ components:
           - quack
         rope_fusion:
           title: Rope Fusion
-          description: Fuse the rotary embedding into the attention kernel.
+          description: Fuse the rotary embedding into the attention kernel. Automodel
+            v0.7.0 turns this off for every model, so true has no effect.
+          default: false
           type: boolean
         experts:
           title: Experts
-          description: MoE expert compute kernel. 'gmm' is the grouped-matmul path
-            used by the large MoE recipes.
+          description: MoE expert compute kernel. 'torch_mm' is the grouped-matmul
+            path used by the large MoE recipes; 'gmm' is a deprecated alias for it.
           type: string
           enum:
           - torch
@@ -2494,13 +2496,13 @@ components:
       description: 'Which implementation Automodel uses for each model component.
 
 
-        Every field defaults to ``None``, meaning "leave it to Automodel". Its own
-        defaults
+        Every field except ``rope_fusion`` defaults to ``None``, meaning "leave it
+        to Automodel".
 
-        depend on what the training node has available (Transformer Engine, DeepEP,
-        CUDA), so
+        Its own defaults depend on what the training node has available (Transformer
+        Engine,
 
-        only explicitly set values are forwarded.'
+        DeepEP, CUDA), so only explicitly set values are forwarded.'
     AutomodelBatchSpec:
       properties:
         global_batch_size:
@@ -2591,20 +2593,6 @@ components:
           title: Attn Implementation
           description: Attention backend for tracing. The exporter cannot trace SDPA/GQA.
           default: eager
-        pooling:
-          type: string
-          enum:
-          - avg
-          - cls
-          - last
-          title: Pooling
-          description: Embedding pooling. Ignored for cross_encoder.
-          default: avg
-        normalize:
-          type: boolean
-          title: Normalize
-          description: L2-normalize embeddings. Ignored for cross_encoder.
-          default: true
         dimensions:
           type: boolean
           title: Dimensions
@@ -2616,6 +2604,29 @@ components:
       title: AutomodelExportSpec
       description: ONNX export and fileset layout. ``primary`` is the artifact at
         the root; the other is under ``alternates/``.
+    AutomodelImageSize:
+      properties:
+        longest_edge:
+          title: Longest Edge
+          description: Maximum pixels (an area, not a side length) in a resized image.
+            Larger images are scaled down, which loses fine detail. The same ceiling
+            as max_pixels.
+          type: integer
+          exclusiveMinimum: 0.0
+        shortest_edge:
+          title: Shortest Edge
+          description: Minimum pixels (an area, not a side length) in a resized image.
+            Smaller images are scaled up, which adds no detail.
+          type: integer
+          exclusiveMinimum: 0.0
+      additionalProperties: false
+      type: object
+      title: AutomodelImageSize
+      description: 'Pixel-area bounds passed to the vision processor as ``size``.
+
+
+        Both edges are required. ``longest_edge`` is the maximum pixel count and matches
+        ``max_pixels``.'
     AutomodelJobInput:
       properties:
         name:
@@ -3040,7 +3051,7 @@ components:
         use_repeated_layer:
           title: Use Repeated Layer
           description: Share one weight-tied layer across the prediction depths. Only
-            some Automodel models accept it (Nemotron-H in r0.6.0); omit it for others.
+            some Automodel models accept it (Nemotron-H in r0.7.0); omit it for others.
           type: boolean
         loss_scaling_factor:
           title: Loss Scaling Factor
@@ -3060,6 +3071,29 @@ components:
 
         setting, and only the fields that are set reach the model. Support differs
         per model.'
+    AutomodelModuleSelector:
+      oneOf:
+      - required:
+        - path
+      - required:
+        - glob
+      properties:
+        path:
+          title: Path
+          description: Exact module path, e.g. 'model.multi_modal_projector'.
+          type: string
+          minLength: 1
+        glob:
+          title: Glob
+          description: Case-sensitive shell-style pattern over module paths; '*' also
+            crosses '.', e.g. '*.embed_tokens'.
+          type: string
+          minLength: 1
+      additionalProperties: false
+      type: object
+      title: AutomodelModuleSelector
+      description: One module, and everything under it, picked by exact path or by
+        glob.
     AutomodelOptimizerSpec:
       properties:
         learning_rate:
@@ -3267,6 +3301,25 @@ components:
           description: Score each query against every passage in the global batch
             rather than only its own train_n_passages. Ignored for cross_encoder.
           default: false
+        pooling:
+          title: Pooling
+          description: 'How a bi_encoder turns its token vectors into one embedding:
+            ''avg'' (mean of all tokens), ''cls'' (first token), or ''last'' (last
+            token). Omit to keep the pooling the base checkpoint was pretrained with:
+            its Sentence Transformers files, else its config''s ''pooling'', else
+            ''avg''. Ignored for cross_encoder.'
+          type: string
+          enum:
+          - avg
+          - cls
+          - last
+        normalize:
+          title: Normalize
+          description: 'Scale bi_encoder embeddings to unit length, so a dot product
+            equals cosine similarity. Omit to keep the base checkpoint''s choice:
+            normalize unless its Sentence Transformers files leave out Normalize.
+            Ignored for cross_encoder.'
+          type: boolean
         query_max_length:
           type: integer
           minimum: 1.0
@@ -3289,6 +3342,14 @@ components:
           description: Literal prefix prepended to each passage. Empty string disables
             prefixing.
           default: 'passage: '
+        temperature:
+          title: Temperature
+          description: 'Softmax temperature of the training loss: contrastive for
+            bi_encoder, listwise for cross_encoder. Omit for 0.02 (bi_encoder) or
+            1.0 (cross_encoder). A Qwen3 causal reranker scores with raw yes/no logits,
+            so this is its only temperature setting.'
+          type: number
+          exclusiveMinimum: 0.0
         export:
           allOf:
           - $ref: '#/components/schemas/AutomodelExportSpec'
@@ -3346,7 +3407,12 @@ components:
           enum:
           - sft
           - distillation
+          - partial_sft
+          - partial_distillation
           title: Training Type
+          description: Training algorithm. 'partial_sft' and 'partial_distillation'
+            train like 'sft' and 'distillation', but only the modules that freeze_modules
+            and unfreeze_modules leave trainable.
           default: sft
         recipe:
           type: string
@@ -3374,6 +3440,20 @@ components:
           exclusiveMinimum: 0.0
           title: Max Seq Length
           default: 2048
+        max_pixels:
+          title: Max Pixels
+          description: Shorthand for image_size.longest_edge. The compiler writes
+            it as the processor size and does not pass this name to transformers.
+            Unset keeps the checkpoint ceiling. Rejected for text checkpoints.
+          type: integer
+          exclusiveMinimum: 0.0
+        image_size:
+          allOf:
+          - $ref: '#/components/schemas/AutomodelImageSize'
+          description: Pixel-area bounds for a vision-language processor, as size.longest_edge
+            and size.shortest_edge. Both edges are required, and shortest_edge must
+            be less than longest_edge. Set this or max_pixels, not both. Rejected
+            for text checkpoints.
         precision:
           title: Precision
           description: Model precision for training. Auto-detected from the checkpoint
@@ -3446,6 +3526,45 @@ components:
           - $ref: '#/components/schemas/AutomodelBackendSpec'
           description: Low-level kernel selection for the model's components. Omit
             to let Automodel choose based on the hardware it lands on.
+        tokenizer_backend:
+          title: Tokenizer Backend
+          description: How Automodel loads the tokenizer. Omit unless the default
+            fails or does not match how the model is served. Omitted, bi_encoder and
+            cross_encoder use 'nemo_wrapped_auto' (the checkpoint's Hugging Face tokenizer)
+            and every other recipe uses Automodel's own default, 'nemo_auto', which
+            prefers a model-specific tokenizer such as Mistral's tekken.json when
+            Automodel has one for the model type. 'transformers_auto' is Hugging Face
+            AutoTokenizer without Automodel's wrapper; 'tokenizers' reads tokenizer.json
+            directly. Not supported for vision-language models, which load a processor.
+          type: string
+          enum:
+          - nemo_auto
+          - nemo_wrapped_auto
+          - transformers_auto
+          - tokenizers
+        mask_generation_prompt:
+          type: boolean
+          title: Mask Generation Prompt
+          description: 'Leave out of the loss the tokens the chat template writes
+            before each assistant reply: the role header and any empty reasoning block
+            such as ''<think></think>''. The model never generates them. Chat-format
+            (messages) datasets only.'
+          default: false
+        freeze_modules:
+          title: Freeze Modules
+          description: Modules to freeze, each with everything under it. Partial training
+            types only. A selector that matches no module fails the job.
+          items:
+            $ref: '#/components/schemas/AutomodelModuleSelector'
+          type: array
+        unfreeze_modules:
+          title: Unfreeze Modules
+          description: Modules to make trainable, each with everything under it. Wins
+            over freeze_modules and over the frozen vision tower of vision-language
+            jobs. Partial training types only.
+          items:
+            $ref: '#/components/schemas/AutomodelModuleSelector'
+          type: array
       additionalProperties: false
       type: object
       title: AutomodelTrainingSpec
@@ -3626,6 +3745,14 @@ components:
           additionalProperties:
             type: string
           type: object
+        additional_args:
+          items:
+            type: string
+          type: array
+          title: Additional Args
+          description: Raw arguments appended to the engine serve command. For vLLM
+            this is the `vllm serve` argument vector, for example ['--max-model-len',
+            '8192'].
         disk_size:
           title: Disk Size
           description: Disk size for the deployment.
@@ -3779,6 +3906,8 @@ components:
     HelixJobStatus:
       type: string
       enum:
+      - creation_pending
+      - deletion_pending
       - created
       - queued
       - pending
@@ -4525,6 +4654,20 @@ components:
             Falls back to the service default when omitted.
           type: string
           minLength: 1
+        max_pixels:
+          title: Max Pixels
+          description: Shorthand for image_size.longest_edge on a vision-language
+            checkpoint. Larger images are downscaled before the policy processor and
+            the vLLM rollout engine see them, so training and generation use the same
+            resolution. Unset keeps the checkpoint ceiling. Rejected for text checkpoints.
+          type: integer
+          exclusiveMinimum: 0.0
+        image_size:
+          allOf:
+          - $ref: '#/components/schemas/RlImageSize'
+          description: Pixel-area bounds for a vision-language checkpoint. Both edges
+            are required, and shortest_edge must be less than longest_edge. Set this
+            or max_pixels, not both. Rejected for text checkpoints.
         type:
           type: string
           const: grpo
@@ -4886,6 +5029,29 @@ components:
       - value: 1.0e-05
         when:
           finetuning_type: lora_merged
+    RlImageSize:
+      properties:
+        longest_edge:
+          title: Longest Edge
+          description: Maximum pixels (an area, not a side length) in a resized image.
+            Larger images are scaled down, which loses fine detail. The same ceiling
+            as max_pixels.
+          type: integer
+          exclusiveMinimum: 0.0
+        shortest_edge:
+          title: Shortest Edge
+          description: Minimum pixels (an area, not a side length) in a resized image.
+            Smaller images are scaled up, which adds no detail.
+          type: integer
+          exclusiveMinimum: 0.0
+      additionalProperties: false
+      type: object
+      title: RlImageSize
+      description: 'Pixel-area bounds for a vision processor.
+
+
+        Both edges are required. ``longest_edge`` is the maximum pixel count and matches
+        ``max_pixels``.'
     RlJobInput:
       properties:
         name:
@@ -6126,6 +6292,29 @@ components:
         entity, downloads its fileset to a local path, and hands that path
 
         to :func:`train_sft`.'
+    UnslothModuleSelector:
+      oneOf:
+      - required:
+        - path
+      - required:
+        - glob
+      properties:
+        path:
+          title: Path
+          description: Exact module path, e.g. 'model.embed_tokens'.
+          type: string
+          minLength: 1
+        glob:
+          title: Glob
+          description: Case-sensitive shell-style pattern over module paths; '*' also
+            crosses '.', e.g. '*.layers.0.*'.
+          type: string
+          minLength: 1
+      additionalProperties: false
+      type: object
+      title: UnslothModuleSelector
+      description: One module, and everything under it, picked by exact path or by
+        glob.
     UnslothOptimizerSpec:
       properties:
         learning_rate:
@@ -6333,8 +6522,12 @@ components:
       properties:
         training_type:
           type: string
-          const: sft
+          enum:
+          - sft
+          - partial_sft
           title: Training Type
+          description: Training algorithm. 'partial_sft' trains like 'sft', but only
+            the modules that freeze_modules and unfreeze_modules leave trainable.
           default: sft
         finetuning_type:
           type: string
@@ -6356,6 +6549,21 @@ components:
           - 'false'
           title: Use Gradient Checkpointing
           default: unsloth
+        freeze_modules:
+          title: Freeze Modules
+          description: Modules to freeze, each with everything under it. partial_sft
+            only. A selector that matches no module fails the job.
+          items:
+            $ref: '#/components/schemas/UnslothModuleSelector'
+          type: array
+        unfreeze_modules:
+          title: Unfreeze Modules
+          description: Modules to train in full, each with everything under it. Wins
+            over freeze_modules. partial_sft only. With LoRA they become the adapter's
+            modules_to_save.
+          items:
+            $ref: '#/components/schemas/UnslothModuleSelector'
+          type: array
       additionalProperties: false
       type: object
       title: UnslothTrainingSpec

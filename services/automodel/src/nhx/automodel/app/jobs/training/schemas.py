@@ -93,6 +93,13 @@ class PipelineConfig(BaseModel):
     patch_causal_lm_model: Optional[bool] = None
 
 
+class ModuleSelectorConfig(BaseModel):
+    """Exactly one of an exact module path or a glob, matched recursively by Automodel."""
+
+    path: Optional[str] = None
+    glob: Optional[str] = None
+
+
 class MTPConfig(BaseModel):
     """Multi-Token Prediction settings for checkpoints trained with MTP heads."""
 
@@ -113,6 +120,18 @@ class ModelConfig(BaseModel):
         default=2048,
         description="Maximum token sequence length for training; longer sequences are truncated",
     )
+    max_pixels: int | None = Field(
+        default=None,
+        description="Shorthand for image_longest_edge. None keeps the checkpoint ceiling.",
+    )
+    image_longest_edge: int | None = Field(
+        default=None,
+        description="Maximum pixels in a resized image. None keeps the checkpoint ceiling.",
+    )
+    image_shortest_edge: int | None = Field(
+        default=None,
+        description="Minimum pixels in a resized image. None keeps the checkpoint floor.",
+    )
 
     # Model loading options
     precision: Optional[Precision] = Field(
@@ -122,6 +141,10 @@ class ModelConfig(BaseModel):
     attn_implementation: Optional[str] = Field(
         default="sdpa",
         description="Attention backend: 'sdpa' (PyTorch native), 'flash_attention_2' (requires flash-attn), 'eager' (no optimization)",
+    )
+    tokenizer_backend: Optional[str] = Field(
+        default=None,
+        description="Automodel tokenizer loading route; None keeps the recipe's default",
     )
     trust_remote_code: bool = Field(
         default=False,
@@ -201,11 +224,6 @@ class ExportConfig(BaseModel):
         default="eager",
         description="Attention backend for the traced model. The exporter cannot trace SDPA/GQA.",
     )
-    pooling: Literal["avg", "cls", "last"] = Field(
-        default="avg",
-        description="Embedding pooling over hidden states. Ignored for cross_encoder.",
-    )
-    normalize: bool = Field(default=True, description="L2-normalize pooled embeddings. Ignored for cross_encoder.")
     dimensions: bool = Field(
         default=False,
         description="Add a Matryoshka 'dimensions' input that truncates and renormalizes embeddings.",
@@ -247,12 +265,29 @@ class RetrievalConfig(BaseModel):
         description=("Use other queries' passages in the global batch as extra negatives. Ignored for cross_encoder."),
     )
 
+    # Embedding pooling
+    pooling: Optional[Literal["avg", "cls", "last"]] = Field(
+        default=None,
+        description=(
+            "How a bi_encoder turns token vectors into one embedding: 'avg' (mean), 'cls' (first token), "
+            "or 'last' (last token). Unset uses the base checkpoint's pooling. Ignored for cross_encoder."
+        ),
+    )
+    normalize: Optional[bool] = Field(
+        default=None,
+        description="L2-normalize bi_encoder embeddings. Unset uses the base checkpoint's choice. Ignored for cross_encoder.",
+    )
+
     # Tokenization configuration
     query_max_length: int = Field(default=512, description="Maximum token length for query tokenization")
     passage_max_length: int = Field(default=512, description="Maximum token length for passage tokenization")
     query_prefix: str = Field(
         default="query: ",
         description="Literal prefix prepended to each query. Empty string disables prefixing.",
+    )
+    temperature: Optional[float] = Field(
+        default=None,
+        description="Loss softmax temperature; None uses 0.02 for bi_encoder and 1.0 for cross_encoder",
     )
     passage_prefix: str = Field(
         default="passage: ",
@@ -275,6 +310,7 @@ class TrainingStepConfig(BaseModel):
         add_bos: Optional[bool] = None
         add_eos: Optional[bool] = None
         shuffle: bool = True
+        mask_generation_prompt: bool = False
 
     class TrainingConfig(BaseModel):
         training_type: TrainingType
@@ -285,6 +321,8 @@ class TrainingStepConfig(BaseModel):
         activation_checkpointing: bool = False
         mtp: Optional[MTPConfig] = None
         backend: Optional[BackendConfig] = None
+        freeze_modules: Optional[list[ModuleSelectorConfig]] = None
+        unfreeze_modules: Optional[list[ModuleSelectorConfig]] = None
 
     class ScheduleConfig(BaseModel):
         epochs: int = 1
