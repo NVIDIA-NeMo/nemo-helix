@@ -139,6 +139,22 @@ async def test_build_next_request_forwards_image_parts_unchanged(mock_request):
     assert result.headers["content-length"] == str(len(result.body or b""))
 
 
+@pytest.mark.asyncio
+async def test_build_next_request_forwards_non_utf8_multipart_body_unchanged(mock_request):
+    """An audio upload is multipart with raw bytes that are not valid UTF-8; it is not a JSON body."""
+    wav = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\xff\xfe\xfd\x80"
+    body = b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n' + wav + b"\r\n--b--\r\n"
+    mock_request.headers["content-type"] = "multipart/form-data; boundary=b"
+    mock_request.body = AsyncMock(return_value=body)
+
+    result = await build_next_request(
+        mock_request, "http://example.com", "v1/audio/transcriptions", default_extra_body={"language": "en"}
+    )
+
+    assert result.body == body
+    assert result.headers["content-length"] == str(len(body))
+
+
 # Below was claudes work that I need to fix up massively
 @pytest.mark.asyncio
 async def test_proxy_request_success(mock_proxy_client, next_request_info):

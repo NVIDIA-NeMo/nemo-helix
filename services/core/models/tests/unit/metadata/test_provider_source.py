@@ -36,6 +36,20 @@ def test_parse_provider_model_reads_openrouter_fields():
     )
 
 
+def test_parse_provider_model_reads_audio_modalities():
+    metadata = parse_provider_model(
+        {
+            "id": "speech/transcriber",
+            "architecture": {"input_modalities": ["audio", "text"], "output_modalities": ["text"]},
+        }
+    )
+
+    assert metadata == ModelMetadata(
+        input_modalities=[ModelModality.AUDIO, ModelModality.TEXT],
+        output_modalities=[ModelModality.TEXT],
+    )
+
+
 def test_parse_provider_model_reads_vllm_max_model_len():
     metadata = parse_provider_model({"id": "Qwen/Qwen2.5-7B-Instruct", "owned_by": "vllm", "max_model_len": 32768})
 

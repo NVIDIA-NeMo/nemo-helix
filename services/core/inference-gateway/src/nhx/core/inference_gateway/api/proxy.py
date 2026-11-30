@@ -41,7 +41,7 @@ from nhx.core.inference_gateway.api.errors import (
     raise_no_providers_for_model_entity,
     raise_unresolved_provider_secret,
 )
-from nhx.core.inference_gateway.api.images import resolve_fileset_images
+from nhx.core.inference_gateway.api.images import resolve_fileset_media
 from nhx.core.inference_gateway.api.metrics import UpstreamRequestLabels, record_upstream_request
 from nhx.core.inference_gateway.api.middleware_registry import (
     MiddlewareRegistry,
@@ -313,7 +313,9 @@ async def _get_body_bytes(
         incoming_body_bytes = await request.body()
         try:
             incoming_body = json.loads(incoming_body_bytes)
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError):
+            # ValueError covers JSONDecodeError and UnicodeDecodeError: a binary body
+            # (e.g. a multipart audio upload) is not UTF-8 and is forwarded unchanged.
             logger.debug("Request body is not JSON, using raw bytes")
             return incoming_body_bytes
 
@@ -1182,9 +1184,9 @@ async def virtual_model_proxy(
         else:
             json_body["model"] = virtual_model.default_model_entity
 
-    # Inline fileset image references before any middleware runs, so plugins (e.g.
-    # guardrails) and the original_request snapshot see the actual image.
-    await resolve_fileset_images(json_body, workspace=workspace, request_nemo_client=request_nemo_client)
+    # Inline fileset image and audio references before any middleware runs, so plugins (e.g.
+    # guardrails) and the original_request snapshot see the actual media.
+    await resolve_fileset_media(json_body, workspace=workspace, request_nemo_client=request_nemo_client)
 
     # Build per-request context.  original_request captures the state after model
     # seeding but before any plugin runs; plugins receive a separate InferenceRequest

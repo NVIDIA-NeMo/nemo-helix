@@ -101,7 +101,7 @@ def test_provider_proxy_inlines_fileset_images(
         calls.append(workspace)
         body["messages"][0]["content"][0]["image_url"]["url"] = "data:inlined"
 
-    monkeypatch.setattr(providers, "resolve_fileset_images", fake_resolve)
+    monkeypatch.setattr(providers, "resolve_fileset_media", fake_resolve)
     response = client.post("/v2/workspaces/default/provider/ollama/-/v1/chat/completions", content=content)
 
     assert response.status_code == 200
@@ -374,3 +374,37 @@ def test_provider_ready_returns_404_when_not_in_cache(client: TestClient):
     response = client.get("/v2/workspaces/default/provider/nonexistent/ready")
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+
+_WAV_BYTES = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\xff\xfe\xfd\x80"
+
+
+def test_provider_proxy_forwards_multipart_audio_upload(client: TestClient, mock_proxy_client):
+    """A multipart /audio/transcriptions upload reaches the provider byte-for-byte."""
+    response = client.post(
+        "/v2/workspaces/default/provider/ollama/-/v1/audio/transcriptions",
+        files={"file": ("clip.wav", _WAV_BYTES, "audio/wav")},
+        data={"model": "whisper-1"},
+    )
+
+    assert response.status_code == 200
+    sent = mock_proxy_client.request.call_args.kwargs["data"]
+    assert _WAV_BYTES in sent
+    headers = CIMultiDict(mock_proxy_client.request.call_args.kwargs["headers"])
+    assert headers["content-type"].startswith("multipart/form-data; boundary=")
+    assert headers["content-length"] == str(len(sent))
+
+
+def test_provider_proxy_returns_binary_audio_response(client: TestClient, mock_proxy_client, mock_proxy_response):
+    """A WAV response from the provider is streamed back unchanged."""
+    mock_proxy_response.headers = CIMultiDict([("content-type", "audio/wav")])
+    mock_proxy_response._body = [_WAV_BYTES]
+
+    response = client.post(
+        "/v2/workspaces/default/provider/ollama/-/v1/audio/speech",
+        json={"model": "tts-1", "input": "hello"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.content == _WAV_BYTES

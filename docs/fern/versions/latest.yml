@@ -37,6 +37,8 @@ navigation:
             path: ../../run-inference/tutorials/run-inference.mdx
           - page: Deploy Models
             path: ../../run-inference/tutorials/deploy-models.mdx
+          - page: Run Speech Recognition Models
+            path: ../../run-inference/tutorials/run-speech-recognition.mdx
           - page: Virtual Models
             path: ../../run-inference/virtual-models.mdx
       - section: Agents

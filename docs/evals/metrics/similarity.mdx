@@ -53,6 +53,70 @@ metric = ExactMatchMetric(
 )
 ```
 
+## ASR Error Rate Metric
+
+ASR Error Rate scores a speech-recognition transcript against a reference transcript as a word error rate (WER) or a character error rate (CER). Both transcripts are normalized, then the number of substitutions, deletions, and insertions that turns the hypothesis into the reference is counted.
+
+**Use ASR Error Rate when:**
+- Comparing speech-recognition models or checkpoints on the same transcribed audio
+- Reproducing a WER or CER from a leaderboard or paper, which report the corpus-level rate rather than an average of per-utterance rates
+
+**Metric Output:** Each row reports `errors` (substitutions + deletions + insertions) and `units` (reference words, or reference characters when `unit="char"`). The corpus score, named `wer` or `cer`, is `100 * sum(errors) / sum(units)`, so long utterances weigh more than short ones. A mean of per-row rates would not give that number, which is why the rows report counts.
+
+**Options:**
+- `unit`: `"word"` (WER, the default) or `"char"` (CER). Characters are counted after normalization, and single spaces count as characters.
+- `normalizer`: `"whisper-english"` (the default) applies the Whisper English text normalizer to both transcripts: it lowercases, drops punctuation, folds accents, and rewrites spelled-out numbers, contractions, and British spellings. `"none"` compares the transcripts as given, so case and punctuation count.
+
+The `"whisper-english"` normalizer needs the [`whisper-normalizer`](https://pypi.org/project/whisper-normalizer/) package (`uv pip install whisper-normalizer`). If it is missing, scoring fails with an `ImportError`; the metric never falls back to a different normalizer, because that would change the score. Install the package wherever the metric runs, including the environment of a remote job, or set `normalizer="none"`.
+
+A row whose reference is empty after normalization has no units. It scores zero errors and zero units and doesn't count toward the corpus score. If no row has any units, the corpus score is `NaN`.
+
+<Tabs>
+
+<Tab title="Local Evaluation">
+
+```python
+from nhx_evals_sdk import Evaluator as LocalEvaluator
+
+from nhx_evals_sdk import ASRErrorRateMetric
+
+metric = ASRErrorRateMetric(
+    reference="{{item.reference}}",
+    candidate="{{item.hypothesis}}",
+)
+
+result = LocalEvaluator().run_sync(
+    metrics=[metric],
+    dataset=[
+        {
+            "reference": "Mr. Smith paid twenty dollars for the café.",
+            "hypothesis": "mister smith paid $20 for the cafe",
+        },
+        {
+            "reference": "The meeting starts at nine.",
+            "hypothesis": "the meeting start at nine",
+        },
+    ],
+)
+
+for score in result.aggregate_scores.scores:
+    print(f"{score.name}: mean={score.mean}")
+```
+
+</Tab>
+<Tab title="Example Result">
+
+```text
+asr-error-rate.errors: mean=0.5
+asr-error-rate.units: mean=6.0
+asr-error-rate.wer: mean=8.333333333333334
+```
+
+The first row has no errors in 7 reference words and the second has 1 error in 5, so the corpus WER is `100 * 1 / 12`. The `errors` and `units` means are per-row averages; read the corpus rate from the `wer` score.
+
+</Tab>
+</Tabs>
+
 ## BLEU Metric
 
 BLEU (Bilingual Evaluation Understudy) measures the similarity between machine-generated text and reference translations by comparing n-gram overlap. It's commonly used for evaluating machine translation and text generation tasks.
@@ -717,7 +781,7 @@ The examples on this page use inline dataset rows with `dataset=[...]`. Template
 
 - `reference`, `references`, `left_template`, and `right_template` read from `item` fields in the dataset.
 - `candidate` reads from an `item` field for offline rows when configured.
-- If `candidate` is omitted for BLEU, Exact Match, F1, ROUGE, or Sequence Similarity, the metric uses `sample.output_text`, which is populated during online evaluations.
+- If `candidate` is omitted for ASR Error Rate, BLEU, Exact Match, F1, ROUGE, or Sequence Similarity, the metric uses `sample.output_text`, which is populated during online evaluations.
 
 Keep field names consistent between the dataset rows and the templates you configure. For example, `{{item.expected}}` requires each row to include an `expected` field.
 

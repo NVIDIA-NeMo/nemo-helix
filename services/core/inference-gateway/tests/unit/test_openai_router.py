@@ -1167,6 +1167,17 @@ def test_proxy_invalid_json(client: TestClient):
     assert response.status_code == 400
 
 
+def test_proxy_non_utf8_body_returns_400(client: TestClient):
+    """A body that is not valid UTF-8 (e.g. a multipart audio upload) is a client error, not a 500."""
+    response = client.post(
+        "/v2/workspaces/default/openai/-/v1/audio/transcriptions",
+        content=b"--b\r\n\r\nRIFF\xff\xfe\xfd\x80\r\n--b--\r\n",
+        headers={"content-type": "multipart/form-data; boundary=b"},
+    )
+    assert response.status_code == 400
+    assert "Invalid request body" in response.json()["detail"]
+
+
 def test_proxy_get_request(client: TestClient):
     """Test that GET requests work (though they might not have a body)."""
     # GET requests typically don't have a body, so this should fail

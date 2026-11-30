@@ -13,6 +13,7 @@ class MetricType(str, Enum):
     ROUGE = "rouge"
     F1 = "f1"
     SEQUENCE_SIMILARITY = "sequence-similarity"
+    ASR_ERROR_RATE = "asr-error-rate"
     EXACT_MATCH = "exact-match"
     STRING_CHECK = "string-check"
     NUMBER_CHECK = "number-check"

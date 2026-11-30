@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import json
 import logging
 from typing import Annotated
 
@@ -339,7 +338,7 @@ async def openai_proxy(
 
     try:
         json_body = await request.json()
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:  # JSONDecodeError, or UnicodeDecodeError for a non-UTF-8 body
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"Invalid request body: {exc!s}") from exc
     try:
         body_model = json_body["model"]

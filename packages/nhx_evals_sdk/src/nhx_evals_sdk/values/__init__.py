@@ -62,6 +62,7 @@ if TYPE_CHECKING:
         F1,
         ROUGE,
         AgentGoalAccuracy,
+        ASRErrorRate,
         AnswerAccuracy,
         ContextEntityRecall,
         ContextPrecision,
@@ -184,6 +185,7 @@ _LAZY_ATTRS: dict[str, str] = {
     "F1": ".metrics",
     "ROUGE": ".metrics",
     "AgentGoalAccuracy": ".metrics",
+    "ASRErrorRate": ".metrics",
     "AnswerAccuracy": ".metrics",
     "ContextEntityRecall": ".metrics",
     "ContextPrecision": ".metrics",
@@ -341,6 +343,7 @@ __all__ = [
     "score_discriminator",
     # Metrics
     "AgentGoalAccuracy",
+    "ASRErrorRate",
     "AnswerAccuracy",
     "BLEU",
     "ContextEntityRecall",
