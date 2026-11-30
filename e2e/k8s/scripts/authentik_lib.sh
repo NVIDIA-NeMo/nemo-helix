@@ -47,13 +47,18 @@ authentik_admin() {
     return "${status}"
 }
 
-# Kill PID only when it is a port-forward (kubectl's, or gateway_keepalive's loop around it): pid files outlive a
-# reboot, and by then the PID may belong to something else.
+# Whether PID is this cluster's gateway port-forward (kubectl's, or gateway_keepalive's loop around it), as run.sh
+# checks its own: pid files outlive a reboot, and by then the PID may belong to something else.
+is_gateway_forward() {
+    local pid="$1" args
+    [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
+    args="$(ps -p "${pid}" -o args= 2>/dev/null)" || return 1
+    [[ "${args}" == *"port-forward svc/nemo-helix-envoy"* && "${args}" == *"${GATEWAY_PORT}:8080"* \
+        && "${args}" == *"${KUBE_CONTEXT}"* ]]
+}
+
 kill_port_forward() {
-    local pid="$1"
-    [[ "${pid}" =~ ^[0-9]+$ ]] || return 0
-    [[ "$(ps -p "${pid}" -o args= 2>/dev/null)" == *port-forward* ]] || return 0
-    kill "${pid}" 2>/dev/null || true
+    if is_gateway_forward "$1"; then kill "$1" 2>/dev/null || true; fi
 }
 
 # Free the gateway port: stop gateway_keepalive's loop and the kubectl it runs, and run.sh's own port-forward.
@@ -61,7 +66,8 @@ gateway_stop() {
     local pid_file="${STATE_DIR}/port-forward.pid" loop child
     if [[ -f "${pid_file}" ]]; then
         loop="$(cat "${pid_file}")"
-        if [[ "${loop}" =~ ^[0-9]+$ ]]; then
+        # Its children only when the loop itself is still ours: else they belong to some other process.
+        if is_gateway_forward "${loop}"; then
             for child in $(pgrep -P "${loop}" || true); do kill_port_forward "${child}"; done
             kill_port_forward "${loop}"
         fi
