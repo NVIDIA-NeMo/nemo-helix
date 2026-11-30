@@ -96,9 +96,24 @@ async def task_job_request(
     )
 
 
-def member_environment(plan: TasksetRunPlan, member: TasksetRunMemberEntity) -> PreparedHarborEnvironment:
-    """The images ``member``'s task Job runs on: the plan's, with its agent layer as the agent image when it has one."""
+def task_environment(plan: TasksetRunPlan, member: TasksetRunMemberEntity) -> PreparedHarborEnvironment | None:
+    """``member``'s task images without its agent layer: the plan's, else the ones built for it; None until built."""
     environment = plan.task_environments[member.task_index]
+    if environment is None and member.preparation is not None:
+        environment = member.preparation.environment
+    return environment
+
+
+def member_environment(plan: TasksetRunPlan, member: TasksetRunMemberEntity) -> PreparedHarborEnvironment:
+    """The images ``member``'s task Job runs on: the plan's, or the ones built for it after submit, with its agent
+    layer as the agent image when it has one.
+
+    Raises:
+        ValueError: The task's images aren't built yet.
+    """
+    environment = task_environment(plan, member)
+    if environment is None:
+        raise ValueError(f"member {member.name}'s images aren't built yet")
     if member.agent_layer is None:
         return environment
     return environment.model_copy(update={"agent": member.agent_layer, "agent_preinstalled": True})

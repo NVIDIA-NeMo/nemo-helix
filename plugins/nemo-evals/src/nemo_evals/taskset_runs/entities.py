@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import ClassVar, Self
 
 from nemo_evals.harbor.remote.images import PreparedImage
+from nemo_evals.harbor.remote.preparation import TaskPreparation
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.taskset_runs.trials import TrialCounts
 from nemo_helix_plugin.auth import AuthContext
@@ -161,7 +162,7 @@ class MemberPhase(StrEnum):
     outcomes so controllers can track each task without changing the run's plan.
     """
 
-    IMAGE_PREPARING = "image_preparing"  # Waiting for the task's agent layer; holds no slot.
+    IMAGE_PREPARING = "image_preparing"  # Waiting for the task's image build or agent layer; holds no slot.
     IMAGE_READY = "image_ready"  # The image exists; the task Job is not registered yet.
     REGISTERED = "registered"  # The task Job is registered with the Jobs Service (see task_job).
     SUCCEEDED = "succeeded"  # The task Job finished and its outputs were collected.
@@ -218,6 +219,20 @@ class TasksetRunMemberEntity(EntityBase):
             "The task's agent layer, its agent image with the run's agent installed, which its Job runs on instead of "
             "the plan's agent image. Written when the member leaves image_preparing and never changed after; None: "
             "the task runs on the plan's image and installs the agent in setup."
+        ),
+    )
+    preparation: TaskPreparation | None = Field(
+        default=None,
+        description=(
+            "Progress of the task's image build, for a task whose images weren't built at submit: the build it "
+            "follows, then its images (which its Job runs on) or its error. None: the task's images are in the plan."
+        ),
+    )
+    layer_wait_until: datetime | None = Field(
+        default=None,
+        description=(
+            "When the task stops waiting for the agent layer the controller started once its images were built; "
+            "None when submit started the task's layer (the plan's wait_until applies) or the task gets none."
         ),
     )
     bundle_ref: str | None = Field(
@@ -293,13 +308,20 @@ def assert_run_transition(old: TasksetRunPhase, new: TasksetRunPhase) -> None:
         raise ValueError(f"illegal taskset run transition: {old} -> {new}")
 
 
-# A run with agent layers creates its members in image_preparing; they leave it for the queue (image_ready) once
-# their layer is ready, failed or overdue, or settle when the run stops first. Other runs create them in image_ready.
-# Settled phases have no way out. Same-phase writes are allowed: image_ready → image_ready (the create intent,
-# create_sent_at) and registered → registered (job_status).
+# A member whose images aren't built yet, or that waits for an agent layer, is created in image_preparing; it leaves
+# for the queue (image_ready) once its images are built and its layer is ready, failed or overdue, and fails when its
+# build fails, or settles when the run stops first. Other members are created in image_ready.
+# Settled phases have no way out. Same-phase writes are allowed: image_preparing → image_preparing (the build's
+# progress), image_ready → image_ready (the create intent, create_sent_at) and registered → registered (job_status).
 _ALLOWED_MEMBER_TRANSITIONS = {
     MemberPhase.IMAGE_PREPARING: frozenset(
-        {MemberPhase.IMAGE_READY, MemberPhase.FAILED, MemberPhase.CANCELLED, MemberPhase.EXPIRED}
+        {
+            MemberPhase.IMAGE_PREPARING,
+            MemberPhase.IMAGE_READY,
+            MemberPhase.FAILED,
+            MemberPhase.CANCELLED,
+            MemberPhase.EXPIRED,
+        }
     ),
     MemberPhase.IMAGE_READY: frozenset(
         {

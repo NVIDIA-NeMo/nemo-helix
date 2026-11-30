@@ -3,7 +3,8 @@
 
 """Submit checks the deployment can run the request and reads every task's images, then accepts the run.
 
-It starts no task Jobs (the controller does) and no image builds, only the tasks' agent layers.
+It starts no task Jobs and no image builds (the controller starts both), only the agent layers of tasks whose images
+are built.
 """
 
 import asyncio
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from nemo_evals.api.fields import TaskRef
 from nemo_evals.api.service.taskset_run_service import MAX_CONCURRENT_IMAGE_PREPARATIONS, TasksetRunResolutionError
 from nemo_evals.api.taskset_run_schemas import TasksetRunInput
@@ -186,17 +188,56 @@ def builder_calls(authorizer) -> list:
     return [call for call in authorizer.await_args_list if "/apis/builder/" in str(call)]
 
 
-async def test_an_unbuilt_task_is_rejected_without_starting_a_build(
+async def builds_of(entity_store, task: str) -> list[TaskImageBuildEntity]:
+    head = await entity_store.get(TaskEntity, name=task, workspace="default")
+    return [b for b in (await entity_store.list(TaskImageBuildEntity, workspace="default")).data if b.parent == head.id]
+
+
+async def test_an_unbuilt_task_is_accepted_for_the_controller_to_build(
+    real_preparer, two_task_body, entity_store, run_store, authorizer, fake_task_jobs
+):
+    """task-2 has no build: the run is accepted without its images, and submit starts no build."""
+    await build(entity_store, "task-1", "ready")
+    outcome = await submit(real_preparer, two_task_body)
+    plan = await run_store.load_plan(await run_store.find("default", outcome.status.run_id))
+    first, second = plan.task_environments
+    assert first is not None and first.agent.image_ref == f"registry.invalid/task-1@sha256:{'d' * 64}"
+    assert second is None
+    assert not await builds_of(entity_store, "task-2")
+    assert [call.args for call in builder_calls(authorizer)] == [("POST", "/apis/builder/v2/workspaces/default/builds")]
+    assert (
+        "1 task's images aren't built yet; the run builds them, and each task starts once its images are ready"
+        in outcome.status.warnings
+    )
+
+
+async def test_a_caller_who_may_not_build_is_refused_an_unbuilt_task(
     real_preparer, two_task_body, entity_store, authorizer, fake_task_jobs
 ):
-    """The real preparer only reads builds: task-2 has none, so the run is refused and nothing is started."""
+    async def no_builder(method: str, path: str) -> None:
+        if path.startswith("/apis/builder/"):
+            raise HTTPException(status_code=403)
+
+    authorizer.side_effect = no_builder
     await build(entity_store, "task-1", "ready")
     with pytest.raises(
-        TasksetRunResolutionError, match=r"tasks without images: task-2: image_unavailable: .* has no image build"
+        TasksetRunResolutionError,
+        match=r"tasks without images: task-2: their images aren't built, and you may not build images in default",
     ):
         await submit(real_preparer, two_task_body)
     assert not await runs(entity_store)
-    assert not builder_calls(authorizer)  # never needs, nor asks for, the caller's Builder permission
+
+
+async def test_a_dry_run_warns_of_unbuilt_tasks_and_starts_nothing(
+    real_preparer, two_task_body, entity_store, fake_task_jobs
+):
+    await build(entity_store, "task-1", "ready")
+    preview = await real_preparer.check(
+        TasksetRunInput.model_validate(two_task_body), workspace="default", caller="user:alice"
+    )
+    assert preview.task_count == 2
+    assert any("1 task's images aren't built yet" in warning for warning in preview.warnings)
+    assert not await runs(entity_store) and not await builds_of(entity_store, "task-2")
 
 
 async def test_every_task_ready_is_accepted_with_its_images(
@@ -212,15 +253,15 @@ async def test_every_task_ready_is_accepted_with_its_images(
     assert not builder_calls(authorizer)
 
 
-async def test_a_rebuild_in_flight_is_rejected_although_an_older_build_is_ready(
-    real_preparer, request_body, entity_store, fake_task_jobs
+async def test_a_rebuild_in_flight_is_left_to_the_controller_although_an_older_build_is_ready(
+    real_preparer, request_body, entity_store, run_store, fake_task_jobs
 ):
-    """The CLI waits for the rebuild; runs already accepted keep the digests they froze."""
+    """The newest attempt decides; runs already accepted keep the digests they froze."""
     await build(entity_store, "task-1", "ready")
     await build(entity_store, "task-1", "pending", rebuild=True)
-    with pytest.raises(TasksetRunResolutionError, match=r"task-1: image_unavailable: image build 2 .* is pending"):
-        await submit(real_preparer, request_body)
-    assert not await runs(entity_store)
+    outcome = await submit(real_preparer, request_body)
+    plan = await run_store.load_plan(await run_store.find("default", outcome.status.run_id))
+    assert plan.task_environments == [None]
 
 
 async def test_a_task_over_the_profiles_ceiling_is_rejected_before_any_build(
@@ -336,7 +377,7 @@ class SlowPreparer:
             if task.id == self.raise_for:
                 raise RuntimeError(f"registry down for {task.id}")
             await asyncio.sleep(0.05)
-            return SimpleNamespace(environment=f"images of {task.id}", error=None)  # what submit reads
+            return SimpleNamespace(status="ready", environment=f"images of {task.id}")  # what submit reads
         except asyncio.CancelledError:
             self.cancelled.append(task.id)
             raise
@@ -402,9 +443,33 @@ async def test_submit_starts_each_tasks_agent_layer_and_freezes_the_wait(
     assert plan.agent_layers.wait_until == service._clock() + timedelta(
         seconds=service._config.runs.harbor.agent_layer_wait_seconds
     )
+    assert plan.agent_layers.wait_seconds is None  # every task's images were built: none waits for a later layer
     assert len(_RecordingJobs.created) == 2
     # The plan's own images stay the task's: a task runs on its layer only once the controller finds it ready.
     assert not any(environment.agent_preinstalled for environment in plan.task_environments)
+
+
+async def test_a_run_with_unbuilt_tasks_plans_their_layers_for_the_controller(
+    real_preparer, two_task_body, entity_store, run_store, monkeypatch, fake_task_jobs
+):
+    """No layer starts at submit (task-1's build recorded no image user to install as), yet the plan keeps layering
+    on: task-2's images aren't built, and the controller starts its layer once they are."""
+    _RecordingJobs.created = []
+    monkeypatch.setattr("nemo_evals.api.service.taskset_run_service.JobsServiceBuildJobs", _RecordingJobs)
+    _with_layers(real_preparer)
+    two_task_body["spec"]["target"] = {
+        "kind": "harbor",
+        "source": {"name": "codex"},
+        "agent_kwargs": {"version": "0.162.1"},
+    }
+    await build(entity_store, "task-1", "ready")
+
+    outcome = await submit(real_preparer, two_task_body)
+
+    plan = await run_store.load_plan(await run_store.find("default", outcome.status.run_id))
+    harbor = real_preparer._config.runs.harbor
+    assert plan.agent_layers is not None and plan.agent_layers.wait_seconds == harbor.agent_layer_wait_seconds
+    assert _RecordingJobs.created == []
 
 
 async def test_a_task_whose_setup_network_isnt_public_gets_no_layer(

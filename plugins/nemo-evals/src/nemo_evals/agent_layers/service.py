@@ -20,10 +20,11 @@ from nemo_evals.agent_layers.runner import AgentLayerBuildSpec
 from nemo_evals.api.task_definitions.harbor import HarborTaskDefinition
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity
 from nemo_evals.harbor.remote.images import PreparedImage
-from nemo_evals.image_builds.planning import parse_task_config
+from nemo_evals.image_builds.planning import ImagePlanError, parse_task_config
 from nemo_evals.image_builds.service import (
     AuthorizeBuilds,
     BuildJobs,
+    ImageBuildForbiddenError,
     ImageBuildJobConflictError,
 )
 from nemo_evals.jobs.agent_layer_build import agent_layer_build_job_request, installer_image, is_job_for
@@ -217,6 +218,30 @@ class AgentLayerService:
                 raise ImageBuildJobConflictError(f"Job {layer.job} exists and does not run this layer") from None
             return
         logger.info("Started agent layer %s of %s as job %s", layer.name, layer.task, layer.job)
+
+
+async def start_task_layer(
+    service: AgentLayerService,
+    task: str,
+    revision: str,
+    request: AgentLayerRequest,
+    *,
+    environment: PreparedImage,
+    ttl: timedelta,
+    now: datetime,
+) -> AgentLayer | None:
+    """Start task ``task``'s (``workspace/name``) layer as :meth:`AgentLayerService.request_layer` does; None when it
+    can't have one. A layer only saves its trials an install, so failures are logged rather than raised: they install in setup."""
+    workspace, _, name = task.partition("/")
+    try:
+        return await service.request_layer(
+            workspace, name, revision, request, environment=environment, ttl=ttl, now=now
+        )
+    except (ImagePlanError, UnsupportedTaskKindError, ImageBuildForbiddenError, AgentNotLayerableError) as exc:
+        logger.info("Task %s gets no agent layer; its trials install the agent: %s", task, exc)
+    except Exception:
+        logger.warning("Starting task %s's agent layer failed; its trials install the agent", task, exc_info=True)
+    return None
 
 
 async def newest_layer(

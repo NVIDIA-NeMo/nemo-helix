@@ -922,12 +922,15 @@ def _text(value: object) -> str:
 
 
 def task_state(task: TasksetRunTask) -> str:
-    """The state cell of one ``/tasks`` row: ``queued``, ``queued (creating)``, ``registered (active)``, or its phase.
+    """The state cell of one ``/tasks`` row: ``queued``, ``queued (creating)``, ``registered (active)``,
+    ``image_preparing (build running)``, or its phase.
 
     A queued task with a Job name has a create in flight: it holds a slot, but its Job may not exist yet. A
     settled task shows its Job's status when the phase doesn't imply it: ``cancelled (completed)``.
     """
     phase, job_status = _text(task.phase), _text(task.job_status) if task.job_status else None
+    if phase == MemberPhase.IMAGE_PREPARING and task.image_build is not None and task.image_build.status != "ready":
+        return f"{phase} (build {task.image_build.status})"
     if phase == MemberPhase.IMAGE_READY:
         return "queued (creating)" if task.job else "queued"
     if phase == MemberPhase.REGISTERED and job_status:
@@ -1195,7 +1198,10 @@ def _progress_line(progress: TasksetRunProgress | None) -> str:
     skip = (MemberPhase.IMAGE_READY, MemberPhase.REGISTERED)
     parts += [f"{members[phase]} {phase}" for phase in MemberPhase if phase not in skip and members.get(phase)]
     tasks = progress.tasks
-    return f"{tasks} task{'' if tasks == 1 else 's'}: {', '.join(parts)}"
+    line = f"{tasks} task{'' if tasks == 1 else 's'}: {', '.join(parts)}"
+    if builds := progress.image_builds:
+        line += f"; image builds: {', '.join(f'{count} {status}' for status, count in sorted(builds.items()))}"
+    return line
 
 
 def _task_lines(

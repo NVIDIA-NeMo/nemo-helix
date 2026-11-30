@@ -11,6 +11,7 @@ from typing import Literal, Self
 
 from nemo_evals.api.fields import TasksetRef
 from nemo_evals.harbor.remote.profile import SandboxSelection
+from nemo_evals.image_builds.models import BuildStatus
 from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.taskset_runs.entities import (
@@ -325,6 +326,15 @@ class TasksetRunStatus(BaseModel):
 _INTERNAL_FIELDS = {"plan_ref", "plan_fileset_id", "plan_digest", "request_digest"}
 
 
+class TasksetRunTaskImageBuild(BaseModel):
+    """The image build of a task whose images the run builds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(description="The build's attempt number for the task revision.")
+    status: BuildStatus = Field(description="The build's status as the controller last read it.")
+
+
 class TasksetRunTask(BaseModel):
     """Expose one stored member's task identity, progress and optional Job/error.
 
@@ -350,6 +360,13 @@ class TasksetRunTask(BaseModel):
         description="The Job's status as the controller last read it; omitted until the task's Job is registered.",
     )
     error: str | None = Field(default=None, description="Stored reason the task failed, was cancelled or expired.")
+    image_build: TasksetRunTaskImageBuild | None = Field(
+        default=None,
+        description=(
+            "The image build the run started or followed for this task, because its images weren't built at submit; "
+            "omitted for a task whose images were."
+        ),
+    )
     publication: PublicationOutcome | None = Field(
         default=None,
         description=(
@@ -396,9 +413,17 @@ def to_task(member: TasksetRunMemberEntity) -> TasksetRunTask:
         job=member.task_job,
         job_status=member.job_status,
         error=member.error,
+        image_build=_image_build(member),
         publication=member.publication,
         trial_counts=member.trial_counts,
     )
+
+
+def _image_build(member: TasksetRunMemberEntity) -> TasksetRunTaskImageBuild | None:
+    preparation = member.preparation
+    if preparation is None or preparation.build is None or preparation.build_status is None:
+        return None
+    return TasksetRunTaskImageBuild(id=preparation.build, status=preparation.build_status)
 
 
 class TasksetRunSubmitResponse(TasksetRunStatus):

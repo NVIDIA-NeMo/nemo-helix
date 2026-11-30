@@ -17,6 +17,8 @@ from nemo_evals.agent_layers.models import AgentLayerEntity, AgentLayerRequest, 
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
+from nemo_evals.harbor.remote.images import PreparedHarborEnvironment, PreparedImage
+from nemo_evals.harbor.remote.preparation import ImagePreparation, PreparationErrorInfo, TaskPreparation
 from nemo_evals.image_builds.models import BuildImage, BuildStatus
 from nemo_evals.taskset_runs.controller import (
     LIST_CHUNK,
@@ -229,6 +231,32 @@ class FakeRunJobs:
             self.jobs[name] = self.jobs[name].model_copy(update={"status": HelixJobStatus.CANCELLING})
 
 
+class FakeBuilds:
+    """Image builds of a run's tasks: each task's steps follow ``steps[index]``, repeating its last; an Exception is
+    raised by its step. ``layer_starts`` says when a task's layer started; a task without one gets no layer."""
+
+    def __init__(self) -> None:
+        self.steps: dict[int, list[TaskPreparation | Exception]] = {}
+        self.calls: list[tuple[int, TaskPreparation | None]] = []
+        self.layer_starts: dict[int, datetime] = {}
+        self.layers_started: list[tuple[int, str, datetime]] = []
+        self.opened_for: list[str] = []
+
+    async def prepare(self, plan: TasksetRunPlan, index: int, recorded: TaskPreparation | None) -> TaskPreparation:
+        self.calls.append((index, recorded))
+        steps = self.steps[index]
+        step = steps.pop(0) if len(steps) > 1 else steps[0]
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    async def start_layer(
+        self, plan: TasksetRunPlan, index: int, environment: PreparedImage, now: datetime
+    ) -> datetime | None:
+        self.layers_started.append((index, environment.image_ref, now))
+        return self.layer_starts.get(index)
+
+
 class Clock:
     def __init__(self, now: datetime) -> None:
         self.now = now
@@ -250,8 +278,14 @@ class Harness:
         # Agent layers by (task entity name, revision digest); an Exception is raised by the read.
         self.layers: dict[tuple[str, str], AgentLayerEntity | Exception] = {}
         self.layer_reads: list[tuple[str, str, str]] = []
+        self.builds = FakeBuilds()
         self.reconciler = TasksetRunReconciler(
-            store, self.jobs_for, config, clock=self.clock, agent_layers=self.agent_layer
+            store,
+            self.jobs_for,
+            config,
+            clock=self.clock,
+            agent_layers=self.agent_layer,
+            builds_for=self.builds_for,
         )
 
         async def load_plan(run: TasksetRunEntity) -> TasksetRunPlan:
@@ -264,6 +298,11 @@ class Harness:
     @asynccontextmanager
     async def jobs_for(self, workspace: str, run: TasksetRunEntity | None) -> AsyncGenerator[FakeRunJobs]:
         yield self.jobs
+
+    @asynccontextmanager
+    async def builds_for(self, run: TasksetRunEntity) -> AsyncGenerator["FakeBuilds"]:
+        self.builds.opened_for.append(run.name)
+        yield self.builds
 
     async def agent_layer(self, task: str, revision: str, key: str) -> AgentLayerEntity | None:
         self.layer_reads.append((task, revision, key))
@@ -316,7 +355,14 @@ class Harness:
 
     def request(self, run: TasksetRunEntity, index: int):
         plan = self.plans[run.name]
-        return task_job_request(plan, run, index, plan.task_environments[index])
+        return task_job_request(plan, run, index, planned(plan, index))
+
+
+def planned(plan: TasksetRunPlan, index: int) -> PreparedHarborEnvironment:
+    """Task ``index``'s images as submit froze them in ``plan``."""
+    environment = plan.task_environments[index]
+    assert environment is not None
+    return environment
 
 
 def sized(plan: TasksetRunPlan, tasks: int, *, cap: int | None = None) -> TasksetRunPlan:
@@ -2049,9 +2095,16 @@ def revision(plan: TasksetRunPlan, index: int) -> tuple[str, str]:
 
 
 def agent_layer(
-    plan: TasksetRunPlan, index: int, status: BuildStatus = "ready", *, expires_at: datetime | None = None
+    plan: TasksetRunPlan,
+    index: int,
+    status: BuildStatus = "ready",
+    *,
+    expires_at: datetime | None = None,
+    on: PreparedImage | None = None,
 ) -> AgentLayerEntity:
+    """Task ``index``'s layer, on the plan's agent image or on ``on``."""
     task, digest = revision(plan, index)
+    environment = on or planned(plan, index).agent
     image = BuildImage(type="main", source="dockerfile", status="ready" if status == "ready" else "building")
     if status == "ready":
         image.image_ref = LAYER_REF
@@ -2068,7 +2121,7 @@ def agent_layer(
         job="agent-layer-build-1",
         image=image,
         error="install failed" if status == "failed" else None,
-        environment_digest=image_digest(plan.task_environments[index].agent.image_ref),
+        environment_digest=image_digest(environment.image_ref),
         expires_at=expires_at,
     )
 
@@ -2082,7 +2135,7 @@ async def test_a_layer_on_another_environment_image_than_the_runs_isnt_used(harn
     members = await harness.members(run)
     environments = [member_environment(harness.plans[run.name], member) for member in members]
     assert [environment.agent_preinstalled for environment in environments] == [False, True]
-    assert environments[0].agent == plan.task_environments[0].agent
+    assert environments[0].agent == planned(plan, 0).agent
 
 
 def with_task_network(plan: TasksetRunPlan, index: int, environment: dict[str, Any]) -> TasksetRunPlan:
@@ -2104,7 +2157,7 @@ async def test_a_task_whose_setup_network_isnt_public_never_runs_on_a_layer(harn
     members = await harness.members(run)
     environments = [member_environment(harness.plans[run.name], member) for member in members]
     assert [environment.agent_preinstalled for environment in environments] == [False, True]
-    assert environments[0].agent == plan.task_environments[0].agent
+    assert environments[0].agent == planned(plan, 0).agent
 
 
 async def test_tasks_wait_for_their_agent_layers_then_run_on_them(harness, harbor_plan, jobs):
@@ -2187,6 +2240,189 @@ async def test_a_run_stopped_while_its_tasks_wait_for_layers_settles_them(harnes
     assert all(m.error == "run cancelled before it started" for m in members)
     assert jobs.created == []
     assert (await harness.run(run)).phase is TasksetRunPhase.CANCELLED
+
+
+# ---- image builds of tasks not built at submit -------------------------------------------------------------
+
+
+def unbuilt(plan: TasksetRunPlan, *indexes: int) -> TasksetRunPlan:
+    """``plan`` with the images of tasks ``indexes`` left for the controller to build."""
+    environments = [None if i in indexes else env for i, env in enumerate(plan.task_environments)]
+    return plan.model_copy(update={"task_environments": environments})
+
+
+def building(build: str = "1", status: BuildStatus = "running") -> TaskPreparation:
+    return TaskPreparation(status="pending", build=build, build_status=status)
+
+
+def built(plan: TasksetRunPlan, index: int) -> TaskPreparation:
+    """Task ``index``'s build, ready with images of its own (another digest than the plan's other tasks)."""
+    environment = plan.task_environments[1 - index] or plan.task_environments[index]
+    assert environment is not None
+    agent = environment.agent.model_copy(update={"image_ref": f"registry.invalid/built-{index}@sha256:{'9' * 64}"})
+    return TaskPreparation(
+        status="ready",
+        environment=environment.model_copy(update={"agent": agent}),
+        images={
+            "agent": ImagePreparation(
+                type="agent", preparation_key=agent.preparation_key, source="built", prepared=agent
+            )
+        },
+        build="1",
+        build_status="ready",
+    )
+
+
+def build_failed(detail: str) -> TaskPreparation:
+    return TaskPreparation(
+        status="failed",
+        error=PreparationErrorInfo(code="build_failed", detail=detail),
+        build="1",
+        build_status="failed",
+    )
+
+
+async def test_a_task_built_after_submit_waits_for_its_build_then_runs_on_its_images(harness, harbor_plan, jobs):
+    plan = unbuilt(harbor_plan, 0)
+    ready = built(plan, 0)
+    harness.builds.steps = {0: [building("1", "pending"), building("1", "running"), ready]}
+    run = await harness.submit(plan, name="run-a")
+
+    await harness.cycle()
+    # Task 1's images were built at submit: it runs. Task 0 waits for its build, holding no slot.
+    assert await harness.phases(run) == ["image_preparing", "registered"]
+    assert [r.name for r in jobs.created] == [task(run, 1)]
+    first = (await harness.members(run))[0]
+    assert first.preparation == building("1", "pending") and harness.builds.calls == [(0, None)]
+
+    await harness.cycle()
+    assert (await harness.members(run))[0].preparation == building("1", "running")
+    await harness.cycle()
+    member = (await harness.members(run))[0]
+    assert member.phase is MemberPhase.REGISTERED and member.preparation == ready
+    assert ready.environment is not None
+    environment = member_environment(harness.plans[run.name], member)
+    assert environment == ready.environment
+    assert jobs.created[-1] == await task_job_request(harness.plans[run.name], run, 0, environment)
+
+
+async def test_a_failed_build_fails_its_task_with_the_builds_error(harness, harbor_plan, jobs):
+    plan = unbuilt(harbor_plan, 0)
+    detail = f"image build 1 of {revision(plan, 0)[0]}#x failed: Builder refused build: secret not found"
+    harness.builds.steps = {0: [build_failed(detail)]}
+    run = await harness.submit(plan, name="run-a")
+    await harness.cycle()
+    first, second = await harness.members(run)
+    assert first.phase is MemberPhase.FAILED and first.error == f"image build: build_failed: {detail}"
+    assert first.preparation is not None and first.preparation.build_status == "failed"
+    assert second.phase is MemberPhase.REGISTERED
+    assert [r.name for r in jobs.created] == [task(run, 1)]
+
+
+async def test_a_build_step_that_raises_is_tried_again_next_cycle(harness, harbor_plan, jobs):
+    plan = unbuilt(harbor_plan, 0)
+    harness.builds.steps = {0: [RuntimeError("entity store down"), built(plan, 0)]}
+    run = await harness.submit(plan, name="run-a")
+    await harness.cycle()
+    assert await harness.phases(run) == ["image_preparing", "registered"]
+    await harness.cycle()
+    assert await harness.phases(run) == ["registered", "registered"]
+
+
+async def test_a_task_built_after_submit_waits_for_the_layer_started_on_its_images(harness, harbor_plan, jobs):
+    plan = unbuilt(harbor_plan, 0).model_copy(
+        update={"agent_layers": PlannedAgentLayers(key="k", wait_until=WAIT_UNTIL, wait_seconds=600)}
+    )
+    ready = built(plan, 0)
+    assert ready.environment is not None
+    agent = ready.environment.agent
+    harness.builds.steps = {0: [ready]}
+    harness.builds.layer_starts = {0: T0}
+    harness.layers = {
+        revision(plan, 0): agent_layer(plan, 0, "running", on=agent),
+        revision(plan, 1): agent_layer(plan, 1),
+    }
+    run = await harness.submit(plan, name="run-a")
+    await harness.cycle()
+    assert harness.builds.layers_started == [(0, agent.image_ref, T0)]
+    member = (await harness.members(run))[0]
+    assert member.phase is MemberPhase.IMAGE_PREPARING
+    assert member.layer_wait_until == T0 + timedelta(seconds=600)
+
+    harness.layers[revision(plan, 0)] = agent_layer(plan, 0, on=agent)
+    await harness.cycle()
+    member = (await harness.members(run))[0]
+    assert member.phase is MemberPhase.REGISTERED
+    environment = member_environment(harness.plans[run.name], member)
+    assert environment.agent.image_ref == LAYER_REF and environment.agent_preinstalled
+
+
+@pytest.mark.parametrize("started", [T0, T0 - timedelta(seconds=300)], ids=["now", "before-a-restart"])
+async def test_a_layer_started_after_submit_is_given_up_at_its_own_wait(harness, harbor_plan, jobs, started):
+    """The wait counts from when the layer started, not from submit, nor from a controller restart that finds it
+    already started: past the plan's wait_until the task still waits, and past its own wait it doesn't."""
+    plan = unbuilt(harbor_plan, 0).model_copy(
+        update={"agent_layers": PlannedAgentLayers(key="k", wait_until=T0, wait_seconds=600)}
+    )
+    ready = built(plan, 0)
+    assert ready.environment is not None
+    harness.builds.steps = {0: [ready]}
+    harness.builds.layer_starts = {0: started}
+    harness.layers = {revision(plan, 0): agent_layer(plan, 0, "running", on=ready.environment.agent)}
+    run = await harness.submit(plan, name="run-a")
+    await harness.cycle()
+    member = (await harness.members(run))[0]
+    assert member.phase is MemberPhase.IMAGE_PREPARING
+    assert member.layer_wait_until == started + timedelta(seconds=600)
+    await harness.cycle(at=started + timedelta(seconds=599))
+    assert (await harness.members(run))[0].phase is MemberPhase.IMAGE_PREPARING
+    await harness.cycle(at=started + timedelta(seconds=600))
+    member = (await harness.members(run))[0]
+    assert member.phase is MemberPhase.REGISTERED and member.agent_layer is None
+
+
+@pytest.mark.parametrize("agent_layers", [None, "unstartable"])
+async def test_a_task_built_after_submit_without_a_layer_is_queued_at_once(harness, harbor_plan, jobs, agent_layers):
+    plan = unbuilt(harbor_plan, 0)
+    if agent_layers is not None:
+        plan = plan.model_copy(
+            update={"agent_layers": PlannedAgentLayers(key="k", wait_until=WAIT_UNTIL, wait_seconds=600)}
+        )
+        harness.layers = {revision(plan, 1): agent_layer(plan, 1)}
+    harness.builds.steps = {0: [built(plan, 0)]}
+    run = await harness.submit(plan, name="run-a")
+    await harness.cycle()
+    assert await harness.phases(run) == ["registered", "registered"]
+    member = (await harness.members(run))[0]
+    assert member.agent_layer is None and member.layer_wait_until is None
+
+
+async def test_a_run_of_many_unbuilt_tasks_steps_a_window_of_them_each_cycle(harness, harbor_plan, jobs, monkeypatch):
+    monkeypatch.setattr(controller_module, "_BUILD_STEPS_PER_CYCLE", 2)
+    plan = unbuilt(sized(harbor_plan, 5), *range(5))
+    harness.builds.steps = {i: [building()] for i in range(5)}
+    await harness.submit(plan, name="run-a")
+    stepped: list[set[int]] = []
+    for _ in range(3):
+        before = len(harness.builds.calls)
+        await harness.cycle()
+        stepped.append({index for index, _ in harness.builds.calls[before:]})
+    assert all(len(window) == 2 for window in stepped)
+    assert set().union(*stepped) == set(range(5))
+
+
+async def test_a_run_stopped_while_its_tasks_build_settles_them_without_another_step(harness, harbor_plan, jobs):
+    plan = unbuilt(harbor_plan, 0, 1)
+    harness.builds.steps = {0: [building()], 1: [building()]}
+    run = await harness.submit(plan, name="run-a")
+    await harness.cycle()
+    await harness.cancel(run, at=harness.clock.now)
+    calls = len(harness.builds.calls)
+    await harness.cycle()
+    members = await harness.members(run)
+    assert [m.phase for m in members] == [MemberPhase.CANCELLED, MemberPhase.CANCELLED]
+    assert all(m.error == "run cancelled before it started" for m in members)
+    assert len(harness.builds.calls) == calls and jobs.created == []
 
 
 async def test_stalled_detection_uses_current_attempt_without_changing_job_wide_steps():

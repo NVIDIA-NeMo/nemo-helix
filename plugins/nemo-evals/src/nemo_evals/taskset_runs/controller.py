@@ -3,11 +3,13 @@
 
 """Evaluator run controller: start each run's task Jobs under the caps, settle them, merge their bundles.
 
-Submit only accepts a run (its images are built and frozen in the plan); this
+Submit only accepts a run (the images already built are frozen in the plan); this
 controller does the rest, in cycles of two phases:
 
 - **The settle phase** settles every open run, oldest first: it creates the run's members (one per task, queued in
-  ``image_ready``), resolves create intents, settles members whose Job ended, stops a cancelled or expired run,
+  ``image_ready``, or in ``image_preparing`` while its images build or its agent layer does), starts and follows the
+  builds of images that weren't built at submit, resolves create intents, settles members whose Job ended, stops a
+  cancelled or expired run,
   and once every member has settled ends the run or finalizes it (bundle Job, result record). Each run reports
   a :class:`RunTally`: the task-Job slots it holds and the tasks it has queued.
 - **The grant phase** hands out the free slots (:func:`allocate`): each goes to the creator holding the fewest, and
@@ -20,7 +22,8 @@ cancel at the finalization deadline, and intents settled without a Job read, sta
 of stuck Jobs until they end.
 
 Ending never depends on the creator: records are written, and Jobs read and cancelled, as the evals service.
-The controller acts for the run's creator only to create things (task and bundle Jobs, the Intake stamp).
+The controller acts for the run's creator only to create things (task and bundle Jobs, image builds and agent
+layers, the Intake stamp).
 
 Task and bundle Job names are predictable, so a Job under one counts only when it runs exactly what this
 run would create there: someone else's Job is never adopted, bundled or cancelled. A registered task's Job is
@@ -46,11 +49,14 @@ from typing import ClassVar, Protocol
 import httpx
 from filesets import AsyncFilesetFileSystem, parse_fileset_ref
 from nemo_evals.agent_layers.models import AgentLayerEntity
-from nemo_evals.agent_layers.run_agents import setup_network_is_public
-from nemo_evals.agent_layers.service import expired, newest_layer
+from nemo_evals.agent_layers.run_agents import agent_layer_request, setup_network_is_public
+from nemo_evals.agent_layers.service import AgentLayerService, expired, newest_layer, start_task_layer
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
+from nemo_evals.harbor.remote.images import PreparedImage
+from nemo_evals.harbor.remote.preparation import PreparationClients, TaskPreparation, prepare_task_images
+from nemo_evals.image_builds.service import ImageBuildService, JobsServiceBuildJobs
 from nemo_evals.jobs.agent_evaluate import DEFAULT_RESULT_NAME, SUMMARY_FILE_NAME
 from nemo_evals.jobs.agent_spec import HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
@@ -80,6 +86,7 @@ from nemo_evals.taskset_runs.task_jobs import (
     past_grace,
     register_member,
     runs_request,
+    task_environment,
     task_job_request,
 )
 from nemo_evals.taskset_runs.trials import TrialCounts, count_trials, reported_trials
@@ -171,6 +178,25 @@ class RunJobs(Protocol):
 
 JobsFor = Callable[[str, TasksetRunEntity | None], AbstractAsyncContextManager[RunJobs]]
 """``jobs_for(workspace, run)``: a run's :class:`RunJobs`, creating for its creator; ``run=None`` reads only."""
+
+
+class RunBuilds(Protocol):
+    """Image builds and agent layers of one run's tasks, started for the run's creator."""
+
+    async def prepare(self, plan: TasksetRunPlan, index: int, recorded: TaskPreparation | None) -> TaskPreparation:
+        """Start or follow task ``index``'s image build by one step (``prepare_task_images``)."""
+        ...
+
+    async def start_layer(
+        self, plan: TasksetRunPlan, index: int, environment: PreparedImage, now: datetime
+    ) -> datetime | None:
+        """Start task ``index``'s agent layer on ``environment``, or find it already started. Returns the time it
+        started, or None when the task can't have one."""
+        ...
+
+
+BuildsFor = Callable[[TasksetRunEntity], AbstractAsyncContextManager[RunBuilds]]
+"""``builds_for(run)``: the :class:`RunBuilds` of ``run``'s tasks, acting for its creator."""
 
 
 class JobsUnavailableError(Exception):
@@ -320,6 +346,13 @@ class MemberListingIncompleteError(RuntimeError):
 #: Agent layer reads a run's settle sends at once.
 _LAYER_READS = 8
 
+#: Concurrent image build steps (a start or a read) one run's settle sends.
+_BUILD_STEPS = 8
+
+#: Image build steps of one run per cycle: a run of many tasks starts their builds over several cycles, and then
+#: reads each one every few cycles.
+_BUILD_STEPS_PER_CYCLE = 50
+
 #: A task revision's newest agent layer for an install key: ``(task entity name, revision digest, key)``.
 AgentLayerLookup = Callable[[str, str, str], Awaitable["AgentLayerEntity | None"]]
 
@@ -458,9 +491,11 @@ class TasksetRunReconciler:
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         stop_requested: Callable[[], bool] = lambda: False,
         agent_layers: AgentLayerLookup | None = None,
+        builds_for: BuildsFor | None = None,
     ) -> None:
         self.store = store
         self._agent_layers = agent_layers
+        self._builds_for = builds_for
         self._jobs_for = jobs_for
         self.config = config
         self._clock = clock
@@ -575,6 +610,7 @@ class TasksetRunReconciler:
         await self._ensure_members(state, plan)
         stop = stop_phase(run, now)
         if stop is None:
+            await self._build_images(state, plan, now)
             await self._await_layers(state, plan, now)
         async with self._jobs_for(run.workspace, run) as inner:
             jobs = GuardedRunJobs(inner, breaker)
@@ -591,16 +627,20 @@ class TasksetRunReconciler:
 
     async def _ensure_members(self, state: _RunState, plan: TasksetRunPlan) -> None:
         """Create the run's missing members, only when fewer than its tasks exist: queued in ``image_ready``, or in
-        ``image_preparing`` when the run's tasks wait for agent layers."""
+        ``image_preparing`` when its images aren't built or the run's tasks wait for agent layers."""
         if len(state.members) >= len(plan.spec.tasks):
             return
         have = {m.task_index for m in state.members}
-        phase = MemberPhase.IMAGE_PREPARING if plan.agent_layers is not None else MemberPhase.IMAGE_READY
         for index in range(len(plan.spec.tasks)):
             if index in have:
                 continue
+            waits = plan.agent_layers is not None or plan.task_environments[index] is None
             created = await self.store.create_member(
-                state.run, index, plan.spec.tasks[index].id, planned_trials=_planned_trials(plan), phase=phase
+                state.run,
+                index,
+                plan.spec.tasks[index].id,
+                planned_trials=_planned_trials(plan),
+                phase=MemberPhase.IMAGE_PREPARING if waits else MemberPhase.IMAGE_READY,
             )
             if created is None:
                 raise MemberListingIncompleteError(
@@ -609,6 +649,71 @@ class TasksetRunReconciler:
             state.members.append(created)
         state.members.sort(key=lambda m: m.task_index)
 
+    async def _build_images(self, state: _RunState, plan: TasksetRunPlan, now: datetime) -> None:
+        """Start or follow the image build of each member whose images weren't built at submit, by one step.
+
+        A member whose build fails, or can't be started, fails with its error. One whose images are ready waits for
+        the agent layer started on them, or is queued when it gets none. Up to ``_BUILD_STEPS_PER_CYCLE`` members a
+        cycle, moving the window on by that many each cycle; a step that raises is retried in the next cycle.
+        """
+        building = [
+            m for m in state.members if m.phase is MemberPhase.IMAGE_PREPARING and task_environment(plan, m) is None
+        ]
+        if not building or self._builds_for is None:
+            return
+        window = _rotated(building, self._cycle * _BUILD_STEPS_PER_CYCLE)[:_BUILD_STEPS_PER_CYCLE]
+        limit = asyncio.Semaphore(_BUILD_STEPS)
+        async with self._builds_for(state.run) as builds:
+
+            async def step(member: TasksetRunMemberEntity) -> TaskPreparation | None:
+                async with limit:
+                    try:
+                        return await builds.prepare(plan, member.task_index, member.preparation)
+                    except Exception:
+                        logger.warning(
+                            "Run %s: a build step of %s failed; next cycle tries again",
+                            state.run.name,
+                            member.name,
+                            exc_info=True,
+                        )
+                        return None
+
+            stepped = await asyncio.gather(*(step(member) for member in window))
+            for member, preparation in zip(window, stepped, strict=True):
+                if preparation is None or preparation == member.preparation:
+                    continue
+                if preparation.status == "failed":
+                    assert preparation.error is not None
+                    error = f"image build: {preparation.error.code}: {preparation.error.detail}"
+                    state.replace(
+                        await self.store.update_member(
+                            member, phase=MemberPhase.FAILED, preparation=preparation, error=error
+                        )
+                    )
+                elif preparation.environment is not None:
+                    state.replace(await self._built(state, plan, member, preparation, builds, now))
+                else:
+                    state.replace(await self.store.update_member(member, preparation=preparation))
+
+    async def _built(
+        self,
+        state: _RunState,
+        plan: TasksetRunPlan,
+        member: TasksetRunMemberEntity,
+        preparation: TaskPreparation,
+        builds: RunBuilds,
+        now: datetime,
+    ) -> TasksetRunMemberEntity:
+        """Record ``member``'s built images: it waits for the agent layer started on them, or is queued."""
+        assert preparation.environment is not None
+        layers = plan.agent_layers
+        if layers is not None and layers.wait_seconds is not None and _task_revision(plan, member.task_index):
+            started = await builds.start_layer(plan, member.task_index, preparation.environment.agent, now)
+            if started is not None:
+                wait_until = _utc(started) + timedelta(seconds=layers.wait_seconds)
+                return await self.store.update_member(member, preparation=preparation, layer_wait_until=wait_until)
+        return await self.store.update_member(member, phase=MemberPhase.IMAGE_READY, preparation=preparation)
+
     async def _await_layers(self, state: _RunState, plan: TasksetRunPlan, now: datetime) -> None:
         """Queue each member waiting for its agent layer once the layer is ready, failed, gone or overdue.
 
@@ -616,11 +721,18 @@ class TasksetRunReconciler:
         image, so its trials install the agent in setup. Reads each task revision's layer once a cycle; a read that
         fails leaves its members waiting until the next cycle, or until ``wait_until``.
         """
-        waiting = [m for m in state.members if m.phase is MemberPhase.IMAGE_PREPARING]
+        waiting = [
+            m for m in state.members if m.phase is MemberPhase.IMAGE_PREPARING and task_environment(plan, m) is not None
+        ]
         if not waiting:
             return
         layers, lookup = plan.agent_layers, self._agent_layers
-        overdue = layers is None or now >= _utc(layers.wait_until)
+
+        def overdue(member: TasksetRunMemberEntity) -> bool:
+            if layers is None:
+                return True
+            return now >= _utc(member.layer_wait_until or layers.wait_until)
+
         revisions = {m.task_index: _task_revision(plan, m.task_index) for m in waiting}
         read: dict[tuple[str, str], AgentLayerEntity | None | Exception] = {}
         if layers is not None and lookup is not None:
@@ -638,23 +750,26 @@ class TasksetRunReconciler:
         for member in waiting:
             revision = revisions[member.task_index]
             layer = read.get(revision) if revision is not None else None
+            late = overdue(member)
             if isinstance(layer, Exception):
                 logger.debug("Run %s: reading %s's agent layer failed: %s", state.run.name, member.name, layer)
-                if not overdue:
+                if not late:
                     continue
                 layer = None
-            if layer is not None and layer.status in ("pending", "running") and not overdue:
+            if layer is not None and layer.status in ("pending", "running") and not late:
                 continue
             image = None
+            environment = task_environment(plan, member)
+            assert environment is not None
             if layer is not None and not expired(layer, now):
-                image = layer.agent_image(plan.task_environments[member.task_index].agent)
+                image = layer.agent_image(environment.agent)
             if image is None:
                 why = layer.error or layer.status if layer is not None else "no layer"
                 logger.info(
                     "Run %s: %s runs without an agent layer (%s); its trials install the agent",
                     state.run.name,
                     member.name,
-                    f"overdue, {why}" if overdue else why,
+                    f"overdue, {why}" if late else why,
                 )
             state.replace(await self.store.update_member(member, phase=MemberPhase.IMAGE_READY, agent_layer=image))
 
@@ -1589,6 +1704,61 @@ class JobsServiceRunJobs:
                 raise
 
 
+async def _authorized_at_submit(workspace: str) -> None:
+    """No-op: submit already checked the run's creator may build in each workspace the controller builds in."""
+    del workspace
+
+
+class CreatorRunBuilds:
+    """:class:`RunBuilds` through the services the API uses, with a client acting for the run's creator."""
+
+    def __init__(self, run: TasksetRunEntity, client: AsyncNemoClient) -> None:
+        self._run = run
+        self._client = client
+        self._entities = EntityClient(AsyncEntitiesClient.from_client(client))
+
+    def _jobs(self, workspace: str) -> JobsServiceBuildJobs:
+        return JobsServiceBuildJobs(AsyncJobsClient.from_client(self._client), workspace=workspace)
+
+    def _image_builds(self, workspace: str) -> ImageBuildService:
+        return ImageBuildService(self._entities, self._jobs(workspace), _authorized_at_submit)
+
+    async def prepare(self, plan: TasksetRunPlan, index: int, recorded: TaskPreparation | None) -> TaskPreparation:
+        clients = PreparationClients(
+            client=self._client, files=AsyncFilesClient.from_client(self._client), image_builds=self._image_builds
+        )
+        return await prepare_task_images(
+            plan.spec.tasks[index],
+            recorded,
+            policy=plan.sandbox_policy,
+            caller=self._run.created_by or DEVELOPMENT_CALLER,
+            clients=clients,
+            deadline=self._run.execution_deadline_at,
+        )
+
+    async def start_layer(
+        self, plan: TasksetRunPlan, index: int, environment: PreparedImage, now: datetime
+    ) -> datetime | None:
+        agent = agent_layer_request(plan.spec.target)
+        revision = _task_revision(plan, index)
+        if agent is None or revision is None:
+            return None
+        task, digest = revision
+        service = AgentLayerService(self._entities, self._jobs(task.partition("/")[0]), _authorized_at_submit)
+        layer = await start_task_layer(
+            service,
+            task,
+            digest,
+            agent,
+            environment=environment,
+            ttl=timedelta(seconds=self._run.timeout_seconds),
+            now=now,
+        )
+        if layer is None:
+            return None
+        return layer.created_at or now
+
+
 ClientFactory = Callable[[str | RuntimePrincipal | None], AbstractAsyncContextManager[AsyncNemoClient]]
 
 
@@ -1653,7 +1823,12 @@ class EvaluatorRunController(NemoController):
                 return None  # the task or revision is gone: its members run on the plan's image
 
         self._reconciler = TasksetRunReconciler(
-            store, self._jobs_for, self.config, stop_requested=self.stop_requested, agent_layers=agent_layer
+            store,
+            self._jobs_for,
+            self.config,
+            stop_requested=self.stop_requested,
+            agent_layers=agent_layer,
+            builds_for=self._builds_for,
         )
 
     async def on_shutdown(self) -> None:
@@ -1669,6 +1844,13 @@ class EvaluatorRunController(NemoController):
             return
         async with self._client_factory(on_behalf_of(run)) as creating:
             yield JobsServiceRunJobs(self._service, creating, workspace)
+
+    @asynccontextmanager
+    async def _builds_for(self, run: TasksetRunEntity) -> AsyncGenerator[RunBuilds]:
+        """Builds and layers of ``run``'s tasks, recorded and started for its creator."""
+        assert self._service is not None
+        async with self._client_factory(on_behalf_of(run)) as creating:
+            yield CreatorRunBuilds(run, creating.with_options(timeout=CREATE_TIMEOUT_SECONDS, retry=NO_RETRY))
 
     @property
     def reconciler(self) -> TasksetRunReconciler:

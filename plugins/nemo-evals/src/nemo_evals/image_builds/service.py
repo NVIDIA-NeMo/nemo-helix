@@ -228,6 +228,11 @@ class ImageBuildService:
             return None
         return head, await get_revision(self.entity_client, TaskRevisionEntity, head, revision)
 
+    async def job_ended(self, build: ImageBuild) -> bool:
+        """Whether ``build``'s Job is gone or ended; for a build still pending, that Job will never record a result."""
+        job = await self.jobs.get(build.job)
+        return job is None or job.status in _ENDED_JOB_STATUSES
+
     async def newest_build(
         self, workspace: str, name: str, revision: str, *, platform: str | None = None
     ) -> ImageBuild | None:

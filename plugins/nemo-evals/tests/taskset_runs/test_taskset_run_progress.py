@@ -4,6 +4,7 @@
 """``build_progress``: a run's progress counted from its members."""
 
 import pytest
+from nemo_evals.harbor.remote.preparation import TaskPreparation
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunMemberEntity
 from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
@@ -62,6 +63,7 @@ def test_task_jobs_count_registered_members_by_job_status():
         "members": {"registered": 4, "succeeded": 1, "failed": 1, "image_ready": 1},
         "queued": 1,
         "task_jobs": {"active": 2, "pending": 1},
+        "image_builds": {},
         "trial_counts": None,
     }
 
@@ -98,5 +100,20 @@ def test_no_members_counts_nothing():
         "members": {},
         "queued": 0,
         "task_jobs": {},
+        "image_builds": {},
         "trial_counts": None,
     }
+
+
+def test_image_builds_count_the_builds_members_follow_by_status():
+    def following(index: int, status) -> TasksetRunMemberEntity:
+        built = member(index, MemberPhase.IMAGE_PREPARING)
+        return built.model_copy(
+            update={"preparation": TaskPreparation(status="pending", build="1", build_status=status)}
+        )
+
+    progress = build_progress(
+        [following(0, "running"), following(1, "running"), following(2, "pending"), member(3, MemberPhase.IMAGE_READY)]
+    )
+    assert progress.image_builds == {"running": 2, "pending": 1}
+    assert progress.members == {"image_preparing": 3, "image_ready": 1}

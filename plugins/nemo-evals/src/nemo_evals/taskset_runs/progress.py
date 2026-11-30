@@ -6,6 +6,7 @@
 from collections import Counter
 from collections.abc import Iterable
 
+from nemo_evals.image_builds.models import BuildStatus
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunMemberEntity, is_queued
 from nemo_evals.taskset_runs.trials import TrialCounts, sum_trial_counts
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
@@ -25,6 +26,13 @@ class TasksetRunProgress(BaseModel):
             "Registered members by their task Job's status as the controller last read it, "
             'for example {"active": 18, "pending": 2}.'
         )
+    )
+    image_builds: dict[BuildStatus, int] = Field(
+        default_factory=dict,
+        description=(
+            "The image builds the run started or followed for tasks whose images weren't built at submit, by status "
+            'as the controller last read them, for example {"running": 3, "ready": 7}.'
+        ),
     )
     trial_counts: TrialCounts | None = Field(
         default=None,
@@ -59,6 +67,13 @@ def build_progress(members: Iterable[TasksetRunMemberEntity]) -> TasksetRunProgr
                 member.job_status
                 for member in members
                 if member.phase is MemberPhase.REGISTERED and member.job_status is not None
+            )
+        ),
+        image_builds=dict(
+            Counter(
+                member.preparation.build_status
+                for member in members
+                if member.preparation is not None and member.preparation.build_status is not None
             )
         ),
         trial_counts=sum_trial_counts(counted) if len(counted) == len(counts) else None,

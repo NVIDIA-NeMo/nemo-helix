@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The MVP preparer over the real ``ImageBuildService``: check first, then one read that is ready or failed."""
+"""The preparer over the real ``ImageBuildService``: submit's check and build read, then the controller's builds."""
 
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -50,17 +50,21 @@ class _Jobs:
 
     def __init__(self) -> None:
         self.created: dict[str, CreateHelixJobRequest] = {}
+        self.ended: set[str] = set()
+        self.creates = 0
 
     async def create(self, request: CreateHelixJobRequest) -> None:
         assert request.name is not None
         if request.name in self.created:
             raise ConflictError(httpx.Response(409, json={"detail": "job exists"}))
         self.created[request.name] = request
+        self.creates += 1
 
     async def get(self, name: str) -> BuildJob | None:
         if name not in self.created:
             return None
-        return BuildJob(status="active", custom_fields=self.created[name].custom_fields)
+        status = "error" if name in self.ended else "active"
+        return BuildJob(status=status, custom_fields=self.created[name].custom_fields)
 
 
 class _Authorizer:
@@ -89,8 +93,14 @@ def builds(entity_store, jobs, authorizer) -> ImageBuildService:
 
 
 @pytest.fixture
+def building(builds) -> PreparationClients:
+    """The controller's clients: their build service starts builds."""
+    return PreparationClients(client=MagicMock(), files=MagicMock(), image_builds=lambda workspace: builds)
+
+
+@pytest.fixture
 def clients(entity_store, jobs, authorizer, monkeypatch) -> PreparationClients:
-    """The preparer's clients: it reads the same builds through a service that must never start one."""
+    """Submit's clients: it reads the same builds through a service that must never start one."""
     service = ImageBuildService(entity_store, jobs, authorizer)
 
     async def request_build(*args, **kwargs):
@@ -169,25 +179,20 @@ def failure(result: TaskPreparation) -> tuple[str, str]:
 READY = [image("main", digest_ref("d")), image("verifier", digest_ref("e"))]
 
 
-async def test_a_task_without_a_build_is_refused_and_no_build_starts(clients, store_task, sandbox_policy, jobs):
+async def test_submit_leaves_a_task_without_a_build_pending_and_starts_none(clients, store_task, sandbox_policy, jobs):
     digest = await store_task(config=SEPARATE)
-    code, detail = failure(await prepare(task(digest), clients, sandbox_policy))
-    assert (code, detail) == (
-        "image_unavailable",
-        f"default/sort-task#{digest} has no image build; build it first (`nemo evals runs submit` builds and waits)",
-    )
+    assert await prepare(task(digest), clients, sandbox_policy) == TaskPreparation(status="pending")
     assert not jobs.created
 
 
-@pytest.mark.parametrize("status", ["pending", "running"])
-async def test_a_build_in_flight_is_refused_and_left_alone(
+@pytest.mark.parametrize("status", ["pending", "running", "failed"])
+async def test_submit_leaves_a_task_whose_build_isnt_ready_pending(
     clients, builds, store_task, sandbox_policy, entity_store, jobs, status
 ):
     digest = await store_task(config=SEPARATE)
     await build(builds, digest)
     await settle(entity_store, digest, 1, status)
-    code, detail = failure(await prepare(task(digest), clients, sandbox_policy))
-    assert code == "image_unavailable" and f"image build 1 of default/sort-task#{digest} is {status}" in detail
+    assert await prepare(task(digest), clients, sandbox_policy) == TaskPreparation(status="pending")
     assert len(jobs.created) == 1
 
 
@@ -199,8 +204,7 @@ async def test_a_rebuild_in_flight_hides_the_older_ready_build(
     await build(builds, digest)
     await settle(entity_store, digest, 1, "ready", images=READY)
     await build(builds, digest, rebuild=True)
-    code, detail = failure(await prepare(task(digest), clients, sandbox_policy))
-    assert code == "image_unavailable" and "image build 2" in detail and "is pending" in detail
+    assert (await prepare(task(digest), clients, sandbox_policy)).status == "pending"
 
 
 async def test_a_ready_build_gives_agent_and_verifier(clients, builds, store_task, sandbox_policy, entity_store):
@@ -239,15 +243,89 @@ async def test_a_prebuilt_copy_is_marked_prebuilt(clients, builds, store_task, s
     assert result.images["agent"].source == "prebuilt" and result.environment.agent.source_archive_digest is None
 
 
-async def test_a_failed_build_fails_the_task_without_a_new_attempt(
-    clients, builds, store_task, sandbox_policy, entity_store, jobs
+async def test_the_controllers_first_step_starts_the_build_and_follows_it(building, store_task, sandbox_policy, jobs):
+    digest = await store_task(config=SEPARATE)
+    pending = TaskPreparation(status="pending")
+    result = await prepare(task(digest), building, sandbox_policy, pending)
+    assert result == TaskPreparation(status="pending", build="1", build_status="pending")
+    assert len(jobs.created) == 1
+    assert await prepare(task(digest), building, sandbox_policy, result) == result
+    assert jobs.creates == 1
+
+
+async def test_a_build_already_running_at_submit_is_followed_not_restarted(
+    building, builds, store_task, sandbox_policy, entity_store, jobs
 ):
     digest = await store_task(config=SEPARATE)
     await build(builds, digest)
-    await settle(entity_store, digest, 1, "failed", error="Dockerfile step 3 failed")
-    code, detail = failure(await prepare(task(digest), clients, sandbox_policy))
-    assert code == "build_failed" and detail.endswith("Dockerfile step 3 failed")
+    await settle(entity_store, digest, 1, "running")
+    result = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
+    assert (result.build, result.build_status) == ("1", "running")
+    assert jobs.creates == 1
+
+
+async def test_a_followed_build_that_is_ready_gives_its_images(building, store_task, sandbox_policy, entity_store):
+    digest = await store_task(config=SEPARATE)
+    started = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
+    await settle(entity_store, digest, 1, "ready", images=READY)
+    result = await prepare(task(digest), building, sandbox_policy, started)
+    assert result.status == "ready" and result.environment is not None
+    assert result.environment.agent.image_ref == digest_ref("d")
+    assert (result.build, result.build_status, result.retried) == ("1", "ready", False)
+
+
+async def test_a_followed_build_that_fails_fails_the_task_with_its_error(
+    building, store_task, sandbox_policy, entity_store, jobs
+):
+    """A workspace without builder secrets: Builder refuses the build, and its Job records why."""
+    digest = await store_task(config=SEPARATE)
+    started = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
+    refusal = "Builder refused build harbor-env-main-1: secret builder-registry-password not found"
+    await settle(entity_store, digest, 1, "failed", error=refusal)
+    result = await prepare(task(digest), building, sandbox_policy, started)
+    code, detail = failure(result)
+    assert code == "build_failed"
+    assert detail == f"image build 1 of default/sort-task#{digest} failed: {refusal}"
+    assert (result.build, result.build_status) == ("1", "failed")
+    assert jobs.creates == 1
+
+
+async def test_a_build_whose_job_died_is_started_once_more_then_fails(building, store_task, sandbox_policy, jobs):
+    digest = await store_task(config=SEPARATE)
+    first = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
+    jobs.ended.update(jobs.created)
+    second = await prepare(task(digest), building, sandbox_policy, first)
+    assert (second.status, second.build, second.retried) == ("pending", "2", True)
+    jobs.ended.update(jobs.created)
+    code, detail = failure(await prepare(task(digest), building, sandbox_policy, second))
+    assert code == "build_failed" and "ended without a result" in detail
+    assert jobs.creates == 2
+
+
+async def test_a_build_whose_job_vanished_gets_its_job_once_more_then_fails(building, store_task, sandbox_policy, jobs):
+    digest = await store_task(config=SEPARATE)
+    first = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
+    jobs.created.clear()
+    again = await prepare(task(digest), building, sandbox_policy, first)
+    assert (again.status, again.build, again.retried) == ("pending", "1", True)
     assert len(jobs.created) == 1
+    jobs.created.clear()
+    code, detail = failure(await prepare(task(digest), building, sandbox_policy, again))
+    assert code == "build_failed" and "ended without a result" in detail
+    assert not jobs.created
+
+
+async def test_a_build_step_outage_keeps_the_recorded_step(
+    building, store_task, sandbox_policy, entity_store, monkeypatch
+):
+    digest = await store_task(config=SEPARATE)
+    started = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
+
+    async def unavailable(*args, **kwargs):
+        raise InternalServerError(httpx.Response(503, json={"detail": "entity store is down"}))
+
+    monkeypatch.setattr(entity_store, "get", unavailable)
+    assert await prepare(task(digest), building, sandbox_policy, started) is started
 
 
 @pytest.mark.parametrize("other", ["pending", "ready", "failed"])

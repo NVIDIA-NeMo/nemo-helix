@@ -9690,6 +9690,20 @@ components:
           title: Task Jobs
           description: 'Registered members by their task Job''s status as the controller
             last read it, for example {"active": 18, "pending": 2}.'
+        image_builds:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            enum:
+            - pending
+            - running
+            - ready
+            - failed
+          type: object
+          title: Image Builds
+          description: 'The image builds the run started or followed for tasks whose
+            images weren''t built at submit, by status as the controller last read
+            them, for example {"running": 3, "ready": 7}.'
         trial_counts:
           allOf:
           - $ref: '#/components/schemas/TrialCounts'
@@ -9978,6 +9992,12 @@ components:
           title: Error
           description: Stored reason the task failed, was cancelled or expired.
           type: string
+        image_build:
+          allOf:
+          - $ref: '#/components/schemas/TasksetRunTaskImageBuild'
+          description: The image build the run started or followed for this task,
+            because its images weren't built at submit; omitted for a task whose images
+            were.
         publication:
           allOf:
           - $ref: '#/components/schemas/PublicationOutcome'
@@ -10036,6 +10056,12 @@ components:
           title: Error
           description: Stored reason the task failed, was cancelled or expired.
           type: string
+        image_build:
+          allOf:
+          - $ref: '#/components/schemas/TasksetRunTaskImageBuild'
+          description: The image build the run started or followed for this task,
+            because its images weren't built at submit; omitted for a task whose images
+            were.
         publication:
           allOf:
           - $ref: '#/components/schemas/PublicationOutcome'
@@ -10063,6 +10089,28 @@ components:
       title: TasksetRunTaskDetail
       description: One task with each of its trials, as its task Job last reported
         them.
+    TasksetRunTaskImageBuild:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: The build's attempt number for the task revision.
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - ready
+          - failed
+          title: Status
+          description: The build's status as the controller last read it.
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - status
+      title: TasksetRunTaskImageBuild
+      description: The image build of a task whose images the run builds.
     TasksetRunTasksPage:
       properties:
         data:

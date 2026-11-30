@@ -19,6 +19,7 @@ from nemo_evals.api.taskset_run_schemas import (
     request_digest,
     to_status,
 )
+from nemo_evals.harbor.remote.preparation import TaskPreparation
 from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, AgentEvalSpec, HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.jobs.runner_targets import runner_to_target
@@ -473,7 +474,7 @@ def test_status_rejects_unmapped_future_domain_fields():
 @pytest.mark.parametrize("phase", list(MemberPhase))
 @pytest.mark.parametrize("with_details", [False, True])
 def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_details):
-    """Task DTOs rename task_job and expose only the seven stored public fields."""
+    """Task DTOs rename task_job, show the image build a member follows, and expose no internal fields."""
     from nemo_evals.api.taskset_run_schemas import to_task
 
     member = TasksetRunMemberEntity(
@@ -487,6 +488,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         error="verifier exited 1\nfull diagnostic" if with_details else None,
         bundle_ref="default/run-selected-task-10#results" if with_details else None,
         create_sent_at=datetime(2026, 10, 12, tzinfo=timezone.utc) if with_details else None,
+        preparation=TaskPreparation(status="pending", build="2", build_status="running") if with_details else None,
         publication=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="e", trial_count=2)
         if with_details
         else None,
@@ -512,6 +514,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         "job": "run-selected-task-10" if with_details else None,
         "job_status": HelixJobStatus.ACTIVE if with_details else None,
         "error": "verifier exited 1\nfull diagnostic" if with_details else None,
+        "image_build": {"id": "2", "status": "running"} if with_details else None,
         "publication": {
             "status": HelixJobStatus.COMPLETED,
             "evaluation_id": "e",

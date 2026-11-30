@@ -182,21 +182,32 @@ To prepare a taskset without submitting a run:
    - `--wait` follows the builds until each is `ready` or `failed`.
    - Rerun the command to retry failed builds.
 
-3. Submit runs against it. No upload, no build:
+3. Submit runs against it. No upload:
 
    ```bash
    nemo evals runs submit --workspace "$WS" --taskset "$TASKSET" --agent oracle
    ```
 
-   - Submit rejects the run if any task's image isn't built yet.
+   - You can skip step 2 and submit straight away. The run builds any images that aren't built yet, and each task starts once its images are ready. See [Images built by the run](#images-built-by-the-run).
    - To keep the source dataset's name in the Experiment leaderboard, add `--experiment` and `--intake-dataset`. See [Label the dataset](#label-the-dataset).
+
+### Images built by the run
+
+A run accepts tasks whose images aren't built yet, and builds them:
+
+- Submit doesn't wait for the builds. It warns `N tasks' images aren't built yet; the run builds them, and each task starts once its images are ready`.
+- To accept such tasks, you must be allowed to submit Builder builds in each task's workspace. Without that permission, submit returns a 422 that names the tasks. Images that are already built need no Builder permission.
+- Each task waits in `image_preparing` while its build runs, then starts as soon as its images are ready. Other tasks don't wait for it.
+- `runs status` shows the builds by status (`image builds: 3 running, 7 ready`). `runs tasks` shows each task's build (`image_preparing (build running)`), and `--json` has its `image_build.id` and `image_build.status`.
+- A build that fails fails only its task, with the build's error. A build whose Job ended without a result is started once more.
+- Cancelling the run doesn't stop its builds. Other runs of the same tasks reuse them.
 
 ### Submit and track with the Python SDK
 
 Use `Evaluator.taskset_runs` for Kubernetes execution, rather than the local
-`HarborAgentTaskRunner`. First publish the taskset and build its images as above.
+`HarborAgentTaskRunner`. First publish the taskset as above.
 Export its pinned reference (`export TASKSET`) before running this example; the SDK
-submission does not upload tasks or build missing images.
+submission does not upload tasks. The run builds any images that aren't built yet.
 
 ```python
 import os
@@ -458,7 +469,7 @@ With `--spec-file`, the sandbox flags are rejected. Set them in `execution`:
 ```
 
 - `max_concurrent_task_jobs`: the most task Jobs of this run running at once. If unset, the deployment's [per-run cap](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#concurrency) applies (20 by default); a value above the cap has no effect.
-- `timeout_seconds`: the run's time budget, counted from when its first task gets a slot, so scheduling and starting task Jobs count against it. Image builds don't count against it. If unset, the deployment's [default](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#run-time-limits) applies (24 hours). A value above the deployment's maximum (72 hours by default) returns a 422.
+- `timeout_seconds`: the run's time budget, counted from when its first task gets a slot, so scheduling and starting task Jobs count against it. Image builds that finish before then don't count against it. Builds still running after it do: a task whose images take long to build has less of the budget left. If unset, the deployment's [default](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#run-time-limits) applies (24 hours). A value above the deployment's maximum (72 hours by default) returns a 422.
 - Until its first task gets a slot, a run waits at most the deployment's [queue timeout](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#run-time-limits) (48 hours by default), then expires.
 - The trials within one task Job run one after another.
 - Each trial's gateway key expires 24 hours after its task Job starts. A trial still waiting after that can't call the model.
@@ -547,7 +558,7 @@ nemo evals runs cancel "$RUN_ID" --workspace "$WS"
 ```
 
 - `runs list --mine` lists the runs you submitted. With platform auth off, every run has the same user, so it lists all runs.
-- `runs tasks --phase` filters by task phase: `image_ready`, `registered`, `succeeded`, `failed`, `cancelled` or `expired`.
+- `runs tasks --phase` filters by task phase: `image_preparing`, `image_ready`, `registered`, `succeeded`, `failed`, `cancelled` or `expired`.
 - `runs status --json` has the run's `run.phase`, `run.result_state` and `run.taskset_ref`.
 - `runs cancel` cancels the remaining task Jobs. Tasks that already succeeded are still merged into the bundle.
 
@@ -585,6 +596,7 @@ trials = read_trials("run-0123456789abcdef/agent-eval-results")
 | --- | --- | --- |
 | A trial errors: the agent install fails, the agent crashes or times out | Recorded as that trial's error. The task Job still succeeds. `max_retries` reruns the trial in a new sandbox, except after agent or verifier timeouts, auth errors and unknown models | Read the error in the trial trace in Studio, or with `read_trials` |
 | The agent doesn't solve the task | Reward 0. Not a failure | None |
+| A task's image build fails, including in a workspace without builder secrets | The task is `failed` with `image build: build_failed: …` and the build's error; the other tasks keep running | Fix the cause, then rerun the failed tasks (below) |
 | A task Job fails: its sandbox doesn't start, or the OpenSandbox server changed after submit | The task is `failed`; the other tasks keep running. Evals doesn't rerun it | Rerun the failed tasks (below) |
 | Every task Job fails | Run `failed`, result `none` | Fix the cause, then resubmit |
 | Tasks are still running when the run passes `timeout_seconds` | Run `expired`; the succeeded tasks are merged | Rerun the unfinished tasks |

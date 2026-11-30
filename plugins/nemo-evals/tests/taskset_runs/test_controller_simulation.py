@@ -1042,7 +1042,8 @@ class Sim:
                 self.violate(6, f"bundle Job {request.name} created while a member is unsettled")
             return
         index = int(request.name.rpartition("-task-")[2])
-        expected = sim_run.plan.task_environments[index].model_dump(mode="json")
+        planned = sim_run.plan.task_environments[index]
+        expected = planned.model_dump(mode="json") if planned is not None else None
         if request.spec.get("environment") != expected or request.spec.get("task_index") != index:
             self.violate(2, f"{request.name} isn't created with plan.task_environments[{index}]")
         if sent_at >= stored.execution_deadline_at:

@@ -1449,6 +1449,13 @@ def test_status_counts_settled_tasks_whose_state_shows_an_unexpected_job_status(
 @pytest.mark.parametrize(
     ("task", "state"),
     [
+        ({"phase": "image_preparing"}, "image_preparing"),  # waiting for its agent layer
+        (
+            {"phase": "image_preparing", "image_build": {"id": "2", "status": "running"}},
+            "image_preparing (build running)",
+        ),
+        ({"phase": "image_preparing", "image_build": {"id": "2", "status": "ready"}}, "image_preparing"),
+        ({"phase": "failed", "image_build": {"id": "2", "status": "failed"}, "error": "image build: x"}, "failed"),
         ({"phase": "image_ready"}, "queued"),
         ({"phase": "image_ready", "job": "run-x-task-0"}, "queued (creating)"),
         ({"phase": "registered", "job": "run-x-task-0", "job_status": "active"}, "registered (active)"),
@@ -1490,6 +1497,16 @@ def test_task_state_names_the_queue_and_the_jobs_status(task, state):
         (
             {"tasks": 1, "members": {"cancelled": 1}, "queued": 0, "task_jobs": {}},
             "1 task: 1 cancelled",
+        ),
+        (
+            {
+                "tasks": 3,
+                "members": {"image_preparing": 2, "image_ready": 1},
+                "queued": 1,
+                "task_jobs": {},
+                "image_builds": {"running": 1, "pending": 1, "ready": 1},
+            },
+            "3 tasks: 1 queued, 2 image_preparing; image builds: 1 pending, 1 ready, 1 running",
         ),
     ],
 )
@@ -1802,7 +1819,7 @@ def test_status_json_lists_each_tasks_state():
     result = CliRunner().invoke(app, ["runs", "status", RUN_ID, "--workspace", "default", "--json"])
     assert result.exit_code == 0, result.output
     body = json.loads(result.output)
-    assert body["run"]["progress"] == RECORDED_PROGRESS
+    assert body["run"]["progress"] == RECORDED_PROGRESS | {"image_builds": {}}
     assert body["tasks"][1]["task"]["job_status"] == "active"  # the raw status, beside the state cell
     assert [(t["index"], t["name"], t["state"]) for t in body["tasks"]] == [
         (0, "greet", "succeeded"),

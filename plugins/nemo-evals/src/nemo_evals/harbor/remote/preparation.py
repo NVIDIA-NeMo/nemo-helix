@@ -1,12 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Image preparation contract: the state M4 stores per task and the calls that advance it.
+"""Image preparation contract: the state a run member stores per task and the calls that advance it.
 
-Contract module (M1 story 5). ``ImageBuildPreparer`` is M2 story 0's MVP: ``check`` rejects what a
-Kubernetes run can't take, then one call reads the task revision's image build through ``ImageBuildService``
-(read-only: it never starts one) and returns ``ready`` or ``failed``, never ``pending``.
-TODO(M3 story 7): store the pending build and poll it instead of failing. Types change only additively,
+``ImageBuildPreparer``: ``check`` rejects what a Kubernetes run can't take. Submit's call reads the task revision's
+image build and starts nothing: ``ready`` when it is built, ``pending`` when it isn't. The run controller's calls
+then start the build as the run's creator and follow it to ``ready`` or ``failed``. Types change only additively,
 and ``FakePreparer`` (tests/conftest.py) changes with them.
 """
 
@@ -19,13 +18,14 @@ from typing import Literal, Protocol, Self, get_args
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.harbor.compose.models import ComposeError, ComposeTask
 from nemo_evals.harbor.compose.spec import check_compose_task
+from nemo_evals.harbor.remote.images import PreparedHarborEnvironment, PreparedImage
 from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy, ResourceClass
 from nemo_evals.harbor.remote.sandbox_policy import (
     compose_resources_violation,
     task_gpus_violation,
     task_resources_violation,
 )
-from nemo_evals.image_builds.models import ImageBuild
+from nemo_evals.image_builds.models import BuildStatus, ImageBuild, ImageBuildRequest
 from nemo_evals.image_builds.planning import (
     MAIN_SERVICE,
     SERVICE_TYPE_PREFIX,
@@ -34,10 +34,10 @@ from nemo_evals.image_builds.planning import (
     parse_task_config,
 )
 from nemo_evals.image_builds.runner import read_task_archive
-from nemo_evals.image_builds.service import ImageBuildService
+from nemo_evals.image_builds.service import ImageBuildJobConflictError, ImageBuildService
 from nemo_evals.jobs.agent_spec import ResolvedTask
-from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, PreparedImage
 from nemo_evals.revisions import RevisionNotFoundError
+from nemo_evals.task_identity import UnsupportedTaskKindError
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, PermissionDeniedError
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
@@ -127,7 +127,7 @@ class ImagePreparation(BaseModel):
 
 
 class TaskPreparation(BaseModel):
-    """Everything the next ``prepare_task_images`` call needs. Stored on the member by M4."""
+    """Everything the next ``prepare_task_images`` call needs. Stored on the run member while its images build."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -136,6 +136,14 @@ class TaskPreparation(BaseModel):
     images: dict[ImageType, ImagePreparation] = Field(default_factory=dict)
     environment: PreparedHarborEnvironment | None = None
     error: PreparationErrorInfo | None = None
+    build: str | None = Field(
+        default=None, description="Id of the task revision's image build the task follows; None until one is started."
+    )
+    build_status: BuildStatus | None = Field(default=None, description="That build's status when last read.")
+    retried: bool = Field(
+        default=False,
+        description="Whether a build whose Job ended or vanished without a result was started again. A build is started again at most once.",
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -243,13 +251,16 @@ class ImageBuildPreparer:
         clients: PreparationClients,
         deadline: datetime,
     ) -> TaskPreparation:
-        """MVP: one call returns ``ready`` or ``failed``, never ``pending``.
+        """Submit's call (``recorded=None``) reads the build; the controller's calls build.
 
-        Reads the revision's newest build for the deployment's default platform and never starts one, so it needs
-        no Builder permission: a task whose newest build isn't ``ready`` fails until someone builds it.
+        Images are for the deployment's default platform; a build for another platform, ready or failed, does not count.
+        Submit's call starts nothing and needs no Builder permission: ``ready`` when the revision's newest build is,
+        else ``pending``. Each later call starts or follows the build (``clients.image_builds`` creates its Job as
+        the run's creator): ``ready`` with its images, ``failed`` with its error, or ``pending`` while it runs. A
+        build whose Job ended without a result is started once more.
 
         Raises:
-            ImagePreparationUnavailableError: Reading the task's builds failed transiently.
+            ImagePreparationUnavailableError: Reading the task's builds failed transiently on submit's call.
         """
         if recorded is not None and recorded.status != "pending":
             return recorded
@@ -260,25 +271,80 @@ class ImageBuildPreparer:
         definition = task.spec
         workspace, _, name = definition.provenance.entity_name.partition("/")
         revision = definition.provenance.revision_digest
-        # A run takes images for the deployment's default platform: another platform's build, ready or failed,
-        # is no answer.
+        service = clients.image_builds(workspace)
         try:
-            build = await clients.image_builds(workspace).newest_build(workspace, name, revision)
+            if recorded is None:
+                build = await service.newest_build(workspace, name, revision)
+                if build is not None and build.status == "ready":
+                    return _from_build(build, definition)
+                return TaskPreparation(status="pending")
+            return await _advance(service, recorded, definition)
         except NemoEntityNotFoundError:
             return _failed("invalid_task_config", f"task {definition.provenance.entity_name} no longer exists")
         except RevisionNotFoundError as exc:
             return _failed("invalid_task_config", str(exc))
+        except ImagePlanError as exc:
+            return TaskPreparation(status="failed", error=_plan_error(exc))
+        except UnsupportedTaskKindError as exc:
+            return _failed("invalid_task_config", str(exc))
         except PermissionDeniedError as exc:
-            return _failed("image_unavailable", f"could not read the image builds: {exc}")
+            verb = "read" if recorded is None else "start or read"
+            return _failed("image_unavailable", f"could not {verb} the image builds: {exc}")
+        except ImageBuildJobConflictError as exc:
+            if recorded is None:
+                raise
+            logger.info("Image build of %s isn't startable yet: %s", definition.provenance.entity_name, exc)
+            return recorded
         except NemoHTTPError as exc:
-            raise ImagePreparationUnavailableError(f"could not read the image builds of task {task.id}: {exc}") from exc
-        if build is None:
-            return _failed(
-                "image_unavailable",
-                f"{definition.provenance.entity_name}#{revision} has no image build; build it first "
-                "(`nemo evals runs submit` builds and waits)",
-            )
-        return _from_build(build, definition)
+            if recorded is None:
+                raise ImagePreparationUnavailableError(
+                    f"could not read the image builds of task {task.id}: {exc}"
+                ) from exc
+            logger.info("Image build of %s: %s; trying again next cycle", definition.provenance.entity_name, exc)
+            return recorded
+
+
+async def _advance(
+    service: ImageBuildService, recorded: TaskPreparation, definition: ResolvedHarborTaskDefinition
+) -> TaskPreparation:
+    """Start the task's build, or follow the one ``recorded`` names, by one step."""
+    workspace, _, name = definition.provenance.entity_name.partition("/")
+    revision = definition.provenance.revision_digest
+    if recorded.build is None:
+        return await _request(service, definition, retried=False)
+    build = await service.get_build(workspace, name, revision, recorded.build)
+    if build is None:
+        return _failed("invalid_task_config", f"task {definition.provenance.entity_name} no longer exists")
+    if build.status in ("ready", "failed"):
+        return _following(build, definition, retried=recorded.retried)
+    if not await service.job_ended(build):
+        return _following(build, definition, retried=recorded.retried)
+    if recorded.retried:
+        target = f"{definition.provenance.entity_name}#{revision}"
+        failed = _failed(
+            "build_failed", f"image build {build.id} of {target}: its Job {build.job} ended without a result"
+        )
+        return failed.model_copy(update={"build": build.id, "build_status": "failed", "retried": True})
+    return await _request(service, definition, retried=True)
+
+
+async def _request(
+    service: ImageBuildService, definition: ResolvedHarborTaskDefinition, *, retried: bool
+) -> TaskPreparation:
+    workspace, _, name = definition.provenance.entity_name.partition("/")
+    build = await service.request_build(workspace, name, definition.provenance.revision_digest, ImageBuildRequest())
+    if build is None:
+        return _failed("invalid_task_config", f"task {definition.provenance.entity_name} no longer exists")
+    return _following(build, definition, retried=retried)
+
+
+def _following(build: ImageBuild, definition: ResolvedHarborTaskDefinition, *, retried: bool) -> TaskPreparation:
+    """The preparation of a task following ``build``: its images once it ends, else still pending."""
+    if build.status in ("ready", "failed"):
+        return _from_build(build, definition).model_copy(
+            update={"build": build.id, "build_status": build.status, "retried": retried}
+        )
+    return TaskPreparation(status="pending", build=build.id, build_status=build.status, retried=retried)
 
 
 def _check_compose(task: ComposeTask, policy: ResolvedHarborSandboxPolicy) -> PreparationCheck:
@@ -309,12 +375,6 @@ def _from_build(build: ImageBuild, definition: ResolvedHarborTaskDefinition) -> 
     target = f"{definition.provenance.entity_name}#{definition.provenance.revision_digest}"
     if build.status == "failed":
         return _failed("build_failed", f"image build {build.id} of {target} failed: {build.error or 'no reason given'}")
-    if build.status != "ready":
-        return _failed(
-            "image_unavailable",
-            f"image build {build.id} of {target} is {build.status}; resubmit when it's ready "
-            "(`nemo evals runs submit` waits for it)",
-        )
     images: dict[ImageType, ImagePreparation] = {}
     compose_images: dict[str, PreparedImage] = {}
     for image in build.images:

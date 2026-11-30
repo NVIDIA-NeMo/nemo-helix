@@ -147,11 +147,11 @@ def test_record_required_fields(entity_type) -> None:
 
 @pytest.mark.parametrize(("old", "new"), list(product(MemberPhase, repeat=2)))
 def test_member_transition_matrix(old: MemberPhase, new: MemberPhase) -> None:
-    """A member leaves its layer wait and the queue once, and a settled member never changes; same-phase writes of a
-    queued or registered member stay open."""
+    """A member leaves its image preparation and the queue once, and a settled member never changes; same-phase
+    writes of a preparing, queued or registered member stay open."""
     settled = {"succeeded", "failed", "cancelled", "expired"}
     allowed = (
-        {("image_preparing", p) for p in {"image_ready", *(settled - {"succeeded"})}}
+        {("image_preparing", p) for p in {"image_preparing", "image_ready", *(settled - {"succeeded"})}}
         | {("image_ready", p) for p in {"image_ready", "registered", *(settled - {"succeeded"})}}
         | {("registered", p) for p in {"registered", *settled}}
     )

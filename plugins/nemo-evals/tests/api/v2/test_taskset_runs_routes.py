@@ -290,6 +290,7 @@ async def test_status_cost_is_one_run_read_and_one_member_page_with_twenty_thous
         "members": {"registered": 1000},
         "queued": 0,
         "task_jobs": {},
+        "image_builds": {},
     }
     assert get.await_count == 1 and not files_service.calls
     assert list_.await_count == 1 and list_.await_args is not None and list_.await_args.kwargs["page_size"] == 1000
@@ -326,6 +327,7 @@ async def test_run_state_comes_from_members_without_jobs(
         "members": {"registered": 2, "image_ready": 2, "failed": 1},
         "queued": 1,
         "task_jobs": {"active": 1, "pending": 1},
+        "image_builds": {},
     }
     listed = await read_client.get(PATH)
     assert listed.status_code == 200 and "progress" not in listed.json()["data"][0]
@@ -462,6 +464,7 @@ async def test_run_lists_include_progress_only_when_asked(read_client, seed_run,
         "members": {"succeeded": 1},
         "queued": 0,
         "task_jobs": {},
+        "image_builds": {},
         "trial_counts": {
             "total": 1,
             "phases": {"succeeded": 1},

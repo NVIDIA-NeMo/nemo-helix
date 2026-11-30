@@ -15,7 +15,7 @@ from urllib.parse import quote
 from fastapi import HTTPException
 from nemo_evals.agent_layers.models import AgentLayer
 from nemo_evals.agent_layers.run_agents import agent_layer_request, setup_network_is_public
-from nemo_evals.agent_layers.service import AgentLayerService, AgentNotLayerableError, agent_layer_key
+from nemo_evals.agent_layers.service import AgentLayerService, agent_layer_key, start_task_layer
 from nemo_evals.api.fields import TasksetRef, parse_subentity_ref
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.api.taskset_run_schemas import (
@@ -42,7 +42,6 @@ from nemo_evals.harbor.remote.preparation import (
 from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy
 from nemo_evals.harbor.remote.resources import defaulted_resources_notice
 from nemo_evals.harbor.remote.sandbox_policy import SandboxPolicyError, resolve_sandbox_policy
-from nemo_evals.image_builds.planning import ImagePlanError
 from nemo_evals.image_builds.service import (
     ImageBuildForbiddenError,
     ImageBuildService,
@@ -61,7 +60,6 @@ from nemo_evals.jobs.gateway_models import open_book_notice, platform_gateway_ur
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.source_authorization import remember_allowed
-from nemo_evals.task_identity import UnsupportedTaskKindError
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity
 from nemo_evals.taskset_runs.identifiers import derive_run_id
 from nemo_evals.taskset_runs.plan_storage import delete_fileset_ref
@@ -143,9 +141,19 @@ async def _all[T](calls: Iterable[Coroutine[Any, Any, T]]) -> list[T]:
 
 
 def _unprepared(task: ResolvedTask, preparation: TaskPreparation) -> str:
-    if preparation.error is not None:
-        return f"{task.id}: {preparation.error.code}: {preparation.error.detail}"
-    return f"{task.id}: image preparation is still pending"
+    assert preparation.error is not None
+    return f"{task.id}: {preparation.error.code}: {preparation.error.detail}"
+
+
+def _task_workspace(task: ResolvedTask) -> str:
+    """The workspace holding a Harbor task's image builds."""
+    assert isinstance(task.spec, ResolvedHarborTaskDefinition)
+    return task.spec.provenance.entity_name.partition("/")[0]
+
+
+def _unbuilt_notice(count: int) -> str:
+    tasks = "1 task's images aren't" if count == 1 else f"{count} tasks' images aren't"
+    return f"{tasks} built yet; the run builds them, and each task starts once its images are ready"
 
 
 def utc_now() -> datetime:
@@ -386,25 +394,29 @@ class TasksetRunService:
         self,
         spec: AgentEvalSpec,
         harbor: HarborTaskJobsConfig,
-        prepared: list[PreparedHarborEnvironment],
+        prepared: list[PreparedHarborEnvironment | None],
         *,
         timeout: int,
     ) -> PlannedAgentLayers | None:
-        """Start each task's agent layer for the run's agent, as the caller; None when no task can get one.
+        """Start the agent layer of each task with built images, as the caller; None when no task can get one.
 
         A layer saves the run's trials their install, so nothing here fails the submit: a task that can't be given a
         layer, or a caller who may not build, leaves its trials installing the agent in setup. A new layer lives as
-        long as the run may: ``timeout`` seconds.
+        long as the run may: ``timeout`` seconds. A task whose images aren't built yet gets its layer from the
+        controller once they are.
         """
         agent = agent_layer_request(spec.target) if harbor.agent_layers else None
         if agent is None:
             return None
+        unbuilt = any(environment is None for environment in prepared)
         # Keyed by name and digest: provenance models don't hash, and two members may name one revision. Each maps to
         # the environment image the run prepared for it (in task order): a prebuilt image's tag may have moved since.
         revisions = {
             (task.spec.provenance.entity_name, task.spec.provenance.revision_digest): environment.agent
             for task, environment in zip(spec.tasks, prepared, strict=True)
-            if isinstance(task.spec, ResolvedHarborTaskDefinition) and setup_network_is_public(task.spec.config)
+            if environment is not None
+            and isinstance(task.spec, ResolvedHarborTaskDefinition)
+            and setup_network_is_public(task.spec.config)
         }
         if restricted := sorted(
             {
@@ -422,41 +434,30 @@ class TasksetRunService:
 
         async def start(revision: tuple[str, str], environment: PreparedImage) -> AgentLayer | None:
             entity_name, digest = revision
-            task_workspace, _, name = entity_name.partition("/")
-            jobs = JobsServiceBuildJobs(AsyncJobsClient.from_client(self._async_client), workspace=task_workspace)
+            jobs = JobsServiceBuildJobs(
+                AsyncJobsClient.from_client(self._async_client), workspace=entity_name.partition("/")[0]
+            )
             service = AgentLayerService(self._entities, jobs, builder_authorizer(self._authorizer))
             async with limit:
-                try:
-                    return await service.request_layer(
-                        task_workspace,
-                        name,
-                        digest,
-                        agent,
-                        environment=environment,
-                        ttl=timedelta(seconds=timeout),
-                        now=now,
-                    )
-                except (
-                    ImagePlanError,
-                    UnsupportedTaskKindError,
-                    ImageBuildForbiddenError,
-                    AgentNotLayerableError,
-                ) as exc:
-                    logger.info("Task %s gets no agent layer; its trials install the agent: %s", entity_name, exc)
-                    return None
-                except Exception:
-                    logger.warning(
-                        "Starting task %s's agent layer failed; its trials install the agent",
-                        entity_name,
-                        exc_info=True,
-                    )
-                    return None
+                return await start_task_layer(
+                    service,
+                    entity_name,
+                    digest,
+                    agent,
+                    environment=environment,
+                    ttl=timedelta(seconds=timeout),
+                    now=now,
+                )
 
         layers = await _all(start(revision, environment) for revision, environment in revisions.items())
-        if all(layer is None for layer in layers):
+        if all(layer is None for layer in layers) and not unbuilt:
             return None
         wait = timedelta(seconds=harbor.agent_layer_wait_seconds)
-        return PlannedAgentLayers(key=agent_layer_key(agent), wait_until=self._clock() + wait)
+        return PlannedAgentLayers(
+            key=agent_layer_key(agent),
+            wait_until=self._clock() + wait,
+            wait_seconds=harbor.agent_layer_wait_seconds if unbuilt else None,
+        )
 
     async def get_task(self, workspace: str, run_id: str, task_index: int) -> TasksetRunTaskDetail | None:
         """Read one task of a run, with its trials read from its task Job on this request.
@@ -503,8 +504,9 @@ class TasksetRunService:
     async def submit(self, req: TasksetRunInput, *, workspace: str, caller: str) -> SubmitOutcome:
         """Authorize, freeze and atomically accept a run, or replay its stored status.
 
-        Submit starts no task Jobs and no image builds: the controller starts the task Jobs, and every task's
-        image must be built already. It does start the tasks' agent layers, which the tasks wait for.
+        Submit starts no task Jobs and no image builds: the controller starts the task Jobs, and builds the images
+        of tasks that aren't built yet on the caller's behalf. It does start the agent layers of tasks whose images
+        are built, which those tasks wait for.
 
         Args:
             req: Validated Kubernetes Harbor taskset submission, with its idempotency_key set (the route
@@ -598,7 +600,7 @@ class TasksetRunService:
                     task_count=len(spec.tasks),
                     warnings=[*notices, *active, *task_notices, *_spec_notices(spec, policy)],
                 )
-            # The run's members wait in image_preparing for their layers, while the ones not ready yet are built.
+            # The run's members wait in image_preparing for their layers, and for their images if they aren't built.
             agent_layers = await self._start_agent_layers(spec, harbor, prepared, timeout=timeout)
             plan = TasksetRunPlan(
                 run_id=run_id,
@@ -695,14 +697,17 @@ class TasksetRunService:
         policy: ResolvedHarborSandboxPolicy,
         *,
         caller: str,
-    ) -> tuple[list[PreparedHarborEnvironment], list[str]]:
-        """Each task's prepared images, in task order, and the checks' notices, each prefixed with its task's id.
+    ) -> tuple[list[PreparedHarborEnvironment | None], list[str]]:
+        """Each task's built images in task order (None where they aren't built yet), and the notices for submit.
 
         Every task is checked before any task's builds are read. Up to ``MAX_CONCURRENT_IMAGE_PREPARATIONS`` run
-        at once, so submit time doesn't grow task by task. All or nothing: an exception from any task cancels the others and fails the submit.
+        at once, so submit time doesn't grow task by task. All or nothing: an exception from any task cancels the
+        others and fails the submit. Tasks whose images aren't built are accepted only when the caller may build in
+        their workspaces, since the controller builds them on the caller's behalf.
 
         Raises:
-            TasksetRunResolutionError: Some task has no images; the message names each one and why.
+            TasksetRunResolutionError: Some task can't be run, or its images aren't built and the caller may not
+                build them; the message names each one and why.
         """
         clients = PreparationClients(
             client=self._async_client,
@@ -733,10 +738,33 @@ class TasksetRunService:
             f"{task.id}: {notice}" for task, result in zip(tasks, checks, strict=True) for notice in result.notices
         ]
         preparations = await _all(prepare(task) for task in tasks)
-        rejected = [_unprepared(task, p) for task, p in zip(tasks, preparations, strict=True) if p.environment is None]
+        rejected = [_unprepared(task, p) for task, p in zip(tasks, preparations, strict=True) if p.status == "failed"]
         if rejected:
             raise TasksetRunResolutionError(f"tasks without images: {'; '.join(rejected)}")
-        return [p.environment for p in preparations if p.environment is not None], notices
+        unbuilt = [task for task, p in zip(tasks, preparations, strict=True) if p.status == "pending"]
+        if unbuilt:
+            await self._authorize_builds(unbuilt)
+            notices.append(_unbuilt_notice(len(unbuilt)))
+        return [p.environment for p in preparations], notices
+
+    async def _authorize_builds(self, unbuilt: list[ResolvedTask]) -> None:
+        """Check the caller may build images in each workspace holding one of ``unbuilt``.
+
+        Raises:
+            TasksetRunResolutionError: The caller may not build in some of them; names the tasks there.
+        """
+        authorize = builder_authorizer(self._authorizer)
+        refused: list[str] = []
+        for workspace in sorted({_task_workspace(task) for task in unbuilt}):
+            try:
+                await authorize(workspace)
+            except ImageBuildForbiddenError:
+                tasks = ", ".join(task.id for task in unbuilt if _task_workspace(task) == workspace)
+                refused.append(f"{tasks}: their images aren't built, and you may not build images in {workspace}")
+        if refused:
+            raise TasksetRunResolutionError(
+                f"tasks without images: {'; '.join(refused)}; build them first (`nemo evals tasksets build-images`)"
+            )
 
     def _image_builds(self, workspace: str) -> ImageBuildService:
         """The image build service for tasks in ``workspace``; the preparer only reads builds through it."""

@@ -43,7 +43,17 @@ class PlannedAgentLayers(BaseModel):
 
     key: str = Field(min_length=1, description="The run's agent install key (`AgentInstall.layer_key`).")
     wait_until: datetime = Field(
-        description="When a task stops waiting for a layer that isn't ready and runs on its task_environments image."
+        description=(
+            "When a task whose layer submit started stops waiting for it and runs on its task_environments image."
+        )
+    )
+    wait_seconds: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "How long a task whose images are built after submit waits for the layer the controller starts once they "
+            "are ready. None: such a task gets no layer."
+        ),
     )
 
 
@@ -106,8 +116,11 @@ class TasksetRunPlan(BaseModel):
     dispatcher_profile: str = Field(
         min_length=1, description="Jobs execution profile every task Job of this run uses (CPU class)."
     )
-    task_environments: list[PreparedHarborEnvironment] = Field(
-        description="Each task's images, pinned by digest at submit; task_environments[i] belongs to spec.tasks[i]."
+    task_environments: list[PreparedHarborEnvironment | None] = Field(
+        description=(
+            "Each task's images, pinned by digest at submit; task_environments[i] belongs to spec.tasks[i]. None: the "
+            "task's images weren't built at submit, so the controller builds them and pins them on the task's member."
+        )
     )
     intake: RunIntakePublication | None = Field(
         default=None, description="Publish the run's trials to this Intake Experiment; None publishes nowhere."
@@ -119,9 +132,9 @@ class TasksetRunPlan(BaseModel):
     agent_layers: PlannedAgentLayers | None = Field(
         default=None,
         description=(
-            "The agent layers submit started for the run's agent: each task's image with the agent installed. Each "
-            "task waits in image_preparing for its layer, then runs on it, or on its task_environments image when the "
-            "layer fails or isn't ready by wait_until. None: the run's agent isn't layered."
+            "The agent layers of the run's agent: each task's image with the agent installed. Each task waits in "
+            "image_preparing for its layer, then runs on it, or on its plain image when the layer fails or isn't "
+            "ready in time. None: the run's agent isn't layered."
         ),
     )
 
