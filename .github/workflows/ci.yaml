@@ -847,8 +847,8 @@ jobs:
         # covered elsewhere; running them is not the same as running the tests.
         python-version: ["3.12", "3.13", "3.14"]
         # Path-based groups balanced by JUnit durations (tests/unit_groups.py); each group
-        # also skips importing the others' test files.
-        group: [core, plugins, misc]
+        # loads only its own test directories and their conftests.
+        group: [core, core-services, plugins, misc]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -2035,7 +2035,7 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          for group in core plugins misc; do
+          for group in core core-services plugins misc; do
             test -s "unit-coverage/groups/python-unit-test-results-py3.14-${group}/.coverage"
           done
           uvx --python 3.14 --from coverage==7.15.3 coverage combine --keep unit-coverage/groups/*/.coverage
