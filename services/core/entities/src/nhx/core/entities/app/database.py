@@ -4,11 +4,19 @@
 """Database engine and session management for Entities service."""
 
 import asyncio
+from time import perf_counter
+from weakref import WeakKeyDictionary
 
 import aiosqlite
 from nhx.core.entities.config import EntitiesConfig
-from sqlalchemy import event
+from opentelemetry.metrics import get_meter
+from sqlalchemy import event, exc
+from sqlalchemy.engine import Connection, ExceptionContext, ExecutionContext
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.sql.dml import Delete, Insert, Update
+from sqlalchemy.sql.selectable import SelectBase
+
+_OPERATION_NAMES = ((SelectBase, "SELECT"), (Insert, "INSERT"), (Update, "UPDATE"), (Delete, "DELETE"))
 
 
 def create_async_engine_for_entities(
@@ -73,7 +81,75 @@ def create_async_engine_for_entities(
             cursor.close()
             _stop_aiosqlite_worker_once(dbapi_conn.driver_connection)
 
+    _observe_database_operations(engine)
     return engine
+
+
+def _observe_database_operations(engine: AsyncEngine) -> None:
+    """Time each driver cursor execution after checkout. An executemany call is one observation."""
+    duration = get_meter(__name__).create_histogram(
+        "db.client.operation.duration",
+        unit="s",
+        description="Duration of database client operations",
+        explicit_bucket_boundaries_advisory=(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10),
+    )
+    dialect = engine.dialect.name
+    attributes = {"db.system.name": dialect if dialect in ("postgresql", "sqlite") else "other_sql"}
+    started_at: WeakKeyDictionary[ExecutionContext, float] = WeakKeyDictionary()
+
+    def record(context: ExecutionContext, error_type: str | None = None) -> None:
+        started = started_at.pop(context, None)
+        if started is None:
+            return
+        elapsed = perf_counter() - started
+        labels = attributes.copy()
+        for statement_class, operation in _OPERATION_NAMES:
+            if isinstance(context.invoked_statement, statement_class):
+                labels["db.operation.name"] = operation
+                break
+        if error_type is not None:
+            labels["error.type"] = error_type
+        duration.record(elapsed, attributes=labels)
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def before_execute(
+        _connection: Connection,
+        _cursor: object,
+        _statement: str,
+        _parameters: object,
+        context: ExecutionContext,
+        _executemany: bool,
+    ) -> None:
+        started_at[context] = perf_counter()
+
+    @event.listens_for(engine.sync_engine, "after_cursor_execute")
+    def after_execute(
+        _connection: Connection,
+        _cursor: object,
+        _statement: str,
+        _parameters: object,
+        context: ExecutionContext,
+        _executemany: bool,
+    ) -> None:
+        record(context)
+
+    @event.listens_for(engine.sync_engine, "handle_error")
+    def handle_error(context: ExceptionContext) -> None:
+        if context.execution_context is not None:
+            record(context.execution_context, _database_error_type(context))
+
+
+def _database_error_type(context: ExceptionContext) -> str:
+    if isinstance(context.original_exception, asyncio.CancelledError):
+        return "cancelled"
+    if isinstance(context.original_exception, TimeoutError):
+        return "timeout"
+    if context.is_disconnect:
+        return "connection_error"
+    for error_class in (exc.IntegrityError, exc.OperationalError, exc.ProgrammingError, exc.DataError):
+        if isinstance(context.sqlalchemy_exception, error_class):
+            return f"{error_class.__module__}.{error_class.__name__}"
+    return "error"
 
 
 def _stop_aiosqlite_worker_once(connection: aiosqlite.Connection) -> None:
