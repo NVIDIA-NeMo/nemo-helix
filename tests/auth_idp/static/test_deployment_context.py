@@ -23,6 +23,36 @@ from tests.auth_idp.runtime_host import HostAuthIdpRuntime
 pytestmark = [pytest.mark.auth_idp]
 
 
+@pytest.fixture(autouse=True)
+def isolated_runtime_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Runtime construction loads credentials and selects CA trust globally.
+    monkeypatch.setattr(runtime_host.os, "environ", runtime_host.os.environ.copy())
+
+
+@pytest.mark.parametrize("runtime", ["compose", "kind"])
+def test_host_runtime_captures_deployment_sidecar_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime: DeploymentRuntime
+) -> None:
+    context = _context(tmp_path, runtime=runtime, port_forward=_port_forward(tmp_path) if runtime == "kind" else None)
+    commands: list[list[str]] = []
+
+    def capture(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="container-id\n", stderr="diagnostic error\n")
+
+    monkeypatch.setenv("E2E_SERVICES_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(runtime_host, "run_process", capture)
+    HostAuthIdpRuntime(context).collect_deployment_diagnostics(workspace="workspace", name="deployment")
+
+    output = tmp_path / "deployments" / "deployment"
+    if runtime == "kind":
+        assert any("--all-containers" in command and "--previous" in command for command in commands)
+        assert (output / "logs.txt").read_text() == "container-id\ndiagnostic error\n"
+    else:
+        assert ["docker", "logs", "--tail=200", "container-id"] in commands
+        assert (output / "container-id.log").read_text() == "container-id\ndiagnostic error\n"
+
+
 def test_deployment_context_enforces_runtime_boundary(tmp_path: Path) -> None:
     port_forward = _port_forward(tmp_path)
 

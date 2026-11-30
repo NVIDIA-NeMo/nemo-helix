@@ -284,6 +284,47 @@ class HostAuthIdpRuntime:
     def cleanup(self) -> None:
         return
 
+    def collect_deployment_diagnostics(self, *, workspace: str, name: str) -> None:
+        """Capture workload and sidecar failures before the contract deletes them."""
+        output = Path(os.environ.get("E2E_SERVICES_LOG_DIR", "docker/logs")) / "deployments" / name
+        output.mkdir(parents=True, exist_ok=True)
+        selector = f"nemo.nvidia.com/deployment-workspace={workspace},nemo.nvidia.com/deployment-name={name}"
+
+        def capture(filename: str, command: list[str]) -> str:
+            result = run_process(command, capture_output=True, text=True, timeout=30, check=False)
+            (output / filename).write_text(result.stdout + result.stderr, encoding="utf-8")
+            return result.stdout if result.returncode == 0 else ""
+
+        if self.context.port_forward is not None:
+            kubectl = [
+                "kubectl",
+                "--context",
+                self.context.port_forward.kubernetes_context,
+                "-n",
+                self.context.port_forward.namespace,
+            ]
+            capture("describe.txt", [*kubectl, "describe", "pods", "-l", selector])
+            capture("logs.txt", [*kubectl, "logs", "-l", selector, "--all-containers", "--prefix", "--tail=200"])
+            capture(
+                "previous.txt",
+                [*kubectl, "logs", "-l", selector, "--all-containers", "--prefix", "--previous", "--tail=200"],
+            )
+        else:
+            containers = capture(
+                "containers.txt",
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    f"label=nemo.nvidia.com/deployment-workspace={workspace}",
+                    "--filter",
+                    f"label=nemo.nvidia.com/deployment-name={name}",
+                ],
+            )
+            for container in containers.splitlines():
+                capture(f"{container}.log", ["docker", "logs", "--tail=200", container])
+
     def _token_for_grant(self, grant: dict[str, str] | None, description: str) -> TokenSet:
         if grant is None:
             raise AssertionError(f"deployment does not configure an {description} grant")
