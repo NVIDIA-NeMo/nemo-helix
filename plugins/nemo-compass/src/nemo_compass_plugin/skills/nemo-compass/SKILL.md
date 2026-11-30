@@ -62,8 +62,8 @@ If it is null, create one; it is named `compass-analyst` unless you pass
 nemo agents create compass.analyst --workspace "<workspace>"
 ```
 
-`nemo compass analyze` finds the Compass agent by type. The generic
-`nemo agents` commands below use `compass-analyst`; substitute the name you found.
+`nemo compass analyze` finds the Compass agent by type, so its name does not
+matter.
 
 An Ethos is optional. It gives Compass the agent's intent, constraints, and
 success criteria. Code and traces don't contain that context. Without it,
@@ -113,14 +113,6 @@ to `nemo jobs watch`. Add `--since` (an ISO-8601 lower time bound) or
 
 The CLI fills in the configured default and fast models. Run `nemo setup` if
 they are missing, or pass `--default-model` and `--fast-model`.
-
-`nemo compass analyze` submits the same job as the generic execute form, which
-takes the same options as context keys:
-
-```bash
-nemo agents execute --agent compass-analyst --workspace "<workspace>" \
-  --spec '{"context": {"agent": "<agent-name>"}}'
-```
 
 ## Where Insights are stored
 
