@@ -109,6 +109,13 @@ class TestCompile:
         [image] = RemoteBuildStepConfig.model_validate(backend.compile(_plan(backend=backend)).steps[0].config).images
         assert (image.repository, image.tag) == ("builds/images", compose_system_tag("default", "demo-1.app"))
 
+    def test_the_role_reaches_the_step_and_is_left_out_when_unset(self) -> None:
+        backend = RemoteBackend(_config(), PROFILES)
+        [step] = backend.compile(_plan(_spec("app"), _spec("db", labels={"role": "helper"}), backend=backend)).steps
+        app, db = RemoteBuildStepConfig.model_validate(step.config).images
+        assert (app.labels, db.labels) == ({}, {"role": "helper"})
+        assert "labels" not in step.config["images"][0]
+
     def test_no_credential_reaches_a_step_that_uses_its_own_identity(self) -> None:
         backend = RemoteBackend(_config(credential_secret=None), PROFILES)
         [step] = backend.compile(_plan(backend=backend)).steps
