@@ -42,32 +42,30 @@ describe('toModelEntityFilter', () => {
     });
   });
 
-  it('maps metadata filters to all-of lists and a minimum context length', () => {
+  it('maps metadata filters to any-of matches, a size range, and a minimum context length', () => {
     expect(
       toModelEntityFilter({
         capabilities: { tool_calling: true, reasoning: true },
         input_modalities: { image: true },
+        size: { small: true },
         context_length: '131072',
       })
     ).toEqual({
-      capabilities: ['tool_calling', 'reasoning'],
-      input_modalities: ['image'],
+      capabilities: { $in: ['tool_calling', 'reasoning'] },
+      input_modalities: { $in: ['image'] },
+      parameter_count: { $gte: 0, $lt: 3_000_000_000 },
       context_length: { $gte: 131072 },
     });
   });
 
-  it('scales the parameter count range from billions', () => {
-    expect(toModelEntityFilter({ parameter_count: { $gte: 1.5, $lte: 70 } })).toEqual({
-      parameter_count: { $gte: 1_500_000_000, $lte: 70_000_000_000 },
-    });
-    expect(toModelEntityFilter({ parameter_count: { $lte: 8 } })).toEqual({
-      parameter_count: { $lte: 8_000_000_000 },
-    });
-  });
-
-  it('ignores empty or invalid metadata filters', () => {
+  it('ignores empty, unknown, or invalid metadata filters', () => {
     expect(
-      toModelEntityFilter({ capabilities: {}, input_modalities: 'image', context_length: 'abc' })
+      toModelEntityFilter({
+        capabilities: {},
+        input_modalities: 'image',
+        size: { huge: true },
+        context_length: 'abc',
+      })
     ).toBeUndefined();
   });
 
@@ -130,7 +128,7 @@ describe('makeFilterColumns', () => {
       'capabilities',
       'input_modalities',
       'context_length',
-      'parameter_count',
+      'size',
       'created_at',
       'updated_at',
     ]);

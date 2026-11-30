@@ -2,11 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ModelEntityFilterInput } from '@nemo/common/src/api/entity-store/useBaseModels';
-import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import {
-  numberRangeFilter,
-  type NumberRangeFilterValue,
-} from '@nemo/common/src/components/DataView/FilterPanel/NumberRangeFilter/util';
+  MODEL_CAPABILITY_OPTIONS,
+  MODEL_INPUT_MODALITY_OPTIONS,
+  MODEL_SIZE_OPTIONS,
+  modelMetadataFilter,
+  toModelCapabilities,
+  toModelModalities,
+  toModelSizeBuckets,
+  type ModelFilterOption,
+} from '@nemo/common/src/api/models/modelFilters';
+import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import type { FilterValue } from '@nemo/common/src/components/DataView/internal';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
@@ -42,20 +48,6 @@ export const isSupportedFilter = ({ id, value }: { id: string; value: unknown })
   return true;
 };
 
-const CAPABILITY_OPTIONS = [
-  { value: 'tool_calling', label: 'Tool calling' },
-  { value: 'reasoning', label: 'Reasoning' },
-  { value: 'structured_output', label: 'Structured output' },
-  { value: 'embedding', label: 'Embedding' },
-  { value: 'reranking', label: 'Reranking' },
-];
-const INPUT_MODALITY_OPTIONS = [
-  { value: 'text', label: 'Text' },
-  { value: 'image', label: 'Image' },
-  { value: 'audio', label: 'Audio' },
-  { value: 'video', label: 'Video' },
-  { value: 'pdf', label: 'PDF' },
-];
 const CONTEXT_LENGTH_OPTIONS = [8_192, 32_768, 131_072, 1_048_576].map((tokens) => ({
   value: String(tokens),
   label: `≥ ${tokens >= 1_048_576 ? `${tokens / 1_048_576}M` : `${tokens / 1024}K`} tokens`,
@@ -64,7 +56,7 @@ const CONTEXT_LENGTH_OPTIONS = [8_192, 32_768, 131_072, 1_048_576].map((tokens) 
 const metadataFilter = (
   id: string,
   label: string,
-  options: { value: string; label: string }[],
+  options: ModelFilterOption[],
   multiple?: boolean
 ) => ({
   type: 'custom' as const,
@@ -88,8 +80,7 @@ const metadataFilter = (
   ),
 });
 
-const PARAMETER_COUNT_FILTER_ID = 'parameter_count';
-const BILLION = 1e9;
+const SIZE_FILTER_ID = 'size';
 
 /** Selected keys of a multi-select `{ [value]: true }` filter state. */
 const toSelectedKeys = (value: unknown) =>
@@ -104,7 +95,7 @@ const toOptionalString = (value: unknown) =>
  * StudioAppliedFilters components can render and manage the filter UI.
  *
  * The filter panel renders them in this order: LoRA (adapters, serving), family, provider,
- * capabilities, input modality, context length, parameter count, dates.
+ * capabilities, input modality, context length, size, dates.
  */
 export const makeFilterColumns =
   (workspace: string): ComponentProps<typeof DataView.Root<ModelEntity>>['makeColumns'] =>
@@ -162,9 +153,10 @@ export const makeFilterColumns =
     }),
     ...(
       [
-        ['capabilities', 'Capabilities', CAPABILITY_OPTIONS, true],
-        ['input_modalities', 'Input modality', INPUT_MODALITY_OPTIONS, true],
+        ['capabilities', 'Capabilities', MODEL_CAPABILITY_OPTIONS, true],
+        ['input_modalities', 'Input modality', MODEL_INPUT_MODALITY_OPTIONS, true],
         ['context_length', 'Min context length', CONTEXT_LENGTH_OPTIONS, false],
+        [SIZE_FILTER_ID, 'Size', MODEL_SIZE_OPTIONS, true],
       ] as const
     ).map(([id, label, options, multiple]) =>
       accessor(() => '', {
@@ -174,12 +166,6 @@ export const makeFilterColumns =
         meta: { filter: metadataFilter(id, label, [...options], multiple) },
       })
     ),
-    accessor(() => '', {
-      id: PARAMETER_COUNT_FILTER_ID,
-      header: 'Parameters (billions)',
-      enableSorting: false,
-      meta: { filter: numberRangeFilter('Parameters (billions)', { step: 0.1 }) },
-    }),
     accessor('created_at', {
       id: 'created_at',
       header: 'Created',
@@ -197,8 +183,8 @@ export const makeFilterColumns =
 /**
  * Builds the Models API filter from DataView column filter state and the name search:
  * Fine-tunable becomes `fileset: true`, the LoRA option becomes a boolean, `family` / name become
- * substring matches, checked capabilities / modalities must all match, context length is a minimum, and the
- * parameter count range is scaled from billions.
+ * substring matches, capabilities / modalities / sizes match any checked value (shared with the model
+ * selectors), and context length is a minimum.
  */
 export const toModelEntityFilter = (
   columnFilters: Record<string, unknown> | undefined,
@@ -211,7 +197,7 @@ export const toModelEntityFilter = (
     capabilities,
     input_modalities: inputModalities,
     context_length: contextLength,
-    [PARAMETER_COUNT_FILTER_ID]: parameterCount,
+    [SIZE_FILTER_ID]: size,
     ...filter
   } = columnFilters ?? {};
   // Fine-tunable means "has a checkpoint fileset"; ignored while Customizer is disabled.
@@ -222,19 +208,16 @@ export const toModelEntityFilter = (
   if (lora === LORA_ENABLED) filter.lora_enabled = true;
   const familyText = toOptionalString(family)?.trim();
   if (familyText) filter.family = { $like: familyText };
-  const capabilityKeys = toSelectedKeys(capabilities);
-  if (capabilityKeys.length) filter.capabilities = capabilityKeys;
-  const modalityKeys = toSelectedKeys(inputModalities);
-  if (modalityKeys.length) filter.input_modalities = modalityKeys;
+  Object.assign(
+    filter,
+    modelMetadataFilter({
+      capabilities: toModelCapabilities(toSelectedKeys(capabilities)),
+      inputModalities: toModelModalities(toSelectedKeys(inputModalities)),
+      sizes: toModelSizeBuckets(toSelectedKeys(size)),
+    })
+  );
   const minContext = Number(toOptionalString(contextLength));
   if (minContext > 0) filter.context_length = { $gte: minContext };
-  const { $gte, $lte } = (parameterCount ?? {}) as NumberRangeFilterValue;
-  if ($gte != null || $lte != null) {
-    filter.parameter_count = {
-      ...($gte != null && { $gte: Math.round($gte * BILLION) }),
-      ...($lte != null && { $lte: Math.round($lte * BILLION) }),
-    };
-  }
   const name = searchText?.trim();
   if (name) filter.name = { $like: name };
 
