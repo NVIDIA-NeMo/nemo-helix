@@ -86,7 +86,6 @@ class AuthService(Service[AuthServiceConfig]):
         config = self.service_config
         # Config should usually be set, but if not, use a default of 30 seconds
         refresh_interval = config.policy_data_refresh_interval if config else 30
-        service_client = self.dependency_provider.get_service_entity_client("auth")
 
         logger.info("Starting auth policy data refresh loop")
 
@@ -98,15 +97,9 @@ class AuthService(Service[AuthServiceConfig]):
             while not self._refresh_stop.is_set():
                 try:
                     logger.debug("Refreshing auth policy data")
-                    # Bootstrap static YAML only when we do not yet have a successful full
-                    # refresh (cold start or recovery after failure). On steady-state refreshes
-                    # we skip this: the WASM already holds the last document, so entity fetches
-                    # stay authorized without briefly replacing dynamic principals with bootstrap-only
-                    # data. Same loader as ``load_policy_data`` / ``apply_embedded_policy_document``.
-                    data = await apply_embedded_policy_document(
-                        service_client,
-                        skip_static_bootstrap=self._policy_refresh_healthy,
-                    )
+                    # Share the authoritative read and atomic publication path with
+                    # per-request refreshes; never replace a full document with bootstrap data.
+                    data = await apply_embedded_policy_document()
                     self._policy_refresh_healthy = True
                     principals_count = len(data.get("authz", {}).get("principals", {}))
                     logger.debug("Policy data refreshed (principals: %d)", principals_count)
