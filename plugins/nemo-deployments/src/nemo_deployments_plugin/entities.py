@@ -367,39 +367,30 @@ class DeploymentConfig(NemoEntity, entity_type=ENTITY_TYPE_DEPLOYMENT_CONFIG):
         default=False,
         alias="authProxySidecar",
         description=(
-            "Inject a loopback auth-proxy sidecar that stamps a service-principal identity header on the "
-            "workload's platform calls. No-op when platform auth is disabled. The workload must target the "
-            "proxy on localhost (see auth_proxy_sidecar_port)."
+            "Server-managed indication that platform authentication requires a loopback auth proxy. "
+            "Persisted values do not disable automatic injection. Workloads target the proxy on localhost."
         ),
     )
     auth_proxy_sidecar_identity: str | None = Field(
         default=None,
         alias="authProxySidecarIdentity",
         description=(
-            "Service-principal name the auth-proxy sidecar stamps (interpolated into "
-            "'X-NHX-Principal-Id: service:<identity>'). Required when auth_proxy_sidecar is True."
+            "Server-managed service-principal name the auth-proxy sidecar stamps (interpolated into "
+            "'X-NHX-Principal-Id: service:<identity>'). Defaults to deployments for generic workloads."
         ),
     )
     auth_proxy_sidecar_on_behalf_of: str | None = Field(
         default=None,
         alias="authProxySidecarOnBehalfOf",
         description=(
-            "Optional principal id the auth-proxy sidecar delegates to via "
-            "'X-NHX-Principal-On-Behalf-Of'. When set, the service principal acts on behalf of this "
-            "identity so the platform scopes the workload's access to what that principal can reach "
-            "(e.g. the deployment's creator) rather than the service principal's full reach. "
-            "Only meaningful when auth_proxy_sidecar is True."
+            "Server-managed delegation hint, validated against the Deployment's captured creator. "
+            "Container backends derive delegation from that creator even when this field is absent. "
+            "The public create API does not accept this field."
         ),
     )
     workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
 
     model_config = {"populate_by_name": True}
-
-    @model_validator(mode="after")
-    def _validate_auth_proxy_identity(self) -> DeploymentConfig:
-        if self.auth_proxy_sidecar and not self.auth_proxy_sidecar_identity:
-            raise ValueError("auth_proxy_sidecar_identity is required when auth_proxy_sidecar is True")
-        return self
 
     @model_validator(mode="after")
     def _validate_workload_identity_env(self) -> DeploymentConfig:
