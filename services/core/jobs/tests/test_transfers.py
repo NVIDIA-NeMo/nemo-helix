@@ -278,3 +278,24 @@ async def test_replacement_pod_with_new_task_name_stages_a_new_generation(
         await progress(mock_dispatcher, job, step, "old-pod", "finished", exit_code=0, runtime_id="old")
     ).transfer_action == "abort"
     assert (await progress(mock_dispatcher, job, step, "new-pod", "ready", runtime_id="new")).transfer_action == "run"
+
+
+async def test_lost_runtime_settles_transfer_barrier_after_task_failure(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient, mock_files_client: AsyncMock
+):
+    job, _, step = await execution(mock_store, nodes=1)
+    await progress(mock_dispatcher, job, step, "lost-task", "ready")
+    await progress(mock_dispatcher, job, step, "lost-task", "running")
+    await mock_dispatcher.create_or_update_task(
+        job.id,
+        "lost-task",
+        "default",
+        HelixJobTaskUpdate(status=HelixJobStatus.ERROR, error_details={"message": "Docker container disappeared"}),
+        step,
+    )
+    saved, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+    assert saved.status == HelixJobStatus.ERROR
+    assert saved.transfer_state is not None
+    assert saved.transfer_state.phase in {"done", "aborted"}
+    assert saved.transfer_state.lost
+    mock_files_client.commit_fileset.assert_not_awaited()

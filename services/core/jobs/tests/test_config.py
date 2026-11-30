@@ -1083,3 +1083,56 @@ def test_jobs_concurrency_rejects_non_positive(value: int):
         Configuration.global_settings_to_service_config(
             {"jobs": {"max_active_jobs_per_user": value}}, JobsServiceConfig
         )
+
+
+@pytest.mark.parametrize("explicit_timeout", [False, True])
+def test_named_docker_profile_inherits_backend_defaults(explicit_timeout: bool) -> None:
+    defaults = get_default_executor_profiles_for_runtime(
+        runtime=Runtime.DOCKER,
+        defaults=DefaultExecutionProfileConfig(
+            docker=DockerJobExecutionProfileConfig(
+                ttl_seconds_before_active=60, ttl_seconds_active=3600, launcher_tool_path="/default/launcher"
+            )
+        ),
+    )
+    custom_config = DockerJobExecutionProfileConfig(launcher_tool_path="/custom/launcher")
+    if explicit_timeout:
+        custom_config = DockerJobExecutionProfileConfig(
+            ttl_seconds_before_active=1800, launcher_tool_path="/custom/launcher"
+        )
+    custom = DockerJobExecutionProfile(provider="cpu", profile="gpu", backend="docker", config=custom_config)
+    with patch("nhx.core.jobs.controllers.backends.config.probe_docker", return_value=ProbeResult(available=True)):
+        merged = merge_executor_profiles([custom], defaults)
+    selected = next(profile for profile in merged if profile.provider == "cpu" and profile.profile == "gpu")
+    assert isinstance(selected.config, DockerJobExecutionProfileConfig)
+    assert selected.config.ttl_seconds_before_active == (1800 if explicit_timeout else 60)
+    assert selected.config.ttl_seconds_active == 3600
+    assert selected.config.launcher_tool_path == "/custom/launcher"
+    assert custom_config.ttl_seconds_before_active == 1800
+
+
+def test_named_profile_does_not_inherit_another_providers_overrides() -> None:
+    defaults = [
+        DockerJobExecutionProfile(
+            provider="cpu",
+            profile="default",
+            backend="docker",
+            config=DockerJobExecutionProfileConfig(ttl_seconds_before_active=60),
+        ),
+        DockerJobExecutionProfile(
+            provider="gpu",
+            profile="default",
+            backend="docker",
+            config=DockerJobExecutionProfileConfig(ttl_seconds_before_active=90),
+        ),
+    ]
+    custom = DockerJobExecutionProfile(
+        provider="gpu",
+        profile="named",
+        backend="docker",
+        config=DockerJobExecutionProfileConfig(launcher_tool_path="/custom/launcher"),
+    )
+    with patch("nhx.core.jobs.controllers.backends.config.probe_docker", return_value=ProbeResult(available=True)):
+        merged = merge_executor_profiles([custom], defaults)
+    named = next(profile for profile in merged if profile.profile == "named")
+    assert named.config.ttl_seconds_before_active == 90

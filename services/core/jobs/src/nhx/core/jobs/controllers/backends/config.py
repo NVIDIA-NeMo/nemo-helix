@@ -136,7 +136,9 @@ def merge_executor_profiles(
     Merge custom executor profiles with default profiles, giving precedence to custom profiles.
 
     If a custom profile has the same provider and profile as a default profile, the custom profile will override the default.
-    If the custom profile matching a default profile has custom config values, those should override the default config values.
+    Explicit config values override defaults. A new profile name inherits the
+    default config for the same backend and config type. Changing backend keeps
+    that backend's own config rather than inheriting incompatible settings.
     When runtime is NONE, Kubernetes- and Volcano-backed custom profiles are skipped. Docker profiles (default or custom)
     are skipped whenever Docker is unavailable, independent of Runtime, so explicit Docker executors can still run in
     compose/test harnesses with a mounted socket.
@@ -187,9 +189,21 @@ def merge_executor_profiles(
 
         key = (custom_executor.provider, custom_executor.profile)
 
-        # If the custom executor matches a default, update the default config with custom values
-        if key in merged_executors:
-            default_executor = merged_executors[key]
+        # Named profiles inherit their backend's defaults even without a matching name.
+        default_executor = merged_executors.get(key)
+        if default_executor is None:
+            default_executor = next(
+                (
+                    executor
+                    for executor in default_executors
+                    if executor.provider == custom_executor.provider
+                    and executor.profile == "default"
+                    and executor.backend == custom_executor.backend
+                    and type(executor.config) is type(custom_executor.config)
+                ),
+                None,
+            )
+        if default_executor is not None:
             if custom_executor.backend != default_executor.backend or type(custom_executor.config) is not type(
                 default_executor.config
             ):

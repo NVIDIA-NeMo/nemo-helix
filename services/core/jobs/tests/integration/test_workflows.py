@@ -2578,3 +2578,97 @@ def test_workflow_storage_cleanup_preserves_pending_backend_work(
     h.tick(job)
     controller._reclaim_queued_storage()
     assert reclaim.call_count == 2
+
+
+def test_missing_docker_runtime_fails_existing_task_and_drains_transfer_pass(workflow_harness: WorkflowHarness) -> None:
+    from unittest.mock import Mock, patch
+
+    from docker.errors import NotFound
+    from nemo_helix_plugin.capabilities import ProbeResult
+    from nhx.core.jobs.controllers.backends.docker import CPUDockerJobBackend, DockerJobExecutionProfileConfig
+
+    h = workflow_harness
+    destination = h.fileset()
+    job = h.create(
+        {"work": []},
+        filesets={"work": StepFilesets(push=[FilesetPush(fileset_id=destination.id, directory="/output")])},
+    )
+    h.tick(job)
+    assert job.attempt_id is not None
+    execution = h.status(job).steps[0]
+    for phase in ("ready", "running"):
+        h.jobs.update_attempt_step_task(
+            workspace="default",
+            job=job.id,
+            attempt=job.attempt_id,
+            step=execution.name,
+            name="original-runtime-task",
+            body=HelixJobTaskUpdate(
+                status=HelixJobStatus.ACTIVE,
+                transfer=TaskTransferProgress(phase=phase, runtime_id="runtime-before-restart"),
+            ),
+        ).data()
+    h.jobs.update_attempt_step_status(
+        workspace="default",
+        job=job.id,
+        attempt=job.attempt_id,
+        name=execution.name,
+        body=HelixJobStatusUpdateRequest(status=HelixJobStatus.ACTIVE),
+    ).data()
+    step = next(h.jobs.list_steps(workspace="default", name=job.name).items())
+    docker_client = Mock()
+    docker_client.containers.get.side_effect = NotFound("Docker restarted and container is gone")
+    with (
+        patch("nhx.core.jobs.controllers.backends.docker.docker_from_env", return_value=docker_client),
+        patch("nhx.core.jobs.controllers.backends.docker.probe_docker", return_value=ProbeResult(available=True)),
+    ):
+        backend = CPUDockerJobBackend(h.context.client, DockerJobExecutionProfileConfig(), profile_name="default")
+        try:
+            update = backend.sync(step)
+        finally:
+            backend.shutdown()
+    assert update.status == HelixJobStatus.ERROR
+    h.jobs.update_attempt_step_status(
+        workspace="default",
+        job=job.id,
+        attempt=job.attempt_id,
+        name=execution.name,
+        body=HelixJobStatusUpdateRequest(status=update.status, error_details=update.error_details),
+    ).data()
+    tasks = (
+        h.jobs.list_attempt_step_tasks(workspace="default", job=job.id, attempt=job.attempt_id, step=execution.name)
+        .data()
+        .data
+    )
+    assert len(tasks) == 1 and tasks[0].name == "original-runtime-task"
+    assert tasks[0].status == HelixJobStatus.ERROR
+    settled = h.tick(job)
+    assert settled.workflow is not None and settled.workflow.waiting_for_changes and settled.workflow.degraded
+    assert settled.status == HelixJobStatus.ACTIVE
+
+
+def test_pending_workflow_execution_is_admitted_and_reports_docker_recovery(workflow_harness: WorkflowHarness) -> None:
+    h = workflow_harness
+    job = h.create({"work": []})
+    h.tick(job)
+    assert job.attempt_id is not None
+    execution = h.status(job).steps[0]
+    assert execution.name is not None
+    for details, scheduling, reason in (
+        ({"message": "Starting container"}, "admitted", "starting_execution"),
+        ({"docker_recovery": "waiting_for_daemon"}, "admitted", "waiting_for_docker"),
+    ):
+        h.jobs.update_attempt_step_status(
+            workspace="default",
+            job=job.id,
+            attempt=job.attempt_id,
+            name=execution.name,
+            body=HelixJobStatusUpdateRequest(status=HelixJobStatus.PENDING, status_details=details),
+        ).data()
+        observed = h.tick(job)
+        assert observed.workflow is not None
+        node = observed.workflow.nodes[0]
+        assert node.scheduling_state == scheduling and node.reason == reason
+        assert node.active_execution_id == execution.id
+    h.finish(job, "work")
+    h.tick(job)

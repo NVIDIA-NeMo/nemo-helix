@@ -146,6 +146,24 @@ live logs. The TUI keeps up to 5,000 records and reports discarded records. `q`
 detaches without cancelling; it returns exit code 130 for a live workflow.
 Reopen watch after creating a new Attempt, since each session pins its Attempt.
 
+Press **m** to open the Actions menu:
+
+| Key | Action |
+| --- | --- |
+| `r` | Invalidate the focused node for another DAG-ordered run. |
+| `c` | Cancel the focused node's current execution. |
+| `p` | Pause the whole Attempt: stop new admission and drain admitted work. |
+| `u` | Resume the paused Attempt. |
+| `C` | Cancel the whole Attempt. |
+
+In the graph overview, node actions target the selected node. `r` does not
+interrupt an execution already running; its invalidation waits for the current
+pass to drain. To stop and rerun a node, cancel it, then invalidate it. Cancelled
+parents block their dependents while independent branches continue. Controls
+respect server permissions and show rejected requests in the notice line.
+Pause retains the existing Attempt-level drain behavior; it is not a per-node
+hold. Terminal Attempts cannot be edited or invalidated.
+
 For unified line output in another terminal:
 
 ```bash
@@ -225,3 +243,22 @@ request passes within the existing continuous Attempt.
 
 All resource commands accept `--workspace`; it defaults to `default`. Run
 `uv run python -m demo.workflows COMMAND --help` for the command's options.
+
+## Docker interruption recovery
+
+The controller periodically checks Docker reachability with a short probe.
+During an outage, executions remain nonterminal and show that they are waiting
+for Docker. Once it reconnects, a pending launch with no Task record can be
+resubmitted without creating another Step execution. A local in-flight launch
+is not duplicated. Task registration is acknowledged before starting a container.
+
+If a registered runtime has disappeared, its existing Task is failed so transfer
+publication can settle. Started work follows the existing failure/retry policy;
+it is not silently re-executed. In continuous mode, use node invalidation or a
+new input event after the pass drains. Terminal executions remain terminal.
+
+Named profiles inherit configured backend defaults. With the local configuration,
+the Docker startup limit is 60 seconds; an explicit per-profile override still
+wins. This is a startup budget, separate from daemon-outage detection. Restart
+the local services to load controller/configuration fixes, and reopen watch to
+load TUI updates. Existing Attempts keep their captured workflow definitions.

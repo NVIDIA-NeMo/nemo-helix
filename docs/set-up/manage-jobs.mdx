@@ -213,6 +213,15 @@ selection stays fixed when a newer execution starts. The session retains up to
 view reports discarded records. Existing attempt, step, task, history and page
 limit options still constrain collection.
 
+Press `m` for workflow controls. `r` invalidates the focused node for a later
+DAG-ordered run, and `c` cancels its current execution. In the overview these
+operate on the selected node. Invalidation does not interrupt an active run;
+the current pass drains first. `p` pauses the whole Attempt by draining admitted
+work, `u` resumes it, and `C` cancels the whole Attempt. These use existing Job
+and Attempt mutations, retain server authorization, and report errors in the
+notice line. Terminal Attempts reject mutations. Pause remains Attempt-level;
+it does not hold one branch while others continue.
+
 The watcher pins the selected Attempt, keeps updating status independently of
 log retrieval, and leaves the final result open for inspection. Press `q` to
 close it. Closing a live watch detaches without cancelling the Job and returns

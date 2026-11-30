@@ -7,15 +7,27 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
+from nemo_helix_ext.cli.core.job_watch_actions import DagWatchActions, WatchAction
 from nemo_helix_ext.cli.core.job_watch_model import DagWatchModel, Pane
 from nemo_helix_ext.cli.core.job_watch_renderer import JobWatchRenderResult
 from nemo_helix_ext.cli.core.job_watch_tui import DagWatchApp, _fit
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
+from nemo_helix_plugin.jobs.providers import ContainerSpec, CPUExecutionProvider
+from nemo_helix_plugin.jobs.schemas import HelixJobStatus
+from nemo_helix_plugin.jobs.spec import HelixJobSpec, HelixJobStepSpec
+from nemo_helix_plugin.jobs.types import (
+    HelixJobAttemptResponse,
+    HelixJobResponse,
+    HelixJobStatusUpdateRequest,
+    HelixJobStepResponse,
+    JobStatusDetailsUpdate,
+)
 from nemo_helix_plugin.jobs.watch_types import JobLogEvent, JobStatusEvent, JobWatchEvent, JobWorkflowEvent
 from nemo_helix_plugin.jobs.workflows import (
     WorkflowFilesetCommit,
     WorkflowNodeView,
     WorkflowScheduling,
+    WorkflowSpec,
     WorkflowStepSuccess,
     WorkflowView,
 )
@@ -530,3 +542,220 @@ async def test_typed_conditions_survive_wire_status_watch() -> None:
     assert app.result == JobWatchRenderResult.SUCCEEDED
     assert app.model.outputs["refresh"] == ["train"]
     assert app.model.running == 0
+
+
+class ActionServer:
+    def __init__(self) -> None:
+        spec = HelixJobSpec(
+            workflow=WorkflowSpec(mode="continuous"),
+            steps=[
+                HelixJobStepSpec(
+                    name=item.name,
+                    depends_on=item.depends_on,
+                    executor=CPUExecutionProvider(provider="cpu", container=ContainerSpec(image="test")),
+                )
+                for item in graph()
+            ],
+        )
+        self.attempt = HelixJobAttemptResponse(
+            id="attempt-1",
+            name="attempt-1",
+            job="job-1",
+            workspace="ws",
+            seq=1,
+            platform_spec=spec,
+            status=HelixJobStatus.ACTIVE,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        self.job = HelixJobResponse(
+            id="job-1",
+            name="pipeline",
+            workspace="ws",
+            source="test",
+            platform_spec=spec,
+            fileset="logs",
+            status=HelixJobStatus.ACTIVE,
+            attempt_id="attempt-1",
+        )
+        self.step = HelixJobStepResponse(
+            id="execution-1",
+            entity_id="execution-1",
+            parent="attempt-1",
+            attempt_id="attempt-1",
+            workspace="ws",
+            name="wf-train",
+            status=HelixJobStatus.ACTIVE,
+        )
+        self.requests: list[httpx.Request] = []
+        self.denied = False
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.method != "GET" and self.denied:
+            return httpx.Response(403, json={"detail": "read-only credentials"})
+        path = request.url.path
+        if request.method == "GET":
+            if path.endswith("/attempts/attempt-1"):
+                return httpx.Response(200, json=self.attempt.model_dump(mode="json"))
+            if path.endswith("/status"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "job-1",
+                        "name": "pipeline",
+                        "status": "active",
+                        "status_details": {},
+                        "error_details": None,
+                        "steps": [],
+                        "created_at": NOW.isoformat(),
+                        "updated_at": NOW.isoformat(),
+                        "attempt_id": "attempt-1",
+                        "workflow": event(graph()).workflow.model_dump(mode="json"),
+                    },
+                )
+            if "/steps/" in path:
+                return httpx.Response(200, json=self.step.model_dump(mode="json"))
+            return httpx.Response(200, json=self.job.model_dump(mode="json"))
+        if path.endswith("status-details"):
+            return httpx.Response(200, json=None)
+        if "/steps/" in path:
+            update = HelixJobStatusUpdateRequest.model_validate_json(request.content)
+            return httpx.Response(
+                200, json=self.step.model_copy(update={"status": update.status}).model_dump(mode="json")
+            )
+        return httpx.Response(200, json=self.job.model_dump(mode="json"))
+
+
+async def test_actions_menu_invalidates_focused_node_over_real_client() -> None:
+    server = ActionServer()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server.respond)) as transport:
+        actions = DagWatchActions(
+            AsyncJobsClient(base_url="http://test", http_client=transport),
+            workspace="ws",
+            job="job-1",
+            attempt="attempt-1",
+        )
+        with create_pipe_input() as pipe:
+            app = DagWatchApp(model(), actions=actions, input=pipe, output=DummyOutput())
+            ready = asyncio.Event()
+            task = asyncio.create_task(app.application.run_async(pre_run=ready.set))
+            await wait_for(ready)
+            try:
+                await key(app, pipe, "m")
+                assert "Cancel this node" in "\n".join(app.screen(Size(rows=24, columns=140)))
+                await key(app, pipe, "r")
+                assert "Rerun requested for train" in app.model.notice
+                patches = [request for request in server.requests if request.method == "PATCH"]
+                assert len(patches) == 1 and "/attempts/attempt-1/status-details" in patches[0].url.path
+                body = JobStatusDetailsUpdate.model_validate_json(patches[0].content)
+                assert body.root["workflow_invalidation"]["steps"] == ["train"]
+                assert body.root["workflow_invalidation"]["request_id"]
+                await key(app, pipe, "q")
+                await asyncio.wait_for(task, 3)
+            finally:
+                if not task.done():
+                    app.application.exit()
+                    await task
+
+
+async def test_cancel_node_targets_current_execution_in_pinned_attempt() -> None:
+    server = ActionServer()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server.respond)) as transport:
+        actions = DagWatchActions(
+            AsyncJobsClient(base_url="http://test", http_client=transport),
+            workspace="ws",
+            job="job-1",
+            attempt="attempt-1",
+        )
+        result = await actions.perform(WatchAction.CANCEL_NODE, "train")
+    patches = [request for request in server.requests if request.method == "PATCH"]
+    assert len(patches) == 1 and "/attempts/attempt-1/steps/execution-1/status" in patches[0].url.path
+    body = HelixJobStatusUpdateRequest.model_validate_json(patches[0].content)
+    assert body.status == HelixJobStatus.CANCELLING and body.expected_step_id == "execution-1"
+    assert "Cancellation requested" in result
+
+
+@pytest.mark.parametrize(
+    "action,route",
+    [
+        (WatchAction.PAUSE_ATTEMPT, "pause"),
+        (WatchAction.RESUME_ATTEMPT, "resume"),
+        (WatchAction.CANCEL_ATTEMPT, "cancel"),
+    ],
+)
+async def test_workflow_controls_use_existing_routes(action: WatchAction, route: str) -> None:
+    server = ActionServer()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server.respond)) as transport:
+        actions = DagWatchActions(
+            AsyncJobsClient(base_url="http://test", http_client=transport),
+            workspace="ws",
+            job="job-1",
+            attempt="attempt-1",
+        )
+        await actions.perform(action, "train")
+    writes = [request for request in server.requests if request.method != "GET"]
+    assert len(writes) == 1 and writes[0].url.path.endswith("/" + route)
+
+
+async def test_action_denial_is_visible_and_does_not_close_watch() -> None:
+    server = ActionServer()
+    server.denied = True
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server.respond)) as transport:
+        actions = DagWatchActions(
+            AsyncJobsClient(base_url="http://test", http_client=transport),
+            workspace="ws",
+            job="job-1",
+            attempt="attempt-1",
+        )
+        app = DagWatchApp(model(), actions=actions, output=DummyOutput())
+        await app._perform_action(WatchAction.INVALIDATE_NODE, "train")
+    assert "Action failed" in app.model.notice and "read-only credentials" in app.model.notice
+    assert not app.action_pending
+
+
+async def test_terminal_attempt_disables_actions() -> None:
+    server = ActionServer()
+    server.attempt.status = HelixJobStatus.CANCELLED
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server.respond)) as transport:
+        actions = DagWatchActions(
+            AsyncJobsClient(base_url="http://test", http_client=transport),
+            workspace="ws",
+            job="job-1",
+            attempt="attempt-1",
+        )
+        with pytest.raises(ValueError, match="terminal"):
+            await actions.perform(WatchAction.INVALIDATE_NODE, "train")
+    assert all(request.method == "GET" for request in server.requests)
+
+
+async def test_historical_watch_cannot_control_a_new_attempt() -> None:
+    server = ActionServer()
+    server.job.attempt_id = "attempt-2"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server.respond)) as transport:
+        actions = DagWatchActions(
+            AsyncJobsClient(base_url="http://test", http_client=transport),
+            workspace="ws",
+            job="job-1",
+            attempt="attempt-1",
+        )
+        with pytest.raises(ValueError, match="Attempt changed"):
+            await actions.perform(WatchAction.CANCEL_ATTEMPT, "train")
+    assert all(request.method == "GET" for request in server.requests)
+
+
+async def test_expired_credentials_are_visible_as_an_action_error() -> None:
+    def expired(request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("Access token has expired; re-authenticate")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(expired)) as transport:
+        actions = DagWatchActions(
+            AsyncJobsClient(base_url="http://test", http_client=transport),
+            workspace="ws",
+            job="job-1",
+            attempt="attempt-1",
+        )
+        app = DagWatchApp(model(), actions=actions, output=DummyOutput())
+        await app._perform_action(WatchAction.INVALIDATE_NODE, "train")
+    assert "Access token has expired" in app.model.notice
+    assert not app.action_pending

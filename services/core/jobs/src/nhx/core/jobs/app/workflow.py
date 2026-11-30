@@ -414,8 +414,14 @@ async def reconcile_workflow(
                     node.scheduling_state = "waiting_capacity"
                 node.reason = "awaiting_dispatch"
             else:
-                node.scheduling_state = "running"
-                node.reason = None
+                node.scheduling_state = "admitted" if step.status == HelixJobStatus.PENDING else "running"
+                node.reason = (
+                    "waiting_for_docker"
+                    if step.status_details.get("docker_recovery") == "waiting_for_daemon"
+                    else "starting_execution"
+                    if step.status == HelixJobStatus.PENDING
+                    else None
+                )
             continue
         if node.decision_pass == state.pass_number:
             continue

@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Literal
 
+from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.jobs.watch_types import (
     JobLogEvent,
     JobStatusEvent,
@@ -31,6 +32,7 @@ from prompt_toolkit.output import Output
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
+from nemo_helix_ext.cli.core.job_watch_actions import DagWatchActions, WatchAction
 from nemo_helix_ext.cli.core.job_watch_graph import BOX_WIDTH, DagLayout, Direction, phase_label, state_style
 from nemo_helix_ext.cli.core.job_watch_model import DagWatchModel, Pane, condition_label, node_parents, phase
 from nemo_helix_ext.cli.core.job_watch_renderer import JobWatchRenderResult
@@ -63,8 +65,18 @@ def _transition_summary(description: str) -> str:
 
 
 class DagWatchApp:
-    def __init__(self, model: DagWatchModel, *, input: Input | None = None, output: Output | None = None) -> None:
+    def __init__(
+        self,
+        model: DagWatchModel,
+        *,
+        actions: DagWatchActions | None = None,
+        input: Input | None = None,
+        output: Output | None = None,
+    ) -> None:
         self.model = model
+        self.actions = actions
+        self.show_actions = False
+        self.action_pending = False
         self.mode: Literal["status", "logs", "overview"] = "status"
         self.searching = False
         self.query = ""
@@ -111,12 +123,47 @@ class DagWatchApp:
 
     def _bindings(self) -> KeyBindings:
         bindings = KeyBindings()
-        browsing = Condition(lambda: not self.searching)
+        browsing = Condition(lambda: not self.searching and not self.show_actions)
+        controls = Condition(lambda: not self.searching)
 
-        @bindings.add("q", filter=browsing)
+        @bindings.add("q", filter=controls)
         @bindings.add("c-c")
         def quit_watch(event: KeyPressEvent) -> None:
-            event.app.exit(result=self.result)
+            if self.show_actions and event.data != "\x03":
+                self.show_actions = False
+            else:
+                event.app.exit(result=self.result)
+
+        @bindings.add("m", filter=controls)
+        def actions_menu(event: KeyPressEvent) -> None:
+            self.show_actions = not self.show_actions
+
+        def request(action: WatchAction, event: KeyPressEvent) -> None:
+            if not self.show_actions or self.action_pending:
+                return
+            target = self.graph_selected if self.mode == "overview" else self.model.focus
+            self.action_pending = True
+            event.app.create_background_task(self._perform_action(action, target))
+
+        @bindings.add("r", filter=controls)
+        def rerun_node(event: KeyPressEvent) -> None:
+            request(WatchAction.INVALIDATE_NODE, event)
+
+        @bindings.add("c", filter=controls)
+        def cancel_node(event: KeyPressEvent) -> None:
+            request(WatchAction.CANCEL_NODE, event)
+
+        @bindings.add("p", filter=controls)
+        def pause_workflow(event: KeyPressEvent) -> None:
+            request(WatchAction.PAUSE_ATTEMPT, event)
+
+        @bindings.add("u", filter=controls)
+        def resume_workflow(event: KeyPressEvent) -> None:
+            request(WatchAction.RESUME_ATTEMPT, event)
+
+        @bindings.add("C", filter=controls)
+        def cancel_workflow(event: KeyPressEvent) -> None:
+            request(WatchAction.CANCEL_ATTEMPT, event)
 
         @bindings.add("tab", filter=browsing)
         def switch(event: KeyPressEvent) -> None:
@@ -221,6 +268,7 @@ class DagWatchApp:
 
         @bindings.add("escape")
         def escape(event: KeyPressEvent) -> None:
+            self.show_actions = False
             self.searching = False
             self.mode = "status"
 
@@ -294,7 +342,9 @@ class DagWatchApp:
                 header[0] += " · logs draining"
         body_height = max(1, height - 6)
         self.page_lines = body_height
-        if self.mode == "logs":
+        if self.show_actions:
+            body = self._actions_menu()[:body_height]
+        elif self.mode == "logs":
             body = self._logs(body_height)
         elif self.mode == "overview":
             body = self._overview(width, body_height)
@@ -305,15 +355,43 @@ class DagWatchApp:
             model.notice,
             ("Find node: " + self.query + "_ · Enter jump · Esc cancel")
             if self.searching
+            else "m/Esc close actions · r invalidate node · c cancel execution · p pause workflow · u resume · C cancel workflow"
+            if self.show_actions
             else (
-                "q quit · Tab status · ↑↓ scroll · ←→ pan · a all · e run · f follow"
+                "q quit · m actions · Tab status · ↑↓ scroll · ←→ pan · a all · e run · f follow"
                 if self.mode == "logs"
-                else "q quit · o status · arrows select · hjkl pan · Home center · Enter focus · / find"
+                else "q quit · m actions · o status · arrows select · hjkl pan · Home center · Enter focus · / find"
                 if self.mode == "overview"
-                else "q quit · Tab logs · ←→ pane · ↑↓ select · Enter focus · / find · o DAG · a sort"
+                else "q quit · m actions · Tab logs · ←→ pane · ↑↓ select · Enter focus · / find · o DAG · a sort"
             ),
         ]
         return (header + [""] + body + footer)[:height]
+
+    def _actions_menu(self) -> list[str]:
+        node = self.graph_selected if self.mode == "overview" else self.model.focus
+        return [
+            f"Actions · node {node} · Attempt {self.model.attempt_id}",
+            "r  Rerun/invalidate node through DAG ordering (does not interrupt an active run)",
+            "c  Cancel this node's active execution",
+            "p  Pause whole workflow: drain admitted work, stop new admission",
+            "u  Resume paused workflow",
+            "C  Cancel whole workflow Attempt",
+            "A running pass drains before a pending invalidation starts another pass.",
+            "Request in progress…" if self.action_pending else "Press an action key; m or Esc returns to watch.",
+        ]
+
+    async def _perform_action(self, action: WatchAction, node: str) -> None:
+        try:
+            if self.actions is None:
+                self.model.notice = "Controls unavailable in this read-only watch"
+            else:
+                self.model.notice = await self.actions.perform(action, node)
+        except (NemoClientError, ValueError, RuntimeError) as exc:
+            self.model.notice = "Action failed: " + str(exc)
+        finally:
+            self.action_pending = False
+            self.show_actions = False
+            self.application.invalidate()
 
     def _status(self, width: int, height: int) -> list[str]:
         if width < 100:

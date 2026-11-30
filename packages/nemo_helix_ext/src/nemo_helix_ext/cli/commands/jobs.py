@@ -1346,6 +1346,7 @@ def watch_platform_job(
 
     from nemo_helix_plugin.jobs.watch_types import JobWorkflowEvent
 
+    from nemo_helix_ext.cli.core.job_watch_actions import DagWatchActions
     from nemo_helix_ext.cli.core.job_watch_model import DagWatchModel
     from nemo_helix_ext.cli.core.job_watch_tui import DagWatchApp, interactive_watch_available
 
@@ -1370,9 +1371,14 @@ def watch_platform_job(
             )
             if step_id or task_id:
                 model.notice = "Log collection restricted by --step-id/--task-id; other nodes may have no buffered logs"
-            tui_app = DagWatchApp(model)
             async_platform_client = state.get_async_client()
             async_jobs_client = AsyncJobsClient.from_client(async_platform_client)
+            tui_app = DagWatchApp(
+                model,
+                actions=DagWatchActions(
+                    async_jobs_client, workspace=workspace, job=initial.id, attempt=initial.attempt_id
+                ),
+            )
 
             async def run_tui() -> JobWatchRenderResult:
                 async with async_platform_client:
