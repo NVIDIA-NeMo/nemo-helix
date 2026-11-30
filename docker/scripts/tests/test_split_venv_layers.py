@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -123,6 +124,41 @@ def test_overlay_holds_only_what_changed(tmp_path: Path, venvs: tuple[Path, Path
         str(venv / "lib/site-packages/empty-dir"),
         str(venv / "lib/site-packages/urllib3-2.7.0.dist-info"),
     ]
+
+
+def test_rewritten_file_with_equal_size_and_mtime_is_in_overlay(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    venv = tmp_path / "venv"
+    _write(base / "pkg/module.py", "old\n")
+    _write(venv / "pkg/module.py", "new\n")
+    # Installers can stamp files with a fixed mtime, such as 0.
+    for path in (base / "pkg/module.py", venv / "pkg/module.py"):
+        os.utime(path, ns=(0, 0))
+    overlay = tmp_path / "overlay"
+
+    split_venv_layers.split(base, venv, overlay, tmp_path / "removed.txt")
+
+    assert (overlay / "pkg/module.py").read_text() == "new\n"
+
+
+def test_untouched_file_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = tmp_path / "base"
+    venv = tmp_path / "venv"
+    _write(base / "pkg/module.py", "same\n")
+    (venv / "pkg").mkdir(parents=True)
+    shutil.copystat(base / "pkg", venv / "pkg")
+    # The same inode, as an overlay shows a file the later stage did not touch.
+    os.link(base / "pkg/module.py", venv / "pkg/module.py")
+
+    def fail(*args: object, **kwargs: object) -> bool:
+        raise AssertionError("an untouched file was compared byte for byte")
+
+    monkeypatch.setattr(split_venv_layers, "filecmp", SimpleNamespace(cmp=fail))
+    overlay = tmp_path / "overlay"
+
+    split_venv_layers.split(base, venv, overlay, tmp_path / "removed.txt")
+
+    assert not (overlay / "pkg/module.py").exists()
 
 
 def test_directory_replaced_by_file_is_rejected(tmp_path: Path) -> None:

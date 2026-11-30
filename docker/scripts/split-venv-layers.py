@@ -31,7 +31,10 @@ def _same_file(base: Path, base_stat: os.stat_result, path: Path, path_stat: os.
         return False
     if base_stat.st_size != path_stat.st_size:
         return False
-    if base_stat.st_mtime_ns == path_stat.st_mtime_ns:
+    # Installers can set any mtime (wheel timestamps, SOURCE_DATE_EPOCH, 0), so an equal mtime proves nothing.
+    # Nothing can set the inode change time back: a file the later stage never touched is the base stage's own
+    # file seen through the overlay, with the same ctime. Every other same-size file is compared byte for byte.
+    if base_stat.st_ctime_ns == path_stat.st_ctime_ns and base_stat.st_mtime_ns == path_stat.st_mtime_ns:
         return True
     return filecmp.cmp(base, path, shallow=False)
 
