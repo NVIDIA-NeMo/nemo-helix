@@ -56,9 +56,13 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
 
   // Any other selection replaces the upload; adjusting state during render avoids an effect.
   const stale = upload !== null && selectedPath !== (upload.path ?? null);
-  if (stale) setUpload(null);
+  if (stale) {
+    setUpload(null);
+  }
   const current = stale ? null : upload;
-  if (selectedPath && !current) return null;
+  if (selectedPath && !current) {
+    return null;
+  }
 
   const extensions = acceptedFileExtensions?.join(' or ');
 
@@ -90,7 +94,9 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
       setUpload({ item: { ...item, status: 'success' }, path: uploaded.path });
       onUploaded(uploaded);
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        return;
+      }
       const fallback = "Couldn't upload the file. Try again.";
       setUpload({
         item: {
@@ -122,12 +128,16 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
         value={current?.item}
         // Removing the card calls this without an item, despite the type.
         onValueChange={(item: UploadItem | undefined) => {
-          if (item) void start(item);
+          if (item) {
+            void start(item);
+          }
         }}
         onFileRemove={() => {
           current?.controller?.abort();
           setUpload(null);
-          if (current?.path) onUploadedRemove();
+          if (current?.path) {
+            onUploadedRemove();
+          }
         }}
         slotAnchor="Upload a file"
         attributes={{ UploadInputElement: { 'aria-label': 'Upload a file' } }}
