@@ -172,6 +172,7 @@ runs:
             - 'plugins/nemo-evals/src/nemo_evals/harbor/**'
             - 'plugins/nemo-evals/src/nemo_evals/revisions.py'
             - 'plugins/nemo-evals/src/nemo_evals/sdk/**'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/evals/client.py'
             - 'plugins/nemo-evals/src/nemo_evals/jobs/**'
             - 'plugins/nemo-evals/src/nemo_evals/api/**'
             - 'plugins/nemo-evals/src/nemo_evals/task_refs.py'
