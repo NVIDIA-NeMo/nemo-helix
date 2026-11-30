@@ -10378,7 +10378,6 @@ interface UseModelSearchCoreOptions {
    * filters down to nothing, so an excluded page never stalls the list.
    */
   include?: (model: ModelEntity) => boolean;
-  initialFilters?: ModelFilterValues;
 }
 /**
  * Props for `ModelSelect`, ready to spread. Every field lines up with a prop name so a caller
@@ -10410,7 +10409,7 @@ interface UseModelSearchResult extends ModelSearchProps {
  * const models = useModelSearchCore({ workspace, listModels, enabled: open });
  * return <ModelSelect {...models} value={value} onValueChange={onChange} onOpenChange={setOpen} />;
  */
-declare const useModelSearchCore: ({ workspace, listModels, listProviders, filter, sort, pageSize, enabled, include, initialFilters }: UseModelSearchCoreOptions) => UseModelSearchResult;
+declare const useModelSearchCore: ({ workspace, listModels, listProviders, filter, sort, pageSize, enabled, include }: UseModelSearchCoreOptions) => UseModelSearchResult;
 //#endregion
 //#region src/components/ModelSelectV2/WorkspaceModelSelectCore.d.ts
 interface WorkspaceModelSelectCoreProps extends Omit<ModelSelectProps, keyof ModelSearchProps> {

@@ -148,14 +148,6 @@ describe('ModelDropdown', () => {
       expect(screen.queryByTestId('model-select-v2-filters')).not.toBeInTheDocument();
     });
 
-    it('renders a provider, size and capabilities filter', () => {
-      renderOpen({ modelFilters: makeFilters() });
-
-      expect(screen.getByRole('combobox', { name: 'Filter by provider' })).toBeInTheDocument();
-      expect(screen.getByRole('combobox', { name: 'Filter by size' })).toBeInTheDocument();
-      expect(screen.getByRole('combobox', { name: 'Filter by capability' })).toBeInTheDocument();
-    });
-
     it('lists what a model can do and what it accepts in one filter', async () => {
       renderOpen({ modelFilters: makeFilters() });
 

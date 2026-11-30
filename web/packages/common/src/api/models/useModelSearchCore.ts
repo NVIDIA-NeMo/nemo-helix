@@ -4,7 +4,6 @@
 import { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
 import type { WithFilterOperators } from '@nemo/common/src/api/filterOperators';
 import {
-  EMPTY_MODEL_FILTERS,
   MODEL_CAPABILITY_OPTIONS,
   MODEL_INPUT_MODALITY_OPTIONS,
   MODEL_SIZE_OPTIONS,
@@ -69,7 +68,6 @@ export interface UseModelSearchCoreOptions {
    * filters down to nothing, so an excluded page never stalls the list.
    */
   include?: (model: ModelEntity) => boolean;
-  initialFilters?: ModelFilterValues;
 }
 
 /**
@@ -113,14 +111,16 @@ export const useModelSearchCore = ({
   pageSize = MODEL_SEARCH_PAGE_SIZE,
   enabled = true,
   include,
-  initialFilters = EMPTY_MODEL_FILTERS,
 }: UseModelSearchCoreOptions): UseModelSearchResult => {
   const [search, setSearch] = useState('');
-  const [filterState, setFilterState] = useState({ workspace, values: initialFilters });
+  const [filterState, setFilterState] = useState<{
+    workspace: string | null;
+    values: ModelFilterValues;
+  }>({ workspace, values: {} });
   if (filterState.workspace !== workspace) {
-    setFilterState({ workspace, values: initialFilters });
+    setFilterState({ workspace, values: {} });
   }
-  const filters = filterState.workspace === workspace ? filterState.values : initialFilters;
+  const filters = filterState.values;
   const setFilters = useCallback(
     (values: ModelFilterValues) => setFilterState({ workspace, values }),
     [workspace]

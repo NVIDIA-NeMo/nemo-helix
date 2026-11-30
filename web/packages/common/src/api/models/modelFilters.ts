@@ -23,7 +23,7 @@ const SIZE_BUCKETS = [
 
 export type ModelSizeBucket = (typeof SIZE_BUCKETS)[number]['value'];
 
-export const MODEL_SIZE_BUCKETS: readonly (ModelSizeBucketDefinition & {
+const MODEL_SIZE_BUCKETS: readonly (ModelSizeBucketDefinition & {
   value: ModelSizeBucket;
 })[] = SIZE_BUCKETS;
 
@@ -94,15 +94,10 @@ export const toModelCapabilities = (values: readonly string[]): ModelCapability[
 export const toModelModalities = (values: readonly string[]): ModelModality[] =>
   knownValues(Object.values(ModelModality), values);
 
-export const EMPTY_MODEL_FILTERS: ModelFilterValues = {};
-
-export const countActiveModelFilters = (filters: ModelFilterValues): number =>
-  [filters.providers, filters.capabilities, filters.inputModalities, filters.sizes].filter(
-    (values) => !!values?.length
-  ).length;
-
 export const hasActiveModelFilters = (filters: ModelFilterValues): boolean =>
-  countActiveModelFilters(filters) > 0;
+  [filters.providers, filters.capabilities, filters.inputModalities, filters.sizes].some(
+    (values) => !!values?.length
+  );
 
 const bucketRange = (bucket: ModelSizeBucketDefinition): NumberFilter => {
   if (bucket.maxParameters === undefined) {

@@ -6,7 +6,7 @@ import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ControlledSearchableSelect } from '@nemo/common/src/components/form/ControlledSearchableSelect';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
-import { toInferenceModelEntityId } from '@nemo/common/src/utils/models';
+import { ADAPTERS_INFIX, toInferenceModelEntityId } from '@nemo/common/src/utils/models';
 import type { InferenceParams, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Divider, FormField, Stack, Text } from '@nvidia/foundations-react-core';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -23,8 +23,6 @@ import { useAnonymizerModels } from '@studio/routes/AnonymizerBuilderRoute/useAn
 import { detectorOptions } from '@studio/routes/AnonymizerBuilderRoute/utils';
 import { useCallback, useMemo, useState, type FC } from 'react';
 import { useController, useFormContext, useWatch } from 'react-hook-form';
-
-const ADAPTERS_INFIX = '&adapters/';
 
 const toModelSelection = (modelId: string): ModelSelection | null => {
   if (!modelId) {

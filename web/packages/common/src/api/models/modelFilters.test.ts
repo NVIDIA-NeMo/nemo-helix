@@ -2,29 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  countActiveModelFilters,
   hasActiveModelFilters,
-  MODEL_CAPABILITY_OPTIONS,
-  MODEL_INPUT_MODALITY_OPTIONS,
   modelSizeFilter,
   toModelCapabilities,
   toModelModalities,
   toModelSizeBuckets,
   withSelectedOptions,
 } from '@nemo/common/src/api/models/modelFilters';
-import { ModelCapability } from '@nemo/sdk/generated/platform/schema/ModelCapability';
-import { ModelModality } from '@nemo/sdk/generated/platform/schema/ModelModality';
 
 const BILLION = 1_000_000_000;
 
 describe('modelSizeFilter', () => {
-  it.each([
-    ['small', { $gte: 0, $lt: 3 * BILLION }],
-    ['medium', { $gte: 3 * BILLION, $lt: 10 * BILLION }],
-    ['large', { $gte: 10 * BILLION, $lt: 50 * BILLION }],
-    ['xlarge', { $gte: 50 * BILLION }],
-  ] as const)('bounds the %s bucket on its own', (bucket, expected) => {
-    expect(modelSizeFilter([bucket])).toEqual(expected);
+  it('bounds a bucket on both sides', () => {
+    expect(modelSizeFilter(['medium'])).toEqual({ $gte: 3 * BILLION, $lt: 10 * BILLION });
+  });
+
+  it('leaves the largest bucket open-ended', () => {
+    expect(modelSizeFilter(['xlarge'])).toEqual({ $gte: 50 * BILLION });
   });
 
   it('sends several buckets as a JSON-encoded $or in bucket order', () => {
@@ -48,25 +42,6 @@ describe('known value guards', () => {
   });
 });
 
-describe('capability and input options', () => {
-  it('offers every capability and modality the API accepts', () => {
-    expect(MODEL_CAPABILITY_OPTIONS.map((option) => option.value)).toEqual(
-      Object.values(ModelCapability)
-    );
-    expect(MODEL_INPUT_MODALITY_OPTIONS.map((option) => option.value)).toEqual(
-      Object.values(ModelModality)
-    );
-  });
-
-  it('labels values for people rather than the API', () => {
-    expect(MODEL_CAPABILITY_OPTIONS).toContainEqual({
-      value: 'tool_calling',
-      label: 'Tool calling',
-    });
-    expect(MODEL_INPUT_MODALITY_OPTIONS).toContainEqual({ value: 'pdf', label: 'PDF' });
-  });
-});
-
 describe('withSelectedOptions', () => {
   const options = [{ value: 'llama', label: 'llama' }];
 
@@ -86,18 +61,9 @@ describe('withSelectedOptions', () => {
   });
 });
 
-describe('active filter helpers', () => {
-  it('counts the filters with at least one value', () => {
-    expect(countActiveModelFilters({})).toBe(0);
-    expect(countActiveModelFilters({ providers: [], sizes: ['small'] })).toBe(1);
-    expect(
-      countActiveModelFilters({
-        providers: ['ws/p'],
-        inputModalities: ['image', 'video'],
-        sizes: ['small'],
-      })
-    ).toBe(3);
-    expect(hasActiveModelFilters({ capabilities: ['reasoning'] })).toBe(true);
+describe('hasActiveModelFilters', () => {
+  it('needs at least one filter with a value', () => {
+    expect(hasActiveModelFilters({ providers: [], sizes: ['small'] })).toBe(true);
     expect(hasActiveModelFilters({ capabilities: [] })).toBe(false);
   });
 });

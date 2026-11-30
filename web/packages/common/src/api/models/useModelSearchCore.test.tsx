@@ -171,6 +171,7 @@ describe('useModelSearchCore', () => {
           providers: ['ws1/build', 'ws1/local'],
           capabilities: ['tool_calling', 'reasoning'],
           inputModalities: ['image'],
+          sizes: ['medium'],
         })
       );
 
@@ -183,6 +184,7 @@ describe('useModelSearchCore', () => {
               model_providers: { $in: ['ws1/build', 'ws1/local'] },
               capabilities: { $in: ['tool_calling', 'reasoning'] },
               input_modalities: { $in: ['image'] },
+              parameter_count: { $gte: 3_000_000_000, $lt: 10_000_000_000 },
             },
           })
         )
@@ -191,18 +193,20 @@ describe('useModelSearchCore', () => {
 
     it('sends a single provider as a plain equality', async () => {
       mockListModels.mockResolvedValue(makePage([makeModel('a')], 1, 1));
+      const { result } = renderSearch();
+      await waitFor(() => expect(mockListModels).toHaveBeenCalled());
 
-      renderSearch({ initialFilters: { providers: ['ws1/build'] } });
+      act(() => result.current.modelFilters.onChange({ providers: ['ws1/build'] }));
 
       await waitFor(() =>
-        expect(mockListModels).toHaveBeenCalledWith(
+        expect(mockListModels).toHaveBeenLastCalledWith(
           'ws1',
           expect.objectContaining({ filter: { model_providers: 'ws1/build' } })
         )
       );
     });
 
-    it('drops the filters when the workspace changes', async () => {
+    it('drops the filters on every workspace change', async () => {
       mockListModels.mockResolvedValue(makePage([makeModel('a')], 1, 1));
       const { result, rerender } = renderHook(
         ({ workspace }) => useModelSearchCore({ workspace, listModels: mockListModels }),
@@ -220,24 +224,13 @@ describe('useModelSearchCore', () => {
           expect.not.objectContaining({ filter: expect.anything() })
         )
       );
-    });
 
-    it('keeps the filters dropped after returning to the earlier workspace', async () => {
-      mockListModels.mockResolvedValue(makePage([makeModel('a')], 1, 1));
-      const { result, rerender } = renderHook(
-        ({ workspace }) => useModelSearchCore({ workspace, listModels: mockListModels }),
-        { wrapper: createWrapper(), initialProps: { workspace: 'ws1' } }
-      );
-      act(() => result.current.modelFilters.onChange({ providers: ['ws1/build'] }));
-      await waitFor(() => expect(result.current.modelFilters.values.providers).toHaveLength(1));
-
-      rerender({ workspace: 'ws2' });
       rerender({ workspace: 'ws1' });
 
       expect(result.current.modelFilters.values).toEqual({});
     });
 
-    it('lists providers from every page', async () => {
+    it('lists providers from every page as workspace-qualified options', async () => {
       mockListProviders
         .mockResolvedValueOnce({
           data: [{ workspace: 'ws1', name: 'a' }],
@@ -252,64 +245,42 @@ describe('useModelSearchCore', () => {
       const { result } = renderSearch();
 
       await waitFor(() =>
-        expect(result.current.modelFilters.providerOptions.map((option) => option.value)).toEqual([
-          'ws1/a',
-          'ws1/b',
+        expect(result.current.modelFilters.providerOptions).toEqual([
+          { value: 'ws1/a', label: 'a' },
+          { value: 'ws1/b', label: 'b' },
         ])
-      );
-    });
-
-    it('sends the size as a parameter count range', async () => {
-      mockListModels.mockResolvedValue(makePage([makeModel('mid')], 1, 1));
-
-      renderSearch({ initialFilters: { sizes: ['medium'] } });
-
-      await waitFor(() =>
-        expect(mockListModels).toHaveBeenCalledWith(
-          'ws1',
-          expect.objectContaining({
-            filter: { parameter_count: { $gte: 3_000_000_000, $lt: 10_000_000_000 } },
-          })
-        )
       );
     });
 
     it('leaves out filters whose lists are empty', async () => {
       mockListModels.mockResolvedValue(makePage([makeModel('a')], 1, 1));
+      const { result } = renderSearch();
+      await waitFor(() => expect(mockListModels).toHaveBeenCalled());
 
-      renderSearch({ initialFilters: { providers: [], capabilities: [], sizes: [] } });
+      act(() =>
+        result.current.modelFilters.onChange({ providers: [], capabilities: [], sizes: [] })
+      );
 
       await waitFor(() =>
-        expect(mockListModels).toHaveBeenCalledWith(
+        expect(mockListModels).toHaveBeenLastCalledWith(
           'ws1',
           expect.not.objectContaining({ filter: expect.anything() })
         )
       );
     });
 
-    it('lists providers as workspace-qualified options', async () => {
-      mockListProviders.mockResolvedValue({
-        data: [{ workspace: 'default', name: 'nvidia-build' }],
-      } as unknown as ModelProvidersPage);
+    it('offers a selected provider the list does not include', async () => {
       mockListModels.mockResolvedValue(makePage([makeModel('a')], 1, 1));
-
       const { result } = renderSearch();
+      await waitFor(() => expect(mockListProviders).toHaveBeenCalled());
+
+      act(() => result.current.modelFilters.onChange({ providers: ['other/gone'] }));
 
       await waitFor(() =>
         expect(result.current.modelFilters.providerOptions).toEqual([
-          { value: 'default/nvidia-build', label: 'nvidia-build' },
+          { value: 'other/gone', label: 'other/gone' },
         ])
       );
-    });
-
-    it('offers a selected provider the list does not include', async () => {
-      mockListModels.mockResolvedValue(makePage([makeModel('a')], 1, 1));
-
-      const { result } = renderSearch({ initialFilters: { providers: ['other/gone'] } });
-
-      expect(result.current.modelFilters.providerOptions).toEqual([
-        { value: 'other/gone', label: 'other/gone' },
-      ]);
     });
   });
 });
