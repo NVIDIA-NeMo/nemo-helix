@@ -107,6 +107,12 @@ class GenerateJob(NemoJob):
             EnvironmentVariable(name="DATA_SOURCE", value=spec.data_source),
         ]
 
+        if spec.uses_removed_pii_v2_config:
+            raise HelixJobCompilationError(
+                "config.replace_pii.globals and config.replace_pii.steps were removed in PII replacement v3. "
+                "Configure config.replace_pii.replacement_plan instead."
+            )
+
         if spec.hf_token_secret:
             environment.append(
                 EnvironmentVariable(

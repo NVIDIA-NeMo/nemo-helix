@@ -345,3 +345,34 @@ def test_plugin_job_config_enable_flags_schema():
     assert "enable_synthesis" not in schema["properties"]
     assert "enable_synthesis" in config_schema["properties"]
     assert "enable_replace_pii" in config_schema["properties"]
+
+
+@pytest.mark.parametrize("plan", ["/etc/hosts", "plan.yaml"])
+def test_plugin_job_config_rejects_a_replacement_plan_file(plan):
+    with pytest.raises(ValueError, match="A job cannot read a plan file"):
+        PluginJobConfig.model_validate(
+            {"data_source": DEFAULT_DATA_SOURCE, "config": {"replace_pii": {"replacement_plan": plan}}}
+        )
+
+
+def test_plugin_job_config_loads_a_stored_pii_v2_spec():
+    spec = PluginJobConfig.model_validate(
+        {
+            "data_source": DEFAULT_DATA_SOURCE,
+            "config": {"replace_pii": {"globals": {"locales": ["en_US"]}, "steps": [{"rows": {"update": []}}]}},
+        }
+    )
+
+    assert spec.uses_removed_pii_v2_config is True
+    assert spec.model_dump()["config"]["replace_pii"] == {"schema_version": 3}
+    assert "uses_removed_pii_v2_config" not in spec.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_job_config_compiler_rejects_a_new_pii_v2_job(mock_sdk):
+    spec = PluginJobConfig.model_validate(
+        {"data_source": DEFAULT_DATA_SOURCE, "config": {"replace_pii": {"steps": []}}}
+    )
+
+    with pytest.raises(HelixJobCompilationError, match="removed in PII replacement v3"):
+        await _compile(spec, mock_sdk)
