@@ -62,6 +62,39 @@ def test_deployment_context_enforces_runtime_boundary(tmp_path: Path) -> None:
         _context(tmp_path, runtime="kind", port_forward=None)
 
 
+@pytest.mark.parametrize("runtime", ["compose", "kind"])
+@pytest.mark.parametrize("partial_output", ["partial output", b"partial output\xff", None])
+def test_deployment_diagnostics_preserve_timeout_output_and_continue(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: DeploymentRuntime,
+    partial_output: str | bytes | None,
+) -> None:
+    context = _context(tmp_path, runtime=runtime, port_forward=_port_forward(tmp_path) if runtime == "kind" else None)
+    commands: list[list[str]] = []
+    timeout_index = 0 if runtime == "kind" else 1
+
+    def capture(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        if len(commands) - 1 == timeout_index:
+            raise subprocess.TimeoutExpired(command, 30, output=partial_output, stderr=partial_output)
+        return subprocess.CompletedProcess(command, 0, stdout="first\nsecond\n", stderr="")
+
+    monkeypatch.setenv("E2E_SERVICES_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(runtime_host, "run_process", capture)
+    HostAuthIdpRuntime(context).collect_deployment_diagnostics(workspace="workspace", name="deployment")
+
+    output = tmp_path / "deployments" / "deployment"
+    timed_out = (output / ("describe.txt" if runtime == "kind" else "first.log")).read_text()
+    assert "timeout: 30s" in timed_out
+    assert repr(commands[timeout_index]) in timed_out
+    assert "stdout:" in timed_out and "stderr:" in timed_out
+    if partial_output is not None:
+        assert timed_out.count("partial output") == 2
+    assert len(commands) == 3
+    assert (output / ("previous.txt" if runtime == "kind" else "second.log")).read_text() == "first\nsecond\n"
+
+
 def test_deployment_context_writer_requires_explicit_gateway_port(tmp_path: Path) -> None:
     manifest = Path("contrib/auth/authentik/manifest.yaml")
     arguments = argparse.Namespace(

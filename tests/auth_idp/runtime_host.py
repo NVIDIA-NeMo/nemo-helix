@@ -5,6 +5,7 @@ import os
 from dataclasses import replace
 from os import kill
 from pathlib import Path
+from subprocess import TimeoutExpired
 from subprocess import run as run_process
 
 import httpx
@@ -291,7 +292,27 @@ class HostAuthIdpRuntime:
         selector = f"nemo.nvidia.com/deployment-workspace={workspace},nemo.nvidia.com/deployment-name={name}"
 
         def capture(filename: str, command: list[str]) -> str:
-            result = run_process(command, capture_output=True, text=True, timeout=30, check=False)
+            try:
+                result = run_process(command, capture_output=True, text=True, timeout=30, check=False)
+            except TimeoutExpired as exc:
+                streams = [
+                    stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream or ""
+                    for stream in (exc.stdout, exc.stderr)
+                ]
+                (output / filename).write_text(
+                    "\n".join(
+                        (
+                            f"command: {command!r}",
+                            f"timeout: {exc.timeout}s",
+                            "stdout:",
+                            streams[0],
+                            "stderr:",
+                            streams[1],
+                        )
+                    ),
+                    encoding="utf-8",
+                )
+                return ""
             (output / filename).write_text(result.stdout + result.stderr, encoding="utf-8")
             return result.stdout if result.returncode == 0 else ""
 
