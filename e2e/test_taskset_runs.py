@@ -175,7 +175,8 @@ def test_taskset_run_on_kubernetes(
 
     if exchange is not None:
         with subtests.test("workload identity"):
-            pods = driver.job_pods()  # image-build and task Jobs; their pods outlive the test (TTL 1 h)
+            # Every Job pod seen, `wait` included: a succeeded step's pods are deleted with its Job.
+            pods = driver.job_pods()
             driver.evidence.record("test_1", job_pods=pods)
             assert os.environ.get("NHX_E2E_KUBE_CONTEXT"), "[identity] needs NHX_E2E_KUBE_CONTEXT"
             # Whom the row meant to submit as: an inherited NHX_ACCESS_TOKEN could have submitted as someone else.

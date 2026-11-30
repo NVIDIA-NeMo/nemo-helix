@@ -393,6 +393,9 @@ class RunDriver:
         self.run_ids: dict[str, str] = {}  # key -> run ID, once submit printed one
         self.unresolved: list[str] = []  # keys submitted without a known run ID yet
         self.settled: set[str] = set()  # run IDs seen in a terminal phase
+        # Every Job pod seen so far, by name: the Jobs controller deletes a succeeded step's Job, and its pods with it,
+        # so `wait` samples them while the run is in flight.
+        self.seen_pods: dict[str, JobPod] = {}
 
     # --- Calls -----------------------------------------------------------------------------------------------
 
@@ -511,6 +514,7 @@ class RunDriver:
             if self._clock() + poll >= deadline:
                 states = {task.name: _value(task.task.phase) if task.task else "waiting" for task in status.tasks}
                 raise AssertionError(f"[dispatch] run {run_id} still {phase} after {cap:.0f} s; tasks: {states}")
+            self._sample_job_pods()
             self._sleep(poll)
 
     def wait_for[T](
@@ -589,14 +593,23 @@ class RunDriver:
         return snapshot
 
     def job_pods(self, cap: float = 30) -> list[JobPod]:
-        """The pods of this workspace's Jobs, without storage cleanup; none without a kube context."""
+        """The pods of this workspace's Jobs, without storage cleanup, that exist now or were seen by an earlier call;
+        none without a kube context. A pod seen again replaces its earlier view."""
         if self._kube_context is None:
             return []
         selector = f"{_JOB_WORKSPACE_LABEL}={self.workspace},{_NOT_STORAGE_CLEANUP}"
         args = ["--context", self._kube_context, "get", "pods", "-A", "-l", selector]
         out = self._kubectl([*args, "-o", "json"], self.sec_left(cap))
         assert out.returncode == 0, f"[identity] kubectl get pods failed: {out.stderr.strip()}"
-        return parse_job_pods(json.loads(out.stdout))
+        self.seen_pods.update({pod.name: pod for pod in parse_job_pods(json.loads(out.stdout))})
+        return list(self.seen_pods.values())
+
+    def _sample_job_pods(self) -> None:
+        """Record the Job pods that exist now, for ``job_pods`` to report after their Jobs are gone. Never raises."""
+        try:
+            self.job_pods(cap=10)
+        except (AssertionError, subprocess.TimeoutExpired, ValueError, OSError):
+            pass  # a missed sample only narrows the evidence; the check still sees later ones
 
     def build_failure(self, step: str, since: datetime) -> str | None:
         """Why an image build started at or after ``since`` failed, when one did: ``[image-build] <job>: <error>``.

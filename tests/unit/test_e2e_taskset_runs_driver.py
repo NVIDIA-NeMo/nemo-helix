@@ -509,6 +509,41 @@ def test_wait_fails_with_the_last_state_after_its_cap(tmp_path: Path) -> None:
     assert 1 < len(nemo.calls) <= 13
 
 
+def test_wait_keeps_the_job_pods_it_saw_after_their_job_is_deleted(tmp_path: Path) -> None:
+    running = status_body(phase="running", result_state="pending", task_phases=("registered", "registered"))
+    listings = [[pod_body("task-1", "j1")], [pod_body("task-1", "j1"), pod_body("task-2", "j2")], []]
+
+    def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        items = listings.pop(0) if listings else []
+        return subprocess.CompletedProcess(args, 0, json.dumps({"items": items}), "")
+
+    driver, _ = make_driver(
+        tmp_path,
+        replies(done(running), done(running), done(status_body())),
+        Clock(),
+        kube_context="kind-e2e",
+        kubectl=kubectl,
+    )
+
+    driver.wait("test_1", RUN, cap=600)
+
+    assert [pod.name for pod in driver.job_pods()] == ["task-1", "task-2"]  # the last listing is empty
+
+
+def test_wait_rides_out_a_failing_kubectl(tmp_path: Path) -> None:
+    running = status_body(phase="running", result_state="pending", task_phases=("registered", "registered"))
+
+    def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 1, "", "connection refused")
+
+    driver, _ = make_driver(
+        tmp_path, replies(done(running), done(status_body())), Clock(), kube_context="kind-e2e", kubectl=kubectl
+    )
+
+    assert driver.wait("test_1", RUN, cap=600).run.phase == "completed"
+    assert driver.seen_pods == {}
+
+
 def replies(*items: subprocess.CompletedProcess[str] | Exception) -> Respond:
     """Answers each call with the next item, raising it when it's an exception."""
     queue = list(items)
