@@ -1311,7 +1311,7 @@ def delete_session(
     """Delete all current traces and spans in a session (workspace Admin required).
 
     Annotations and evaluator results are retained. Later ingestion can recreate
-    telemetry. Live or unresolved evaluations protect the session from deletion.
+    telemetry. Any evaluation association protects the session from deletion.
     Pass --yes in scripts. After a storage failure, repeat the same command even
     if sessions get returns 404: the retry can repair unfinished index cleanup.
 
@@ -1334,8 +1334,8 @@ def delete_session(
         guidance = {
             403: "Requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).",
             404: "Session is missing or already removed.",
-            409: "Deletion is blocked by a protected evaluation, conflicting ownership, or competing cleanup. "
-            "Resolve the reported conflict before retrying; do not delete evaluations automatically.",
+            409: "Deletion is blocked by an evaluation association, active intake, or conflicting ownership. "
+            "Retry after intake completes. Sessions associated with evaluations cannot be deleted.",
             503: "Cleanup may be incomplete. Retry later; an administrator may need to recover an interrupted write. "
             "Use this command with the same workspace and session, "
             "even if sessions get returns 404.",
