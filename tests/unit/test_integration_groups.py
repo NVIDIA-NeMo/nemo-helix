@@ -23,11 +23,12 @@ _INTEGRATION_TEST = "import pytest\n@pytest.mark.integration\n@pytest.mark.xdist
 # probe names so already-imported real test modules cannot replace these.
 _PROBES = {
     "services/core/auth/tests/test_group_probe_auth.py": "auth",
-    "services/core/jobs/tests/integration/test_group_probe_jobs.py": "auth",
-    "services/core/models/tests/test_group_probe_models.py": "models",
-    "services/core/secrets/tests/test_group_probe_secrets.py": "models",
+    "services/core/jobs/tests/integration/test_group_probe_jobs.py": "core",
+    "services/core/models/tests/test_group_probe_models.py": "core",
+    "services/core/secrets/tests/test_group_probe_secrets.py": "core",
+    "tests/auth/test_group_probe_root_auth.py": "auth",
     "services/intake/tests/test_group_probe_intake.py": "services",
-    "plugins/nemo-evals/tests/test_group_probe_evals.py": "models",
+    "plugins/nemo-evals/tests/test_group_probe_evals.py": "platform",
     "plugins/nemo-agents/tests/test_group_probe_agents.py": "platform",
     "tests/integration/test_group_probe_root.py": "platform",
 }
@@ -135,7 +136,7 @@ def test_group_runs_slowest_scopes_first(pytester: pytest.Pytester, monkeypatch:
         f"{fast}::test_two",
         f"{slow}::test_slow",
     ]
-    assert list(_collect(pytester, "-m", "integration", "--integration-group=models")) == [
+    assert list(_collect(pytester, "-m", "integration", "--integration-group=core")) == [
         f"{slow}::test_slow",
         f"{fast}::test_one",
         f"{fast}::test_two",
@@ -147,7 +148,7 @@ def test_every_path_lands_in_exactly_one_group() -> None:
     for prefixes in INTEGRATION_GROUPS.values():
         for prefix in prefixes:
             assert integration_group(PurePath(prefix, "tests", "test_x.py")) in INTEGRATION_GROUPS
-    assert integration_group(PurePath("services/core/authz/tests/test_x.py")) == "services"
+    assert integration_group(PurePath("services/core/authz/tests/test_x.py")) == "core"
     assert integration_group(PurePath("packages/nhx_common/tests/test_x.py")) == integration_groups.DEFAULT_GROUP
 
 

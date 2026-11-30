@@ -36,16 +36,17 @@ reusable actions, and supporting docs.
   `CI status` gate.
 
   Python integration tests run in four duration-balanced groups with four xdist
-  workers each, assigned by path prefix: `auth` (core auth, inference gateway,
-  jobs), `models` (core models, secrets, files, and the evals plugin), `services` (every other service),
-  and `platform` (plugins, packages, and root tests). A group collects only its
-  own files that can hold integration tests, and runs its slowest tests first.
-  Reports and crash dumps are separate per group; the coverage comment combines
-  raw data from every group and fails when one is missing.
+  workers each, assigned by path prefix: `auth` (the auth service and the root
+  `tests/auth` suite), `core` (the rest of `services/core`), `services` (every
+  other service), and `platform` (plugins, packages, and other root tests). A
+  group collects only its own files that can hold integration tests, and runs
+  its slowest tests first. Reports and crash dumps are separate per group; the
+  coverage comment combines raw data from every group and fails when one is
+  missing.
 
   Local `make test-integration` still runs the entire suite. To select a group,
   use `make test-integration PYTEST_EXTRA=--integration-group=services` (or
-  `auth`, `models`, `platform`). Allocation lives in `tests/integration_groups.py`.
+  `auth`, `core`, `platform`). Allocation lives in `tests/integration_groups.py`.
   Grouping does not change whether integration tests block merges or introduce
   retries.
 
