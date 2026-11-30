@@ -36,6 +36,8 @@ from nemo_helix_plugin.cli_options import (
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     WorkspaceOption,
     YesOption,
 )
@@ -114,8 +116,8 @@ class ExampleCLI(NemoCLI):
         def list_middleware_configs(
             ctx: typer.Context,
             workspace: WorkspaceOption = None,
-            page: Optional[int] = typer.Option(None, "--page", help="Page number (1-indexed)."),
-            page_size: Optional[int] = typer.Option(None, "--page-size", help="Items per page (max 100)."),
+            page: PageOption = None,
+            page_size: PageSizeOption = None,
             sort: Optional[str] = typer.Option(None, "--sort", help="Sort field; prefix with '-' for descending."),
             output_format: ListOutputFormatOption = None,
             no_truncate: NoTruncateOption = None,
