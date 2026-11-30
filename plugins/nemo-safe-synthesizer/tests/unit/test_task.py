@@ -255,7 +255,7 @@ def pii_task(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_SOURCE", "default/data#input.csv")
     monkeypatch.setenv(task_main.NEMO_JOB_STEP_CONFIG_FILE_PATH_ENVVAR, str(config_path))
     monkeypatch.setenv(task_main.EPHEMERAL_TASK_STORAGE_PATH_ENVVAR, str(tmp_path / "save"))
-    monkeypatch.setenv("CLASSIFY_LLM_ENDPOINT_PATH", PROVIDER_PATH)
+    monkeypatch.setenv("PII_INFERENCE_ENDPOINT_PATH", PROVIDER_PATH)
     monkeypatch.setenv("NHX_MODELS_URL", "http://models.test/")
     for name in ("NSS_INFERENCE_ENDPOINT", "NSS_INFERENCE_KEY", "NSS_INFERENCE_MODEL"):
         monkeypatch.delenv(name, raising=False)
@@ -290,7 +290,7 @@ def test_pii_inference_falls_back_to_the_direct_platform_url_without_a_proxy(pii
 
 
 def test_without_a_model_provider_no_proxy_starts_and_inference_is_left_to_nss(pii_task, monkeypatch):
-    monkeypatch.delenv("CLASSIFY_LLM_ENDPOINT_PATH")
+    monkeypatch.delenv("PII_INFERENCE_ENDPOINT_PATH")
 
     pii_task.main.run_from_env()
 

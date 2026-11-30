@@ -16,6 +16,7 @@ from pydantic.json_schema import SkipJsonSchema
 logger = logging.getLogger(__name__)
 
 DEFAULT_PRETRAINED_MODEL = "HuggingFaceTB/SmolLM3-3B"
+PII_INFERENCE_ENDPOINT_PATH_ENVVAR = "PII_INFERENCE_ENDPOINT_PATH"
 
 
 def drop_removed_pii_v2_fields(config: dict[str, Any]) -> bool:

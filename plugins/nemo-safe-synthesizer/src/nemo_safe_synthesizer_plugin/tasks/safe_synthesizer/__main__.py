@@ -50,6 +50,7 @@ from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.observability import initialize_observability
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 from nemo_safe_synthesizer_plugin.job_config import (
+    PII_INFERENCE_ENDPOINT_PATH_ENVVAR,
     SafeSynthesizerJobConfig,
     parse_pretrained_model_job_ref,
 )
@@ -323,14 +324,14 @@ def _pii_model_id(job_config: SafeSynthesizerJobConfig) -> str | None:
 @contextmanager
 def _pii_inference(job_config: SafeSynthesizerJobConfig) -> Generator[PiiInference | None, None, None]:
     """Route PII inference to the job's model provider as the job's own identity."""
-    endpoint_path = os.environ.get("CLASSIFY_LLM_ENDPOINT_PATH")
+    endpoint_path = os.environ.get(PII_INFERENCE_ENDPOINT_PATH_ENVVAR)
     if not endpoint_path:
         yield None
         return
     model_id = _pii_model_id(job_config)
     if not model_id:
         logger.warning(
-            "CLASSIFY_LLM_ENDPOINT_PATH is set but config.replace_pii.llm.model_id is not. "
+            f"{PII_INFERENCE_ENDPOINT_PATH_ENVVAR} is set but config.replace_pii.llm.model_id is not. "
             "PII inference will not use the model provider."
         )
         yield None
@@ -343,7 +344,7 @@ def _pii_inference(job_config: SafeSynthesizerJobConfig) -> Generator[PiiInferen
             models_url = os.environ.get("NHX_MODELS_URL")
             if not models_url:
                 logger.warning(
-                    "CLASSIFY_LLM_ENDPOINT_PATH is set but NHX_MODELS_URL is not available. "
+                    f"{PII_INFERENCE_ENDPOINT_PATH_ENVVAR} is set but NHX_MODELS_URL is not available. "
                     "PII inference may not work correctly."
                 )
                 yield None

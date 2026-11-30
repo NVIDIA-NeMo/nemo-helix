@@ -35,7 +35,11 @@ from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_safe_synthesizer.config.replace_pii import AUTO_DISCOVERY
 from nemo_safe_synthesizer_plugin.config import config as plugin_config
-from nemo_safe_synthesizer_plugin.job_config import SafeSynthesizerJobConfig, parse_pretrained_model_job_ref
+from nemo_safe_synthesizer_plugin.job_config import (
+    PII_INFERENCE_ENDPOINT_PATH_ENVVAR,
+    SafeSynthesizerJobConfig,
+    parse_pretrained_model_job_ref,
+)
 from nemo_safe_synthesizer_plugin.jobs.result_schemas import EvaluationReportData, SafeSynthesizerSummary
 from pydantic import BaseModel
 
@@ -133,7 +137,7 @@ class GenerateJob(NemoJob):
                 ) from e
             nim_endpoint_url = models.get_provider_route_openai_url(provider)
             parsed_url = urlparse(nim_endpoint_url)
-            environment.append(EnvironmentVariable(name="CLASSIFY_LLM_ENDPOINT_PATH", value=parsed_url.path))
+            environment.append(EnvironmentVariable(name=PII_INFERENCE_ENDPOINT_PATH_ENVVAR, value=parsed_url.path))
             logger.info("Configured NIM endpoint URL: %s (provider: %s)", nim_endpoint_url, pii_model_provider)
 
         if spec.hf_token_secret:

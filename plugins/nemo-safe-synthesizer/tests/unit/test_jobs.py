@@ -159,7 +159,7 @@ async def test_job_config_compiler_with_pii_model_provider(mock_sdk, models_clie
     step = next(iter(result["steps"]))
     assert step["executor"]["provider"] == "gpu"
     env = {e["name"]: e.get("value") for e in step.get("environment", [])}
-    assert env["CLASSIFY_LLM_ENDPOINT_PATH"] == "/apis/inference-gateway/v2/workspaces/default/provider/my-nim/-/v1"
+    assert env["PII_INFERENCE_ENDPOINT_PATH"] == "/apis/inference-gateway/v2/workspaces/default/provider/my-nim/-/v1"
 
 
 @pytest.mark.asyncio
