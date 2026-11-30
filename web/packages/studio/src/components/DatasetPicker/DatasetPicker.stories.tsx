@@ -92,8 +92,7 @@ function Harness(): ReactElement {
 }
 
 const meta = {
-  // Shares the FilesetPicker's title so these sit beside its stories.
-  title: 'UI/FilesetPicker',
+  title: 'Components/DatasetPicker',
   component: Harness,
   parameters: {
     msw: {
@@ -110,8 +109,8 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 /** Pick "New dataset" to open the Create Dataset panel; the dataset it creates becomes the value. */
-export const CreateDataset: Story = {};
+export const Default: Story = {};
 
-export const CreateDatasetInEmptyWorkspace: Story = {
+export const EmptyWorkspace: Story = {
   parameters: { msw: { handlers: filesApi([]) } },
 };
