@@ -39,6 +39,13 @@ variable "NHX_PYTHON_IMAGE" {
   default = "python:3.13.18-slim-trixie"
 }
 
+# Week whose Debian packages nhx-python-base installs, named by the date its week starts (Tuesday,
+# 15:00 UTC). Empty uses the current week, so the registry cache re-runs the OS package upgrade once a
+# week. Set it to rebuild on a fixed package set.
+variable "NHX_OS_PACKAGES_WEEK" {
+  default = ""
+}
+
 variable "DISTROLESS_BASE_3_13" {
   # NGC 3.13-v4.1.3 (2026-09-09) ships CPython 3.13.15 and OpenSSL 3.5.7,
   # clearing the interpreter and OpenSSL CVEs open against 3.13-v4.0.9.
@@ -311,6 +318,18 @@ function "maybe_registry_cache_from" {
     and(notequal(CACHE_REGISTRY_BACKUP, ""), notequal(BAKE_CACHE_SOURCE_BRANCH, "")) ? "type=registry,ref=${CACHE_REGISTRY_BACKUP}/${name}:${CACHE_VERSION}-${BAKE_CACHE_SOURCE_BRANCH}-linux-arm64" : "",
     and(notequal(CACHE_REGISTRY_BACKUP, ""), notequal(BAKE_CACHE_SOURCE_BRANCH, "")) ? "type=registry,ref=${CACHE_REGISTRY_BACKUP}/${name}:${CACHE_VERSION}-${BAKE_CACHE_SOURCE_BRANCH}-linux-amd64" : "",
   ]
+}
+
+# Tuesday 15:00 UTC, when main merges are frequent, so main writes the refreshed cache soon after the
+# change and few pull requests build in between.
+function "os_packages_week_of" {
+  params = [now]
+  result = formatdate("YYYY-MM-DD", timeadd(timeadd(now, "-15h"), format("-%dh", 24 * { Tue = 0, Wed = 1, Thu = 2, Fri = 3, Sat = 4, Sun = 5, Mon = 6 }[formatdate("EEE", timeadd(now, "-15h"))])))
+}
+
+function "os_packages_week" {
+  params = []
+  result = notequal(NHX_OS_PACKAGES_WEEK, "") ? NHX_OS_PACKAGES_WEEK : os_packages_week_of(timestamp())
 }
 
 function "get_platforms" {
@@ -611,7 +630,8 @@ target "nhx-python-base" {
   context    = "."
   dockerfile = "docker/base/Dockerfile.nhx-python-base"
   args = {
-    NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
+    NHX_PYTHON_IMAGE     = "${NHX_PYTHON_IMAGE}"
+    NHX_OS_PACKAGES_WEEK = os_packages_week()
   }
   cache-to   = maybe_registry_cache_to("nhx-python-base")
   cache-from = maybe_registry_cache_from("nhx-python-base")
@@ -625,7 +645,8 @@ target "nhx-python-deps-base" {
   context    = "."
   dockerfile = "docker/base/Dockerfile.nhx-python-base"
   args = {
-    NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
+    NHX_PYTHON_IMAGE     = "${NHX_PYTHON_IMAGE}"
+    NHX_OS_PACKAGES_WEEK = os_packages_week()
   }
   # Shares nhx-python-toolchain with nhx-python-base, so that target's cache covers the slow steps.
   cache-from = maybe_registry_cache_from("nhx-python-base")
@@ -637,7 +658,8 @@ target "nhx-python-base-builder" {
   context    = "."
   dockerfile = "docker/base/Dockerfile.nhx-python-base"
   args = {
-    NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
+    NHX_PYTHON_IMAGE     = "${NHX_PYTHON_IMAGE}"
+    NHX_OS_PACKAGES_WEEK = os_packages_week()
   }
   cache-to   = maybe_registry_cache_to("nhx-python-base")
   cache-from = maybe_registry_cache_from("nhx-python-base")
@@ -651,7 +673,8 @@ target "nhx-python-dev-base" {
   context    = "."
   dockerfile = "docker/base/Dockerfile.nhx-python-base"
   args = {
-    NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
+    NHX_PYTHON_IMAGE     = "${NHX_PYTHON_IMAGE}"
+    NHX_OS_PACKAGES_WEEK = os_packages_week()
   }
   cache-from = maybe_registry_cache_from("nhx-python-dev-base")
   platforms  = get_platforms()
@@ -662,7 +685,8 @@ target "nhx-python-dev-base-builder" {
   context    = "."
   dockerfile = "docker/base/Dockerfile.nhx-python-base"
   args = {
-    NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
+    NHX_PYTHON_IMAGE     = "${NHX_PYTHON_IMAGE}"
+    NHX_OS_PACKAGES_WEEK = os_packages_week()
   }
   cache-to   = maybe_registry_cache_to("nhx-python-dev-base")
   cache-from = maybe_registry_cache_from("nhx-python-dev-base")
