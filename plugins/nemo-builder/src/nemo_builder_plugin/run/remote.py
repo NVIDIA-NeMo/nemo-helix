@@ -68,6 +68,9 @@ class RemoteBuild:
     timeout_seconds: int
     #: ``builder.remote.settings``, which the builder doesn't read.
     settings: Mapping[str, str] = field(default_factory=dict)
+    #: ``helper`` for an image that isn't a workload's main container, such as a sidecar; None otherwise. A client
+    #: may skip checks that start the image as a main container.
+    role: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +217,7 @@ class RemoteBuildDriver:
             target=f"{image.registry}/{image.repository}:{image.tag}",
             timeout_seconds=self._config.build_timeout_seconds,
             settings=self._config.settings,
+            role=image.role,
         )
         # The upload counts against the build's time: no build is started once that time has passed.
         deadline = self._monotonic() + build.timeout_seconds

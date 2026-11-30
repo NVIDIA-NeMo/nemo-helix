@@ -122,14 +122,18 @@ def _image(name: str) -> RemoteBuildImage:
 
 
 def _driver(
-    service: RemoteBuildService, rows: FakeRows, *names: str, stop: FakeStop | None = None
+    service: RemoteBuildService,
+    rows: FakeRows,
+    *names: str,
+    stop: FakeStop | None = None,
+    images: list[RemoteBuildImage] | None = None,
 ) -> RemoteBuildDriver:
     stop = stop or FakeStop()
     return RemoteBuildDriver(
         service,
         rows,
         cast(FilesClient, None),
-        RemoteBuildStepConfig(images=[_image(n) for n in names or ("a",)], build_timeout_seconds=60),
+        RemoteBuildStepConfig(images=images or [_image(n) for n in names or ("a",)], build_timeout_seconds=60),
         workspace="default",
         job_uid="uid",
         credential=CREDENTIAL,
@@ -314,3 +318,9 @@ def _remove_redacting_filters() -> None:
     for handler in logging.getLogger().handlers:
         for found in [f for f in handler.filters if isinstance(f, remote._Redacting)]:
             handler.removeFilter(found)
+
+
+def test_the_role_reaches_the_service(tmp_path: Path) -> None:
+    service, rows = FakeService(), FakeRows("a")
+    assert _driver(service, rows, images=[_image("a").model_copy(update={"role": "helper"})]).run(tmp_path) == 0
+    assert [build.role for build in service.builds] == ["helper"]

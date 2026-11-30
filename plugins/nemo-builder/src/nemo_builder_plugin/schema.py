@@ -232,6 +232,16 @@ class BuildSpec(BaseModel):
         ),
     )
 
+    # Left out of dumps when unset, so a spec without it keeps its request digest.
+    role: Literal["helper"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "`helper` for an image that isn't a workload's main container, such as a sidecar. With `backend: remote` "
+            "it is passed to the build service's client. Omit it for every other image."
+        ),
+    )
+
     _platform_name = field_validator("platform", mode="before")(platform_name)
 
     @model_validator(mode="after")

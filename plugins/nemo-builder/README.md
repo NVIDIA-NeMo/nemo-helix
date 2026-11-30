@@ -324,6 +324,7 @@ job, and each spec becomes one `ContainerImage` row.
 | `dockerfile` | Path relative to the context, or an absolute path to a file inside one of the spec's `mounts`. `..` is rejected. Defaults to `Dockerfile`. A copy takes none. |
 | `mounts` | Optional. Files the build's `RUN` instructions read that the context mustn't hold: see [Mounting files into a build](#mounting-files-into-a-build). A copy takes none. |
 | `platform` | Passed to kaniko. Defaults to `linux/amd64`. |
+| `role` | Optional. `helper` marks an image that isn't a workload's main container, such as a sidecar. The in-cluster build ignores it; with `backend: remote` it is passed to the build service's client. |
 | `output.repository`, `output.tag` | Optional. Where the image is published, within your workspace's part of the registry. Tags containing `--` or starting with `sha256-` are reserved for system tags and signatures. |
 
 A misspelt field is a `422`, never silently ignored.

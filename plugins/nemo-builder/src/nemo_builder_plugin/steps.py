@@ -203,6 +203,7 @@ class RemoteBuildImage(BaseModel):
     registry: str
     repository: str
     tag: str = Field(description="The system tag the service publishes the image under.")
+    role: str | None = Field(default=None, exclude_if=lambda value: value is None, description="The spec's `role`.")
 
 
 class RemoteBuildStepConfig(BaseModel):

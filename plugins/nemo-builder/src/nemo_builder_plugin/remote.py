@@ -94,6 +94,7 @@ class RemoteBackend:
                     registry=image.placed.registry,
                     repository=image.placed.repository,
                     tag=image.placed.system_tag,
+                    role=image.spec.role,
                 )
                 for image in plan.images
             ],
