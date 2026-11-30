@@ -58,18 +58,6 @@ export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
     [data]
   );
 
-  const fileMissing = Boolean(
-    value.filePath && data && !files.some((file) => file.path === value.filePath)
-  );
-  // A saved path fills the list, which hides the listbox's own empty-state message.
-  const fileError =
-    errorText ??
-    (fileMissing
-      ? `This file is no longer in this ${noun.one}. Select another one.`
-      : isError
-        ? `Couldn't load the files in this ${noun.one}. Try again later.`
-        : undefined);
-
   const extensions = acceptedFileExtensions?.join(' or ');
   const eligibleCount = files.filter((file) =>
     isAcceptedFileType(file.path, acceptedFileExtensions)
@@ -101,8 +89,8 @@ export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
           id={fileFieldId}
           slotLabel={fileLabel}
           slotHelp={fileHelp}
-          slotError={fileError}
-          status={fileError ? 'error' : undefined}
+          slotError={errorText}
+          status={errorText ? 'error' : undefined}
           required={filesetPickerProps.required}
         >
           {({ status }) => (

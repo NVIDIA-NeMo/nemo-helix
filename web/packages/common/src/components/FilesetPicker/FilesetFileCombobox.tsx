@@ -6,7 +6,7 @@ import type { FilesetPickerNoun } from '@nemo/common/src/components/FilesetPicke
 import { TextInputSpinner } from '@nemo/common/src/components/form/TextInputSpinner';
 import { isAcceptedFileType } from '@nemo/common/src/utils/file';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
-import { Combobox, type ComboboxEntry, Text } from '@nvidia/foundations-react-core';
+import { Combobox, type ComboboxEntry } from '@nvidia/foundations-react-core';
 import { type FC, useMemo } from 'react';
 
 export interface FilesetFileComboboxProps {
@@ -40,34 +40,24 @@ export const FilesetFileCombobox: FC<FilesetFileComboboxProps> = ({
     ? `Needs ${acceptedFileExtensions.join(' or ')}`
     : undefined;
 
-  const items = useMemo<ComboboxEntry[]>(() => {
-    const entries: ComboboxEntry[] = files.map((file) => {
-      const eligible = isAcceptedFileType(file.path, acceptedFileExtensions);
-      return {
-        value: file.path,
-        filterValue: file.path,
-        disabled: !eligible,
-        children: (
-          <FilesetFileRow file={file} ineligibleReason={eligible ? undefined : ineligibleReason} />
-        ),
-      };
-    });
-    // KUI only labels the input for a value that is an item, so a path missing from the listing
-    // stays as a disabled row and the input keeps showing it.
-    if (value && !isLoading && !files.some((file) => file.path === value)) {
-      entries.unshift({
-        value,
-        filterValue: value,
-        disabled: true,
-        children: (
-          <Text kind="body/regular/sm" className="text-secondary">
-            {value}
-          </Text>
-        ),
-      });
-    }
-    return entries;
-  }, [files, acceptedFileExtensions, ineligibleReason, value, isLoading]);
+  const items = useMemo<ComboboxEntry[]>(
+    () =>
+      files.map((file) => {
+        const eligible = isAcceptedFileType(file.path, acceptedFileExtensions);
+        return {
+          value: file.path,
+          filterValue: file.path,
+          disabled: !eligible,
+          children: (
+            <FilesetFileRow
+              file={file}
+              ineligibleReason={eligible ? undefined : ineligibleReason}
+            />
+          ),
+        };
+      }),
+    [files, acceptedFileExtensions, ineligibleReason]
+  );
 
   const emptyMessage = isError
     ? "Couldn't load files"

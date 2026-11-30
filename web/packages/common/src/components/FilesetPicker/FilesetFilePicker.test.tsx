@@ -179,29 +179,6 @@ describe('FilesetFilePickerCore', () => {
     expect(await screen.findByText('This dataset has no files')).toBeInTheDocument();
   });
 
-  it('flags a saved file that is no longer in the fileset', async () => {
-    render(
-      withQueryClient(<Harness initial={{ filesetRef: 'default/eval-a', filePath: 'gone.csv' }} />)
-    );
-
-    expect(
-      await screen.findByText('This file is no longer in this dataset. Select another one.')
-    ).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('gone.csv');
-  });
-
-  it('reports a failed file listing on the field even with a saved file', async () => {
-    listFilesetFiles.mockRejectedValue(new Error('boom'));
-    render(
-      withQueryClient(<Harness initial={{ filesetRef: 'default/eval-a', filePath: 'a.csv' }} />)
-    );
-
-    expect(
-      await screen.findByText("Couldn't load the files in this dataset. Try again later.")
-    ).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('a.csv');
-  });
-
   it('clears the file when the fileset changes', async () => {
     const onValue = vi.fn();
     render(
