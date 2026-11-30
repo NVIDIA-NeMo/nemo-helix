@@ -1,6 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import {
+  MODEL_CAPABILITY_OPTIONS,
+  MODEL_INPUT_MODALITY_OPTIONS,
+  MODEL_SIZE_OPTIONS,
+  type ModelFilterValues,
+} from '@nemo/common/src/api/models/modelFilters';
 import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/useModels';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type {
@@ -153,6 +159,36 @@ const WithModelTypeToggleRender = (args: ModelSelectProps) => {
 
 export const WithModelTypeToggle: Story = {
   render: WithModelTypeToggleRender,
+};
+
+const WithFiltersRender = (args: ModelSelectProps) => {
+  const [value, setValue] = useState<ModelSelection | null>(null);
+  const [filters, setFilters] = useState<ModelFilterValues>({});
+
+  return (
+    <ModelSelect
+      {...args}
+      value={value}
+      onValueChange={setValue}
+      groups={mockGroups}
+      modelFilters={{
+        values: filters,
+        onChange: setFilters,
+        providerOptions: mockGroups.map(({ workspace }) => ({
+          value: workspace,
+          label: `${workspace}-build`,
+        })),
+        capabilityOptions: MODEL_CAPABILITY_OPTIONS,
+        inputModalityOptions: MODEL_INPUT_MODALITY_OPTIONS,
+        sizeOptions: MODEL_SIZE_OPTIONS,
+        providersLoading: false,
+      }}
+    />
+  );
+};
+
+export const WithFilters: Story = {
+  render: WithFiltersRender,
 };
 
 const WithParamsRender = (args: ModelSelectProps) => {

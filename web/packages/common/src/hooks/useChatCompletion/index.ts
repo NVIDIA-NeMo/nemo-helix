@@ -4,6 +4,7 @@
 import { ChatMissingModelError, CHAT_CORS_HEADERS } from '@nemo/common/src/constants/chat';
 import { PLATFORM_BASE_URL } from '@nemo/common/src/constants/environment';
 import type { ChatCompletionRequestReturn } from '@nemo/common/src/types/chat';
+import { ADAPTERS_INFIX } from '@nemo/common/src/utils/models';
 import { getGatewayProxyGetQueryKey } from '@nemo/sdk/generated/platform/inference-gateway';
 import { selectOidcBearerToken } from '@nemo/sdk/src/utils/oidcBearerToken';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
@@ -65,7 +66,7 @@ export const createChatCompletion = async (
     // A LoRA composite `base&adapters/{ws}/{name}` can't go in the URL: auth's route
     // matcher reads `{name}` as one segment, so the extra slashes 403 the request.
     // Route on the base model and let the gateway read the adapter from body.model.
-    const routeName = model.split('&adapters/')[0];
+    const routeName = model.split(ADAPTERS_INFIX)[0];
     resolvedBaseURL =
       PLATFORM_BASE_URL + getGatewayProxyGetQueryKey(workspace, routeName, 'v1/')[0];
   } else if (!resolvedBaseURL) {
