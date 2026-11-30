@@ -14,7 +14,7 @@
 ARG PYTHON_VERSION=3.13
 ARG PYTHON_IMAGE=python:${PYTHON_VERSION}-slim-trixie
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.4
-ARG SAFE_SYNTHESIZER_REV=6ee1bf7627dbd221e3b9ee503219d873773879de
+ARG SAFE_SYNTHESIZER_REV=87b63c01b603f034e1b6ac294a0737bcdafd6eee
 ARG SAFE_SYNTHESIZER_RUNTIME_PACKAGE="nemo-safe-synthesizer[engine,cu129] @ git+https://github.com/NVIDIA-NeMo/Safe-Synthesizer@${SAFE_SYNTHESIZER_REV}"
 ARG FLASHINFER_CUBIN_INDEX_URL="https://flashinfer.ai/whl/"
 ARG FLASHINFER_CU129_INDEX_URL="https://flashinfer.ai/whl/cu129"

@@ -5,8 +5,8 @@
 
 from dataclasses import dataclass
 
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.job import SafeSynthesizerParameters
-from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
 # Matches the auth proxy's 300s read timeout; reasoning models outlast NSS's 60s default.
 PII_INFERENCE_TIMEOUT_SECONDS = 300.0
@@ -25,12 +25,12 @@ def pii_replay_needs_local_llm(config: SafeSynthesizerParameters, pii_inference:
     return config.replace_pii is None and pii_inference is None and config.evaluation.pii_replay_enabled
 
 
-def with_pii_inference(ss: SafeSynthesizer, pii_inference: PiiInference | None) -> SafeSynthesizer:
-    """Return ``ss`` sending PII inference to ``pii_inference``, or unchanged when there is none."""
+def inference_environment(pii_inference: PiiInference | None) -> InferenceEnvironment | None:
+    """Return the Safe Synthesizer inference settings for ``pii_inference``, or None to leave them to NSS."""
     if pii_inference is None:
-        return ss
-    return ss.with_inference(  # ty: ignore[unresolved-attribute]
-        pii_inference.endpoint_url,
-        pii_inference.model_id,
+        return None
+    return InferenceEnvironment(
+        endpoint=pii_inference.endpoint_url,
+        model_id=pii_inference.model_id,
         timeout_seconds=PII_INFERENCE_TIMEOUT_SECONDS,
     )

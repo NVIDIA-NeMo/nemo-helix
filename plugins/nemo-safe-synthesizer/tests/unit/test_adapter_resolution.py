@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.adapter_resolution import (
     EMBEDDED_RUN_CONFIG_NAME,
     embed_run_config_in_adapter,
@@ -129,12 +130,10 @@ def test_generation_from_prior_adapter_routes_pii_inference_to_the_provider(tmp_
     calls = []
 
     class FakeSafeSynthesizer:
-        def __init__(self, config, workdir):
+        def __init__(self, config, workdir, inference=None):
             self.results = SimpleNamespace()
-
-        def with_inference(self, endpoint_url, model_id, *, timeout_seconds=None):
-            calls.append(("with_inference", endpoint_url, model_id, timeout_seconds))
-            return self
+            if inference is not None:
+                calls.append(("inference", inference))
 
         def load_from_save_path(self):
             calls.append(("load_from_save_path",))
@@ -181,9 +180,16 @@ def test_generation_from_prior_adapter_routes_pii_inference_to_the_provider(tmp_
     )
 
     expected_inference = [
-        ("with_inference", "http://127.0.0.1:4321/v1", "nvidia/pii-model", PII_INFERENCE_TIMEOUT_SECONDS)
+        (
+            "inference",
+            InferenceEnvironment(
+                endpoint="http://127.0.0.1:4321/v1",
+                model_id="nvidia/pii-model",
+                timeout_seconds=PII_INFERENCE_TIMEOUT_SECONDS,
+            ),
+        )
     ]
-    assert [call for call in calls if call[0] == "with_inference"] == (expected_inference if with_provider else [])
+    assert [call for call in calls if call[0] == "inference"] == (expected_inference if with_provider else [])
     assert calls[-2:] == [("generate",), ("evaluate",)]
     assert json.loads(saved_config.read_text(encoding="utf-8")) == {"replace_pii": {}}
 

@@ -17,8 +17,8 @@ from nemo_safe_synthesizer.config.internal_results import SafeSynthesizerResults
 from nemo_safe_synthesizer_plugin.job_config import DEFAULT_PRETRAINED_MODEL, drop_removed_pii_v2_fields
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.pii_inference import (
     PiiInference,
+    inference_environment,
     pii_replay_needs_local_llm,
-    with_pii_inference,
 )
 
 if TYPE_CHECKING:
@@ -204,10 +204,9 @@ def run_generation_from_prior_adapter(
         gen_workdir.run_dir,
     )
 
-    ss = SafeSynthesizer(config=job_config.config, workdir=gen_workdir)
+    ss = SafeSynthesizer(config=job_config.config, workdir=gen_workdir, inference=inference_environment(pii_inference))
     if data_source is not None:
         ss = ss.with_data_source(data_source)
-    ss = with_pii_inference(ss, pii_inference)
     _drop_removed_pii_v2_fields_from_saved_config(gen_workdir.source_config)
     ss.load_from_save_path()
     _apply_generation_overrides(ss, job_config, pii_inference)

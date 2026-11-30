@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 
 
 def import_task_main_without_heavy_runtime(monkeypatch):
@@ -46,7 +47,7 @@ def test_run_config_pii_only_uses_processed_training_df(tmp_path, monkeypatch):
     processed = pd.DataFrame({"name": ["REDACTED"], "age": [1]})
 
     class FakeSafeSynthesizer:
-        def __init__(self, config, save_path):
+        def __init__(self, config, save_path, inference=None):
             self._total_start = None
             self._training_df = None
             self._workdir = None
@@ -97,7 +98,7 @@ def test_run_config_pii_only_disables_dataset_size_floor(tmp_path, monkeypatch, 
     observed_disabled_checks = []
 
     class FakeSafeSynthesizer:
-        def __init__(self, config, save_path):
+        def __init__(self, config, save_path, inference=None):
             # Exercise the real sparse-config rebuild used by AutoConfigResolver.
             self.config = config.with_config_patch({})
             self._total_start = None
@@ -202,7 +203,7 @@ PROVIDER_PATH = "/apis/inference-gateway/v2/workspaces/default/provider/my-nim/-
 def pii_task(tmp_path, monkeypatch):
     task_main = import_task_main_without_heavy_runtime(monkeypatch)
     state = SimpleNamespace(proxy_open=False, proxy_entered=0, proxy_origin="http://127.0.0.1:4321")
-    calls = {"with_inference": [], "proxy_open_during_run": []}
+    calls = {"inference": [], "proxy_open_during_run": []}
 
     @contextlib.contextmanager
     def fake_platform_auth_proxy():
@@ -214,16 +215,14 @@ def pii_task(tmp_path, monkeypatch):
             state.proxy_open = False
 
     class FakeSafeSynthesizer:
-        def __init__(self, config, save_path):
+        def __init__(self, config, save_path, inference=None):
             self._total_start = None
             self._training_df = None
             self._workdir = None
+            if inference is not None:
+                calls["inference"].append(inference)
 
         def with_data_source(self, data_source):
-            return self
-
-        def with_inference(self, endpoint_url, model_id, *, timeout_seconds=None):
-            calls["with_inference"].append((endpoint_url, model_id, timeout_seconds))
             return self
 
         def process_data(self):
@@ -267,11 +266,11 @@ def pii_task(tmp_path, monkeypatch):
 def test_pii_inference_goes_through_the_auth_proxy_for_the_whole_run(pii_task):
     pii_task.main.run_from_env()
 
-    assert pii_task.calls["with_inference"] == [
-        (
-            f"http://127.0.0.1:4321{PROVIDER_PATH}",
-            "nvidia/pii-model",
-            pii_task.timeout_seconds,
+    assert pii_task.calls["inference"] == [
+        InferenceEnvironment(
+            endpoint=f"http://127.0.0.1:4321{PROVIDER_PATH}",
+            model_id="nvidia/pii-model",
+            timeout_seconds=pii_task.timeout_seconds,
         )
     ]
     assert pii_task.timeout_seconds == 300
@@ -284,8 +283,12 @@ def test_pii_inference_falls_back_to_the_direct_platform_url_without_a_proxy(pii
 
     pii_task.main.run_from_env()
 
-    assert pii_task.calls["with_inference"] == [
-        (f"http://models.test{PROVIDER_PATH}", "nvidia/pii-model", pii_task.timeout_seconds)
+    assert pii_task.calls["inference"] == [
+        InferenceEnvironment(
+            endpoint=f"http://models.test{PROVIDER_PATH}",
+            model_id="nvidia/pii-model",
+            timeout_seconds=pii_task.timeout_seconds,
+        )
     ]
 
 
@@ -295,7 +298,7 @@ def test_without_a_model_provider_no_proxy_starts_and_inference_is_left_to_nss(p
     pii_task.main.run_from_env()
 
     assert pii_task.state.proxy_entered == 0
-    assert pii_task.calls["with_inference"] == []
+    assert pii_task.calls["inference"] == []
     assert pii_task.calls["proxy_open_during_run"] == [False]
 
 
@@ -305,7 +308,7 @@ def test_a_provider_without_a_model_id_starts_no_proxy(pii_task, monkeypatch):
     pii_task.main.run_from_env()
 
     assert pii_task.state.proxy_entered == 0
-    assert pii_task.calls["with_inference"] == []
+    assert pii_task.calls["inference"] == []
 
 
 def test_pii_inference_no_longer_configures_nss_through_the_environment(pii_task):
@@ -343,7 +346,7 @@ def test_run_config_skips_pii_replay_that_would_start_a_local_llm(tmp_path, monk
     observed_replay = []
 
     class FakeSafeSynthesizer:
-        def __init__(self, config, save_path):
+        def __init__(self, config, save_path, inference=None):
             observed_replay.append(config.with_config_patch({}).evaluation.pii_replay_enabled)
             self.results = SimpleNamespace()
             self._workdir = None
