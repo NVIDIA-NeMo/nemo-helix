@@ -11,7 +11,7 @@ import json
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from typing import Protocol
+from typing import Literal, Protocol
 
 from filesets import parse_fileset_ref
 from nemo_builder_plugin.client import AsyncBuilderClient
@@ -51,7 +51,7 @@ class ImageBuilder(Protocol):
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
-        role: str | None = None,
+        role: Literal["helper"] | None = None,
     ) -> SubmitBuildResponse:
         """Submit (or rejoin) one build, or copy, of one image; for the deployment's platform when ``platform`` is None."""
         ...
@@ -65,7 +65,9 @@ class ImageBuilder(Protocol):
         ...
 
 
-def builder_name(*, context_digest: str, dockerfile: str, platform: str | None = None, role: str | None = None) -> str:
+def builder_name(
+    *, context_digest: str, dockerfile: str, platform: str | None = None, role: Literal["helper"] | None = None
+) -> str:
     """Builder build-set name for an image built from a context holding ``context_digest``'s files, for one platform.
 
     Keyed by content, not by which task archive holds it: tasks whose build contexts hold the same files share
@@ -103,7 +105,7 @@ async def ensure_build(
     source: FileSetSource | ImageSource,
     dockerfile: str | None,
     platform: str | None = None,
-    role: str | None = None,
+    role: Literal["helper"] | None = None,
 ) -> SubmitBuildResponse:
     """Submit the newest revision of ``name`` again, or the next one when the newest failed.
 
@@ -141,7 +143,7 @@ async def adopt_or_build(
     mounts: Sequence[BuildMount] = (),
     platform: str | None = None,
     built_after: datetime | None = None,
-    role: str | None = None,
+    role: Literal["helper"] | None = None,
 ) -> ContainerImage:
     """The newest usable build of ``name``, submitting one only when there is none.
 
@@ -247,7 +249,7 @@ class HttpImageBuilder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
-        role: str | None = None,
+        role: Literal["helper"] | None = None,
     ) -> SubmitBuildResponse:
         # Only what is set: the client serializes with `exclude_unset`, and a copy takes no dockerfile or mounts.
         options: dict[str, object] = {}
