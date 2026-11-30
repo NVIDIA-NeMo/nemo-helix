@@ -32,17 +32,33 @@ securityContext:
     drop:
       - ALL
 
-# Remove component-level fsGroup defaults so they do not override SCC allocation.
+# Remove component-level UID, GID and fsGroup defaults so they do not override SCC allocation.
 api:
   podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
     fsGroup: null
 core:
   controller:
     podSecurityContext:
+      runAsUser: null
+      runAsGroup: null
       fsGroup: null
 envoyProxy:
   podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
     fsGroup: null
+platformSeedJob:
+  podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
+secrets:
+  defaultEncryptionKey:
+    generated:
+      podSecurityContext:
+        runAsUser: null
+        runAsGroup: null
 ```
 
 <Note>

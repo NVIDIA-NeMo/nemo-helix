@@ -19,7 +19,8 @@ securityContext:
       - ALL
 
 # OpenShift assigns the UID/GID/fsGroup from the namespace range, so drop the fixed
-# ones the chart sets on the API and controller pods by default.
+# ones the chart sets on the API, controller, envoy, seed job and key generation hook
+# pods by default.
 api:
   podSecurityContext:
     runAsUser: null
@@ -31,6 +32,21 @@ core:
       runAsUser: null
       runAsGroup: null
       fsGroup: null
+envoyProxy:
+  podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
+    fsGroup: null
+platformSeedJob:
+  podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
+secrets:
+  defaultEncryptionKey:
+    generated:
+      podSecurityContext:
+        runAsUser: null
+        runAsGroup: null
 
 # Embedded PostgreSQL: run as non-root so postgres pods pass OpenShift SCC
 postgresql:

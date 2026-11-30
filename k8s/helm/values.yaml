@@ -53,10 +53,27 @@ secrets:
       activeDeadlineSeconds: 120
       # -- Seconds to keep the key generation hook Job after it finishes, if the hook is not deleted first.
       ttlSecondsAfterFinished: 300
-      # -- Optional pod security context for the key generation hook.
-      podSecurityContext: {}
-      # -- Optional container security context for the key generation hook.
-      securityContext: {}
+      # -- Pod security context for the key generation hook.
+      # @default -- This object has the following default values for the pod security context.
+      podSecurityContext:
+        # -- Non-root UID for the hook. Set to `null` (and `runAsGroup`) where the platform assigns UIDs, such as OpenShift. An explicit global `podSecurityContext.runAsUser` / `runAsGroup` takes precedence over this default.
+        runAsUser: 1000
+        # -- Non-root GID for the hook.
+        runAsGroup: 1000
+      # -- Container security context for the key generation hook.
+      # @default -- This object has the following default values for the container security context.
+      securityContext:
+        # -- Refuse to start if the image resolves to UID 0.
+        runAsNonRoot: true
+        # -- Block setuid binaries from gaining privileges.
+        allowPrivilegeEscalation: false
+        # -- Linux capabilities to drop.
+        capabilities:
+          drop:
+            - ALL
+        # -- Seccomp profile applied to the container.
+        seccompProfile:
+          type: RuntimeDefault
       # -- Optional resource limits/requests for the key generation hook.
       resources: {}
       # -- Node selector for the key generation hook.
@@ -1231,9 +1248,26 @@ platformSeedJob:
   # -- Maximum time in seconds the Job can run.
   activeDeadlineSeconds: 600
   # -- Pod-level security context for the platform seeding Job pod.
-  podSecurityContext: {}
+  # @default -- This object has the following default values for the pod security context.
+  podSecurityContext:
+    # -- UID of the `nvs` user the image files are owned by. Set to `null` (and `runAsGroup`) where the platform assigns UIDs, such as OpenShift. An explicit global `podSecurityContext.runAsUser` / `runAsGroup` takes precedence over this default.
+    runAsUser: 1000
+    # -- GID of the `nvs` user.
+    runAsGroup: 1000
   # -- Container-level security context for the platform-seed container.
-  securityContext: {}
+  # @default -- This object has the following default values for the container security context.
+  securityContext:
+    # -- Refuse to start if the image resolves to UID 0.
+    runAsNonRoot: true
+    # -- Block setuid binaries from gaining privileges.
+    allowPrivilegeEscalation: false
+    # -- Linux capabilities to drop.
+    capabilities:
+      drop:
+        - ALL
+    # -- Seccomp profile applied to the container.
+    seccompProfile:
+      type: RuntimeDefault
   # -- Resource requests/limits for the platform-seed container.
   resources: {}
   # -- Extra environment variables for the platform-seed container (e.g. CONFIG_STORE_PATH, NHX_PLATFORM_SEED_*).
@@ -1494,10 +1528,26 @@ envoyProxy:
   # -- Pod-level security context settings for the Envoy service.
   # @default -- This object has the following default values for the pod security context.
   podSecurityContext:
+    # -- UID of the `envoy` user in the Envoy image, which starts as root unless told otherwise. Set to `null` (and `runAsGroup`) where the platform assigns UIDs, such as OpenShift. An explicit global `podSecurityContext.runAsUser` / `runAsGroup` takes precedence over this default.
+    runAsUser: 101
+    # -- GID of the `envoy` user.
+    runAsGroup: 101
     # -- The file system group ID to use for all containers.
     fsGroup: 1000
   # -- Container-level security context settings for the Envoy service.
-  securityContext: {}
+  # @default -- This object has the following default values for the container security context.
+  securityContext:
+    # -- Refuse to start if the image resolves to UID 0.
+    runAsNonRoot: true
+    # -- Block setuid binaries from gaining privileges.
+    allowPrivilegeEscalation: false
+    # -- Linux capabilities to drop.
+    capabilities:
+      drop:
+        - ALL
+    # -- Seccomp profile applied to the container.
+    seccompProfile:
+      type: RuntimeDefault
   # -- Service configuration for the Envoy service.
   # @default -- This object has the following default values for the service configuration.
   service:
