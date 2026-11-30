@@ -9,7 +9,8 @@ import hashlib
 import io
 import tarfile
 from collections.abc import Sequence
-from typing import Literal
+from types import SimpleNamespace
+from typing import Literal, cast
 from unittest.mock import Mock
 
 import httpx
@@ -18,6 +19,7 @@ from nemo_builder_plugin.entities import ContainerImage, ImageRuntimeConfig, Pro
 from nemo_builder_plugin.schema import BuildMount, FileSetSource, ImageSource, SubmitBuildResponse
 from nemo_evals.api.task_definitions.harbor import HarborArchiveSource, HarborTaskDefinition
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity
+from nemo_evals.image_builds import runner
 from nemo_evals.image_builds.builder import builder_name, copy_builder_name
 from nemo_evals.image_builds.models import (
     BuildImage,
@@ -142,12 +144,7 @@ async def _allow(workspace: str) -> None:
 def _serve_archive(monkeypatch, files: dict[str, bytes]) -> None:
     """Serve a task archive holding ``files`` as the task's download, through the runner's own temporary file."""
     buffer = io.BytesIO()
-    folders = sorted({"/".join(name.split("/")[:i]) for name in files for i in range(1, name.count("/") + 1)})
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for folder in ["sort-task", *(f"sort-task/{folder}" for folder in folders)]:
-            entry = tarfile.TarInfo(folder)
-            entry.type, entry.mode = tarfile.DIRTYPE, 0o755
-            archive.addfile(entry)
         for name, content in files.items():
             info = tarfile.TarInfo(f"sort-task/{name}")
             info.size = len(content)
@@ -462,29 +459,19 @@ async def test_a_request_for_another_platform_than_the_task_pins_fails(
     assert builder.submits == []
 
 
-async def test_a_compose_service_built_from_a_dockerfile_is_a_helper(entity_store, store_task, monkeypatch) -> None:
-    _serve_archive(
-        monkeypatch,
-        {
-            "task.toml": b"",
-            "instruction.md": b"Sort the list.\n",
-            "tests/test.sh": b"exit 0\n",
-            "environment/Dockerfile": b"FROM python:3.12\n",
-            "environment/docker-compose.yaml": b"services:\n  db:\n    build: ./db\n",
-            "environment/db/Dockerfile": b"FROM postgres:16-alpine\n",
-        },
+@pytest.mark.parametrize(("image_type", "role"), [("main", None), ("verifier", None), ("service/db", "helper")])
+async def test_only_a_compose_service_is_built_as_a_helper(image_type: str, role: str | None) -> None:
+    image = BuildImage(
+        type=image_type, source="dockerfile", context_path="db", dockerfile="Dockerfile", context_digest="d"
     )
-    spec = await _start(entity_store, store_task, config={})
-    builder = _Builder({"sort-task/environment": "ready", "sort-task/environment/db": "ready"})
+    definition = cast(
+        HarborTaskDefinition, SimpleNamespace(source=SimpleNamespace(fileset_ref="default/tasks#task.tar.gz"))
+    )
+    builder = _Builder({"db": "ready"})
 
-    build = await _run(entity_store, spec, builder)
+    await runner._submit_build(builder, image, definition, rebuild=False)
 
-    main, db = build.images
-    assert (main.type, db.type) == ("main", "service/db")
-    assert builder.roles == {
-        builder_name(context_digest=main.context_digest or "", dockerfile="Dockerfile"): None,
-        builder_name(context_digest=db.context_digest or "", dockerfile="Dockerfile", role="helper"): "helper",
-    }
+    assert builder.roles == {builder_name(context_digest="d", dockerfile="Dockerfile", role=role): role}
 
 
 async def test_a_prebuilt_image_published_for_one_platform_is_copied_for_it(entity_store, store_task, archive) -> None:
