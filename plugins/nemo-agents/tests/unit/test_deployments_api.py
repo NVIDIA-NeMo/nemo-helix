@@ -318,7 +318,7 @@ class TestCreateDeployment:
         assert "workflow" not in created_deployment.config
         assert created_deployment.gateway_read_timeout_seconds is None
 
-    @pytest.mark.parametrize("timeout", [0, 1.5, True])
+    @pytest.mark.parametrize("timeout", [0, 1.5, True, pytest.param(10**309, id="transport-overflow")])
     def test_create_rejects_invalid_gateway_read_timeout(self, timeout: object) -> None:
         entities = AsyncMock()
         response = _test_client(entities).post(

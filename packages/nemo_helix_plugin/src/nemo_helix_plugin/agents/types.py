@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from datetime import datetime
 from typing import Annotated, Any, Literal, NotRequired, Self, TypeAlias, TypedDict
 
@@ -37,7 +38,11 @@ StringMap: TypeAlias = dict[str, str]
 GatewayReadTimeoutSeconds: TypeAlias = Annotated[
     int | None,
     Field(
-        strict=True, ge=1, description="Maximum seconds between upstream reads. When unset, use the gateway default."
+        strict=True,
+        ge=1,
+        le=int(sys.float_info.max),  # The HTTP transport uses a floating-point deadline.
+        description="Maximum seconds between upstream reads. When unset, use the gateway default.",
+        json_schema_extra={"type": ["integer", "null"]},  # Preserve null through OpenAPI union normalization.
     ),
 ]
 

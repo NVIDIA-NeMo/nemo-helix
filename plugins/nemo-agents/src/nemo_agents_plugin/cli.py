@@ -1538,6 +1538,19 @@ def _register_platform_commands(app: typer.Typer) -> None:
         if resolved_environment is not None and not str(resolved_environment).strip():
             resolved_environment = None
 
+        payload: dict[str, Any] = {"agent": agent, "deployment_mode": resolved_mode}
+        if name:
+            payload["name"] = name
+        if resolved_image:
+            payload["image"] = resolved_image
+        if resolved_use_entrypoint:
+            payload["use_image_entrypoint"] = True
+        if resolved_environment is not None:
+            payload["environment"] = resolved_environment
+        if resolved_read_timeout is not None:
+            payload["gateway_read_timeout_seconds"] = resolved_read_timeout
+        deployment_request = _run_sdk("Validate deployment", lambda: CreateDeploymentRequest.model_validate(payload))
+
         live = [dep for dep in existing if dep.get("status") in _LIVE_DEPLOYMENT_STATUSES]
 
         # 3. Confirm once, before any destructive step (unless --yes).
@@ -1572,6 +1585,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
 
         # 6. Recreate the agent from the new config (re-uploads the ethos fileset).
+        stage = "recreate"
         try:
             _register_agent_from_validated_config(
                 name=agent,
@@ -1585,31 +1599,22 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 base_url=base_url,
             )
             typer.echo(f"Recreated agent '{agent}'.")
-        except typer.Exit:
-            _redeploy_recovery_hint(agent, agent_config, stage="recreate", workspace=workspace, labels=labels)
-            raise
 
-        # 7. Deploy the recreated agent.
-        payload: dict[str, Any] = {"agent": agent, "deployment_mode": resolved_mode}
-        if name:
-            payload["name"] = name
-        if resolved_image:
-            payload["image"] = resolved_image
-        if resolved_use_entrypoint:
-            payload["use_image_entrypoint"] = True
-        if resolved_environment is not None:
-            payload["environment"] = resolved_environment
-        if resolved_read_timeout is not None:
-            payload["gateway_read_timeout_seconds"] = resolved_read_timeout
-        try:
+            # 7. Deploy the recreated agent.
+            stage = "deploy"
             resp = _run_sdk(
                 "POST agent API",
-                lambda: _json_from_response(
-                    client.create_deployment(workspace=workspace, body=CreateDeploymentRequest.model_validate(payload))
-                ),
+                lambda: _json_from_response(client.create_deployment(workspace=workspace, body=deployment_request)),
             )
         except typer.Exit:
-            _redeploy_recovery_hint(agent, agent_config, stage="deploy", workspace=workspace, labels=labels)
+            _redeploy_recovery_hint(
+                agent,
+                agent_config,
+                stage=stage,
+                workspace=workspace,
+                labels=labels,
+                gateway_read_timeout_seconds=deployment_request.gateway_read_timeout_seconds,
+            )
             raise
 
         if not wait:
@@ -3377,19 +3382,20 @@ _USE_IMAGE_ENTRYPOINT_MODE_ERROR = (
 
 
 def _redeploy_recovery_hint(
-    agent: str, agent_config: Path, *, stage: str, workspace: str, labels: Mapping[str, str]
+    agent: str,
+    agent_config: Path,
+    *,
+    stage: str,
+    workspace: str,
+    labels: Mapping[str, str],
+    gateway_read_timeout_seconds: int | None,
 ) -> None:
-    """Print an actionable recovery hint when redeploy fails after teardown.
-
-    Once the old agent has been deleted, a failed recreate/deploy leaves the
-    agent torn down. The config file is untouched, so the operation is safe to
-    re-run — tell the user exactly how, preserving the non-default workspace so
-    the printed command targets the same place the failed run did, and the
-    labels, which a re-run can no longer read from the deleted agent.
-    """
+    """Print a retry command with the workspace, labels, and read timeout resolved before teardown."""
     args = ["nemo", "agents", "redeploy", "--agent", agent, "--agent-config", str(agent_config)]
     if workspace != _DEFAULT_WORKSPACE:
         args += ["--workspace", workspace]
+    if gateway_read_timeout_seconds is not None:
+        args += ["--gateway-read-timeout-seconds", str(gateway_read_timeout_seconds)]
     for key, value in labels.items():
         args += ["--label", f"{key}={value}"]
     rerun = shlex.join(args)
