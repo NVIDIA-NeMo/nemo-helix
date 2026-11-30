@@ -489,7 +489,7 @@ def register(app: typer.Typer) -> None:
             if existing.get("victim_image") and not manifest.get("victim_image"):
                 typer.secho(
                     f"  ! victim image {existing['victim_image']} was built from the previous upload and is cleared;"
-                    f" rebuild it: nemo agent-hardener stage --manifest-id {manifest_name}",
+                    f" rebuild it: nemo agent-hardener stage --manifest-id {manifest_name} --build",
                     fg="yellow",
                 )
         source = manifest.get("agent") or manifest.get("project_fileset") or "?"

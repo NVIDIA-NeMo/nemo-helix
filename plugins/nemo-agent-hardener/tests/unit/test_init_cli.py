@@ -320,6 +320,7 @@ def test_init_project_dir_twice_updates_without_asking_again(tmp_path: Path, mon
     assert "egress    +new.example.com" in result.output
     assert "! (new) No credential-shaped env names" in result.output
     assert "registry/victim:1" in result.output
+    assert f"stage --manifest-id {project.name} --build" in result.output
     assert f"run --manifest-id {project.name}" in result.output
 
 
