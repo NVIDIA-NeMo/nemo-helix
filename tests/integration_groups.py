@@ -22,7 +22,7 @@ import pytest
 #: becomes the lane's long pole.
 INTEGRATION_GROUPS: dict[str, tuple[str, ...]] = {
     "auth": ("services/core/auth", "services/core/inference-gateway", "services/core/jobs"),
-    "models": ("services/core/models", "services/core/secrets", "services/core/files"),
+    "models": ("services/core/models", "services/core/secrets", "services/core/files", "plugins/nemo-evals"),
     "services": ("services",),
     "platform": (),
 }

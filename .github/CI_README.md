@@ -37,7 +37,7 @@ reusable actions, and supporting docs.
 
   Python integration tests run in four duration-balanced groups with four xdist
   workers each, assigned by path prefix: `auth` (core auth, inference gateway,
-  jobs), `models` (core models, secrets, files), `services` (every other service),
+  jobs), `models` (core models, secrets, files, and the evals plugin), `services` (every other service),
   and `platform` (plugins, packages, and root tests). A group collects only its
   own files that can hold integration tests, and runs its slowest tests first.
   Reports and crash dumps are separate per group; the coverage comment combines

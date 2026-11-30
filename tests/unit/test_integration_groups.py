@@ -27,7 +27,8 @@ _PROBES = {
     "services/core/models/tests/test_group_probe_models.py": "models",
     "services/core/secrets/tests/test_group_probe_secrets.py": "models",
     "services/intake/tests/test_group_probe_intake.py": "services",
-    "plugins/nemo-evals/tests/test_group_probe_evals.py": "platform",
+    "plugins/nemo-evals/tests/test_group_probe_evals.py": "models",
+    "plugins/nemo-agents/tests/test_group_probe_agents.py": "platform",
     "tests/integration/test_group_probe_root.py": "platform",
 }
 
