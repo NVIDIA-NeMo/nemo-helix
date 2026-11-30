@@ -47,18 +47,27 @@ authentik_admin() {
     return "${status}"
 }
 
+# Kill PID only when it is a port-forward (kubectl's, or gateway_keepalive's loop around it): pid files outlive a
+# reboot, and by then the PID may belong to something else.
+kill_port_forward() {
+    local pid="$1"
+    [[ "${pid}" =~ ^[0-9]+$ ]] || return 0
+    [[ "$(ps -p "${pid}" -o args= 2>/dev/null)" == *port-forward* ]] || return 0
+    kill "${pid}" 2>/dev/null || true
+}
+
 # Free the gateway port: stop gateway_keepalive's loop and the kubectl it runs, and run.sh's own port-forward.
 gateway_stop() {
-    local pid_file="${STATE_DIR}/port-forward.pid" loop children
+    local pid_file="${STATE_DIR}/port-forward.pid" loop child
     if [[ -f "${pid_file}" ]]; then
         loop="$(cat "${pid_file}")"
-        children="$(pgrep -P "${loop}" || true)"
-        kill "${loop}" 2>/dev/null || true
-        # shellcheck disable=SC2086 # one PID per word
-        [[ -n "${children}" ]] && kill ${children} 2>/dev/null || true
+        if [[ "${loop}" =~ ^[0-9]+$ ]]; then
+            for child in $(pgrep -P "${loop}" || true); do kill_port_forward "${child}"; done
+            kill_port_forward "${loop}"
+        fi
         rm -f "${pid_file}"
     fi
-    [[ -f "${CLUSTER_DIR}/port-forward.pid" ]] && kill "$(cat "${CLUSTER_DIR}/port-forward.pid")" 2>/dev/null || true
+    [[ -f "${CLUSTER_DIR}/port-forward.pid" ]] && kill_port_forward "$(cat "${CLUSTER_DIR}/port-forward.pid")"
     rm -f "${CLUSTER_DIR}/port-forward.pid"
     sleep 1
 }

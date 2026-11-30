@@ -78,8 +78,8 @@ NHX_E2E_ACCESS_TOKEN="$(cat "${state}/nemo-user.token")" NHX_E2E_WORKLOAD_TOKEN_
 - **The user:** `nemo-user` is a non-admin editor, the case the Job-identity bugs are about. To see whether an
   admin submitter changes the outcome, run as `nemo-setup`.
 - **Run time:** about 5 minutes when the image build fails; 10–15 minutes when the run completes.
-- **The cancel test:** add `-m "taskset_runs_e2e or taskset_runs_cancel_e2e" --feature taskset-runs-cancel` to
-  also run it, as the nightly does. It builds its own images and adds up to 15 minutes.
+- **The cancel test:** the command runs it too, as the nightly does. It builds its own images and adds up to 15
+  minutes; drop `taskset_runs_cancel_e2e` from `-m` to skip it.
 - **The token:** it expires after 1 hour, so mint a new one for each run.
 
 ## 4. Read the result
