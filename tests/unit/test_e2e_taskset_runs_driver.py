@@ -1290,7 +1290,10 @@ def test_check_workload_identity_passes_when_every_pod_runs_as_the_job_service_a
         ([pod_body("p1", "j1", service_account="default")], "ServiceAccount 'default'"),
         ([pod_body("p1", "j1", token=False)], "workload token missing"),
         ([pod_body("p1", "j1"), pod_body("p2", "j2", token=False)], "p2 ran as .*workload token missing"),
-        ([pod_body("p1", "j1", principal={"email": SUBMITTER})], f"NHX_PRINCIPAL '{SUBMITTER}'"),
+        ([pod_body("p1", "j1", principal={"email": SUBMITTER})], f"NHX_PRINCIPAL set to '{SUBMITTER}'"),
+        # Present but empty still means the Job got the submitter's identity path, not the workload token's.
+        ([pod_body("p1", "j1", principal={})], "NHX_PRINCIPAL set to None"),
+        ([pod_body("p1", "j1", principal="null")], "NHX_PRINCIPAL set to '<unreadable>'"),
     ],
 )
 def test_check_workload_identity_fails_on_a_pod_acting_as_the_submitter(pods: list[dict], message: str) -> None:

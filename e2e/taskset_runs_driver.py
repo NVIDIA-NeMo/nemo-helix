@@ -182,6 +182,8 @@ class JobPod:
     # whom it acts for. None when no container has NHX_PRINCIPAL.
     principal: str | None = None
     on_behalf_of: str | None = None
+    # Whether any container has NHX_PRINCIPAL at all, even empty: under exchange, none may.
+    has_principal: bool = False
 
 
 #: Each task's newest image build, by task name.
@@ -263,6 +265,7 @@ def parse_job_pods(body: Mapping[str, Any]) -> list[JobPod]:
                 workload_token=WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR in env,
                 principal=(principal.get("email") or principal.get("id")) if principal else None,
                 on_behalf_of=principal.get("on_behalf_of") if principal else None,
+                has_principal=NHX_PRINCIPAL in env,
             )
         )
     return pods
@@ -946,9 +949,10 @@ def check_workload_identity(pods: Sequence[JobPod], *, exchange: bool, submitter
         assert not wrong, f"[identity] workload token exchange is off; Jobs must act as {submitter} itself: {wrong}"
         return
     for pod in pods:
-        assert pod.service_account == WORKLOAD_SERVICE_ACCOUNT and pod.workload_token and pod.principal is None, (
+        assert pod.service_account == WORKLOAD_SERVICE_ACCOUNT and pod.workload_token and not pod.has_principal, (
             f"[identity] {pod.name} ran as ServiceAccount {pod.service_account!r}, "
-            f"workload token {'mounted' if pod.workload_token else 'missing'}, NHX_PRINCIPAL {pod.principal!r}"
+            f"workload token {'mounted' if pod.workload_token else 'missing'}, "
+            f"NHX_PRINCIPAL {'set to ' + repr(pod.principal) if pod.has_principal else 'absent'}"
         )
 
 

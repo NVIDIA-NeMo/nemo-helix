@@ -124,6 +124,7 @@ exports=(
     "NHX_E2E_CLUSTER_URL=${GATEWAY_URL}"
     "NHX_CLIENT_SSL_CERT_FILE=${CLUSTER_DIR}/ca.crt"
 )
-printf '%s\n' "${exports[@]}" >"${STATE_DIR}/env"
+# Shell-quoted for `source`: a checkout path may hold spaces. GITHUB_ENV takes the values as they are.
+for export in "${exports[@]}"; do printf '%s=%q\n' "${export%%=*}" "${export#*=}"; done >"${STATE_DIR}/env"
 [[ -n "${GITHUB_ENV:-}" ]] && printf '%s\n' "${exports[@]}" >>"${GITHUB_ENV}"
 log "ready on ${GATEWAY_URL}; for a shell: set -a; source ${STATE_DIR}/env; set +a"

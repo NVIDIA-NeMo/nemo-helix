@@ -70,7 +70,7 @@ These are the builder registry's password, the signing key, app passwords and to
 ## 3. Run the test
 
 ```bash
-state=~/.cache/nhx-e2e/${KIND_CLUSTER_NAME:-nhx-authentik-reuse}
+state="${NHX_E2E_STATE_DIR:-${HOME}/.cache/nhx-e2e/${KIND_CLUSTER_NAME:-nhx-authentik-reuse}}"
 set -a; source "${state}/env"; set +a   # cluster name, KUBECONFIG, kube context, gateway URL, gateway CA
 e2e/k8s/scripts/authentik_user_token.sh nemo-user "${state}/nemo-user.token"
 token="$(cat "${state}/nemo-user.token")"
