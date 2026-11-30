@@ -4,7 +4,7 @@
 import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { http, HttpResponse } from 'msw';
 
-type StorageType = 'local' | 's3' | 'huggingface' | 'ngc' | 'github';
+export type StorageType = 'local' | 's3' | 'huggingface' | 'ngc' | 'github';
 
 const storage = (type: StorageType, name: string): FilesetOutput['storage'] => {
   switch (type) {
@@ -21,7 +21,7 @@ const storage = (type: StorageType, name: string): FilesetOutput['storage'] => {
   }
 };
 
-const fileset = (
+export const storyFileset = (
   name: string,
   purpose: FilesetOutput['purpose'],
   storageType: StorageType
@@ -40,13 +40,13 @@ const fileset = (
 });
 
 export const STORY_FILESETS: FilesetOutput[] = [
-  fileset('sft-chat-v3', 'dataset', 'local'),
-  fileset('sft-chat-v2', 'dataset', 'local'),
-  fileset('support-transcripts-raw', 'dataset', 's3'),
-  fileset('nemotron-personas', 'dataset', 'huggingface'),
-  fileset('ngc-eval-suite', 'dataset', 'ngc'),
-  fileset('grpo-reward-env', 'environment', 'local'),
-  fileset('gym-env-package', 'generic', 'github'),
+  storyFileset('sft-chat-v3', 'dataset', 'local'),
+  storyFileset('sft-chat-v2', 'dataset', 'local'),
+  storyFileset('support-transcripts-raw', 'dataset', 's3'),
+  storyFileset('nemotron-personas', 'dataset', 'huggingface'),
+  storyFileset('ngc-eval-suite', 'dataset', 'ngc'),
+  storyFileset('grpo-reward-env', 'environment', 'local'),
+  storyFileset('gym-env-package', 'generic', 'github'),
 ];
 
 const file = (path: string, size: number): FilesetFileOutput => ({
@@ -70,7 +70,6 @@ export const STORY_FILES: Record<string, FilesetFileOutput[]> = {
 export const listFilesetsHandler = (filesets: FilesetOutput[]) =>
   http.get('*/apis/files/v2/workspaces/:workspace/filesets', ({ request }) => {
     const params = new URL(request.url).searchParams;
-    const exactName = params.get('filter[name]');
     const term = (params.get('filter[name][$like]') ?? '').replaceAll('%', '').toLowerCase();
     const purposes = [
       ...params.getAll('filter[purpose]'),
@@ -78,7 +77,7 @@ export const listFilesetsHandler = (filesets: FilesetOutput[]) =>
     ];
     const data = filesets.filter(
       (f) =>
-        (exactName === null ? f.name.toLowerCase().includes(term) : f.name === exactName) &&
+        f.name.toLowerCase().includes(term) &&
         (purposes.length === 0 || purposes.includes(f.purpose))
     );
     return HttpResponse.json({
