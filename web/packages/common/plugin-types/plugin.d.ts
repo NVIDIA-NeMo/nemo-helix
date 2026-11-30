@@ -3,7 +3,7 @@
 import * as React$1 from "react";
 import react__default, { AriaAttributes, CSSProperties, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, RefAttributes, RefObject, SVGProps } from "react";
 import { ThreadMessageLike, ThreadPrimitive, ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { FilesListFilesetsParams, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelsListModelsParams, ModelsListProvidersParams, PromptData } from "@nemo/sdk/generated/platform/schema";
+import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelsListModelsParams, ModelsListProvidersParams, PromptData } from "@nemo/sdk/generated/platform/schema";
 import { Agent } from "@nemo/sdk/generated/agents/schema";
 import { VariantProps } from "class-variance-authority";
 import { ModelCapability } from "@nemo/sdk/generated/platform/schema/ModelCapability";
@@ -10044,6 +10044,7 @@ export declare const StudioDataView: <DataType>({ attributes, children, makeColu
 //#region src/api/filesets/filesetPages.d.ts
 type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal?: AbortSignal) => Promise<FilesetOutputsPage>;
 type RetrieveFileset = (workspace: string, name: string, signal?: AbortSignal) => Promise<FilesetOutput>;
+type ListFilesetFiles = (workspace: string, name: string, params?: FilesListFilesetFilesParams, signal?: AbortSignal) => Promise<ListFilesetFilesResponse>;
 //#endregion
 //#region src/components/FilesetPicker/types.d.ts
 interface FilesetPickerNoun {
@@ -10051,6 +10052,16 @@ interface FilesetPickerNoun {
   readonly many: string;
 }
 type FilesetPickerPurpose = FilesetPurpose | readonly FilesetPurpose[];
+interface FilesetFileValue {
+  /** `workspace/name`, or null. */
+  filesetRef: string | null;
+  /** Path inside the fileset, or null. Always null while `filesetRef` is null. */
+  filePath: string | null;
+}
+interface FilesetFileSelection {
+  fileset?: FilesetOutput;
+  file?: FilesetFileOutput;
+}
 //#endregion
 //#region src/components/FilesetPicker/FilesetPickerCore.d.ts
 interface FilesetPickerCoreProps {
@@ -10072,6 +10083,20 @@ interface FilesetPickerCoreProps {
   onBlur?: () => void;
 }
 declare const FilesetPickerCore: FC<FilesetPickerCoreProps>;
+//#endregion
+//#region src/components/FilesetPicker/FilesetFilePickerCore.d.ts
+interface FilesetFilePickerCoreProps extends Omit<FilesetPickerCoreProps, 'value' | 'onChange' | 'errorText'> {
+  listFilesetFiles: ListFilesetFiles;
+  value: FilesetFileValue;
+  onChange: (value: FilesetFileValue, selection: FilesetFileSelection) => void;
+  fileLabel?: ReactNode;
+  /** Files with other extensions stay listed but can't be picked. Omit to accept every file. */
+  acceptedFileExtensions?: readonly string[];
+  /** Shown on the file field once a fileset is picked, otherwise on the fileset field. */
+  errorText?: string;
+}
+/** Takes its fetchers so plugins can run it on `host.sdk`; Studio code uses `FilesetFilePicker`. */
+declare const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps>;
 //#endregion
 //#region src/api/filesets/useFilesetSearchCore.d.ts
 interface UseFilesetSearchCoreOptions {
@@ -11765,4 +11790,4 @@ export declare const CJobLaunchableStatuses: HelixJobStatus$1[];
 export declare const CJobTerminalStatuses: HelixJobStatus$1[];
 export declare const HelixJobTerminalStatuses: HelixJobStatus$1[];
 //#endregion
-export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };
+export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };
