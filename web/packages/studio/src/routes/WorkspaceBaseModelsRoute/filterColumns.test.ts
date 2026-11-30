@@ -42,6 +42,35 @@ describe('toModelEntityFilter', () => {
     });
   });
 
+  it('maps metadata filters to all-of lists and a minimum context length', () => {
+    expect(
+      toModelEntityFilter({
+        capabilities: { tool_calling: true, reasoning: true },
+        input_modalities: { image: true },
+        context_length: '131072',
+      })
+    ).toEqual({
+      capabilities: ['tool_calling', 'reasoning'],
+      input_modalities: ['image'],
+      context_length: { $gte: 131072 },
+    });
+  });
+
+  it('scales the parameter count range from billions', () => {
+    expect(toModelEntityFilter({ parameter_count: { $gte: 1.5, $lte: 70 } })).toEqual({
+      parameter_count: { $gte: 1_500_000_000, $lte: 70_000_000_000 },
+    });
+    expect(toModelEntityFilter({ parameter_count: { $lte: 8 } })).toEqual({
+      parameter_count: { $lte: 8_000_000_000 },
+    });
+  });
+
+  it('ignores empty or invalid metadata filters', () => {
+    expect(
+      toModelEntityFilter({ capabilities: {}, input_modalities: 'image', context_length: 'abc' })
+    ).toBeUndefined();
+  });
+
   it('maps Serving enabled to lora_enabled', () => {
     expect(toModelEntityFilter({ lora: 'lora_enabled' })).toEqual({ lora_enabled: true });
   });
@@ -98,6 +127,10 @@ describe('makeFilterColumns', () => {
       'lora',
       'family',
       'model_providers',
+      'capabilities',
+      'input_modalities',
+      'context_length',
+      'parameter_count',
       'created_at',
       'updated_at',
     ]);
