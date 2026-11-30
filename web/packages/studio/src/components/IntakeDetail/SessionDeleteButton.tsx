@@ -76,7 +76,7 @@ export const SessionDeleteButton = ({
             }
             const guidance =
               status === 503
-                ? 'Cleanup may be incomplete. Retry with this same workspace and session, even if the session can no longer be loaded.'
+                ? 'Cleanup may be incomplete. Retry later; an administrator may need to recover an interrupted write. Use this same workspace and session, even if the session can no longer be loaded.'
                 : status === 403
                   ? 'Deletion requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).'
                   : status === 409

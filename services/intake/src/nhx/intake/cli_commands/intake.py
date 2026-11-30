@@ -1336,7 +1336,8 @@ def delete_session(
             404: "Session is missing or already removed.",
             409: "Deletion is blocked by a protected evaluation, conflicting ownership, or competing cleanup. "
             "Resolve the reported conflict before retrying; do not delete evaluations automatically.",
-            503: "Cleanup may be incomplete. Retry this command with the same workspace and session, "
+            503: "Cleanup may be incomplete. Retry later; an administrator may need to recover an interrupted write. "
+            "Use this command with the same workspace and session, "
             "even if sessions get returns 404.",
         }.get(error.status_code)
         if guidance:
