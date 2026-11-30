@@ -28,7 +28,7 @@ Official docs: [Optimize Agents](../../../../docs/agents/optimize-agents.mdx).
 
 ### 1. Install the agents CLI
 
-From the **`nemo-helix` repo root**:
+From the root of a **NeMo Helix source checkout**:
 
 ```bash
 uv sync --package nemo-agents-plugin
@@ -39,16 +39,19 @@ nemo --help   # should list `agents`
 ### 2. Install the Hermes harness for host execution
 
 For offline runs, install Hermes on the machine running the CLI. For a platform
-using the `subprocess` execution profile, install it on the platform host. Run
-these commands from the repo root:
+using the `subprocess` execution profile, install it on the platform host. With
+the source checkout and `.venv` from step 1, run the
+[Hermes installer](../../../../script/dev-install-hermes.sh) from the repo root.
+It uses `uv` and Git to set up a separate Python 3.14 environment.
 
 ```bash
-make bootstrap-python
 ./script/dev-install-hermes.sh
 export ADAPTER_PYTHON="$PWD/.venv-hermes/bin/python"
 ```
 
-Set `ADAPTER_PYTHON` in the platform process's environment before starting it.
+For `subprocess` execution, set `ADAPTER_PYTHON` in the platform process's
+environment before starting it. For a platform installed from a release, follow
+the [Hermes harness setup for installed platforms](../../../../docs/agents/register-agents.mdx#install-harness-support).
 For a containerized platform, see [Run on a custom CPU task image](#run-on-a-custom-cpu-task-image).
 
 ### 3. API key
@@ -339,10 +342,10 @@ as [packaged Hermes agents](../../../nemo-agents/examples/nemo-agent-config/READ
 Set `ADAPTER_PYTHON` in the custom image to the absolute path of the isolated
 interpreter.
 
-Have the platform operator add a named CPU execution profile pointing to the
-custom image. For Kubernetes Helm deployments, add an entry like this to the
-Helm values. For Docker deployments, add the profile under `jobs.executors`
-in the platform configuration and set `backend: docker`.
+The platform operator sets the image reference in the named CPU profile's
+`config.default_task_image`. For Kubernetes Helm deployments, add an entry
+like this to the Helm values. For Docker deployments, add the profile under
+`jobs.executors` in the platform configuration and set `backend: docker`.
 
 ```yaml
 platformConfig:

@@ -31,10 +31,10 @@ async def resolve_task_executor(
 ) -> ExecutorSpec:
     """Prefer a ``subprocess`` profile named *profile*, with a ``cpu`` fallback.
 
-    Local platforms register a subprocess backend, so the step runs in the host's own venv. Helm and
-    Minikube register none, so the step runs in a container on whichever backend the deployment
-    registered as ``cpu/<profile>`` (docker or kubernetes_job). With *image* set to ``None``, the
-    backend resolves the task image from the profile or platform default.
+    A subprocess step runs in the platform host's Python environment. A CPU step runs on
+    the container backend registered as ``cpu/<profile>``. When *image* is ``None``, the
+    Docker and Kubernetes Jobs backends use the profile's ``default_task_image`` and fall
+    back to the platform's ``nhx-tasks`` image.
     """
     try:
         profiles = (await client_from_platform(async_sdk, AsyncJobsClient).get_execution_profiles()).data()
