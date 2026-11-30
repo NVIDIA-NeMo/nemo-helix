@@ -25,7 +25,7 @@ Top-level fields on the Safe Synthesizer job spec (alongside `config`):
 The `SafeSynthesizerParameters` schema defines the main configuration structure for Safe Synthesizer jobs.
 It comes from the upstream NeMo Safe Synthesizer library, and NeMo Helix passes it through unchanged.
 For each section's fields, defaults, and tuning guidance, follow the link to the upstream
-[Configuration Reference](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/).
+[Configuration Reference](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/).
 
 ### SafeSynthesizerParameters
 
@@ -34,13 +34,13 @@ All fields are optional at the top level. For nested field constraints, you can 
 
 | Field | Type | SDK builder method | Constraints / description |
 |-------|------|--------------------|---------------------------|
-| `data` | `DataParameters` | `with_data()` | Controls grouping, ordering, and train/evaluation holdout behavior. See [Data](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#data). |
-| `evaluation` | `EvaluationParameters` | `with_evaluate()` | Controls synthetic data quality and privacy evaluation settings. See [Evaluation](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#evaluation). |
-| `training` | `TrainingHyperparams` | `with_train()` | Controls fine-tuning behavior such as learning rate, batch size, LoRA settings, and optimization settings. See [Training](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#training). |
-| `generation` | `GenerateParameters` | `with_generate()` | Controls synthetic data generation, including record count, sampling, structured generation, and validation. See [Generation](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#generation). |
-| `privacy` | `DifferentialPrivacyHyperparams` | `with_differential_privacy()` | Configures DP-SGD. When omitted, differential privacy is disabled. See [Differential Privacy](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#differential-privacy). |
-| `time_series` | `TimeSeriesParameters` | `with_time_series()` | Configures experimental time-series mode, including timestamp and interval handling. See [Time Series](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#time-series). |
-| `replace_pii` | `ReplacePiiConfig` | `with_replace_pii()` | Configures PII detection and replacement. See [Replacing PII](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#replacing-pii) and [PII Replacement](#pii-replacement) below for NeMo Helix differences. |
+| `data` | `DataParameters` | `with_data()` | Controls grouping, ordering, and train/evaluation holdout behavior. See [Data](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#data). |
+| `evaluation` | `EvaluationParameters` | `with_evaluate()` | Controls synthetic data quality and privacy evaluation settings. See [Evaluation](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#evaluation). |
+| `training` | `TrainingHyperparams` | `with_train()` | Controls fine-tuning behavior such as learning rate, batch size, LoRA settings, and optimization settings. See [Training](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#training). |
+| `generation` | `GenerateParameters` | `with_generate()` | Controls synthetic data generation, including record count, sampling, structured generation, and validation. See [Generation](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#generation). |
+| `privacy` | `DifferentialPrivacyHyperparams` | `with_differential_privacy()` | Configures DP-SGD. When omitted, differential privacy is disabled. See [Differential Privacy](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#differential-privacy). |
+| `time_series` | `TimeSeriesParameters` | `with_time_series()` | Configures experimental time-series mode, including timestamp and interval handling. See [Time Series](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#time-series). |
+| `replace_pii` | `ReplacePiiConfig` | `with_replace_pii()` | Configures PII detection and replacement. See [Replacing PII](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#replacing-pii) and [PII Replacement](#pii-replacement) below for NeMo Helix differences. |
 
 The builder methods accept the same field names as keyword arguments, for example
 `.with_train(learning_rate=0.0005)` sets `config.training.learning_rate`.
@@ -70,7 +70,7 @@ A job that uses the default `replacement_plan` of `auto_discovery` fails when it
 The default, `HuggingFaceTB/SmolLM3-3B`, is loaded from the `default/smollm3-3b` fileset when your deployment has it staged in Files.
 Any other model ID is downloaded from Hugging Face Hub at job start, which requires outbound network access from the job;
 set `hf_token_secret` (or call `.with_hf_token_secret()`) for gated models or to avoid rate limits.
-For supported model families, refer to the upstream [Training](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#training) reference.
+For supported model families, refer to the upstream [Training](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#training) reference.
 
 To reuse a model trained by an earlier job, set `pretrained_model_job` instead.
 

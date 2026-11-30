@@ -108,6 +108,7 @@ export const PiiReplacementSettings = () => {
         </Text>
         <div className="flex-1">
           <ControlledSwitch
+            aria-label="Enable PII replacement"
             useControllerProps={{
               name: 'spec.config.enable_replace_pii',
               control,

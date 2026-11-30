@@ -69,7 +69,7 @@ describe('PiiReplacementSettings', () => {
   it('shows the provider select and model ID input while PII replacement is on', async () => {
     renderSettings();
 
-    expect(await screen.findByRole('switch')).toBeChecked();
+    expect(await screen.findByRole('switch', { name: 'Enable PII replacement' })).toBeChecked();
     expect(providerSelect()).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: /^Model ID/ })).toBeInTheDocument();
   });

@@ -15,6 +15,7 @@ from nemo_safe_synthesizer_plugin.jobs.generate import RESULT_ROUTES
 
 SPEC_PATH = Path(__file__).parents[2] / "openapi" / "openapi.yaml"
 
+SERIALIZER_FALLBACK_WARNING = "returning result's raw json"
 UNAVAILABLE_SCORE = {"raw_score": None, "score": None, "grade": "Unavailable", "notes": None}
 COLUMN_PROFILE = {
     "type": "categorical",
@@ -112,9 +113,10 @@ def test_committed_spec_accepts_result_nulls(schema_name: str, data: dict[str, A
     assert errors == []
 
 
-def test_report_data_route_returns_nulls(tmp_path):
+def test_report_data_route_returns_nulls(tmp_path, caplog):
     body = _serialize_result("evaluation-report-data", _report_data_with_nulls(), tmp_path)
 
+    assert SERIALIZER_FALLBACK_WARNING not in caplog.text
     assert body["scores"]["synthetic_quality"] == UNAVAILABLE_SCORE
     assert body["metrics"]["pii_replay"]["score"] == UNAVAILABLE_SCORE
     assert body["columns"][0]["distribution"]["bin_edges"] is None
@@ -122,7 +124,8 @@ def test_report_data_route_returns_nulls(tmp_path):
     assert body["pii_replacement"] is None
 
 
-def test_summary_route_returns_nulls(tmp_path):
+def test_summary_route_returns_nulls(tmp_path, caplog):
     body = _serialize_result("summary", _summary_with_nulls(), tmp_path)
 
+    assert SERIALIZER_FALLBACK_WARNING not in caplog.text
     assert body == _summary_with_nulls()

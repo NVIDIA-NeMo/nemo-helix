@@ -112,6 +112,18 @@ summary = job.fetch_summary()  # Scores as a SafeSynthesizerSummary
 report_data = job.fetch_report_data()  # Report contents as an EvaluationReportData
 ```
 
+A job has an `evaluation-report-data` result only when evaluation ran and produced report data, and a failed upload of that result does not fail the job. The HTML report can therefore exist without it. `fetch_report_data()` raises `NotFoundError` when the result is missing:
+
+{/* @nemo-docs: skip-python-type-check */}
+```python
+from nemo_helix_plugin.client.errors import NotFoundError
+
+try:
+    report_data = job.fetch_report_data()
+except NotFoundError:
+    report_data = None
+```
+
 ## Configuration
 
 Evaluation is enabled by default but can be customized in the `evaluation` section of the job config:
@@ -127,7 +139,7 @@ Evaluation is enabled by default but can be customized in the `evaluation` secti
 ```
 
 With the Python SDK builder, pass the same fields to `.with_evaluate()`, for example `.with_evaluate(mia_enabled=False)`.
-For all evaluation fields, refer to [Configuration Reference -- Evaluation](https://nvidia-nemo.github.io/Safe-Synthesizer/0.1.13/user-guide/configuration/#evaluation) in the upstream Safe Synthesizer docs.
+For all evaluation fields, refer to [Configuration Reference -- Evaluation](https://nvidia-nemo.github.io/Safe-Synthesizer/0.2.0/user-guide/configuration/#evaluation) in the upstream Safe Synthesizer docs.
 
 ## Interpreting Scores
 
