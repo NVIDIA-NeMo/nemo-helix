@@ -36,11 +36,20 @@ class FilesConfig(create_service_config_class("files")):  # type: ignore
         "Unset disables the inventory.",
     )
 
+    job_retained_bytes_snapshot_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Minimum seconds between OTLP snapshots of retained Files bytes by Job. "
+        "Requires retained_bytes_refresh_seconds and OTLP log export. Unset disables per-Job snapshots.",
+    )
+
     @model_validator(mode="after")
     def validate_retained_bytes_storage(self) -> "FilesConfig":
-        if self.retained_bytes_refresh_seconds is not None and not isinstance(
-            self.default_storage_config, (LocalStorageConfig, S3StorageConfig)
-        ):
+        if self.retained_bytes_refresh_seconds is None:
+            if self.job_retained_bytes_snapshot_seconds is not None:
+                raise ValueError("Job retained-byte snapshots require retained_bytes_refresh_seconds")
+        elif not isinstance(self.default_storage_config, (LocalStorageConfig, S3StorageConfig)):
             raise ValueError("Retained-byte inventory requires local or S3 default storage")
         return self
 
