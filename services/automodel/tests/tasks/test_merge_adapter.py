@@ -55,3 +55,20 @@ def test_run_merge_gives_the_merge_its_flags_and_applies_the_chat_template(
     ]  # fmt: skip
     tokenizer = json.loads((output / "tokenizer_config.json").read_text())
     assert tokenizer.get("chat_template") == template and tokenizer["eos_token"] == "</s>"
+
+
+def test_run_merge_updates_the_chat_template_file_transformers_prefers(tmp_path: Path) -> None:
+    output = tmp_path / "out"
+
+    def merge(**kwargs) -> None:
+        kwargs["output_path"].mkdir()
+        (kwargs["output_path"] / "tokenizer_config.json").write_text("{}")
+        (kwargs["output_path"] / "chat_template.jinja").write_text("{{ old }}")
+
+    run_merge(
+        MergeAdapterStepConfig(chat_template="{{ new }}"),
+        base=_base(tmp_path / "base", REGISTERED), adapter=tmp_path / "adapter", output=output, merge=merge,
+    )  # fmt: skip
+
+    assert (output / "chat_template.jinja").read_text() == "{{ new }}"
+    assert json.loads((output / "tokenizer_config.json").read_text())["chat_template"] == "{{ new }}"

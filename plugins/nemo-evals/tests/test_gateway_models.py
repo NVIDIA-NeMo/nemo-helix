@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
@@ -300,6 +301,43 @@ def test_a_placeholder_whose_variable_another_secret_fills_is_refused() -> None:
 
 def test_the_agent_gets_the_bare_model_name() -> None:
     assert _codex().agent_model_name == "cb-gpt"
+
+
+ADAPTER = "ws/base&adapters/other/lora"
+
+
+def _adapter_target(agent: str = "codex", **fields: Any) -> HarborRunnerTarget:
+    source = HarborBuiltinAgentSource(name=agent, model=HarborGatewayModel(ref=ModelRef(ADAPTER)))
+    return HarborRunnerTarget(source=source, **fields)
+
+
+@pytest.mark.parametrize(
+    ("agent", "model_name"),
+    [("codex", ADAPTER), ("mini-swe-agent", f"openai/{ADAPTER}")],
+    ids=["openai-provider", "provider-from-model-name"],
+)
+def test_an_adapter_is_called_by_its_composite_id_on_the_workspace_route(agent: str, model_name: str) -> None:
+    """The gateway serves an adapter through its base, picking it by the body's model id, not by a per-model route."""
+    target = _adapter_target(agent)
+    assert target.agent_model_name == model_name
+
+    config = point_agent_at_gateway_model(HarborRuntimeConfig(agent_name=agent), target, "http://gw:8080")
+
+    assert next(iter(config.env_vars.values())) == "http://gw:8080/apis/inference-gateway/v2/workspaces/ws/openai/-/v1"
+
+
+def test_the_trial_policy_and_route_check_name_an_adapter_by_its_base() -> None:
+    assert gateway_models.gateway_model_id(ModelRef(ADAPTER)) == "ws/base"
+
+
+@pytest.mark.parametrize(
+    ("agent", "fields", "message"),
+    [("claude-code", {}, "Anthropic style"), ("codex", {"closed_book": True}, "closed_book")],
+    ids=["anthropic-style-agent", "closed-book"],
+)
+def test_an_adapter_is_refused_where_the_gateway_cannot_serve_it(agent: str, fields: dict, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _adapter_target(agent, **fields)
 
 
 @pytest.mark.parametrize(
