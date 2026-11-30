@@ -1,17 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Compass scheduling CLI."""
+"""``nemo compass``: run the Compass analyst and manage periodic analysis."""
 
 from importlib.metadata import entry_points
 from typing import Annotated, Any, ClassVar
 
 import click
 import typer
+from nemo_compass_plugin.analyst import CompassAgentNotFoundError, CompassContext
 from nemo_compass_plugin.client import CompassClient
 from nemo_compass_plugin.model_guidance import model_warning
 from nemo_compass_plugin.schema import EnableAnalysisConfigRequest
 from nemo_compass_plugin.sdk_resources.analysis_configs import _list_params as _config_list_params
+from nemo_helix_plugin.agents.context_defaults import context_defaults
 from nemo_helix_plugin.cli import NemoCLI, create_typer_app
 from nemo_helix_plugin.cli_codegen import handle_code_generation
 from nemo_helix_plugin.cli_error_handling import handle_errors
@@ -54,6 +56,71 @@ class CompassCLI(NemoCLI):
         @app.callback()
         def _root() -> None:
             """Force subcommand dispatch even when only one verb is registered."""
+
+        @app.command("analyze")
+        @collect_warnings
+        @handle_errors
+        def analyze(
+            ctx: typer.Context,
+            target_agent: str = typer.Argument(
+                ...,
+                metavar="TARGET_AGENT",
+                help="Name of the agent whose telemetry to analyze.",
+            ),
+            workspace: str | None = typer.Option(
+                None,
+                *WORKSPACE_FLAGS,
+                help=workspace_help("Workspace of the target agent and the Compass agent."),
+            ),
+            since: str | None = typer.Option(
+                None,
+                "--since",
+                help="Analyze only telemetry from this ISO-8601 time on, e.g. 2026-11-01T00:00:00Z. "
+                "Default: all of the agent's traces.",
+            ),
+            evaluation_id: str | None = typer.Option(
+                None,
+                "--evaluation-id",
+                help="Analyze only the spans of this evaluation run.",
+            ),
+            default_model: str | None = typer.Option(
+                None,
+                "--default-model",
+                help="Model Entity ref for analysis work. Default: the configured default model.",
+            ),
+            fast_model: str | None = typer.Option(
+                None,
+                "--fast-model",
+                help="Faster Model Entity ref Compass uses for part of its analysis. Default: the configured fast model.",
+            ),
+            output_format: EntityOutputFormatOption = None,
+        ) -> None:
+            """Run the Compass analyst on an agent's telemetry.
+
+            Submits the same job as `nemo agents execute --agent <compass agent>`
+            and prints it without waiting. Watch it with `nemo jobs watch <name>`.
+            """
+            state = cli_state(ctx)
+            resolved_output_format = resolve_output_format(ctx, output_format)
+            models = _analysis_models(default_model, fast_model)
+            kwargs: dict[str, Any] = {
+                "workspace": resolve_cli_workspace(ctx, workspace),
+                "target_agent": target_agent,
+            }
+            optional = {"since": since, "evaluation_id": evaluation_id, **models}
+            kwargs.update({key: value for key, value in optional.items() if value is not None})
+            if handle_code_generation(CompassClient, "analyze", kwargs, resolved_output_format, state):
+                return
+            for model in dict.fromkeys(model for model in models.values() if model):
+                if warning := model_warning(model):
+                    typer.echo(f"Warning: {warning}", err=True)
+            try:
+                response = state.typed_client(CompassClient).analyze(**kwargs)
+            except CompassAgentNotFoundError as exc:
+                raise click.ClickException(str(exc)) from None
+            format_output(response, output_format=resolved_output_format)
+            if name := response.data().get("name"):
+                typer.echo(f"Watch it with: nemo jobs watch {name} --workspace {kwargs['workspace']}", err=True)
 
         analysis_app = create_typer_app(help="Manage periodic agent analysis opt-in state.")
         app.add_typer(analysis_app, name="analysis")
@@ -213,6 +280,23 @@ def _print_list(
     )
     if not all_pages:
         warn_if_more_pages(result, PaginationType.PAGE_NUMBER)
+
+
+def _analysis_models(default_model: str | None, fast_model: str | None) -> dict[str, str | None]:
+    """Fill the models of a Compass run from the CLI config, as ``nemo agents execute`` does.
+
+    The SDK never reads the config, so the CLI passes the models explicitly.
+    """
+    models = {"default_model": default_model, "fast_model": fast_model}
+    given = {key: value for key, value in models.items() if value}
+    for default in context_defaults(CompassContext.model_json_schema(), given):
+        typer.echo(default.notice, err=True)
+        models[default.key] = default.value
+    if not models["default_model"]:
+        raise click.ClickException(
+            "No default model is configured. Run `nemo setup` and select agent models, or pass --default-model."
+        )
+    return models
 
 
 def _resolve_model_refs(default_model: str | None, fast_model: str | None) -> tuple[str, str]:

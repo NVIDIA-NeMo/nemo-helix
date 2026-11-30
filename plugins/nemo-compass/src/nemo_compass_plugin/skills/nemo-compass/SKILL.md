@@ -62,7 +62,8 @@ If it is null, create one; it is named `compass-analyst` unless you pass
 nemo agents create compass.analyst --workspace "<workspace>"
 ```
 
-The commands below use `compass-analyst`; substitute the name you found.
+`nemo compass analyze` finds the Compass agent by type. The generic
+`nemo agents` commands below use `compass-analyst`; substitute the name you found.
 
 An Ethos is optional. It gives Compass the agent's intent, constraints, and
 success criteria. Code and traces don't contain that context. Without it,
@@ -101,18 +102,25 @@ worth more than ten vague ones, so a run that files nothing is a valid outcome.
 Replace the quoted placeholders below with the target agent and workspace.
 
 ```bash
-nemo agents execute --agent compass-analyst --workspace "<workspace>" \
-  --spec '{"context": {"agent": "<agent-name>"}}'
+nemo compass analyze "<agent-name>" --workspace "<workspace>"
 nemo jobs watch "<job-name>" --workspace "<workspace>"
 ```
 
-`execute` prints the created job; pass its `name` to `nemo jobs watch`. Add
-`"since"` (an ISO-8601 lower time bound) or `"evaluation_id"` (to select an
-evaluation) to the context. Expect several minutes. `nemo jobs watch` exits
-non-zero unless the job completes successfully.
+`analyze` prints the created job and returns without waiting; pass its `name`
+to `nemo jobs watch`. Add `--since` (an ISO-8601 lower time bound) or
+`--evaluation-id` (to select an evaluation). Expect several minutes.
+`nemo jobs watch` exits non-zero unless the job completes successfully.
 
 The CLI fills in the configured default and fast models. Run `nemo setup` if
-they are missing, or set `"default_model"` and `"fast_model"` in the context.
+they are missing, or pass `--default-model` and `--fast-model`.
+
+`nemo compass analyze` submits the same job as the generic execute form, which
+takes the same options as context keys:
+
+```bash
+nemo agents execute --agent compass-analyst --workspace "<workspace>" \
+  --spec '{"context": {"agent": "<agent-name>"}}'
+```
 
 ## Where Insights are stored
 

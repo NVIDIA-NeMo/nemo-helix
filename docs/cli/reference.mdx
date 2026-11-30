@@ -10981,7 +10981,41 @@ nemo compass [OPTIONS] COMMAND [ARGS]...
 
 **Commands:**
 
+* `analyze`: Run the Compass analyst on an agent's telemetry.
 * `analysis`: Manage periodic agent analysis opt-in state.
+
+#### nemo compass analyze
+
+Run the Compass analyst on an agent's telemetry.
+
+Submits the same job as `nemo agents execute --agent <compass agent>`
+and prints it without waiting. Watch it with `nemo jobs watch <name>`.
+
+**Usage:**
+
+```shell
+nemo compass analyze [OPTIONS] TARGET_AGENT
+```
+
+**Arguments:**
+
+* `<TARGET_AGENT>`: Name of the agent whose telemetry to analyze.
+
+**Options:**
+
+* `--workspace, -w`: Workspace of the target agent and the Compass agent. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--since`: Analyze only telemetry from this ISO-8601 time on, e.g. 2026-11-01T00:00:00Z. Default: all of the agent's traces.
+* `--evaluation-id`: Analyze only the spans of this evaluation run.
+* `--default-model`: Model Entity ref for analysis work. Default: the configured default model.
+* `--fast-model`: Faster Model Entity ref Compass uses for part of its analysis. Default: the configured fast model.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
 
 #### nemo compass analysis
 
