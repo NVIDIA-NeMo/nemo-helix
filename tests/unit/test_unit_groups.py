@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit_groups import UNIT_GROUPS, unit_group
+from tests.unit_groups import UNIT_GROUPS, unit_group, unit_group_testpaths
 
 pytest_plugins = ["pytester"]
 
@@ -29,6 +29,15 @@ pytest_plugins = ["pytester"]
 )
 def test_unit_group(path: str, group: str) -> None:
     assert unit_group(Path(path)) == group
+
+
+def test_absolute_testpaths_are_grouped_from_the_rootdir(tmp_path: Path) -> None:
+    jobs, filesets = tmp_path / "services/core/jobs/tests", tmp_path / "packages/filesets/tests"
+    jobs.mkdir(parents=True)
+    filesets.mkdir(parents=True)
+    testpaths = [str(jobs), str(filesets)]
+    assert unit_group_testpaths(testpaths, "core", tmp_path) == [str(jobs)]
+    assert unit_group_testpaths(testpaths, "misc", tmp_path) == [str(filesets)]
 
 
 def _collect(pytester: pytest.Pytester, *args: str) -> tuple[list[str], set[str]]:

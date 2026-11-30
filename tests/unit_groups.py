@@ -43,10 +43,17 @@ def unit_group(path: Path) -> str:
     return "misc"
 
 
-def unit_group_testpaths(testpaths: list[str], group: str) -> list[str]:
-    """Expand ``testpaths`` as pytest does (relative to the rootdir), keeping the group's entries."""
+def unit_group_testpaths(testpaths: list[str], group: str, rootpath: Path) -> list[str]:
+    """Expand ``testpaths`` as pytest does (from the rootdir), keeping the group's entries as written.
+
+    An absolute entry is grouped by its path relative to the rootdir, like a relative one.
+    """
     expanded = [match for entry in testpaths for match in sorted(glob.iglob(entry, recursive=True))]
-    return [path for path in expanded if unit_group(Path(path)) == group]
+    return [path for path in expanded if unit_group(_relative_to_root(Path(path), rootpath)) == group]
+
+
+def _relative_to_root(path: Path, rootpath: Path) -> Path:
+    return path.relative_to(rootpath) if path.is_absolute() and path.is_relative_to(rootpath) else path
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -70,7 +77,7 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
         or early_config.invocation_params.dir != early_config.rootpath
     ):
         return
-    paths = unit_group_testpaths(early_config.getini("testpaths"), group)
+    paths = unit_group_testpaths(early_config.getini("testpaths"), group, early_config.rootpath)
     # The initial conftests come from the namespace; the run's own paths come from `args`.
     namespace.file_or_dir = paths
     args.extend(paths)
