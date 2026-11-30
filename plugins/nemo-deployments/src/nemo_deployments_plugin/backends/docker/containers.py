@@ -10,6 +10,7 @@ from typing import Any
 
 from nemo_deployments_plugin.auth_proxy import build_auth_proxy_container
 from nemo_deployments_plugin.backends.labels import docker_volume_name
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import Container, DeploymentConfig, DockerDeploymentConfig, VolumeMount
 from nemo_deployments_plugin.types import RestartPolicy
 from nemo_helix_plugin.auth import AuthContext
@@ -54,13 +55,14 @@ def build_docker_plan(config: DeploymentConfig, *, auth_context: AuthContext | N
 
     Raises DeploymentConfigError for shapes the docker backend cannot honor.
     """
+    config = resolve_deployment_auth_config(config)
     if not config.containers:
         raise DeploymentConfigError("docker backend requires at least one container")
 
     primary = config.containers[0]
     sidecars = list(config.containers[1:])
 
-    # Auth-proxy sidecar (no-op unless requested and platform auth is enabled).
+    # Every authenticated deployment gets an auth proxy.
     # It shares the primary's netns, so the primary reaches it on localhost —
     # the same loopback address the workload targets in k8s. Declares no ports.
     auth_proxy = build_auth_proxy_container(config, docker=True, auth_context=auth_context)

@@ -68,19 +68,32 @@ def test_create_deployment_config_rejects_caller_selected_proxy_identity(
     mock_entity_client.create.assert_not_awaited()
 
 
-@pytest.mark.parametrize("alias", ["authProxySidecar", "auth_proxy_sidecar"])
-def test_create_deployment_config_uses_server_proxy_identity(
-    client: TestClient, mock_entity_client: AsyncMock, alias: str
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("exchange", [False, True])
+@pytest.mark.parametrize("legacy_flags", [{}, {"authProxySidecar": False}, {"auth_proxy_sidecar": True}])
+def test_create_deployment_config_derives_auth_from_platform(
+    client: TestClient,
+    mock_entity_client: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    exchange: bool,
+    legacy_flags: dict,
 ) -> None:
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: enabled)
+    monkeypatch.setattr(
+        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: exchange
+    )
     mock_entity_client.create.side_effect = lambda config: config
     response = client.post(
         "/apis/deployments/v2/workspaces/default/deployment-configs",
-        json={"name": "cfg1", alias: True},
+        json={"name": "cfg1", **legacy_flags},
     )
     assert response.status_code == 201
     config = mock_entity_client.create.await_args.args[0]
-    assert config.auth_proxy_sidecar_identity == "deployments"
+    assert config.auth_proxy_sidecar is enabled
+    assert config.auth_proxy_sidecar_identity == ("deployments" if enabled else None)
     assert config.auth_proxy_sidecar_on_behalf_of is None
+    assert (config.workload_identity is not None and config.workload_identity.enabled) is (enabled and exchange)
 
 
 @pytest.mark.parametrize("proxy_config", [{}, {"authProxySidecar": False}, {"auth_proxy_sidecar": False}])
@@ -100,6 +113,31 @@ def test_create_deployment_config_without_auth_proxy_needs_no_identity(
     assert created_config.auth_proxy_sidecar_identity is None
 
 
+def test_automatic_workload_identity_rejects_reserved_token_environment(
+    client: TestClient, mock_entity_client: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(
+        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: True
+    )
+    response = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={
+            "name": "cfg1",
+            "containers": [
+                {
+                    "name": "main",
+                    "image": "example:latest",
+                    "env": [{"name": "NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "value": "/caller-selected/token"}],
+                }
+            ],
+        },
+    )
+    assert response.status_code == 422
+    assert "managed by workload_identity" in response.text
+    mock_entity_client.create.assert_not_awaited()
+
+
 def test_create_deployment_config_accepts_camel_case_restart_policy(
     client: TestClient,
     mock_entity_client: AsyncMock,
@@ -114,7 +152,6 @@ def test_create_deployment_config_accepts_camel_case_restart_policy(
             "restartPolicy": "Never",
             "backoffLimit": 3,
             "shmSize": "32Gi",
-            "authProxySidecar": True,
         },
     )
 
@@ -123,8 +160,8 @@ def test_create_deployment_config_accepts_camel_case_restart_policy(
     assert created_config.restart_policy == "Never"
     assert created_config.backoff_limit == 3
     assert created_config.shm_size == "32Gi"
-    assert created_config.auth_proxy_sidecar is True
-    assert created_config.auth_proxy_sidecar_identity == "deployments"
+    assert created_config.auth_proxy_sidecar is False
+    assert created_config.auth_proxy_sidecar_identity is None
     assert created_config.auth_proxy_sidecar_on_behalf_of is None
 
 
@@ -146,7 +183,6 @@ def test_create_deployment_config_accepts_snake_case_top_level_fields(
             "backoff_limit": 3,
             "drift_recovery": {"max_attempts": 2},
             "shm_size": "16Gi",
-            "auth_proxy_sidecar": True,
             "backend_config": {"k8s": {"namespace": "dep-ns", "serviceAccount": "dep-sa"}},
             "workload_identity": {
                 "enabled": True,
@@ -166,8 +202,8 @@ def test_create_deployment_config_accepts_snake_case_top_level_fields(
     assert created_config.backoff_limit == 3
     assert created_config.drift_recovery.max_attempts == 2
     assert created_config.shm_size == "16Gi"
-    assert created_config.auth_proxy_sidecar is True
-    assert created_config.auth_proxy_sidecar_identity == "deployments"
+    assert created_config.auth_proxy_sidecar is False
+    assert created_config.auth_proxy_sidecar_identity is None
     assert created_config.auth_proxy_sidecar_on_behalf_of is None
     assert created_config.backend_config.k8s is not None
     assert created_config.backend_config.k8s.namespace == "dep-ns"

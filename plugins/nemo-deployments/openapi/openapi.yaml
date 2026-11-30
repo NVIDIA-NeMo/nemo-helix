@@ -738,10 +738,6 @@ components:
             default.
           default: 8Gi
           type: string
-        authProxySidecar:
-          type: boolean
-          title: Authproxysidecar
-          default: false
         workloadIdentity:
           $ref: '#/components/schemas/WorkloadIdentitySpec'
       type: object
@@ -1015,16 +1011,15 @@ components:
         authProxySidecar:
           type: boolean
           title: Authproxysidecar
-          description: Inject a loopback auth-proxy sidecar that stamps a service-principal
-            identity header on the workload's platform calls. No-op when platform
-            auth is disabled. The workload must target the proxy on localhost (see
-            auth_proxy_sidecar_port).
+          description: Server-managed indication that platform authentication requires
+            a loopback auth proxy. Persisted values do not disable automatic injection.
+            Workloads target the proxy on localhost.
           default: false
         authProxySidecarIdentity:
           title: Authproxysidecaridentity
           description: 'Server-managed service-principal name the auth-proxy sidecar
             stamps (interpolated into ''X-NHX-Principal-Id: service:<identity>'').
-            Required when auth_proxy_sidecar is True.'
+            Defaults to deployments for generic workloads.'
           type: string
         authProxySidecarOnBehalfOf:
           title: Authproxysidecaronbehalfof

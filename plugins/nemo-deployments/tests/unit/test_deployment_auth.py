@@ -6,7 +6,8 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
-from nemo_deployments_plugin.deployment_auth import plan_deployment_auth
+from nemo_deployments_plugin.deployment_auth import plan_deployment_auth, resolve_deployment_auth_config
+from nemo_deployments_plugin.entities import DeploymentConfig, WorkloadIdentitySpec
 from nemo_helix_plugin.auth import AuthContext
 
 _MOD = "nemo_deployments_plugin.deployment_auth"
@@ -14,6 +15,35 @@ _MOD = "nemo_deployments_plugin.deployment_auth"
 
 def _auth_context() -> AuthContext:
     return AuthContext(principal_id="user:alice", principal_groups=["research"])
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("exchange", [False, True])
+@pytest.mark.parametrize("identity_enabled", [None, False])
+def test_platform_auth_controls_proxy_and_required_workload_identity(
+    enabled: bool, exchange: bool, identity_enabled: bool | None
+) -> None:
+    config = DeploymentConfig(
+        name="test",
+        workspace="default",
+        workload_identity=(
+            WorkloadIdentitySpec(enabled=identity_enabled, workloadKind="custom", tokenExpirationSeconds=900)
+            if identity_enabled is not None
+            else None
+        ),
+    )
+    with (
+        patch(f"{_MOD}.platform_auth_enabled", return_value=enabled),
+        patch(f"{_MOD}.is_workload_identity_token_exchange_enabled", return_value=exchange),
+    ):
+        resolved = resolve_deployment_auth_config(config)
+    assert resolved.auth_proxy_sidecar is enabled
+    assert (resolved.workload_identity is not None and resolved.workload_identity.enabled) is (enabled and exchange)
+    if enabled and exchange and identity_enabled is not None:
+        assert resolved.workload_identity is not None
+        assert resolved.workload_identity.workload_kind == "custom"
+        assert resolved.workload_identity.token_expiration_seconds == 900
+    assert config.auth_proxy_sidecar is False
 
 
 def test_auth_off_omits_auth_proxy_but_preserves_workload_identity_request() -> None:

@@ -28,10 +28,15 @@ def test_single_container_plan_has_no_init_or_sidecars() -> None:
     assert plan.is_multi_container is False
 
 
-def test_auth_proxy_injected_as_docker_sidecar_when_auth_on() -> None:
+@pytest.mark.parametrize("exchange", [False, True])
+def test_auth_proxy_injected_as_docker_sidecar_when_auth_on(exchange: bool) -> None:
     config = sample_config()
-    config = config.model_copy(update={"auth_proxy_sidecar": True, "auth_proxy_sidecar_identity": "agents"})
+    config = config.model_copy(update={"auth_proxy_sidecar": False})
     with (
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
+        patch(
+            "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", return_value=exchange
+        ),
         patch(f"{_AUTH_PROXY_MOD}.platform_auth_enabled", return_value=True),
         patch(f"{_AUTH_PROXY_MOD}.get_qualified_image", return_value="my-registry/nhx-api:local"),
         patch(f"{_AUTH_PROXY_MOD}._upstream_base_url", return_value="http://host.docker.internal:8080"),
@@ -41,7 +46,8 @@ def test_auth_proxy_injected_as_docker_sidecar_when_auth_on() -> None:
     assert plan.primary.name == "main"
     proxy = next(c for c in plan.sidecars if c.name == "auth-proxy")
     env = {e.name: e.value for e in proxy.env}
-    assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "agents"
+    assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "deployments"
+    assert env["NHX_AUTH_PROXY_ON_BEHALF_OF"] == "user:alice"
     assert env["NHX_BASE_URL"] == "http://host.docker.internal:8080"
     # Sidecar must not declare ports (shares netns).
     assert proxy.ports == []

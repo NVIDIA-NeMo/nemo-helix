@@ -836,13 +836,20 @@ def test_compile_workload_rejects_mismatched_workload_identity_token_audience() 
 
 
 @pytest.mark.parametrize("restart_policy", ["Always", "OnFailure"])
-def test_compile_workload_mounts_workload_identity_on_auth_proxy(restart_policy: RestartPolicy) -> None:
+@pytest.mark.parametrize("exchange", [False, True])
+def test_compile_workload_automatically_mounts_auth_proxy_credentials(
+    restart_policy: RestartPolicy,
+    exchange: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(
+        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: exchange
+    )
     config = sample_always_config().model_copy(
         update={
-            "auth_proxy_sidecar": True,
-            "auth_proxy_sidecar_identity": "agents",
-            "auth_proxy_sidecar_on_behalf_of": "user:alice",
-            "workload_identity": WorkloadIdentitySpec(enabled=True, workloadKind="agent_deployment", workloadId="task"),
+            "auth_proxy_sidecar": False,
+            "workload_identity": None,
         }
     )
     with patch("nemo_deployments_plugin.auth_proxy.platform_auth_enabled", return_value=True):
@@ -863,6 +870,11 @@ def test_compile_workload_mounts_workload_identity_on_auth_proxy(restart_policy:
     assert auth_proxy["startupProbe"]["exec"]["command"] == ["sh", "-c", "curl -sf http://127.0.0.1:8090/healthz"]
     auth_proxy_env = {item["name"]: item["value"] for item in auth_proxy.get("env", [])}
     assert auth_proxy_env["XDG_STATE_HOME"] == "/tmp"
+    assert auth_proxy_env["NHX_AUTH_PROXY_PRINCIPAL"] == "deployments"
+    assert auth_proxy_env["NHX_AUTH_PROXY_ON_BEHALF_OF"] == "user:alice"
+    if not exchange:
+        assert WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR not in auth_proxy_env
+        return
     assert auth_proxy_env[WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR] == WORKLOAD_IDENTITY_TOKEN_FILE_PATH
     workload_identity_mount = next(
         mount for mount in auth_proxy.get("volumeMounts", []) if mount["name"] == WORKLOAD_IDENTITY_VOLUME_NAME

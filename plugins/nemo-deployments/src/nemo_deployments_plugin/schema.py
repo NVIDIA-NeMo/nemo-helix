@@ -123,7 +123,6 @@ class CreateDeploymentConfigRequest(BaseModel):
             "Null keeps the runtime default."
         ),
     )
-    auth_proxy_sidecar: bool = Field(default=False, alias="authProxySidecar")
     workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
 
     model_config = ConfigDict(populate_by_name=True)

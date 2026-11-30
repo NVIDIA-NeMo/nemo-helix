@@ -11,7 +11,6 @@ import pytest
 from nemo_deployments_plugin.auth_proxy import AUTH_PROXY_CONTAINER_NAME, build_auth_proxy_container
 from nemo_deployments_plugin.entities import DeploymentConfig
 from nemo_helix_plugin.auth import AuthContext
-from pydantic import ValidationError
 
 _MOD = "nemo_deployments_plugin.auth_proxy"
 
@@ -20,9 +19,15 @@ def _config(**kwargs) -> DeploymentConfig:
     return DeploymentConfig(name="dep", workspace="default", **kwargs)
 
 
-def test_no_sidecar_when_not_requested() -> None:
+@pytest.mark.parametrize("legacy_flag", [False, True])
+def test_sidecar_is_automatic_when_auth_enabled(legacy_flag: bool) -> None:
+    config = _config(auth_proxy_sidecar=legacy_flag)
     with patch(f"{_MOD}.platform_auth_enabled", return_value=True):
-        assert build_auth_proxy_container(_config(auth_proxy_sidecar=False)) is None
+        container = build_auth_proxy_container(config, auth_context=AuthContext(principal_id="user:alice"))
+    assert container is not None
+    env = {item.name: item.value for item in container.env}
+    assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "deployments"
+    assert env["NHX_AUTH_PROXY_ON_BEHALF_OF"] == "user:alice"
 
 
 def test_no_sidecar_when_auth_disabled() -> None:
@@ -127,10 +132,3 @@ def test_sidecar_without_delegation_cannot_bypass_creator_check(creator: AuthCon
         build_auth_proxy_container(
             _config(auth_proxy_sidecar=True, auth_proxy_sidecar_identity="agents"), auth_context=creator
         )
-
-
-def test_sidecar_without_identity_is_rejected() -> None:
-    # No default identity: a config requesting the sidecar without an identity
-    # is invalid and fails validation (surfaced as a 4xx at the create endpoint).
-    with pytest.raises(ValidationError, match="auth_proxy_sidecar_identity is required"):
-        _config(auth_proxy_sidecar=True)

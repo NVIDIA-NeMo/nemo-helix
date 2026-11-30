@@ -30,6 +30,7 @@ from nemo_deployments_plugin.backends.labels import (
 from nemo_deployments_plugin.constants import (
     DEFAULT_JOB_TTL_SECONDS_AFTER_FINISHED,
 )
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import (
     Affinity,
     ConfigFile,
@@ -251,12 +252,14 @@ def validate_workload_config(config: DeploymentConfig) -> None:
 
 
 def validate_config_for_job(config: DeploymentConfig) -> None:
+    config = resolve_deployment_auth_config(config)
     validate_workload_config(config)
     if config.restart_policy == "Always":
         raise DeploymentConfigError("restart_policy Always requires a Deployment workload, not a Job")
 
 
 def validate_config_for_deployment(config: DeploymentConfig) -> None:
+    config = resolve_deployment_auth_config(config)
     validate_workload_config(config)
     if config.restart_policy != "Always":
         raise DeploymentConfigError("restart_policy Always is required for Deployment + Service")
@@ -586,6 +589,7 @@ def compile_workload(
     non-empty, a single per-deployment ``Secret`` is compiled and mounted into
     every container via ``envFrom``.
     """
+    config = resolve_deployment_auth_config(config)
     validate_workload_config(config)
     pvc_mounts = _collect_pvc_mounts(config)
     volumes = build_pod_volumes(workspace=workspace, mounts=pvc_mounts)
