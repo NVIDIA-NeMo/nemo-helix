@@ -101,16 +101,11 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
         return hmac.new(self._api_key.encode(), f"{workspace}/{name}".encode(), hashlib.sha256).hexdigest()
 
     @staticmethod
-    async def _sandboxes(
-        client: OpenSandboxClient, workspace: str, name: str
-    ) -> tuple[SandboxInfo | None, list[SandboxInfo]]:
-        """The deployment's live sandbox, if any, and its failed or terminating ones."""
-        sandboxes = await client.list_sandboxes(
+    async def _sandboxes(client: OpenSandboxClient, workspace: str, name: str) -> list[SandboxInfo]:
+        """Every sandbox of the deployment."""
+        return await client.list_sandboxes(
             {MANAGED_BY_KEY: MANAGED_BY_LABEL, DEPLOYMENT_WORKSPACE_LABEL: workspace, DEPLOYMENT_NAME_LABEL: name}
         )
-        live = [sandbox for sandbox in sandboxes if sandbox.status.state not in _DEAD_STATES]
-        dead = [sandbox for sandbox in sandboxes if sandbox.status.state in _DEAD_STATES]
-        return (live[0] if live else None), dead
 
     async def _load_config(self, workspace: str, config_name: str) -> DeploymentConfig:
         return await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
@@ -147,11 +142,11 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
 
         try:
             async with self._client() as client:
-                live, dead = await self._sandboxes(client, workspace, name)
-                if live is not None:
+                sandboxes = await self._sandboxes(client, workspace, name)
+                if live := _live(sandboxes):
                     return await self._status(client, workspace, name, live)
                 # Drift recovery: a failed sandbox is replaced, not restarted.
-                for sandbox in dead:
+                for sandbox in sandboxes:
                     await client.delete_sandbox(sandbox.id)
                 created = await client.sandbox_creator.create_sandbox(
                     spec=SandboxImageSpec(image=container.image),
@@ -175,9 +170,10 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
     async def read_status(self, *, workspace: str, name: str) -> BackendStatusUpdate:
         try:
             async with self._client() as client:
-                live, dead = await self._sandboxes(client, workspace, name)
+                sandboxes = await self._sandboxes(client, workspace, name)
+                live = _live(sandboxes)
                 if live is None:
-                    detail = dead[0].status.message if dead else None
+                    detail = sandboxes[0].status.message if sandboxes else None
                     return BackendStatusUpdate(
                         status="LOST", status_message=f"Sandbox failed: {detail}" if detail else "Sandbox not found"
                     )
@@ -296,8 +292,7 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
     async def delete_deployment(self, workspace: str, name: str) -> BackendStatusUpdate:
         try:
             async with self._client() as client:
-                live, dead = await self._sandboxes(client, workspace, name)
-                for sandbox in [*([live] if live else []), *dead]:
+                for sandbox in await self._sandboxes(client, workspace, name):
                     if sandbox.status.state != "Stopping":
                         await client.delete_sandbox(sandbox.id)
         except SandboxException as exc:
@@ -323,7 +318,7 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
         """Output of the serve command."""
         try:
             async with self._client() as client:
-                live, _ = await self._sandboxes(client, workspace, name)
+                live = _live(await self._sandboxes(client, workspace, name))
                 if live is None:
                     return LogResult(lines=["Sandbox not found"])
                 command_id = (live.metadata or {}).get(SERVE_COMMAND_KEY)
@@ -352,6 +347,11 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
         self, workspace: str, name: str, *, backend_config: dict[str, Any] | None = None
     ) -> VolumeStatusUpdate:
         return _volumes_unsupported()
+
+
+def _live(sandboxes: list[SandboxInfo]) -> SandboxInfo | None:
+    """The sandbox that serves a deployment: the first that is not failed or terminating."""
+    return next((sandbox for sandbox in sandboxes if sandbox.status.state not in _DEAD_STATES), None)
 
 
 def _egress_rule(egress: PlatformEgressConfig) -> NetworkRule:
@@ -393,8 +393,10 @@ def _unsupported(config: DeploymentConfig, auth_context: AuthContext | None) -> 
         return "containers[0].image is required"
     ports = {port.container_port for port in container.ports}
     probe = container.readiness_probe
-    probe_port = _resolve_port(probe.http_get.port, container) if probe and probe.http_get else None
-    if probe_port is not None:
+    if probe and probe.http_get:
+        probe_port = _resolve_port(probe.http_get.port, container)
+        if probe_port is None:
+            return f"readinessProbe.httpGet.port '{probe.http_get.port}' does not name a container port"
         ports.add(probe_port)
     reserved = sorted(RESERVED_PORTS & ports)
     if reserved:

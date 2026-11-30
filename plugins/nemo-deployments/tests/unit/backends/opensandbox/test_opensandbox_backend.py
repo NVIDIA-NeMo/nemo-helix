@@ -388,6 +388,10 @@ async def test_an_unresolved_secret_fails_the_launch(osb: FakeOpenSandbox, monke
             {"container": {"readiness_probe": Probe(httpGet=HTTPGetAction(path="/policy", port=18080))}},
             "Port(s) 18080 are reserved",
         ),
+        (
+            {"container": {"readiness_probe": Probe(httpGet=HTTPGetAction(path="/health", port="metrics"))}},
+            "'metrics' does not name a container port",
+        ),
         ({"workloadIdentity": WorkloadIdentitySpec(enabled=True)}, "orkload"),
     ],
 )
@@ -421,6 +425,7 @@ async def test_delete_removes_every_sandbox_of_the_deployment(
 ) -> None:
     backend = _backend(osb, monkeypatch)
     await _create(backend)
+    osb.add(IDENTITY)
     osb.add(IDENTITY, state="Failed")
     other = osb.add({**IDENTITY, "nemo.nvidia.com/deployment-name": "another"})
 
