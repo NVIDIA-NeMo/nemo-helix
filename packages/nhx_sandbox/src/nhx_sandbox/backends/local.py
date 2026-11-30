@@ -8,6 +8,7 @@ filesystem, and it reports ``Isolation.NONE``. It exists so the conformance suit
 the protocol can be tested without a cluster. Never use it for untrusted code.
 
 Egress is stored and read back but not enforced, so the conformance suite's egress checks are skipped.
+``delete`` removes the directory but doesn't stop commands still running in it.
 """
 
 from __future__ import annotations
@@ -195,12 +196,12 @@ class LocalProcessBackend:
         except OSError as exc:
             raise SandboxBackendError(f"could not read {path}: {exc}") from exc
 
-    async def upload_dir(self, ref: SandboxRef, path: str, archive: bytes) -> None:
+    async def upload_archive(self, ref: SandboxRef, path: str, archive: bytes) -> None:
         self._require(ref)
         require_absolute_path(path)
         await asyncio.to_thread(unpack_into, archive, Path(path))
 
-    async def download_dir(self, ref: SandboxRef, path: str) -> bytes:
+    async def download_archive(self, ref: SandboxRef, path: str) -> bytes:
         self._require(ref)
         require_absolute_path(path)
         return await asyncio.to_thread(pack_dir, Path(path))

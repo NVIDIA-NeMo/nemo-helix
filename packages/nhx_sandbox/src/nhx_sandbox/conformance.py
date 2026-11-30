@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import hashlib
 import io
+import shlex
 import tarfile
 import time
 import uuid
@@ -61,10 +62,15 @@ class EgressProbe(BaseModel):
         ),
     )
     fetch: str = Field(
-        default='python3 -c "import sys, urllib.request as u; u.urlopen(sys.argv[1], timeout=10)" {url}',
+        default=(
+            'python3 -c "import sys, urllib.error, urllib.request\n'
+            "try: urllib.request.urlopen(sys.argv[1], timeout=10)\n"
+            'except urllib.error.HTTPError: pass" {url}'
+        ),
         description=(
-            "A shell command that exits 0 only if `{url}` answered. It must run on the suite's image; the "
-            "default uses Python, which the default image has."
+            "A shell command that exits 0 only if `{url}` answered, with any HTTP status: a 404 from the site "
+            "still means the sandbox reached it. It must run on the suite's image; the default uses Python, "
+            "which the default image has."
         ),
     )
     connect: str = Field(
@@ -156,12 +162,14 @@ async def _exec_timeout_kills(ctx: _Context) -> None:
     """A timeout kills the command and anything it started in the background, not just the shell."""
     late, child = ctx.path("late"), ctx.path("child")
     started = time.monotonic()
-    result = await ctx.sh(f"(sleep 3; touch {child}) & sleep 4; touch {late}", timeout_s=1)
+    result = await ctx.sh(f"(sleep 3; touch {shlex.quote(child)}) & sleep 4; touch {shlex.quote(late)}", timeout_s=1)
     elapsed = time.monotonic() - started
     _expect(result.timed_out, f"not reported as timed out (exit {result.exit_code})")
     _expect(elapsed < 30, f"took {elapsed:.0f}s to return")
     await asyncio.sleep(6)
-    survivors = await ctx.sh(f"for f in {late} {child}; do [ -e $f ] && echo $f; done; true")
+    survivors = await ctx.sh(
+        f'for f in {shlex.quote(late)} {shlex.quote(child)}; do [ -e "$f" ] && echo "$f"; done; true'
+    )
     _expect(
         not survivors.stdout.strip(), f"processes kept running after the timeout and wrote {survivors.stdout.split()}"
     )
@@ -176,14 +184,14 @@ async def _exec_cancel_stops_command(ctx: _Context) -> None:
     other case that uses the suite's sandbox.
     """
     marker = ctx.path("cancelled")
-    call = asyncio.create_task(ctx.sh(f"sleep 4; touch {marker}"))
+    call = asyncio.create_task(ctx.sh(f"sleep 4; touch {shlex.quote(marker)}"))
     await asyncio.sleep(1)
     call.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await call
     await asyncio.sleep(6)
     try:
-        check = await ctx.sh(f"test -e {marker}")
+        check = await ctx.sh(f"test -e {shlex.quote(marker)}")
     except SandboxLost:
         return
     _expect(check.exit_code != 0, "the command kept running after its call was cancelled")
@@ -195,8 +203,10 @@ async def _file_round_trip(ctx: _Context) -> None:
     await ctx.backend.write_file(ctx.ref, path, data, mode=0o750)
     _expect(await ctx.backend.read_file(ctx.ref, path) == data, "bytes changed in the round trip")
     # find -perm with a bare mode matches it exactly, on GNU and BSD alike; stat's flags differ between them.
-    mode = await ctx.sh(f"find {path} -perm 750")
-    _expect(mode.stdout.strip() == path, f"mode isn't 750: {(await ctx.sh(f'ls -l {path}')).stdout.strip()}")
+    mode = await ctx.sh(f"find {shlex.quote(path)} -perm 750")
+    _expect(
+        mode.stdout.strip() == path, f"mode isn't 750: {(await ctx.sh(f'ls -l {shlex.quote(path)}')).stdout.strip()}"
+    )
 
 
 async def _large_file_round_trip(ctx: _Context) -> None:
@@ -206,7 +216,7 @@ async def _large_file_round_trip(ctx: _Context) -> None:
     await ctx.backend.write_file(ctx.ref, path, data)
     back = await ctx.backend.read_file(ctx.ref, path)
     _expect(len(back) == len(data) and back == data, f"wrote {len(data)} bytes, read back {len(back)}")
-    size = await ctx.sh(f"wc -c < {path}")
+    size = await ctx.sh(f"wc -c < {shlex.quote(path)}")
     _expect(size.stdout.strip() == str(len(data)), f"the sandbox holds {size.stdout.strip()} bytes")
 
 
@@ -250,10 +260,10 @@ def _members(archive: bytes) -> dict[str, tuple[str, int, bytes | str]]:
 async def _dir_round_trip(ctx: _Context) -> None:
     target = ctx.path("tree")
     archive = _sample_archive()
-    await ctx.backend.upload_dir(ctx.ref, target, archive)
-    run = await ctx.sh(f"{target}/link")
+    await ctx.backend.upload_archive(ctx.ref, target, archive)
+    run = await ctx.sh(shlex.quote(f"{target}/link"))
     _expect(run.stdout.strip() == "ok", f"the uploaded script didn't run: {run.stdout!r} {run.stderr!r}")
-    sent, got = _members(archive), _members(await ctx.backend.download_dir(ctx.ref, target))
+    sent, got = _members(archive), _members(await ctx.backend.download_archive(ctx.ref, target))
     _expect(sent == got, f"tree changed in the round trip: sent {sorted(sent)} got {sorted(got)}")
 
 
@@ -420,7 +430,7 @@ async def run_suite(
     try:
         home = await backend.exec(ref, ExecRequest(command="pwd"))
         scratch = f"{home.stdout.strip().rstrip('/')}/conformance-{uuid.uuid4().hex[:8]}"
-        await backend.exec(ref, ExecRequest(command=f"mkdir -p {scratch}"))
+        await backend.exec(ref, ExecRequest(command=f"mkdir -p {shlex.quote(scratch)}"))
         ctx = _Context(backend=backend, ref=ref, spec=spec, scratch=scratch, egress=egress)
         for name, case in CASES:
             if only is not None and name not in only:
@@ -437,7 +447,13 @@ async def run_suite(
                 CaseResult(name=name, outcome=outcome, detail=detail, seconds=round(time.monotonic() - started, 1))
             )
     finally:
-        for extra in ctx.extra_refs if ctx else ():
-            await backend.delete(extra)
-        await backend.delete(ref)
+        # Try every delete even if one fails, and report failures alongside the cases instead of losing them.
+        failures: list[str] = []
+        for sandbox in [*(ctx.extra_refs if ctx else ()), ref]:
+            try:
+                await backend.delete(sandbox)
+            except Exception as exc:  # noqa: BLE001 - one failed delete mustn't stop the rest
+                failures.append(f"{sandbox.name}: {type(exc).__name__}: {exc}")
+        if failures:
+            results.append(CaseResult(name="cleanup", outcome="failed", detail="; ".join(failures)))
     return results

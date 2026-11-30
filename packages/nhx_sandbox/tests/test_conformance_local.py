@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import asyncio
+import http.server
+import threading
 import uuid
 from pathlib import Path
 
@@ -50,3 +52,15 @@ async def test_the_default_egress_case_fails_a_backend_that_lets_connections_out
 
     assert result.outcome == "failed"
     assert f"127.0.0.1:{port}" in result.detail
+
+
+async def test_the_default_fetch_counts_an_error_status_as_reached() -> None:
+    """A site that answers with an error status was still reached, so the egress checks mustn't read it as blocked."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    fetch = EgressProbe.model_fields["fetch"].default.format(url=f"http://127.0.0.1:{server.server_port}/missing")
+    try:
+        process = await asyncio.create_subprocess_exec("sh", "-c", fetch)
+        assert await process.wait() == 0
+    finally:
+        server.shutdown()
