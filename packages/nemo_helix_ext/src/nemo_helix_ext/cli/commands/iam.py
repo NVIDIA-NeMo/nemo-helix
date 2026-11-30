@@ -40,6 +40,7 @@ from nemo_helix_ext.cli.core.types import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -205,7 +206,7 @@ def list_role_bindings(
     filter_role: Annotated[str | None, typer.Option("--filter.role", rich_help_panel=_FILTER_PANEL)] = None,
     filter_workspace: Annotated[str | None, typer.Option("--filter.workspace", rich_help_panel=_FILTER_PANEL)] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         str | None,
         typer.Option(

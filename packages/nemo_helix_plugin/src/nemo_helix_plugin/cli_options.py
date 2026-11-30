@@ -180,7 +180,13 @@ YesOption = Annotated[
     typer.Option("--yes", "-y", help="Skip the confirmation prompt. Required when not running interactively."),
 ]
 
-# Pagination. ``--all-pages`` always starts from the first page, so an explicit
+# Pagination. Every list command shows ``--page``, ``--page-size`` and
+# ``--all-pages`` together in one help panel; build them from the definitions
+# below so they cannot drift apart. A command with its own pagination flags
+# (``--limit``, ``--page-cursor``) puts them in :data:`PAGINATION_PANEL` too.
+PAGINATION_PANEL = "Pagination Options"
+
+# ``--all-pages`` always starts from the first page, so an explicit
 # ``--page`` alongside it would make the listing skip every earlier page while
 # still looking complete. Both options share one callback that refuses the pair
 # while Click parses the command line -- before any request or ``-f code``
@@ -211,22 +217,33 @@ def _reject_page_with_all_pages(ctx: typer.Context, param: typer.CallbackParam, 
 
 
 def page_option(*, help: str = "Page number.", min: int | None = None) -> Any:
-    """Build the ``--page`` option, for a command whose ``--page`` help differs from :data:`PageOption`.
+    """Build the ``--page`` option, for a command whose ``--page`` help or bounds differ from :data:`PageOption`.
 
     Use inside ``Annotated`` (``page: Annotated[int | None, page_option(help=...)] = None``).
     """
-    return typer.Option("--page", help=help, min=min, callback=_reject_page_with_all_pages)
+    return typer.Option(
+        "--page", help=help, min=min, rich_help_panel=PAGINATION_PANEL, callback=_reject_page_with_all_pages
+    )
 
 
-# ``page: PageOption = None``. Pair it with :data:`AllPagesOption`.
+def page_size_option(*, help: str = "Page size.", min: int | None = None, max: int | None = None) -> Any:
+    """Build the ``--page-size`` option, for a command whose help or bounds differ from :data:`PageSizeOption`.
+
+    Use inside ``Annotated`` (``page_size: Annotated[int | None, page_size_option(help=...)] = None``).
+    """
+    return typer.Option("--page-size", help=help, min=min, max=max, rich_help_panel=PAGINATION_PANEL)
+
+
+# ``page: PageOption = None``, ``page_size: PageSizeOption = None``, ``all_pages: AllPagesOption = False``.
 PageOption = Annotated[Optional[int], page_option()]
+PageSizeOption = Annotated[Optional[int], page_size_option()]
 
 AllPagesOption = Annotated[
     bool,
     typer.Option(
         "--all-pages",
         help="Fetch all pages",
-        rich_help_panel="Pagination Options",
+        rich_help_panel=PAGINATION_PANEL,
         callback=_reject_page_with_all_pages,
     ),
 ]

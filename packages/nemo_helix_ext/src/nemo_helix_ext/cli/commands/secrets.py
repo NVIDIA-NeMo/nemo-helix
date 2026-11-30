@@ -43,6 +43,7 @@ from nemo_helix_ext.cli.core.types import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -371,7 +372,7 @@ def list_secrets(
     ctx: typer.Context,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,

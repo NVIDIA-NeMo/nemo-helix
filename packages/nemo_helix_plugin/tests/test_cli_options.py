@@ -25,14 +25,17 @@ import pytest
 import typer
 from nemo_helix_plugin._spec_flags import kw
 from nemo_helix_plugin.cli_options import (
+    PAGINATION_PANEL,
     WORKSPACE_HELP,
     WORKSPACE_RESOLUTION,
     AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     PageOption,
+    PageSizeOption,
     WorkspaceOption,
     page_option,
+    page_size_option,
     workspace_help,
     workspace_option,
 )
@@ -240,3 +243,39 @@ class TestPageWithAllPages:
         result = runner.invoke(app_factory(), args)
         assert result.exit_code == 0, result.output
         assert result.output.strip() == expected
+
+
+class TestPaginationPanel:
+    """List help shows --page, --page-size and --all-pages together, whichever shape a command uses."""
+
+    def test_shared_options_and_factories_share_one_panel(self) -> None:
+        app = typer.Typer(add_completion=False)
+
+        @app.command()
+        def show(
+            page: PageOption = None,
+            page_size: PageSizeOption = None,
+            all_pages: AllPagesOption = False,
+            custom_page: Annotated[int, page_option(help="Custom.", min=1)] = 1,
+            custom_page_size: Annotated[int, page_size_option(help="Custom.", min=1, max=10)] = 5,
+        ) -> None:  # pragma: no cover - only inspected
+            pass
+
+        params = typer.main.get_command(app).params
+        assert {param.name: getattr(param, "rich_help_panel", None) for param in params} == {
+            "page": PAGINATION_PANEL,
+            "page_size": PAGINATION_PANEL,
+            "all_pages": PAGINATION_PANEL,
+            "custom_page": PAGINATION_PANEL,
+            "custom_page_size": PAGINATION_PANEL,
+        }
+
+    def test_page_size_factory_keeps_its_bounds(self) -> None:
+        app = typer.Typer()
+
+        @app.command()
+        def show(page_size: Annotated[int, page_size_option(min=1, max=10)] = 5) -> None:
+            typer.echo(page_size)
+
+        assert runner.invoke(app, ["--page-size", "10"]).output.strip() == "10"
+        assert runner.invoke(app, ["--page-size", "11"]).exit_code == 2

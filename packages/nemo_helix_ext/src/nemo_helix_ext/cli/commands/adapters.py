@@ -41,6 +41,7 @@ from nemo_helix_ext.cli.core.types import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -258,7 +259,7 @@ def list_adapters(
     filter_model: Annotated[str | None, typer.Option("--filter.model", rich_help_panel="Filter Options")] = None,
     filter_name: Annotated[str | None, typer.Option("--filter.name", rich_help_panel="Filter Options")] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         str | None,
         typer.Option(

@@ -27,6 +27,7 @@ from nemo_helix_plugin.cli_options import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 from nemo_helix_plugin.cli_output import (
@@ -260,7 +261,7 @@ def list_traces(
         ),
     ] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["started_at", "-started_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
@@ -516,7 +517,7 @@ def list_spans(
         ),
     ] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["started_at", "-started_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
@@ -652,7 +653,7 @@ def list_groups(
     ] = None,
     filter_trace_id: Annotated[str | None, typer.Option("--filter.trace-id", rich_help_panel="Filter Options")] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["span_count", "-span_count", "started_at", "-started_at"] | None,
         typer.Option(
@@ -900,7 +901,7 @@ def list_annotations(
         str | None, typer.Option("--filter.value-text", rich_help_panel="Filter Options")
     ] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["created_at", "-created_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
@@ -1128,7 +1129,7 @@ def list_evaluator_results(
     ] = None,
     filter_span_id: Annotated[str | None, typer.Option("--filter.span-id", rich_help_panel="Filter Options")] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["created_at", "-created_at", "value", "-value"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,

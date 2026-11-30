@@ -326,14 +326,14 @@ ones they personally created.
 nemo auth access-keys list [OPTIONS]
 ```
 
-**Options:**
-
-* `--page <INTEGER RANGE>`: Page number to retrieve. [default: 1]
-* `--page-size <INTEGER RANGE>`: Number of keys to retrieve per page. [default: 100]
-
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: Page number to retrieve. [default: 1]
+* `--page-size <INTEGER RANGE>`: Number of keys to retrieve per page. [default: 100]
 
 ##### nemo auth access-keys revoke
 
@@ -1633,8 +1633,6 @@ nemo files filesets list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: -created_at, created_at, -updated_at, updated_at, -name, name, -storage_type, storage_type]
 
 **Filter Options:**
@@ -1663,6 +1661,8 @@ Filter filesets by name, description, purpose, storage_type, created_at, and upd
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo files filesets refresh
@@ -2058,8 +2058,6 @@ nemo inference deployment-configs list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort`: The field to sort by. To sort in decreasing order, use `-` in front of the field name.
 
 **Filter Options:**
@@ -2089,6 +2087,8 @@ Filter deployment configs by workspace, project, model_entity_id, name, descript
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo inference deployment-configs get
@@ -2400,8 +2400,6 @@ nemo inference deployments list [OPTIONS]
 
 * `--workspace`
 * `--all-versions`: If true, return all versions of each deployment. If false (default), return only the latest version.
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort`: The field to sort by. To sort in decreasing order, use `-` in front of the field name.
 
 **Filter Options:**
@@ -2433,6 +2431,8 @@ Filter deployments by workspace, project, status, config, model_provider_id, nam
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo inference deployments list-models
@@ -3505,8 +3505,6 @@ nemo inference prompts list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at, name, -name]
 
 **Filter Options:**
@@ -3535,6 +3533,8 @@ Filter prompts by workspace, project, name, description, created_at, and updated
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo inference prompts get
@@ -3727,8 +3727,6 @@ nemo inference providers list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: name, -name, created_at, -created_at, updated_at, -updated_at, status, -status]
 
 **Filter Options:**
@@ -3760,6 +3758,8 @@ Filter model providers by workspace, project, status, model_deployment_id, name,
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo inference providers get
@@ -4015,8 +4015,6 @@ nemo inference virtual-models list [OPTIONS]
 
 * `--workspace`
 * `--exclude-autoprovisioned`: When true, controller-managed (autoprovisioned) passthrough VirtualModels are excluded from the results.
-* `--page <INTEGER>`: Page number (1-indexed).
-* `--page-size <INTEGER>`: Number of results per page.
 * `--sort`: Sort field. Prefix with `-` for descending order.
 
 **Filter Options:**
@@ -4046,6 +4044,8 @@ Filter virtual models by workspace, project, name, default_model_entity, guardra
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number (1-indexed).
+* `--page-size <INTEGER>`: Number of results per page.
 * `--all-pages`: Fetch all pages
 
 ##### nemo inference virtual-models patch
@@ -4283,8 +4283,6 @@ nemo jobs get-logs [OPTIONS] NAME
 
 * `--workspace`
 * `--attempt-id`: Filter logs by attempt ID or 'current'
-* `--limit <INTEGER>`: Maximum number of logs to return
-* `--page-cursor`: Page cursor
 * `--step-id`: Filter logs by step name
 * `--tail <INTEGER>`: Number of newest log lines to return
 * `--task-id`: Filter logs by task ID
@@ -4302,6 +4300,8 @@ nemo jobs get-logs [OPTIONS] NAME
 
 **Pagination Options:**
 
+* `--limit <INTEGER>`: Maximum number of logs to return
+* `--page-cursor`: Page cursor
 * `--all-pages`: Fetch all pages
 
 #### nemo jobs get-status
@@ -4344,8 +4344,6 @@ nemo jobs list [OPTIONS]
 
 * `--workspace`
 * `--type, -t TYPE`: Only list jobs of this type: a plugin (e.g. 'evals', all its job types) or one job type (e.g. 'evals.evaluate'). Repeat for several. Lists through each job type's own route, so it can't be combined with a source filter or sort.
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at, source, -source]
 
 **Filter Options:**
@@ -4375,6 +4373,8 @@ Filter jobs by workspace, project, name, status, source, created_at, and updated
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 #### nemo jobs list-execution-profiles
@@ -4660,8 +4660,6 @@ nemo jobs attempts list [OPTIONS] JOB
 
 * `--workspace`
 * `--filter FILTER_JSON`
-* `--page <INTEGER RANGE>`: Page number.
-* `--page-size <INTEGER RANGE>`
 * `--sort <CHOICE>`: [possible values: seq, -seq]
 
 **Help:**
@@ -4677,6 +4675,8 @@ nemo jobs attempts list [OPTIONS] JOB
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number.
+* `--page-size <INTEGER RANGE>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo jobs attempts get
@@ -4893,8 +4893,6 @@ nemo jobs steps list [OPTIONS] NAME
 
 * `--workspace`
 * `--attempt-id`: Attempt ID or 'current'
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at]
 
 **Filter Options:**
@@ -4920,6 +4918,8 @@ Filter steps by job, status, and source.
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo jobs steps get
@@ -5249,8 +5249,6 @@ nemo models list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at, name, -name]
 * `--verbose`: Whether to include full spec details
 
@@ -5286,6 +5284,8 @@ Filter models by name, project, workspace, base_model, adapters, finetuning_type
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 #### nemo models get
@@ -5647,8 +5647,6 @@ nemo secrets list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 
 **Help:**
 
@@ -5663,6 +5661,8 @@ nemo secrets list [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 #### nemo secrets get
@@ -5955,8 +5955,6 @@ nemo workspaces list [OPTIONS]
 * `--filter`: Query filter expression. Supports text and JSON syntaxes:
 - Text: name:"value" AND status>500 with operators : ~ > >= &lt; &lt;= IN NOT IN AND OR and negation prefix -
 - Object (JSON): `{"name":{"$like":"value"}}` with operators `$eq`, `$like`, `$lt`, `$lte`, `$gt`, `$gte`, `$in`, `$nin`, `$and`, `$or`, `$not`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Items per page
 * `--sort <CHOICE>`: Sort field [possible values: created_at, -created_at, updated_at, -updated_at, name, -name]
 
 **Help:**
@@ -5972,6 +5970,8 @@ nemo workspaces list [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 #### nemo workspaces get
@@ -6403,8 +6403,6 @@ nemo agents optimize list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: run-strategy. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -6425,6 +6423,8 @@ nemo agents optimize list-jobs [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 * `--all-pages`: Fetch all pages
 
 ##### nemo agents optimize run-strategy
@@ -7466,8 +7466,6 @@ nemo agents list-jobs [OPTIONS]
 * `--agent, -a AGENT`: Only list runs of this agent: NAME in the listing workspace, or WORKSPACE/NAME. Repeat for several. Lists execute jobs, the only jobs that record their agent. With `--workspace` -, use WORKSPACE/NAME.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -7488,6 +7486,8 @@ nemo agents list-jobs [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 * `--all-pages`: Fetch all pages
 
 #### nemo agents evaluate
@@ -8205,8 +8205,6 @@ nemo data-designer list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: create, retrieval-generate, retrieval-prepare, retrieval-run. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -8227,6 +8225,8 @@ nemo data-designer list-jobs [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 * `--all-pages`: Fetch all pages
 
 #### nemo data-designer create
@@ -8746,8 +8746,6 @@ nemo guardrail configs list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: The field to sort by. To sort in decreasing order, use `-` in front of the field name. [possible values: created_at, -created_at, updated_at, -updated_at, name, -name]
 
 **Filter Options:**
@@ -8775,6 +8773,8 @@ Filter guardrail configs by name, description, project, created_at, and updated_
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo guardrail configs get
@@ -9190,8 +9190,6 @@ nemo garak list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: audit. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -9212,6 +9210,8 @@ nemo garak list-jobs [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 * `--all-pages`: Fetch all pages
 
 #### nemo garak audit
@@ -9382,8 +9382,6 @@ nemo anonymizer list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: run. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -9404,6 +9402,8 @@ nemo anonymizer list-jobs [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 * `--all-pages`: Fetch all pages
 
 #### nemo anonymizer run
@@ -9576,14 +9576,17 @@ nemo evals runs list [OPTIONS]
 
 * `--active`: Only accepted and running runs.
 * `--mine`: Only runs you created.
-* `--page <INTEGER RANGE>`: One-based page number. [default: 1]
-* `--page-size <INTEGER RANGE>`: Runs per page. [default: 20]
 * `--workspace`: Workspace of the runs; default: configured.
 * `--json`: Print the API page as JSON.
 
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: One-based page number. [default: 1]
+* `--page-size <INTEGER RANGE>`: Runs per page. [default: 20]
 
 ##### nemo evals runs status
 
@@ -9627,14 +9630,17 @@ nemo evals runs tasks [OPTIONS] RUN_ID
 **Options:**
 
 * `--phase <CHOICE>`: Only tasks in this phase. [possible values: image_preparing, image_ready, registered, succeeded, failed, cancelled, expired]
-* `--page <INTEGER RANGE>`: One-based page number. [default: 1]
-* `--page-size <INTEGER RANGE>`: Tasks per page. [default: 100]
 * `--workspace`: Workspace of the run; default: configured.
 * `--json`: Print the API page as JSON.
 
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+**Pagination Options:**
+
+* `--page <INTEGER RANGE>`: One-based page number. [default: 1]
+* `--page-size <INTEGER RANGE>`: Tasks per page. [default: 100]
 
 ##### nemo evals runs cancel
 
@@ -9823,8 +9829,6 @@ nemo evals list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: agent-evaluate, evaluate, retrieve-eval. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -9845,6 +9849,8 @@ nemo evals list-jobs [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 * `--all-pages`: Fetch all pages
 
 #### nemo evals agent-evaluate
@@ -10503,8 +10509,6 @@ nemo customization list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: automodel.jobs, rl.jobs, unsloth.jobs. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -10525,6 +10529,8 @@ nemo customization list-jobs [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 * `--all-pages`: Fetch all pages
 
 #### nemo customization automodel.jobs
@@ -10950,8 +10956,6 @@ nemo compass analysis status [OPTIONS]
 
 * `--agent`: Optional agent name. Omit to list all analysis configs.
 * `--workspace, -w`: Workspace to inspect. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
-* `--page <INTEGER>`: Page number (1-indexed). Ignored with `--agent`. [default: 1]
-* `--page-size <INTEGER>`: Items per page. Ignored with `--agent`. [default: 100]
 
 **Help:**
 
@@ -10965,6 +10969,8 @@ nemo compass analysis status [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number (1-indexed). Ignored with `--agent`. [default: 1]
+* `--page-size <INTEGER>`: Items per page. Ignored with `--agent`. [default: 100]
 * `--all-pages`: Fetch all pages
 
 ### nemo safe-synthesizer
@@ -11003,8 +11009,6 @@ nemo safe-synthesizer list-jobs [OPTIONS]
 * `--type, -t TYPE`: Only list jobs of this type, one of: generate. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
-* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
-* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 
 **Filter Options:**
 
@@ -11025,6 +11029,8 @@ nemo safe-synthesizer list-jobs [OPTIONS]
 
 **Pagination Options:**
 
+* `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
+* `--page-size <INTEGER RANGE>`: Number of jobs per page.
 * `--all-pages`: Fetch all pages
 
 #### nemo safe-synthesizer generate
@@ -11273,8 +11279,6 @@ nemo experiments list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: Sort field; prefix with '-' for descending. [possible values: -created_at, created_at, -updated_at, updated_at, -name, name]
 
 **Filter Options:**
@@ -11304,6 +11308,8 @@ Filter experiments by name, insight_id, is_favorite, show_evaluations_over_time,
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 #### nemo experiments get
@@ -11514,8 +11520,6 @@ nemo intake annotations list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: [possible values: created_at, -created_at]
 
 **Filter Options:**
@@ -11546,6 +11550,8 @@ Filter annotations by span_id, session_id, kind, name, created_by, and created_a
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo intake annotations get
@@ -11656,8 +11662,6 @@ nemo intake evaluator-results list [OPTIONS]
 **Options:**
 
 * `--workspace`
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: [possible values: created_at, -created_at, value, -value]
 
 **Filter Options:**
@@ -11687,6 +11691,8 @@ Filter evaluator results by span_id, session_id, name, data_type, created_by, va
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo intake evaluator-results get
@@ -12005,8 +12011,6 @@ nemo intake spans list [OPTIONS]
 
 * `--workspace`
 * `--mode <CHOICE>`: Response mode. summary omits payloads and raw attributes; preview includes input and output truncated to 300 characters; detailed returns full payloads and raw attributes. [possible values: summary, preview, detailed]
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: [possible values: started_at, -started_at]
 
 **Filter Options:**
@@ -12046,6 +12050,8 @@ Filter spans by session_id, trace_id, parent_span_id, project, evaluation_name, 
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo intake spans get
@@ -12153,8 +12159,6 @@ nemo intake spans groups list [OPTIONS]
 
 * `--workspace`
 * `--by`: Comma-separated span fields to group by, e.g.
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: Sort groups by size or by start time. Use -started_at for the traces or sessions that began most recently, which answers 'what ran lately' in one call instead of paging through spans. A group's time is its earliest matching span, so this orders by when work started and not by when it was last active. [possible values: span_count, -span_count, started_at, -started_at]
 
 **Filter Options:**
@@ -12194,6 +12198,8 @@ Filter spans by the same fields as the span list endpoint, then group matching s
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 #### nemo intake traces
@@ -12271,8 +12277,6 @@ nemo intake traces list [OPTIONS]
 
 * `--workspace`
 * `--mode <CHOICE>`: Response mode. summary returns root-span fields without payloads or rollups; preview adds token, cost, and span-count rollups plus 300-character input/output previews; detailed returns rollups and full payloads. [possible values: summary, preview, detailed]
-* `--page <INTEGER>`: Page number.
-* `--page-size <INTEGER>`: Page size.
 * `--sort <CHOICE>`: [possible values: started_at, -started_at]
 
 **Filter Options:**
@@ -12304,6 +12308,8 @@ Filter root-span-backed traces by id, session_id, root status, root span started
 
 **Pagination Options:**
 
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
 * `--all-pages`: Fetch all pages
 
 ##### nemo intake traces get

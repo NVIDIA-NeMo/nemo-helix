@@ -47,6 +47,7 @@ from nemo_helix_ext.cli.core.types import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -282,7 +283,7 @@ def list_providers(
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["name", "-name", "created_at", "-created_at", "updated_at", "-updated_at", "status", "-status"] | None,
         typer.Option(

@@ -13,6 +13,7 @@ from typing import Annotated
 
 import typer
 from nemo_helix_plugin.cli_options import (
+    PAGINATION_PANEL,
     AllPagesOption,
     ConfigOutputFormat,
     ConfigOutputFormatOption,
@@ -23,15 +24,18 @@ from nemo_helix_plugin.cli_options import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
     TimestampFormat,
     TimestampFormatOption,
     page_option,
+    page_size_option,
 )
 
 from nemo_helix_ext.cli.core.autocomplete import autocomplete_workspace
 
 __all__ = [
+    "PAGINATION_PANEL",
     "AllPagesOption",
     "ConfigOutputFormat",
     "ConfigOutputFormatOption",
@@ -42,11 +46,13 @@ __all__ = [
     "NoTruncateOption",
     "OutputColumnsOption",
     "PageOption",
+    "PageSizeOption",
     "StreamOutputOption",
     "TimestampFormat",
     "TimestampFormatOption",
     "WorkspaceFilterOption",
     "page_option",
+    "page_size_option",
 ]
 
 WorkspaceFilterOption = Annotated[

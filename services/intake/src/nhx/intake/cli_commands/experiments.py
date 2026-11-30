@@ -25,6 +25,7 @@ from nemo_helix_plugin.cli_options import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 from nemo_helix_plugin.cli_output import (
@@ -246,7 +247,7 @@ def list_experiments(
         bool | None, typer.Option("--filter.show-evaluations-over-time", rich_help_panel="Filter Options")
     ] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["-created_at", "created_at", "-updated_at", "updated_at", "-name", "name"] | None,
         typer.Option("--sort", help="Sort field; prefix with '-' for descending."),

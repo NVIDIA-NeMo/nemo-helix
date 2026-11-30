@@ -24,6 +24,7 @@ from nemo_helix_plugin.cli_options import (
     NoTruncateOption,
     OutputColumnsOption,
     page_option,
+    page_size_option,
     workspace_help,
 )
 from nemo_helix_plugin.cli_output import Column, check_output_columns_with_format, format_output
@@ -140,7 +141,7 @@ class CompassCLI(NemoCLI):
                 help=workspace_help("Workspace to inspect."),
             ),
             page: Annotated[int, page_option(help="Page number (1-indexed). Ignored with --agent.")] = 1,
-            page_size: int = typer.Option(100, "--page-size", help="Items per page. Ignored with --agent."),
+            page_size: Annotated[int, page_size_option(help="Items per page. Ignored with --agent.")] = 100,
             all_pages: AllPagesOption = False,
             output_format: ListOutputFormatOption = None,
             no_truncate: NoTruncateOption = None,

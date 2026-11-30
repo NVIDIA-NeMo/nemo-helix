@@ -49,14 +49,17 @@ from nemo_helix_ext.cli.core.pagination import (
 )
 from nemo_helix_ext.cli.core.stdin_utils import read_data_input_with_flags, read_payload, validate_required_fields
 from nemo_helix_ext.cli.core.types import (
+    PAGINATION_PANEL,
     AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
     page_option,
+    page_size_option,
 )
 from nemo_helix_ext.cli.core.waiters import wait_for_platform_job
 
@@ -782,8 +785,13 @@ def get_logs_jobs(
     attempt_id: Annotated[
         str | None, typer.Option("--attempt-id", help="Filter logs by attempt ID or 'current'")
     ] = None,
-    limit: Annotated[int | None, typer.Option("--limit", help="Maximum number of logs to return")] = None,
-    page_cursor: Annotated[str | None, typer.Option("--page-cursor", help="Page cursor")] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", help="Maximum number of logs to return", rich_help_panel=PAGINATION_PANEL),
+    ] = None,
+    page_cursor: Annotated[
+        str | None, typer.Option("--page-cursor", help="Page cursor", rich_help_panel=PAGINATION_PANEL)
+    ] = None,
     step_id: Annotated[str | None, typer.Option("--step-id", help="Filter logs by step name")] = None,
     tail: Annotated[int | None, typer.Option("--tail", help="Number of newest log lines to return")] = None,
     task_id: Annotated[str | None, typer.Option("--task-id", help="Filter logs by task ID")] = None,
@@ -905,7 +913,7 @@ def list_jobs(
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["created_at", "-created_at", "updated_at", "-updated_at", "source", "-source"] | None,
         typer.Option(
@@ -1398,7 +1406,7 @@ def list_attempts(
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
     filter: Annotated[str | None, typer.Option("--filter", metavar="FILTER_JSON")] = None,
     page: Annotated[int | None, page_option(min=1)] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", min=1)] = None,
+    page_size: Annotated[int | None, page_size_option(min=1)] = None,
     sort: Annotated[Literal["seq", "-seq"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
@@ -1715,7 +1723,7 @@ def list_steps(
     filter_job: Annotated[str | None, typer.Option("--filter.job", rich_help_panel="Filter Options")] = None,
     filter_source: Annotated[str | None, typer.Option("--filter.source", rich_help_panel="Filter Options")] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["created_at", "-created_at", "updated_at", "-updated_at"] | None,
         typer.Option(

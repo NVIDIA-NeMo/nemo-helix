@@ -45,6 +45,7 @@ from nemo_helix_ext.cli.core.types import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -285,7 +286,7 @@ def list_workspaces(
         ),
     ] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Items per page")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[WorkspaceSortField | None, typer.Option("--sort", help="Sort field")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,

@@ -43,6 +43,7 @@ from nemo_helix_ext.cli.core.types import (
     NoTruncateOption,
     OutputColumnsOption,
     PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 from nemo_helix_ext.cli.core.waiters import wait_for_inference_deployment
@@ -271,7 +272,7 @@ def list_deployments(
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
     page: PageOption = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         str | None,
         typer.Option(
