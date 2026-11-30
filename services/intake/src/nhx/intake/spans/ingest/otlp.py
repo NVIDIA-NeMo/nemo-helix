@@ -20,6 +20,7 @@ from nhx.intake.spans.domain import (
 )
 from nhx.intake.spans.ingest.evaluation_context import EvaluationContext
 from nhx.intake.spans.ingest.evaluation_context_validation import validate_evaluation_context
+from nhx.intake.spans.ingest.metrics import record_ingest_records
 from nhx.intake.spans.span_attribute_catalog import SpanAttributeField, spec_for_field
 from nhx.intake.spans.span_semantic_attributes import SpanSemanticAttributes
 from nhx.intake.spans.storage import json_dumps_preserve, normalize_span_kind, stable_id, utc_now
@@ -163,6 +164,7 @@ async def ingest_otlp_traces(
     spans: list[IntakeSpan] = []
     evaluation_names: set[str] = set()
     errors: list[str] = []
+    malformed_spans = 0
 
     for resource_spans in export_request.resource_spans:
         resource_attributes = _attributes_to_dict(resource_spans.resource.attributes)
@@ -184,12 +186,14 @@ async def ingest_otlp_traces(
                 except (OverflowError, OSError, TypeError, ValueError) as exc:
                     span_hex = bytes(getattr(span, "span_id", b"")).hex() or "<missing>"
                     errors.append(f"span {span_hex}: {exc}")
+                    malformed_spans += 1
                     continue
                 spans.append(span_domain)
                 evaluation_name = span_domain.attributes_string.get(_EVALUATION_NAME_BAG_KEY)
                 if evaluation_name:
                     evaluation_names.add(evaluation_name)
 
+    record_ingest_records(format="otlp", outcome="rejected", reason="span_validation", count=malformed_spans)
     rejected_names: set[str] = set()
     for evaluation_name in sorted(evaluation_names):
         try:
@@ -202,11 +206,20 @@ async def ingest_otlp_traces(
             rejected_names.add(evaluation_name)
             errors.append(f"evaluation {evaluation_name!r}: {exc.detail}")
     if rejected_names:
-        # One entry per evaluation, not per span: thousands of spans can share one bad name.
+        # The response groups errors by evaluation, while the metric counts every rejected span.
         evaluation_names -= rejected_names
+        validated_span_count = len(spans)
         spans = [span for span in spans if span.attributes_string.get(_EVALUATION_NAME_BAG_KEY) not in rejected_names]
+        record_ingest_records(
+            format="otlp", outcome="rejected", reason="evaluation_context", count=validated_span_count - len(spans)
+        )
 
-    await service.ingest_batch(TraceBatch(spans=spans))
+    try:
+        await service.ingest_batch(TraceBatch(spans=spans))
+    except Exception:
+        record_ingest_records(format="otlp", outcome="failed", reason="storage_write", count=len(spans))
+        raise
+    record_ingest_records(format="otlp", outcome="accepted", reason="none", count=len(spans))
     # A single OTLP batch can carry spans for several evaluations (associated via the
     # nemo.evaluation.name attribute), so refresh the denormalized name facets for every one it touched.
     if denormalizer is not None:
