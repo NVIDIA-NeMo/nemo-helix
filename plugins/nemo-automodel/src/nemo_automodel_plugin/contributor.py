@@ -93,6 +93,7 @@ class AutomodelContributor(BaseContributor):
             route_options=[JobRouteOption.CORE, JobRouteOption.RERUN, JobRouteOption.DRY_RUN],
             default_profile=self._get_config().default_training_execution_profile,
             authz=AuthzScope("customization").child(self.name, "merge-jobs"),
+            job_discriminator="automodel-merge",  # shares its job source with training jobs
         )
         routers.append(
             RouterSpec(

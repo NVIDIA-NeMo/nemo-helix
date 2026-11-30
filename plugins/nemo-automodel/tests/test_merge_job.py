@@ -72,7 +72,7 @@ async def _compile(
 
 @pytest.mark.asyncio
 async def test_compiles_download_merge_upload_and_register_steps() -> None:
-    download, merge, upload, entity = (await _compile()).steps
+    download, merge, upload, entity = (await _compile(output={"name": "bolt-cord", "description": "Merged"})).steps
 
     assert [item["dest"] for item in download.config["download"]] == [DEFAULT_MODEL_PATH, ADAPTER_PATH]
     assert [item["src"]["name"] for item in download.config["download"]] == ["bolt-weights", "cord-lora"]
@@ -81,6 +81,7 @@ async def test_compiles_download_merge_upload_and_register_steps() -> None:
     assert merge.lifecycle.staleness_timeout_seconds == 0  # it reports no progress
     assert upload.config["upload"][0]["dest"]["name"] == "bolt-cord"
     assert entity.config["base_model"] == "default/bolt"
+    assert entity.config["description"] == "Merged"
     assert entity.config["peft"] == {"type": "lora_merged", "rank": 16, "alpha": 32}
 
 
