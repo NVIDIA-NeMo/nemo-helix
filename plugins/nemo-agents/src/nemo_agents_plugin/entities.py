@@ -26,6 +26,7 @@ from nemo_helix_plugin.agents.types import (
     NOOP_POST_RUN_ACTION_KIND,
     PLUGIN_MANAGED_AGENT_DESCRIPTION,
     POST_RUN_ACTIONS_DESCRIPTION,
+    GatewayReadTimeoutSeconds,
     Labels,
     PluginManagedAgentSpec,
     PostRunActionKinds,
@@ -313,6 +314,7 @@ class AgentDeployment(NemoEntity, entity_type="agent_deployment"):
     )
 
     agent: str = Field(default="", description="Name of the Agent entity this deployment is for.")
+    gateway_read_timeout_seconds: GatewayReadTimeoutSeconds = None
     config: dict[str, Any] = Field(
         default_factory=dict,
         description=(

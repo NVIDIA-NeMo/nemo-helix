@@ -316,6 +316,18 @@ class TestCreateDeployment:
         )
         assert "functions" not in created_deployment.config
         assert "workflow" not in created_deployment.config
+        assert created_deployment.gateway_read_timeout_seconds is None
+
+    @pytest.mark.parametrize("timeout", [0, 1.5, True])
+    def test_create_rejects_invalid_gateway_read_timeout(self, timeout: object) -> None:
+        entities = AsyncMock()
+        response = _test_client(entities).post(
+            "/apis/agents/v2/workspaces/default/deployments",
+            json={"agent": "fabric-agent", "gateway_read_timeout_seconds": timeout},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"][-1] == "gateway_read_timeout_seconds"
+        entities.create.assert_not_awaited()
 
     @pytest.mark.parametrize("use_reference", [False, True])
     def test_create_snapshots_image_entrypoint_mode(self, use_reference: bool) -> None:
@@ -341,6 +353,7 @@ class TestCreateDeployment:
                 "deployment_mode": "docker",
                 "image": "" if use_reference else "hand-built-agent:latest",
                 "use_image_entrypoint": True,
+                "gateway_read_timeout_seconds": 900,
             },
         )
 
@@ -349,6 +362,7 @@ class TestCreateDeployment:
         assert created_deployment.deployment_mode == "docker"
         assert created_deployment.image == "hand-built-agent:latest"
         assert created_deployment.use_image_entrypoint is True
+        assert created_deployment.gateway_read_timeout_seconds == resp.json()["gateway_read_timeout_seconds"] == 900
 
     def test_create_rejects_a_mode_the_executor_will_not_honour(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_deployments(monkeypatch, executors={"default-exec": "docker"}, default_executor="default-exec")
