@@ -3,12 +3,9 @@
 
 """Fill ``x-helix-default`` context hints on ``nemo agents execute``.
 
-A plugin-managed agent type can mark a context property with an
-``x-helix-default`` hint, such as ``configured_default_model``. The server never
-fills these in, so a run's context is always what its caller sent. The CLI
-does, from its own configuration, for any hinted property the caller left out,
-so a ``nemo agents execute`` whose ``--spec`` context omits a hinted model runs
-with the model chosen at ``nemo setup``.
+A ``nemo agents execute`` whose ``--spec`` context omits a hinted property,
+such as a model, runs with the value from the CLI's configuration (see
+:mod:`nemo_helix_plugin.agents.context_defaults`).
 
 The generated ``execute`` command is kept as is; only its ``--spec`` input is
 amended before the command builds the job spec from it.
@@ -22,25 +19,16 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+import click
 import typer
 from nemo_helix_plugin._spec_flags import deep_merge
 from nemo_helix_plugin.agents.client import AgentsClient
-from nemo_helix_plugin.agents.plugin_managed_agents import (
-    CONFIGURED_DEFAULT_MODEL,
-    CONFIGURED_FAST_MODEL,
-    HELIX_DEFAULT_SCHEMA_KEY,
-)
+from nemo_helix_plugin.agents.context_defaults import context_defaults
 from nemo_helix_plugin.cli_state import resolve_cli_workspace, shared_cli_client
-from nemo_helix_plugin.client.config.config import get_context
 from nemo_helix_plugin.jobs._cli_options import load_spec_file
 from nemo_helix_plugin.refs import parse_entity_ref
 
 logger = logging.getLogger(__name__)
-
-_HINT_DESCRIPTIONS = {
-    CONFIGURED_DEFAULT_MODEL: "the configured default model",
-    CONFIGURED_FAST_MODEL: "the configured fast model",
-}
 
 
 def fill_context_defaults_on_submit(group: typer.Typer) -> None:
@@ -57,7 +45,8 @@ def fill_context_defaults_on_submit(group: typer.Typer) -> None:
     @functools.wraps(original)
     def submit(*args: Any, **kwargs: Any) -> Any:
         typer_ctx = kwargs.get("typer_ctx", args[0] if args else None)
-        if isinstance(typer_ctx, typer.Context) and typer_ctx.invoked_subcommand is None:
+        # The ``nemo`` CLI's context is a click.Context subclass, not a typer.Context.
+        if isinstance(typer_ctx, click.Context) and typer_ctx.invoked_subcommand is None:
             kwargs["spec"] = spec_with_context_defaults(typer_ctx, kwargs, get_agent=_get_agent_context_schema)
         return original(*args, **kwargs)
 
@@ -65,7 +54,7 @@ def fill_context_defaults_on_submit(group: typer.Typer) -> None:
 
 
 def spec_with_context_defaults(
-    typer_ctx: typer.Context,
+    typer_ctx: click.Context,
     kwargs: dict[str, Any],
     *,
     get_agent: Callable[[str, str], dict[str, Any] | None],
@@ -103,38 +92,12 @@ def spec_with_context_defaults(
         ref = parse_entity_ref(agent, default_workspace=workspace)
     except ValueError:
         return spec_str
-    schema = get_agent(ref.workspace, ref.name)
-    properties = schema.get("properties") if isinstance(schema, dict) else None
-    if not isinstance(properties, dict):
-        return spec_str
-
-    filled: dict[str, str] = {}
-    for key, prop in properties.items():
-        hint = prop.get(HELIX_DEFAULT_SCHEMA_KEY) if isinstance(prop, dict) else None
-        if key in context or not isinstance(hint, str):
-            continue
-        value = _hint_value(hint)
-        if value is None:
-            continue
-        filled[key] = value
-        typer.echo(f"Using {_HINT_DESCRIPTIONS[hint]} for context.{key}: {value}", err=True)
+    filled = context_defaults(get_agent(ref.workspace, ref.name), context)
     if not filled:
         return spec_str
-    return json.dumps(deep_merge(overlay, {"context": filled}))
-
-
-def _hint_value(hint: str) -> str | None:
-    """Resolve a hint from the CLI's configuration, or ``None`` when it has no value for it."""
-    if hint not in _HINT_DESCRIPTIONS:
-        return None
-    try:
-        context = get_context()
-    except Exception:
-        logger.debug("No CLI context to fill %s from.", hint, exc_info=True)
-        return None
-    if hint == CONFIGURED_DEFAULT_MODEL:
-        return context.default_model or None
-    return context.fast_model or context.default_model or None
+    for default in filled:
+        typer.echo(default.notice, err=True)
+    return json.dumps(deep_merge(overlay, {"context": {default.key: default.value for default in filled}}))
 
 
 def _get_agent_context_schema(workspace: str, name: str) -> dict[str, Any] | None:

@@ -220,7 +220,7 @@ def _workspace_from_state(state: Any) -> str | None:
     return cast(str, resolved) if resolved else None
 
 
-def resolve_cli_workspace(typer_ctx: typer.Context, explicit: str | None = None) -> str:
+def resolve_cli_workspace(typer_ctx: click.Context, explicit: str | None = None) -> str:
     """Resolve the workspace a command should act on, given an explicit context.
 
     An explicit ``--workspace`` wins. Otherwise the active CLI context
