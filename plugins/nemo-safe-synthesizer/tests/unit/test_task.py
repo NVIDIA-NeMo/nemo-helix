@@ -335,3 +335,30 @@ def test_main_rejects_task_subcommands(monkeypatch):
 
     with pytest.raises(SystemExit, match="platform Jobs service"):
         task_main.main(["run-" + "local"])
+
+
+@pytest.mark.parametrize(("config", "expected_replay"), [({"enable_replace_pii": False}, False), ({}, True)])
+def test_run_config_skips_pii_replay_that_would_start_a_local_llm(tmp_path, monkeypatch, config, expected_replay):
+    task_main = import_task_main_without_heavy_runtime(monkeypatch)
+    observed_replay = []
+
+    class FakeSafeSynthesizer:
+        def __init__(self, config, save_path):
+            observed_replay.append(config.with_config_patch({}).evaluation.pii_replay_enabled)
+            self.results = SimpleNamespace()
+            self._workdir = None
+
+        def with_data_source(self, data_source):
+            return self
+
+        def run(self):
+            return None
+
+    monkeypatch.setattr(task_main, "SafeSynthesizer", FakeSafeSynthesizer)
+    job_config = task_main.SafeSynthesizerJobConfig.model_validate(
+        {"data_source": "default/data#input.csv", "config": config}
+    )
+
+    task_main.run_config(job_config, pd.DataFrame({"name": ["Alice", "Bob"]}), tmp_path)
+
+    assert observed_replay == [expected_replay]

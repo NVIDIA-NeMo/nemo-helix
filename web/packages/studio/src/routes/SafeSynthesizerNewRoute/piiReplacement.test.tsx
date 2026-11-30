@@ -41,7 +41,7 @@ vi.mock('@studio/routes/SafeSynthesizerNewRoute/components/TrainingData', async 
 const setupRoute = async () => {
   const user = userEvent.setup();
   render(<SafeSynthesizerNewRoute />);
-  await user.click(await screen.findByText('Show Advanced Parameters'));
+  await screen.findByRole('combobox', { name: /^Model provider/ });
   return user;
 };
 
@@ -77,6 +77,13 @@ describe('SafeSynthesizerNewRoute PII discovery model', () => {
 
     expect(await screen.findByText(PII_MODEL_ID_REQUIRED)).toBeInTheDocument();
     expect(mockMutate).not.toHaveBeenCalled();
+  });
+
+  it('shows the PII model fields without opening the advanced parameters', async () => {
+    await setupRoute();
+
+    expect(screen.getByText('Show Advanced Parameters')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /^Model ID/ })).toBeInTheDocument();
   });
 
   it('submits the provider and model ID in the job spec', async () => {

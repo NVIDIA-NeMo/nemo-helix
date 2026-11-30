@@ -9,12 +9,24 @@ from typing import Any
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_safe_synthesizer.config.job import SafeSynthesizerJobConfig as SafeSynthesizerJobConfigInternal
 from nemo_safe_synthesizer.config.job import SafeSynthesizerParameters as SafeSynthesizerParametersInternal
+from nemo_safe_synthesizer.config.replace_pii import AUTO_DISCOVERY, ReplacePiiConfig
 from pydantic import Field, SerializationInfo, field_serializer, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PRETRAINED_MODEL = "HuggingFaceTB/SmolLM3-3B"
+
+
+def drop_removed_pii_v2_fields(config: dict[str, Any]) -> bool:
+    """Remove the PII replacement v2 fields from a raw config, returning whether any were present."""
+    replace_pii = config.get("replace_pii")
+    if not isinstance(replace_pii, dict):
+        return False
+    removed = ReplacePiiConfig.removed_legacy_fields & replace_pii.keys()
+    for name in removed:
+        del replace_pii[name]
+    return bool(removed)
 
 
 class SafeSynthesizerParameters(SafeSynthesizerParametersInternal):
@@ -59,6 +71,12 @@ class SafeSynthesizerJobConfig(SafeSynthesizerJobConfigInternal):
         description="Whether to run LLM training and generation phases. "
         "When False the task only performs PII replacement and returns the processed data.",
     )
+    uses_removed_pii_v2_config: SkipJsonSchema[bool] = Field(
+        default=False,
+        exclude=True,
+        description="Whether the spec carried the removed PII replacement v2 fields. Jobs stored before v3 "
+        "still load; a new job that sets them is rejected when it is compiled.",
+    )
 
     @field_serializer("config")
     def _serialize_config(self, config: SafeSynthesizerParameters, info: SerializationInfo) -> dict[str, Any]:
@@ -79,6 +97,31 @@ class SafeSynthesizerJobConfig(SafeSynthesizerJobConfigInternal):
         data.setdefault("enable_synthesis", enable_synthesis)
         if not enable_replace_pii:
             cfg["replace_pii"] = None
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_pii_v2_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        cfg = data.get("config")
+        if isinstance(cfg, dict) and drop_removed_pii_v2_fields(cfg):
+            data["uses_removed_pii_v2_config"] = True
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_replacement_plan_file(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        cfg = data.get("config")
+        replace_pii = cfg.get("replace_pii") if isinstance(cfg, dict) else None
+        plan = replace_pii.get("replacement_plan") if isinstance(replace_pii, dict) else None
+        if isinstance(plan, str) and plan != AUTO_DISCOVERY:
+            raise ValueError(
+                f"config.replace_pii.replacement_plan must be {AUTO_DISCOVERY!r} or an inline plan. "
+                "A job cannot read a plan file."
+            )
         return data
 
     @model_validator(mode="before")

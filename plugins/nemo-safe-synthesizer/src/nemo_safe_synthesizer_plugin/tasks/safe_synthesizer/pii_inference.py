@@ -5,6 +5,7 @@
 
 from dataclasses import dataclass
 
+from nemo_safe_synthesizer.config.job import SafeSynthesizerParameters
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
 # Matches the auth proxy's 300s read timeout; reasoning models outlast NSS's 60s default.
@@ -17,6 +18,11 @@ class PiiInference:
 
     endpoint_url: str
     model_id: str
+
+
+def pii_replay_needs_local_llm(config: SafeSynthesizerParameters, pii_inference: PiiInference | None) -> bool:
+    """Return whether evaluation would start an LLM in the task container to detect PII for the replay check."""
+    return config.replace_pii is None and pii_inference is None and config.evaluation.pii_replay_enabled
 
 
 def with_pii_inference(ss: SafeSynthesizer, pii_inference: PiiInference | None) -> SafeSynthesizer:

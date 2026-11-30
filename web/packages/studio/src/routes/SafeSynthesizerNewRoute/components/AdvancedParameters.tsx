@@ -14,7 +14,6 @@ import {
   Tooltip,
   Button,
 } from '@nvidia/foundations-react-core';
-import { PiiReplacementSettings } from '@studio/routes/SafeSynthesizerNewRoute/components/PiiReplacementSettings';
 import {
   DEFAULT_NUM_INPUT_RECORDS_TO_SAMPLE,
   PRETRAINED_MODEL_OPTIONS,
@@ -346,8 +345,6 @@ export const AdvancedParameters = () => {
           </div>
         </Flex>
       </Stack>
-      <Divider orientation="horizontal" width="small" />
-      <PiiReplacementSettings />
     </Stack>
   );
 };

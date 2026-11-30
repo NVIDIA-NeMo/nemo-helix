@@ -177,12 +177,14 @@ class GenerateJob(NemoJob):
 
 
 def _check_pii_discovery_model(spec: SafeSynthesizerJobConfig) -> None:
-    """Reject a job whose PII replacement would discover its plan without a model provider.
-
-    Discovery needs an LLM, and without a provider Safe Synthesizer would start one inside the task container.
-    """
+    """Reject a job whose PII replacement would discover its plan without a model provider."""
+    if spec.uses_removed_pii_v2_config:
+        raise HelixJobCompilationError(
+            "config.replace_pii.globals and config.replace_pii.steps were removed in PII replacement v3. "
+            "Configure config.replace_pii.replacement_plan instead."
+        )
     replace_pii = spec.config.replace_pii
-    if replace_pii is None or replace_pii.replacement_plan != AUTO_DISCOVERY:
+    if spec.pretrained_model_job or replace_pii is None or replace_pii.replacement_plan != AUTO_DISCOVERY:
         return
     if not spec.pii_model_provider:
         raise HelixJobCompilationError(

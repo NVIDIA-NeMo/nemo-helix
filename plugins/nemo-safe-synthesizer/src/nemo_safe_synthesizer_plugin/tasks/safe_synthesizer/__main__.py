@@ -61,7 +61,11 @@ from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.adapter_resolution impo
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.jsonl_loader import load_jsonl_file
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.logging_setup import configure_logging
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.model_init import init_models_sync
-from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.pii_inference import PiiInference, with_pii_inference
+from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.pii_inference import (
+    PiiInference,
+    pii_replay_needs_local_llm,
+    with_pii_inference,
+)
 
 configure_logging(os.environ.get("LOG_LEVEL", "INFO"))
 
@@ -318,12 +322,7 @@ def _pii_model_id(job_config: SafeSynthesizerJobConfig) -> str | None:
 
 @contextmanager
 def _pii_inference(job_config: SafeSynthesizerJobConfig) -> Generator[PiiInference | None, None, None]:
-    """Route PII inference to the job's model provider as the job's own identity.
-
-    The loopback auth proxy stays up for the whole block, because Safe Synthesizer
-    calls the provider both while processing data and again before evaluation.
-    Without a proxy (no identity to forward) the provider is reached directly.
-    """
+    """Route PII inference to the job's model provider as the job's own identity."""
     endpoint_path = os.environ.get("CLASSIFY_LLM_ENDPOINT_PATH")
     if not endpoint_path:
         yield None
@@ -425,6 +424,9 @@ def run_config(
                     "preflight": {"disabled_checks": disabled_checks},
                 }
             )
+
+        if pii_replay_needs_local_llm(nss_config, pii_inference):
+            nss_config = nss_config.with_config_patch({"evaluation": {"pii_replay_enabled": False}})
 
         ss: SafeSynthesizer = SafeSynthesizer(config=nss_config, save_path=save_path).with_data_source(data_source)
         ss = with_pii_inference(ss, pii_inference)

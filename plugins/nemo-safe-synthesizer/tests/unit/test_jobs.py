@@ -220,7 +220,7 @@ async def test_job_config_compiler_validates_pretrained_model_job(mock_sdk, mock
         {
             "data_source": DEFAULT_DATA_SOURCE,
             "pretrained_model_job": "prior-safe-synth-job",
-            "config": {"enable_replace_pii": False},
+            "config": {},
         }
     )
 
@@ -245,7 +245,7 @@ async def test_plugin_job_config_allows_pretrained_model_job_runtime_config(mock
         {
             "data_source": DEFAULT_DATA_SOURCE,
             "pretrained_model_job": "prior-safe-synth-job",
-            "config": {"enable_replace_pii": False},
+            "config": {},
         }
     )
 
@@ -424,3 +424,38 @@ def test_plugin_job_config_default_pii_replacement_discovers_its_plan():
     assert spec.config.replace_pii is not None
     assert spec.config.replace_pii.replacement_plan == "auto_discovery"
     assert spec.pii_model_provider is None
+
+
+@pytest.mark.parametrize("plan", ["/etc/hosts", "plan.yaml"])
+def test_plugin_job_config_rejects_a_replacement_plan_file(plan):
+    with pytest.raises(ValueError, match="A job cannot read a plan file"):
+        PluginJobConfig.model_validate(
+            {"data_source": DEFAULT_DATA_SOURCE, "config": {"replace_pii": {"replacement_plan": plan}}}
+        )
+
+
+def test_plugin_job_config_loads_a_stored_pii_v2_spec():
+    spec = PluginJobConfig.model_validate(
+        {
+            "data_source": DEFAULT_DATA_SOURCE,
+            "config": {"replace_pii": {"globals": {"locales": ["en_US"]}, "steps": [{"rows": {"update": []}}]}},
+        }
+    )
+
+    assert spec.uses_removed_pii_v2_config is True
+    assert spec.model_dump()["config"]["replace_pii"] == {"schema_version": 3}
+    assert "uses_removed_pii_v2_config" not in spec.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_job_config_compiler_rejects_a_new_pii_v2_job(mock_sdk):
+    spec = PluginJobConfig.model_validate(
+        {
+            "data_source": DEFAULT_DATA_SOURCE,
+            "pii_model_provider": "default/my-nim",
+            "config": {"replace_pii": {"steps": [], "llm": {"model_id": "nvidia/nemotron"}}},
+        }
+    )
+
+    with pytest.raises(HelixJobCompilationError, match="removed in PII replacement v3"):
+        await _compile(spec, mock_sdk)

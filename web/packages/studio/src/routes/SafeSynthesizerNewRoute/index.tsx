@@ -11,6 +11,7 @@ import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { AdvancedParametersAccordion } from '@studio/routes/SafeSynthesizerNewRoute/components/AdvancedParametersAccordion';
 import { Generation } from '@studio/routes/SafeSynthesizerNewRoute/components/Generation';
 import { JobName } from '@studio/routes/SafeSynthesizerNewRoute/components/JobName';
+import { PiiReplacementSettings } from '@studio/routes/SafeSynthesizerNewRoute/components/PiiReplacementSettings';
 import { PrivacyProtection } from '@studio/routes/SafeSynthesizerNewRoute/components/PrivacyProtection';
 import { TrainingData } from '@studio/routes/SafeSynthesizerNewRoute/components/TrainingData';
 import {
@@ -162,6 +163,7 @@ export const SafeSynthesizerNewRoute: FC = () => {
                     meet your data sharing needs.
                   </Text>
                   <PrivacyProtection />
+                  <PiiReplacementSettings />
                 </Stack>
                 <Divider orientation="horizontal" width="small" />
                 <Stack gap="density-2xl">

@@ -6,16 +6,9 @@ import {
   type SafeSynthesizerFormData,
   getSafeSynthesizerFormDefaults,
 } from '@studio/routes/SafeSynthesizerNewRoute/schema';
-import { TestQueryClient } from '@studio/tests/util/TestQueryClient';
-import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
-
-vi.mock('@studio/hooks/useWorkspaceFromPath', () => ({
-  useWorkspaceFromPath: () => 'test-workspace',
-}));
 
 const pretrainedModelSelect = () => screen.getByRole('combobox', { name: /gets fine-tuned/ });
 
@@ -40,13 +33,8 @@ const TestWrapper = ({
       ...defaultValues,
     },
   });
-  const [queryClient] = useState(() => new TestQueryClient());
 
-  return (
-    <QueryClientProvider client={queryClient}>
-      <FormProvider {...methods}>{children}</FormProvider>
-    </QueryClientProvider>
-  );
+  return <FormProvider {...methods}>{children}</FormProvider>;
 };
 
 describe('AdvancedParameters', () => {
@@ -65,7 +53,6 @@ describe('AdvancedParameters', () => {
       expect(await screen.findByText('Core Generation Settings')).toBeInTheDocument();
       expect(screen.getByText('Training Data Configuration')).toBeInTheDocument();
       expect(screen.getByText('Context Length Scaling')).toBeInTheDocument();
-      expect(screen.getByText('PII Replacement Configuration')).toBeInTheDocument();
     });
 
     it('renders introductory description text', async () => {
@@ -145,17 +132,6 @@ describe('AdvancedParameters', () => {
       // All sliders are present (temperature, top_p, repetition_penalty, rope_scaling_factor)
       const sliders = screen.getAllByRole('slider');
       expect(sliders.length).toBe(4);
-    });
-
-    it('renders enable_replace_pii switch', async () => {
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      expect(await screen.findByText('enable_replace_pii')).toBeInTheDocument();
-      expect(screen.getByRole('switch')).toBeInTheDocument();
     });
 
     it('renders all reset buttons', async () => {
@@ -851,46 +827,6 @@ describe('AdvancedParameters', () => {
     });
   });
 
-  describe('PII Replacement Controls', () => {
-    it('displays enable_replace_pii switch', async () => {
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      expect(await screen.findByRole('switch')).toBeInTheDocument();
-    });
-
-    it('reflects default enable_replace_pii value', async () => {
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      await waitFor(() => expect(screen.getByRole('switch')).toBeChecked());
-    });
-
-    it('toggles enable_replace_pii when switch is clicked', async () => {
-      const user = userEvent.setup();
-      render(
-        <TestWrapper>
-          <AdvancedParameters />
-        </TestWrapper>
-      );
-
-      const switchElement = screen.getByRole('switch');
-      expect(switchElement).toBeChecked();
-
-      await user.click(switchElement);
-
-      await waitFor(() => {
-        expect(switchElement).not.toBeChecked();
-      });
-    });
-  });
-
   describe('Error Display', () => {
     it('does not display error messages when no errors present', async () => {
       render(
@@ -1045,16 +981,11 @@ describe('AdvancedParameters', () => {
       const samplingCheckbox = screen.getByRole('checkbox', { name: /use automatic sampling/i });
       await user.click(samplingCheckbox);
 
-      // Toggle PII switch
-      const piiSwitch = screen.getByRole('switch');
-      await user.click(piiSwitch);
-
       await waitFor(() => {
         expect(temperatureInput).toHaveValue(1.2);
       });
       expect(topPInput).toHaveValue(0.8);
       expect(samplingCheckbox).not.toBeChecked();
-      expect(piiSwitch).not.toBeChecked();
     });
   });
 });
