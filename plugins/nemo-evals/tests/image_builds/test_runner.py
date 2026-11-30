@@ -460,7 +460,7 @@ async def test_a_request_for_another_platform_than_the_task_pins_fails(
 
 
 @pytest.mark.parametrize(("image_type", "role"), [("main", None), ("verifier", None), ("service/db", "helper")])
-async def test_only_a_compose_service_is_built_as_a_helper(image_type: str, role: str | None) -> None:
+async def test_only_a_compose_service_is_built_as_a_helper(image_type: str, role: Literal["helper"] | None) -> None:
     image = BuildImage(
         type=image_type, source="dockerfile", context_path="db", dockerfile="Dockerfile", context_digest="d"
     )

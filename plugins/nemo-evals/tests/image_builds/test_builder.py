@@ -9,7 +9,7 @@ import asyncio
 import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -128,13 +128,14 @@ async def test_ensure_build_moves_past_a_revision_builder_holds_for_another_requ
 
 
 def test_builder_name_depends_on_the_contexts_contents_and_dockerfile() -> None:
-    base = {"context_digest": "a" * 64, "dockerfile": "Dockerfile"}
+    base: dict[str, Any] = {"context_digest": "a" * 64, "dockerfile": "Dockerfile"}
     name = builder_name(**base)
 
     assert name == builder_name(**base)
     assert name.startswith("harbor-env-") and len(name) == len("harbor-env-") + 12
     for field, other in [("context_digest", "b" * 64), ("dockerfile", "D2")]:
-        assert builder_name(**{**base, field: other}) != name
+        changed: dict[str, Any] = {**base, field: other}
+        assert builder_name(**changed) != name
     assert builder_name(**base, role="helper") != name
 
 
@@ -327,7 +328,7 @@ async def test_a_pending_revision_whose_job_ended_or_never_ran_is_replaced(job: 
 
 def test_a_platform_is_its_own_builder_build_set() -> None:
     """Builder refuses one revision of a set for two requests, so each platform needs its own name."""
-    built = {"context_digest": "a" * 64, "dockerfile": "Dockerfile"}
+    built: dict[str, Any] = {"context_digest": "a" * 64, "dockerfile": "Dockerfile"}
 
     assert builder_name(**built, platform="linux/arm64") != builder_name(**built)
     assert builder_name(**built, platform="linux/arm64") != builder_name(**built, platform="linux/amd64")
