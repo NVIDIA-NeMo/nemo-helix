@@ -13,6 +13,7 @@ import pytest
 from docker.errors import APIError, DockerException, NotFound
 from nemo_helix_plugin.capabilities import ProbeResult
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.types import AuthContext as JobStepAuthContext
 from nhx.common.auth import (
     NHX_PRINCIPAL_ENVVAR,
@@ -1170,6 +1171,7 @@ def test_docker_job_uses_service_discovery_urls_for_job_runtime(mock_nemo_client
     assert env_vars["NHX_MODELS_URL"] == "https://nemo-gateway:8080"
     assert env_vars["NHX_SECRETS_URL"] == "https://nemo-gateway:8080"
     assert env_vars[NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR].startswith("https://nemo-gateway:8080/apis/files/")
+    assert env_vars[NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR] == ""
 
 
 def test_docker_job_execution_profile_config_rejects_reserved_env_vars():

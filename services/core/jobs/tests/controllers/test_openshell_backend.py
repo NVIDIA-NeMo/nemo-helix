@@ -21,6 +21,7 @@ import pytest
 pytest.importorskip("openshell")
 
 import grpc
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import OpenShellJobTLSConfig
 from nemo_helix_plugin.jobs.types import AuthContext
 from nemo_helix_plugin.openshell.types import GatewayCredentialConfig, GatewayProviderBinding, ProviderAccessRevoked
@@ -308,6 +309,7 @@ class TestSchedule:
         assert env["NEMO_JOB_STEP"] == step.name
         assert env["NEMO_JOB_WORKSPACE"] == step.workspace
         assert env["NEMO_JOB_STEP_CONFIG_FILE_PATH"].endswith("job_step_config.json")
+        assert env[NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR] == ""
         # Task storage paths: the task dispatcher refuses to run without the ephemeral one.
         # The fixture step overrides it; the config path keeps the default.
         assert env["NEMO_JOB_EPHEMERAL_TASK_STORAGE_PATH"] == "/var/tmp"

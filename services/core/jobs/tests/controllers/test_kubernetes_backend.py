@@ -11,6 +11,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 from nemo_helix_plugin.client.errors import NemoClientError
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesKeyToPath
 from nemo_helix_plugin.jobs.spec import StepIngressRule, StepNetwork, TcpPortRange
 from nhx.common.auth import (
@@ -1159,6 +1160,7 @@ def test_created_step_does_not_ttl_before_backend_acceptance(kubernetes_job, cpu
     kubernetes_job._batch_v1.create_namespaced_job.assert_called_once()
 
 
+@pytest.mark.parametrize("task_io_endpoint", [None, "http://collector.example:4318/v1/logs"])
 def test_kubernetes_job_profile_environment_applied(
     mock_nemo_client,
     kubernetes_client_mock,
@@ -1166,10 +1168,15 @@ def test_kubernetes_job_profile_environment_applied(
     mock_platform_config,
     cpu_execution_provider,
     test_step_pending,
+    task_io_endpoint,
 ):
     """Profile environment (e.g. HOME=/tmp) is applied to scheduled job pod containers."""
     profile_config = KubernetesJobExecutionProfileConfig(
-        **{**kubernetes_execution_profile_config.model_dump(), "env": {"HOME": "/tmp"}}
+        **{
+            **kubernetes_execution_profile_config.model_dump(),
+            "env": {"HOME": "/tmp"},
+            "task_io_otlp_logs_endpoint": task_io_endpoint,
+        }
     )
     with (
         patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
@@ -1191,6 +1198,9 @@ def test_kubernetes_job_profile_environment_applied(
     env_vars = {env.name: env.value for env in main_container.env}
     assert env_vars.get("HOME") == "/tmp"
     assert env_vars.get("ENV_VAR") == "test_value"
+    assert [
+        env.value for env in main_container.env if env.name == NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
+    ] == [task_io_endpoint or ""]
 
 
 def test_kubernetes_job_uses_service_discovery_urls_for_job_runtime(
@@ -1268,6 +1278,16 @@ def test_kubernetes_job_rejects_reserved_step_auth_env_vars(kubernetes_job, cpu_
     [
         ("NHX_PRINCIPAL", None, "NHX_PRINCIPAL"),
         ("NEMO_JOB_SECRETS", None, "NEMO_JOB_SECRETS"),
+        (
+            NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+            None,
+            NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+        ),
+        (
+            NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+            HelixJobSecretEnvironmentVariableRef(name="b"),
+            NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+        ),
         ('NHX_PRINCIPAL={"id":"service:jobs","x":"', None, "must not contain"),
         ("X=default/a,NHX_PRINCIPAL", HelixJobSecretEnvironmentVariableRef(name="b"), "must match"),
     ],
