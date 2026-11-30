@@ -45,6 +45,29 @@ export interface FilesetComboboxProps {
   'aria-label'?: string;
 }
 
+const getEmptyMessage = ({
+  isError,
+  isLoading,
+  search,
+  noun,
+}: {
+  isError: boolean;
+  isLoading: boolean;
+  search: string;
+  noun: FilesetPickerNoun;
+}): string => {
+  if (isError) {
+    return `Couldn't load ${noun.many}`;
+  }
+  if (isLoading) {
+    return `Loading ${noun.many}…`;
+  }
+  if (search) {
+    return `No ${noun.many} match "${search}" — try a different name`;
+  }
+  return `No ${noun.many} in this workspace yet`;
+};
+
 export const FilesetCombobox: FC<FilesetComboboxProps> = ({
   workspace,
   listFilesets,
@@ -112,13 +135,7 @@ export const FilesetCombobox: FC<FilesetComboboxProps> = ({
 
   const showPurpose = Array.isArray(purpose) && purpose.length > 1;
 
-  const emptyMessage = isError
-    ? `Couldn't load ${noun.many}`
-    : isLoading
-      ? `Loading ${noun.many}…`
-      : search
-        ? `No ${noun.many} match "${search}" — try a different name`
-        : `No ${noun.many} in this workspace yet`;
+  const emptyMessage = getEmptyMessage({ isError, isLoading, search, noun });
 
   const items = useMemo<ComboboxEntry[]>(() => {
     const results: ComboboxEntry[] = filesets.map((fileset) => ({
