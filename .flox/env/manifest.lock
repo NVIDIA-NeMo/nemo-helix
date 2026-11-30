@@ -87,7 +87,7 @@
       "WIDTH": "50"
     },
     "hook": {
-      "on-activate": "  set -euo pipefail\n\n  export VIRTUAL_ENV=\"$PWD/.venv\"\n  export PATH=\"$VIRTUAL_ENV/bin:$PATH\"\n\n  if uv sync --frozen --all-packages --check; then\n    return 0\n  fi\n\n  echo \"Python environment is out of sync; synchronizing...\"\n  uv sync --frozen --all-packages\n\n  set -euo pipefail\n  mkdir -p \"$COREPACK_SHIMS\"\n  if ! test -x \"$COREPACK_SHIMS/pnpm\" || ! \"$COREPACK_SHIMS/pnpm\" --version | grep -Fxq \"$PNPM_VERSION\"; then\n    corepack install --global \"pnpm@$PNPM_VERSION\"\n    corepack enable --install-directory \"$COREPACK_SHIMS\"\n  fi\n  export PATH=\"$COREPACK_SHIMS:$PATH\"\n"
+      "on-activate": "  set -euo pipefail\n\n  export VIRTUAL_ENV=\"$PWD/.venv\"\n  export PATH=\"$VIRTUAL_ENV/bin:$PATH\"\n\n  if uv sync --frozen --all-packages --check; then\n    return 0\n  fi\n\n  echo \"Python environment is out of sync; synchronizing...\"\n  # script/uv-sync retries a failed wheel download; fall back to one plain sync outside the repo root.\n  if [[ -x \"$PWD/script/uv-sync\" ]]; then\n    \"$PWD/script/uv-sync\" --frozen --all-packages\n  else\n    uv sync --frozen --all-packages\n  fi\n\n  set -euo pipefail\n  mkdir -p \"$COREPACK_SHIMS\"\n  if ! test -x \"$COREPACK_SHIMS/pnpm\" || ! \"$COREPACK_SHIMS/pnpm\" --version | grep -Fxq \"$PNPM_VERSION\"; then\n    corepack install --global \"pnpm@$PNPM_VERSION\"\n    corepack enable --install-directory \"$COREPACK_SHIMS\"\n  fi\n  export PATH=\"$COREPACK_SHIMS:$PATH\"\n"
     },
     "profile": {
       "common": "  export PATH=\"$COREPACK_SHIMS:$PATH\"\n\n  test -f .git/hooks/pre-commit || pre-commit install\n\n  gum style \"NeMo Helix\"\n"
@@ -1702,7 +1702,7 @@
             "UV_VERSION": "0.13.4"
           },
           "hook": {
-            "on-activate": "  set -euo pipefail\n\n  export VIRTUAL_ENV=\"$PWD/.venv\"\n  export PATH=\"$VIRTUAL_ENV/bin:$PATH\"\n\n  if uv sync --frozen --all-packages --check; then\n    return 0\n  fi\n\n  echo \"Python environment is out of sync; synchronizing...\"\n  uv sync --frozen --all-packages\n"
+            "on-activate": "  set -euo pipefail\n\n  export VIRTUAL_ENV=\"$PWD/.venv\"\n  export PATH=\"$VIRTUAL_ENV/bin:$PATH\"\n\n  if uv sync --frozen --all-packages --check; then\n    return 0\n  fi\n\n  echo \"Python environment is out of sync; synchronizing...\"\n  # script/uv-sync retries a failed wheel download; fall back to one plain sync outside the repo root.\n  if [[ -x \"$PWD/script/uv-sync\" ]]; then\n    \"$PWD/script/uv-sync\" --frozen --all-packages\n  else\n    uv sync --frozen --all-packages\n  fi\n"
           },
           "options": {}
         },

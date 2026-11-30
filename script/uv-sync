@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# `uv sync` with retries. Arguments go to `uv sync` unchanged; it runs the uv on PATH.
+#
+# Some wheels come from GitHub release assets, whose downloads now and then return an XML error page instead of
+# the wheel. uv reports `Invalid zip file structure` and does not retry it; a second sync usually succeeds.
+#
+#   UV_SYNC_ATTEMPTS     tries in all (default 3)
+#   UV_SYNC_RETRY_DELAY  seconds before the first retry, doubled for each later one (default 10)
+
+set -euo pipefail
+
+attempts="${UV_SYNC_ATTEMPTS:-3}"
+delay="${UV_SYNC_RETRY_DELAY:-10}"
+if ! [[ "${attempts}" =~ ^[1-9][0-9]*$ && "${delay}" =~ ^[0-9]+$ ]]; then
+  echo "uv-sync: UV_SYNC_ATTEMPTS must be a positive integer and UV_SYNC_RETRY_DELAY a whole number" >&2
+  exit 2
+fi
+
+for ((attempt = 1; ; attempt++)); do
+  status=0
+  uv sync "$@" || status=$?
+  if (( status == 0 )); then
+    exit 0
+  fi
+  if (( attempt >= attempts )); then
+    echo "uv-sync: uv sync failed ${attempts} times; giving up" >&2
+    exit "${status}"
+  fi
+  echo "uv-sync: uv sync failed (attempt ${attempt} of ${attempts}, exit ${status}); retrying in ${delay}s" >&2
+  sleep "${delay}"
+  delay=$((delay * 2))
+done

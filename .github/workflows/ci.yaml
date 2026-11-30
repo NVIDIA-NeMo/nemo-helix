@@ -286,7 +286,7 @@ jobs:
 
       - name: Check sync with configured uv
         if: ${{ !cancelled() && steps.uv.outcome == 'success' }}
-        run: uv sync --frozen --all-packages
+        run: script/uv-sync --frozen --all-packages
 
   docker-bake-graph:
     name: Docker bake graph
@@ -881,6 +881,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           cache-dependency-glob: uv.lock
+      - name: Sync Python environment
+        # Before the tests, so a failed wheel download is retried rather than failing the run in `uv run`.
+        run: script/uv-sync --frozen
       - name: Run unit tests
         run: make test-unit-ci
         env:
@@ -1074,7 +1077,7 @@ jobs:
       # Linux is where jobs actually execute the runtime, and it validates that the manylinux
       # nemo-fabric-runtime wheel installs on the runner's glibc.
       - name: Install nhx-evals-sdk[fabric] from the lock
-        run: uv sync --frozen --package nhx-evals-sdk --extra fabric
+        run: script/uv-sync --frozen --package nhx-evals-sdk --extra fabric
       # Import the Fabric SDK surface that agent_eval/runtimes/fabric/runtime.py depends on, so the
       # published package is exercised for real instead of only via the hermetic fake-nemo_fabric tests.
       - name: Import the Fabric SDK surface the runtime uses
@@ -1143,7 +1146,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Install nhx-evals-sdk with no extras and no dev group
-        run: uv sync --frozen --package nhx-evals-sdk --no-dev
+        run: script/uv-sync --frozen --package nhx-evals-sdk --no-dev
       # pytest is not in the package-only sync; install the runner only (do not add SDK deps).
       # WHY BOTH THIS JOB AND THE UNIT TEST:
       # - Unit-test CI syncs the whole workspace: a sibling package may already
@@ -1206,6 +1209,9 @@ jobs:
           docker pull nginx:1.29.4-alpine-slim
           docker pull alpine:3.23
         shell: bash
+      - name: Sync Python environment
+        # Before the tests, so a failed wheel download is retried rather than failing the run in `uv run`.
+        run: script/uv-sync --frozen
       - name: Run integration tests
         run: make test-integration-ci
         env:
@@ -1345,7 +1351,7 @@ jobs:
           cache-dependency-glob: uv.lock
       # The script starts both platforms with `uv run` at once; sync first so they don't both build the environment.
       - name: Sync Python environment
-        run: uv sync --frozen
+        run: script/uv-sync --frozen
       - name: Run taskset-run controller integration
         id: controller-integration
         timeout-minutes: 20
@@ -1413,7 +1419,7 @@ jobs:
         id: harbor-integration
         timeout-minutes: 10
         run: |
-          uv sync --frozen --package nemohelix --package nemo-evals-plugin --extra harbor
+          script/uv-sync --frozen --package nemohelix --package nemo-evals-plugin --extra harbor
           # Preserve the Harbor extra when the fixture launches `uv run nemo services run`.
           export UV_NO_SYNC=1
           uv run --frozen --no-sync pytest \

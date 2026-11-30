@@ -27,5 +27,10 @@ on-activate = '''
   fi
 
   echo "Python environment is out of sync; synchronizing..."
-  uv sync --frozen --all-packages
+  # script/uv-sync retries a failed wheel download; fall back to one plain sync outside the repo root.
+  if [[ -x "$PWD/script/uv-sync" ]]; then
+    "$PWD/script/uv-sync" --frozen --all-packages
+  else
+    uv sync --frozen --all-packages
+  fi
 '''
