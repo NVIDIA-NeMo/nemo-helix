@@ -45,6 +45,32 @@ def test_groups_partition_collection_without_importing_other_groups(pytester: py
         assert imported == {item.split("::")[0].rsplit("/", 1)[-1].removesuffix(".py") for item in items}
 
 
+def test_group_loads_only_its_own_testpaths_conftests(pytester: pytest.Pytester) -> None:
+    directories = {"core": "services/core/jobs", "plugins": "plugins/nemo-evals", "misc": "packages/nhx_common"}
+    testpaths = "\n    ".join(["services/core/jobs/tests", "plugins/*/tests", "packages/nhx_common/tests"])
+    pytester.makeini(
+        f"[pytest]\naddopts = -p tests.unit_groups --import-mode=importlib\ntestpaths =\n    {testpaths}\n"
+    )
+    imports = pytester.path / "imported.txt"
+    for n, directory in enumerate(directories.values()):
+        tests_dir = pytester.path / directory / "tests"
+        tests_dir.mkdir(parents=True)
+        (tests_dir / "conftest.py").write_text(f"open({str(imports)!r}, 'a').write('{directory} ')\n")
+        (tests_dir / f"test_unit_group_conftest_probe_{n}.py").write_text("def test_a(): pass\n")
+
+    def imported_conftests(*args: str, ret: pytest.ExitCode = pytest.ExitCode.OK) -> list[str]:
+        imports.write_text("")
+        assert pytester.runpytest("--collect-only", "-q", *args).ret == ret
+        return sorted(imports.read_text().split())
+
+    assert imported_conftests() == sorted(directories.values())
+    for group, directory in directories.items():
+        assert imported_conftests(f"--unit-group={group}") == [directory]
+    # Paths named on the command line are the run's own: the group only filters their files.
+    named = imported_conftests("--unit-group=core", "plugins/nemo-evals/tests", ret=pytest.ExitCode.NO_TESTS_COLLECTED)
+    assert named == ["plugins/nemo-evals"]
+
+
 def test_unknown_group_is_a_usage_error(pytester: pytest.Pytester) -> None:
     pytester.makeconftest("pytest_plugins = ['tests.unit_groups']\n")
     assert pytester.runpytest("--unit-group=other").ret == pytest.ExitCode.USAGE_ERROR

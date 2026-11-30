@@ -3,11 +3,14 @@
 
 """Path-based unit test groups, balanced using CI JUnit durations.
 
-Groups skip other groups' files in ``pytest_ignore_collect``, so each CI runner also skips
-importing them; collection alone is minutes of the full unit suite. Default/local runs
-still execute the whole suite.
+A group runs only its own ``testpaths``. pytest.ini loads this plugin with ``-p`` so that
+``pytest_load_initial_conftests`` narrows the run before pytest imports the conftests under every
+``testpaths`` entry; each xdist worker repeats that import, and the other groups' conftests pull in
+whole plugin stacks. ``pytest_ignore_collect`` also skips other groups' files, for runs that name
+their own paths. Default/local runs still execute the whole suite.
 """
 
+import glob
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -25,6 +28,12 @@ def unit_group(path: Path) -> str:
     return "misc"
 
 
+def unit_group_testpaths(testpaths: list[str], group: str) -> list[str]:
+    """Expand ``testpaths`` as pytest does (relative to the rootdir), keeping the group's entries."""
+    expanded = [match for entry in testpaths for match in sorted(glob.iglob(entry, recursive=True))]
+    return [path for path in expanded if unit_group(Path(path)) == group]
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--unit-group",
@@ -32,6 +41,24 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="Run only the test files in one duration-balanced unit group.",
     )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) -> None:
+    namespace = early_config.known_args_namespace
+    group = namespace.unit_group
+    # pytest falls back to testpaths only without path arguments, and only from the rootdir.
+    if (
+        group is None
+        or namespace.file_or_dir
+        or namespace.pyargs
+        or early_config.invocation_params.dir != early_config.rootpath
+    ):
+        return
+    paths = unit_group_testpaths(early_config.getini("testpaths"), group)
+    # The initial conftests come from the namespace; the run's own paths come from `args`.
+    namespace.file_or_dir = paths
+    args.extend(paths)
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
