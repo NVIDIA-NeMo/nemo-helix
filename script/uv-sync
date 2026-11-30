@@ -18,6 +18,7 @@ if ! [[ "${attempts}" =~ ^[1-9][0-9]*$ && "${delay}" =~ ^[0-9]+$ ]]; then
   echo "uv-sync: UV_SYNC_ATTEMPTS must be a positive integer and UV_SYNC_RETRY_DELAY a whole number" >&2
   exit 2
 fi
+delay=$((10#${delay}))  # decimal: bash reads a leading zero as octal
 
 for ((attempt = 1; ; attempt++)); do
   status=0

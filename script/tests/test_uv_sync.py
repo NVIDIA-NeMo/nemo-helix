@@ -35,19 +35,38 @@ if len(calls) <= int(os.environ["UV_FAILURES"]):
     sys.exit(int(os.environ.get("UV_EXIT", "1")))
 """
 
+# Records how long each wait would have been, without waiting.
+SLEEP_STUB = """\
+#!/usr/bin/env python3
+import os
+import sys
 
-def run(tmp_path: Path, failures: int, **extra: str) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+with open(os.path.join(os.environ["RECORD_DIR"], "sleeps.txt"), "a") as handle:
+    handle.write(sys.argv[1] + "\\n")
+"""
+
+
+def stub(path: Path, source: str) -> None:
+    path.write_text(source)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def run(
+    tmp_path: Path, failures: int, *, fake_sleep: bool = False, **extra: str
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     """Run uv-sync with a uv that fails ``failures`` times; return the result and uv's calls."""
     bin_dir, record_dir = tmp_path / "bin", tmp_path / "records"
     bin_dir.mkdir()
     record_dir.mkdir()
     for host_tool in HOST_TOOLS:
+        if fake_sleep and host_tool == "sleep":
+            continue
         found = shutil.which(host_tool)
         assert found, f"{host_tool} is required to run these tests"
         (bin_dir / host_tool).symlink_to(found)
-    stub = bin_dir / "uv"
-    stub.write_text(UV_STUB)
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    stub(bin_dir / "uv", UV_STUB)
+    if fake_sleep:
+        stub(bin_dir / "sleep", SLEEP_STUB)
     env = {
         "PATH": str(bin_dir),
         "RECORD_DIR": str(record_dir),
@@ -85,6 +104,14 @@ def test_it_gives_up_after_the_last_attempt_with_uv_s_exit_code(tmp_path: Path) 
     assert result.returncode == 3
     assert len(calls) == 2
     assert "uv sync failed 2 times; giving up" in result.stderr
+
+
+def test_a_delay_with_a_leading_zero_is_read_as_decimal(tmp_path: Path) -> None:
+    result, calls = run(tmp_path, failures=2, fake_sleep=True, UV_SYNC_RETRY_DELAY="08")
+
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 3
+    assert (tmp_path / "records" / "sleeps.txt").read_text().split() == ["8", "16"]
 
 
 @pytest.mark.parametrize("extra", [{"UV_SYNC_ATTEMPTS": "0"}, {"UV_SYNC_ATTEMPTS": "x"}, {"UV_SYNC_RETRY_DELAY": "-1"}])
