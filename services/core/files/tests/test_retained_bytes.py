@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -9,10 +10,14 @@ from types import SimpleNamespace
 
 import pytest
 from nhx.core.files import service as files_service
+from nhx.core.files.app import retained_bytes
 from nhx.core.files.app.backends.base import FileInfo
 from nhx.core.files.app.backends.local import LocalStorageConfig, LocalStorageImpl
-from nhx.core.files.app.retained_bytes import RetainedBytesInventory
+from nhx.core.files.app.job_artifact_inventory import JobArtifactInventory
+from nhx.core.files.app.retained_bytes import JobRetainedBytesReporter, RetainedBytesInventory
 from nhx.core.files.config import FilesConfig
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import Gauge, InMemoryMetricReader
 
@@ -149,3 +154,70 @@ async def test_files_service_refreshes_managed_fileset_bytes_only(
     finally:
         await service.on_shutdown()
         provider.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_job_snapshots_follow_file_changes_without_affecting_the_aggregate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = LocalStorageImpl(LocalStorageConfig(path=str(tmp_path)))
+    reader = InMemoryMetricReader()
+    meter_provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
+    exporter = InMemoryLogRecordExporter()
+    logger_provider = LoggerProvider(shutdown_on_exit=False)
+    logger_provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+
+    now = 100.0
+    metadata_available = True
+    monkeypatch.setattr(retained_bytes, "time", SimpleNamespace(monotonic=lambda: now, time_ns=time.time_ns))
+
+    async def load_jobs() -> JobArtifactInventory:
+        if not metadata_available:
+            raise OSError("Entities temporarily unavailable")
+        return JobArtifactInventory({("workspace", "job-output"): ("workspace", "job-1")}, {})
+
+    reporter = JobRetainedBytesReporter(load_jobs, 30, otel_logger=logger_provider.get_logger(__name__))
+    snapshot = RetainedBytesInventory(storage, meter=meter_provider.get_meter(__name__), job_reporter=reporter)
+    artifact = "workspace/job-output/result.bin"
+    try:
+        await _upload(storage, artifact, b"x" * 4)
+        await _upload(storage, "workspace/unrelated/result.bin", b"y" * 8)
+        await snapshot.refresh()
+        assert observations(reader)[RETAINED] == 12
+
+        now += 10
+        await _upload(storage, artifact, b"x" * 2)
+        await snapshot.refresh()
+        assert observations(reader)[RETAINED] == 10
+        assert len(exporter.get_finished_logs()) == 1
+
+        now += 20
+        await snapshot.refresh()
+
+        now += 30
+        metadata_available = False
+        await storage.delete(artifact)
+        await snapshot.refresh()
+        assert observations(reader)[RETAINED] == 8
+        assert len(exporter.get_finished_logs()) == 2
+
+        now += 30
+        metadata_available = True
+        await snapshot.refresh()
+        records = [log.log_record for log in exporter.get_finished_logs()]
+        expected_sizes = [4, 2, 0]
+        assert len(records) == len(expected_sizes)
+        for record, expected in zip(records, expected_sizes, strict=True):
+            assert record.event_name == "nhx.files.job.retained_bytes"
+            assert isinstance(record.body, str)
+            assert json.loads(record.body) == {
+                "event": "nhx.files.job.retained_bytes",
+                "workspace": "workspace",
+                "job_id": "job-1",
+                "retained_bytes": expected,
+                "snapshot_timestamp_unix_nano": record.timestamp,
+            }
+    finally:
+        logger_provider.shutdown()
+        meter_provider.shutdown()

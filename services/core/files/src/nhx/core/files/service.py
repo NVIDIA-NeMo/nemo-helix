@@ -6,6 +6,7 @@
 import asyncio
 import logging
 from contextlib import suppress
+from functools import partial
 from typing import ClassVar, List
 
 import sniffio
@@ -18,7 +19,8 @@ from nhx.core.files.api.v2.hf import endpoints as hf
 from nhx.core.files.api.v2.otlp import endpoints as otlp
 from nhx.core.files.app.backends import storage_impl_factory
 from nhx.core.files.app.http_session import close_http_session
-from nhx.core.files.app.retained_bytes import RetainedBytesInventory
+from nhx.core.files.app.job_artifact_inventory import build_job_artifact_inventory
+from nhx.core.files.app.retained_bytes import JobRetainedBytesReporter, RetainedBytesInventory
 from nhx.core.files.config import FilesConfig
 from opentelemetry import metrics
 from starlette import status
@@ -70,8 +72,15 @@ class FilesService(Service[FilesConfig]):
         await impl.validate_storage()
 
         if (interval := self._service_config.retained_bytes_refresh_seconds) is not None:
-            storage = storage_impl_factory(self._service_config.default_storage_config.copy_config("filesets"))
-            inventory = RetainedBytesInventory(storage, meter=metrics.get_meter(__name__))
+            default_storage = self._service_config.default_storage_config
+            storage = storage_impl_factory(default_storage.copy_config("filesets"))
+            job_reporter = None
+            if (job_interval := self._service_config.job_retained_bytes_snapshot_seconds) is not None:
+                entities = self.dependency_provider.get_service_entity_client(self.name)
+                job_reporter = JobRetainedBytesReporter(
+                    partial(build_job_artifact_inventory, entities, default_storage), job_interval
+                )
+            inventory = RetainedBytesInventory(storage, meter=metrics.get_meter(__name__), job_reporter=job_reporter)
             self._inventory_task = asyncio.create_task(inventory.run(interval))
 
     async def on_shutdown(self) -> None:

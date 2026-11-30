@@ -4,15 +4,19 @@
 """Periodic retained size inventory for platform-managed Files data."""
 
 import asyncio
+import json
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 
 from nhx.core.files.app.backends.base import StorageImpl
+from nhx.core.files.app.job_artifact_inventory import JobArtifactInventory
+from opentelemetry._logs import Logger, SeverityNumber, get_logger
 from opentelemetry.metrics import CallbackOptions, Meter, Observation
 
 logger = logging.getLogger(__name__)
+_JOB_BYTES_EVENT = "nhx.files.job.retained_bytes"
 
 
 @dataclass(frozen=True)
@@ -21,9 +25,58 @@ class _InventorySnapshot:
     timestamp: float
 
 
+class JobRetainedBytesReporter:
+    """Emit periodic per-Job snapshots through the configured OTel log provider."""
+
+    def __init__(
+        self,
+        load_inventory: Callable[[], Awaitable[JobArtifactInventory]],
+        interval: float,
+        *,
+        otel_logger: Logger | None = None,
+    ) -> None:
+        self._load_inventory = load_inventory
+        self._interval = interval
+        self._otel_logger = get_logger(__name__) if otel_logger is None else otel_logger
+        self._next_refresh = 0.0
+
+    async def prepare(self) -> JobArtifactInventory | None:
+        now = time.monotonic()
+        if now < self._next_refresh:
+            return None
+        self._next_refresh = now + self._interval
+        try:
+            return await self._load_inventory()
+        except Exception as error:
+            logger.warning("Files Job inventory lookup failed", extra={"error_type": type(error).__name__})
+            return None
+
+    def publish(self, inventory: JobArtifactInventory, timestamp: int) -> None:
+        for sample in inventory.samples():
+            self._otel_logger.emit(
+                timestamp=timestamp,
+                severity_number=SeverityNumber.INFO,
+                severity_text="INFO",
+                event_name=_JOB_BYTES_EVENT,
+                body=json.dumps(
+                    {
+                        "event": _JOB_BYTES_EVENT,
+                        "workspace": sample.workspace,
+                        "job_id": sample.job_id,
+                        "retained_bytes": sample.retained_bytes,
+                        "snapshot_timestamp_unix_nano": timestamp,
+                    },
+                    separators=(",", ":"),
+                ),
+            )
+
+
 class RetainedBytesInventory:
-    def __init__(self, storage: StorageImpl, *, meter: Meter) -> None:
+    def __init__(
+        self, storage: StorageImpl, *, meter: Meter, job_reporter: JobRetainedBytesReporter | None = None
+    ) -> None:
         self._storage = storage
+        self._job_reporter = job_reporter
         self._attributes = {"storage_backend": str(storage.config.type)}
         self._snapshot: _InventorySnapshot | None = None
         meter.create_observable_gauge(
@@ -48,10 +101,14 @@ class RetainedBytesInventory:
             yield Observation(snapshot.timestamp, self._attributes)
 
     async def refresh(self) -> None:
+        reporter = self._job_reporter
+        jobs = await reporter.prepare() if reporter is not None else None
         size = 0
         try:
             async for file in self._storage.iter_files():
                 size += file.size
+                if jobs is not None:
+                    jobs.add_file(file)
         except Exception as error:
             logger.warning(
                 "Files retained-byte inventory refresh failed",
@@ -59,7 +116,10 @@ class RetainedBytesInventory:
             )
             return
         # Publish a complete snapshot at once. A failed refresh preserves its previous timestamp.
-        self._snapshot = _InventorySnapshot(size, time.time())
+        timestamp = time.time_ns()
+        self._snapshot = _InventorySnapshot(size, timestamp / 1_000_000_000)
+        if reporter is not None and jobs is not None:
+            reporter.publish(jobs, timestamp)
 
     async def run(self, interval: float) -> None:
         while True:
