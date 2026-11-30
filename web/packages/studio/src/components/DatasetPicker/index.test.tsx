@@ -68,7 +68,9 @@ describe('DatasetPicker', () => {
       // Serves both the picker's list and the panel's name check (`filter[name]`).
       http.get(FILESETS_URL, ({ request }) => {
         const name = new URL(request.url).searchParams.get('filter[name]');
-        if (name === null) listRequests += 1;
+        if (name === null) {
+          listRequests += 1;
+        }
         return page(name === null ? [...created.values()] : []);
       }),
       http.get(`${FILESETS_URL}/:name`, ({ params }) => {
