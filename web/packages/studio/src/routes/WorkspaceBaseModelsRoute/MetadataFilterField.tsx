@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { FilterItem, FilterValue } from '@nemo/common/src/components/DataView/internal';
-import { Checkbox, Select, Stack, Text } from '@nvidia/foundations-react-core';
+import { Checkbox, Select, Stack } from '@nvidia/foundations-react-core';
 import type { FC } from 'react';
 
 export interface MetadataFilterFieldProps {
@@ -59,9 +59,6 @@ export const MetadataFilterField: FC<MetadataFilterFieldProps> = ({
           onValueChange={(next) => onValueChange(next || undefined)}
         />
       )}
-      <Text kind="body/regular/sm" className="text-secondary">
-        Only matches models served by a provider.
-      </Text>
     </Stack>
   );
 };

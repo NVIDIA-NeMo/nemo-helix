@@ -160,7 +160,6 @@ export const makeFilterColumns =
         },
       },
     }),
-    // Metadata filters only match provider-served models; the field says so.
     ...(
       [
         ['capabilities', 'Capabilities', CAPABILITY_OPTIONS, true],
@@ -175,7 +174,6 @@ export const makeFilterColumns =
         meta: { filter: metadataFilter(id, label, [...options], multiple) },
       })
     ),
-    // Entered in billions; toModelEntityFilter scales to the raw count the API stores.
     accessor(() => '', {
       id: PARAMETER_COUNT_FILTER_ID,
       header: 'Parameters (billions)',
