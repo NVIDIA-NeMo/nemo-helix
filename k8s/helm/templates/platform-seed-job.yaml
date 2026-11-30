@@ -38,7 +38,7 @@ spec:
 {{- end }}
       serviceAccountName: {{ include "nhx-api.apiServiceAccountName" . }}
       securityContext:
-        {{- include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.platformSeedJob.podSecurityContext) | nindent 8 }}
+        {{- include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.platformSeedJob.podSecurityContext "globalIds" true) | nindent 8 }}
       containers:
         - name: platform-seed
           securityContext:
