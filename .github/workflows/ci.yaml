@@ -44,6 +44,7 @@ jobs:
     name: Detect Path Changes
     runs-on: ubuntu-latest
     outputs:
+      release-packages: ${{ steps.changes.outputs.release-packages }}
       post-merge: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       openapi: ${{ steps.changes.outputs.openapi }}
       test: ${{ steps.changes.outputs.test }}
@@ -63,6 +64,10 @@ jobs:
       docker: ${{ steps.changes.outputs.docker }}
       helm: ${{ steps.changes.outputs.helm }}
       cpu-smoke: ${{ steps.changes.outputs.cpu-smoke }}
+      cpu-api: ${{ steps.changes.outputs.cpu-api }}
+      cpu-tasks: ${{ steps.changes.outputs.cpu-tasks }}
+      cpu-build-tools: ${{ steps.changes.outputs.cpu-build-tools }}
+      cpu-gym-host: ${{ steps.changes.outputs.cpu-gym-host }}
       guardrails-benchmark: ${{ steps.changes.outputs.guardrails-benchmark }}
       deployments-openshell: ${{ steps.changes.outputs.deployments-openshell }}
       go: ${{ steps.changes.outputs.go }}
@@ -84,6 +89,95 @@ jobs:
         run: |
           go_modules=$(bash .github/scripts/go-modules.sh)
           echo "modules=$go_modules" >> "$GITHUB_OUTPUT"
+
+  release-package-access:
+    name: Check new release packages
+    needs: [changes]
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.changes.outputs.release-packages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      # The PR merge commit's first parent is the base branch.
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Find added release images
+        id: images
+        shell: bash
+        env:
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          ids() { yq -r '.env.RELEASE_CONTAINERS_JSON' | jq -c '[.[].id]'; }
+          base="$(git show HEAD^1:.github/workflows/release.yaml | ids)"
+          head="$(ids < .github/workflows/release.yaml)"
+          added="$(jq -cn --argjson base "${base}" --argjson head "${head}" '$head - $base')"
+          echo "images=${added}" >> "${GITHUB_OUTPUT}"
+          echo "Added release images: ${added}"
+          if [[ "${added}" != "[]" && "${FORK}" == "true" ]]; then
+            echo "::error::Adding release images needs a same-repository PR so the release publisher can test push access."
+            exit 1
+          fi
+      - name: Ask the release publisher to push placeholders
+        if: steps.images.outputs.images != '[]'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CI_DISPATCH_TOKEN }}
+          DISPATCH_REPO: ${{ secrets.CI_DISPATCH_REPO }}
+          IMAGES: ${{ steps.images.outputs.images }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          jq -n --argjson images "${IMAGES}" '{
+            event_type: "release-package-access",
+            client_payload: {
+              sha: env.SHA,
+              images: $images,
+              run_id: env.GITHUB_RUN_ID,
+              run_attempt: env.GITHUB_RUN_ATTEMPT
+            }
+          }' | gh api --method POST "repos/${DISPATCH_REPO}/dispatches" --input -
+      - name: Wait for the release publisher
+        if: steps.images.outputs.images != '[]'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          STATUS_CONTEXT: release-package-bootstrap/${{ github.run_id }}/${{ github.run_attempt }}
+        run: |
+          for _ in $(seq 40); do
+            result="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/status?per_page=100" \
+              --jq '.statuses[] | select(.context == env.STATUS_CONTEXT) | "\(.state) \(.target_url)"')"
+            case "${result%% *}" in
+              success) echo "Placeholders pushed: ${result#* }"; exit 0 ;;
+              failure | error) echo "::error::The release publisher could not push the placeholders: ${result#* }"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::Timed out waiting for commit status ${STATUS_CONTEXT}. Rerun this job."
+          exit 1
+      - name: Check the new packages are public
+        if: steps.images.outputs.images != '[]'
+        shell: bash
+        env:
+          IMAGES: ${{ steps.images.outputs.images }}
+        run: |
+          rc=0
+          for id in $(jq -r '.[]' <<< "${IMAGES}"); do
+            repo="nvidia-nemo/nemo-helix/${id}"
+            if token="$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -er .token)" &&
+              curl -fsS -o /dev/null -H "Authorization: Bearer ${token}" "https://ghcr.io/v2/${repo}/tags/list"; then
+              echo "ghcr.io/${repo} is public"
+            else
+              echo "::error::ghcr.io/${repo} is not public. An org admin must make the package public and give the release publisher write access under Manage Actions access, then rerun this job."
+              rc=1
+            fi
+          done
+          exit "${rc}"
 
   actionlint:
     name: Run actionlint
@@ -213,7 +307,8 @@ jobs:
       - name: Print bake groups
         shell: bash
         run: |
-          make docker-print TARGET=docker-cpu
+          make docker-print TARGET='docker-cpu docker-cpu-ci'
+          make docker-print TARGET='docker-api-ci docker-tasks-ci docker-build-tools-ci docker-gym-host-ci'
           make docker-print TARGET=docker-gpu
           make docker-print TARGET=docker-garak
           make docker-print TARGET=docker-python-base
@@ -223,33 +318,63 @@ jobs:
 
   # Keep the build steps aligned with e2e.yaml. CI validates image builds without
   # requiring E2E opt-in; E2E builds independently to avoid cross-workflow races.
-  build-cpu-smoke-images:
-    name: Build CPU smoke images
+  build-api-images:
+    name: Build API images
     needs: [changes]
-    if: >
-      !cancelled() && (
-        github.event_name == 'workflow_dispatch' ||
-        needs.changes.outputs.cpu-smoke == 'true' ||
-        needs.changes.outputs.auth-idp == 'true' ||
-        needs.changes.outputs.customization-auth == 'true' ||
-        needs.changes.outputs.builder-e2e == 'true'
-      )
-    permissions:
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-api == 'true' || needs.changes.outputs.auth-idp == 'true')
+    permissions: &cpu-image-permissions
       contents: read
       packages: write
-    # Shared with e2e.yaml and nightly-taskset-runs-e2e.yaml.
     uses: ./.github/workflows/build-cpu-smoke-images.yaml
     with:
+      family: api
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
-      # Publish on a push to main, a same-repo PR, the merge queue, or a dispatch that asks to.
-      publish: >-
-        ${{
-          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-          github.event_name == 'merge_group' ||
-          (github.event_name == 'workflow_dispatch' && inputs.publish)
-        }}
+      write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+
+  build-task-images:
+    name: Build task images
+    needs: [changes]
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-tasks == 'true' || needs.changes.outputs.auth-idp == 'true')
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: tasks
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+
+  build-tooling-images:
+    name: Build tooling images
+    needs: [changes]
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-build-tools == 'true' || needs.changes.outputs.builder-e2e == 'true')
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: build-tools
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+
+  build-gym-host-image:
+    name: Build Gym host image
+    needs: [changes]
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-gym-host == 'true') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    permissions: *cpu-image-permissions
+    uses: ./.github/workflows/build-cpu-smoke-images.yaml
+    with:
+      family: gym-host
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
+      write_cache: true
+      publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
   build-garak-test-image:
     name: Build garak test image
@@ -285,7 +410,7 @@ jobs:
         with:
           name: nhx-builder
           driver: docker-container
-          cleanup: true
+          cleanup: false
 
       - name: Resolve bake cache branch
         id: cache-branch
@@ -372,7 +497,7 @@ jobs:
         with:
           name: nhx-builder
           driver: docker-container
-          cleanup: true
+          cleanup: false
 
       - name: Resolve bake cache branch
         id: cache-branch
@@ -711,7 +836,6 @@ jobs:
 
   python-unit-test:
     name: Python unit tests (py${{ matrix.python-version }}, ${{ matrix.group }})
-    needs: [policy-wasm]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -723,18 +847,33 @@ jobs:
         # covered elsewhere; running them is not the same as running the tests.
         python-version: ["3.12", "3.13", "3.14"]
         # Path-based groups balanced by JUnit durations (tests/unit_groups.py); each group
-        # also skips importing the others' test files.
-        group: [core, plugins, misc]
+        # loads only its own test directories and their conftests.
+        group: [core, core-services, plugins, misc]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      # Each leg gets its own WASM instead of waiting for the policy-wasm job's artifact.
+      # The key covers every input of build_policy_wasm.sh (Rego sources, the script that pins
+      # OPA_VERSION, the OPA Flox env), and there are no restore-keys, so a hit is always a WASM
+      # built from this commit's policies.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
+      - name: Save policy WASM
+        # One leg saves; the others would only race it for the same key.
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true' && strategy.job-index == 0
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: ${{ steps.policy-wasm-cache.outputs.cache-primary-key }}
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -749,8 +888,10 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           PYTEST_WORKERS: "4"
           PYTEST_EXTRA: --unit-group=${{ matrix.group }}
-          # coverage-comment reads only py3.12; tracing the other legs only slows them.
-          PYTEST_COVERAGE: ${{ matrix.python-version == '3.12' }}
+          # coverage-comment reads only py3.14; tracing the other legs only slows them. With
+          # `branch = true`, coverage can use sys.monitoring only on 3.14+; 3.12 and 3.13 fall
+          # back to the much slower CTracer.
+          PYTEST_COVERAGE: ${{ matrix.python-version == '3.14' }}
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
       - name: Upload test artifacts
         if: always()
@@ -1026,13 +1167,13 @@ jobs:
 
   python-integration-test:
     name: Python integration tests (${{ matrix.group }})
-    needs: [policy-wasm]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # Whole-package allocation based on JUnit durations; see tests/integration_groups.py.
-        group: [services, platform]
+        # Path-prefix allocation balanced on JUnit durations; see tests/integration_groups.py. The
+        # coverage-comment job lists the same groups.
+        group: [shard-1, shard-2, shard-3, shard-4]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -1040,11 +1181,21 @@ jobs:
           persist-credentials: false
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
+          # Peak disk use is about 6 GiB (measured in PR #4352) plus 20 GiB; a runner starts with about 86 free.
+          min_free_gb: "26"
+      # Restore the WASM like the unit-test legs instead of waiting for the policy-wasm job: same
+      # key and no restore-keys, so a hit is always a WASM built from this commit's policies. The
+      # unit legs save it; a miss here builds it.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1117,6 +1268,9 @@ jobs:
           persist-credentials: false
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
+        with:
+          # Peak disk use is about 6 GiB (measured in PR #4352) plus 20 GiB; a runner starts with about 86 free.
+          min_free_gb: "26"
       - name: Download policy WASM
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -1330,7 +1484,10 @@ jobs:
       - changes
       - policy-wasm
       - python-auth-idp-static-test
-      - build-cpu-smoke-images
+      - build-api-images
+      - build-task-images
+      - build-tooling-images
+      - build-gym-host-image
       - build-garak-test-image
       - build-safe-synthesizer-test-image
     # E2E runs in its own workflow; this notification covers only CI image builds
@@ -1405,7 +1562,7 @@ jobs:
         run: pnpm run --recursive --parallel --if-present typecheck
 
   web-test:
-    name: Web tests (${{ matrix.shard }}/4)
+    name: Web tests (${{ matrix.shard }})
     needs: [changes]
     if: >
       !cancelled() && (
@@ -1416,7 +1573,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        # Studio splits four ways. The other packages (mostly @nemo/common, ~170 s) get their own
+        # job: run before a Studio shard, they made that shard the last web job in most runs.
+        shard: [studio 1/4, studio 2/4, studio 3/4, studio 4/4, other packages]
     defaults:
       run:
         working-directory: web
@@ -1441,11 +1600,10 @@ jobs:
               filters+=(--filter=nemo-studio-ui)
             fi
           fi
-          if [ "${SHARD}" = 1 ]; then
+          if [ "${SHARD}" = "other packages" ]; then
             pnpm "${filters[@]}" --filter='!nemo-studio-ui' run --parallel --if-present test:ci
-          fi
-          if pnpm "${filters[@]}" ls --depth -1 --json | jq -e 'any(.[]; .name == "nemo-studio-ui")' > /dev/null; then
-            pnpm --filter nemo-studio-ui run test:ci --shard="${SHARD}/4"
+          elif pnpm "${filters[@]}" ls --depth -1 --json | jq -e 'any(.[]; .name == "nemo-studio-ui")' > /dev/null; then
+            pnpm --filter nemo-studio-ui run test:ci --shard="${SHARD#studio }"
           else
             echo "nemo-studio-ui is unaffected by this change; skipping."
           fi
@@ -1863,7 +2021,7 @@ jobs:
         with:
           # One interpreter's groups, so the coverage table stays a single number. The combine
           # step below renders "N/A" unless every group's data is present.
-          pattern: python-unit-test-results-py3.12-*
+          pattern: python-unit-test-results-py3.14-*
           path: unit-coverage/groups
       - name: Download integration test coverage
         continue-on-error: true
@@ -1879,20 +2037,23 @@ jobs:
           enable-cache: false
       - name: Combine unit coverage
         # Never report one group's coverage as coverage of the whole suite.
+        # Report on the interpreter that measured: 3.14 compiles no code for bare class-body
+        # annotations (PEP 649), so an older parser counts them as statements that never ran.
         continue-on-error: true
         shell: bash
         run: |
-          for group in core plugins misc; do
-            test -s "unit-coverage/groups/python-unit-test-results-py3.12-${group}/.coverage"
+          for group in core core-services plugins misc; do
+            test -s "unit-coverage/groups/python-unit-test-results-py3.14-${group}/.coverage"
           done
-          uvx --from coverage==7.15.3 coverage combine --keep unit-coverage/groups/*/.coverage
-          uvx --from coverage==7.15.3 coverage xml -o unit-coverage/coverage.xml
+          uvx --python 3.14 --from coverage==7.15.3 coverage combine --keep unit-coverage/groups/*/.coverage
+          uvx --python 3.14 --from coverage==7.15.3 coverage xml -o unit-coverage/coverage.xml
       - name: Combine integration coverage
+        id: combine-integration
         # Never report one group's coverage as coverage of the whole suite.
         continue-on-error: true
         shell: bash
         run: |
-          for group in services platform; do
+          for group in shard-1 shard-2 shard-3 shard-4; do
             test -s "integration-coverage/groups/python-integration-test-results-${group}/.coverage"
           done
           uvx --from coverage==7.15.3 coverage combine --keep integration-coverage/groups/*/.coverage
@@ -1928,6 +2089,12 @@ jobs:
         with:
           header: coverage-report
           path: summary.md
+      - name: Fail when an integration group's coverage is missing
+        # The comment above shows N/A rather than a partial number; this makes the job red too.
+        if: steps.combine-integration.outcome == 'failure'
+        run: |
+          echo "::error::Integration coverage is missing for at least one group; see 'Combine integration coverage'."
+          exit 1
 
   # Required-check pin: branch protection should require this final aggregate.
   # Skipped jobs count as pass so conditional jobs can remain optional.
@@ -1935,10 +2102,14 @@ jobs:
     name: CI status
     needs:
       - changes
+      - release-package-access
       - actionlint
       - uv-lock
       - docker-bake-graph
-      - build-cpu-smoke-images
+      - build-api-images
+      - build-task-images
+      - build-tooling-images
+      - build-gym-host-image
       - helm-lint
       - helm-chart-verifier
       - lint
@@ -1993,6 +2164,22 @@ jobs:
 
           printf '%s\n' "${NEEDS_JSON}" \
             | jq -e 'to_entries | map(.value.result) | all(. as $result | ["success", "skipped"] | any($result == .))'
+
+      - name: Verify selected CPU image jobs ran
+        env:
+          API_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-api == 'true' || needs.changes.outputs.auth-idp == 'true') }}
+          TASKS_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-tasks == 'true' || needs.changes.outputs.auth-idp == 'true') }}
+          TOOLS_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-build-tools == 'true' || needs.changes.outputs.builder-e2e == 'true') }}
+          GYM_HOST_REQUIRED: ${{ (github.event_name == 'workflow_dispatch' || needs.changes.outputs.cpu-gym-host == 'true') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          jq -e --arg api "$API_REQUIRED" --arg tasks "$TASKS_REQUIRED" \
+            --arg tools "$TOOLS_REQUIRED" --arg gym "$GYM_HOST_REQUIRED" '
+            ($api != "true" or ."build-api-images".result == "success") and
+            ($tasks != "true" or ."build-task-images".result == "success") and
+            ($tools != "true" or ."build-tooling-images".result == "success") and
+            ($gym != "true" or ."build-gym-host-image".result == "success")
+          ' <<< "$NEEDS_JSON"
 
       - name: Check OPA policy test outcome
         if: always()

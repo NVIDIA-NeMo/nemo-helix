@@ -205,3 +205,15 @@ def test_type_code_output_renders_plugin_jobs_client_call() -> None:
     assert recorder.requests == []
     assert "PluginJobsClient" in result.stdout
     assert "train/jobs" in result.stdout
+
+
+@pytest.mark.parametrize("extra", [[], ["--type", "demo.build"], ["-f", "code"]])
+def test_page_with_all_pages_is_a_usage_error(extra: list[str]) -> None:
+    recorder = Recorder()
+
+    result = _invoke(recorder, "--page", "2", "--all-pages", *extra)
+
+    assert result.exit_code == 2, result.output
+    assert "can't be combined with --all-pages" in result.output
+    assert recorder.requests == []
+    assert "client" not in result.stdout

@@ -85,8 +85,10 @@ export const getBaseModelURN = (model: ModelEntity) => {
  * @param adapter - The adapter to target, if any
  * @returns The value for the request's `model` field
  */
+export const ADAPTERS_INFIX = '&adapters/';
+
 export const toInferenceModelName = (model: ModelEntity, adapter?: Adapter | null): string =>
-  adapter ? `${model.name}&adapters/${adapter.workspace}/${adapter.name}` : model.name;
+  adapter ? `${model.name}${ADAPTERS_INFIX}${adapter.workspace}/${adapter.name}` : model.name;
 
 /**
  * Platform-side model entity id, as it appears in a provider's `served_models`.
