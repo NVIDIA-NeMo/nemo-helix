@@ -11,10 +11,8 @@ const DATASET_NOUN: FilesetPickerNoun = { one: 'dataset', many: 'datasets' };
 
 export type DatasetPickerProps = Omit<FilesetPickerProps, 'purpose' | 'noun' | 'onRequestNew'>;
 
-/** Picks a dataset; its "New dataset" row opens the Create Dataset panel and selects the result. */
 export const DatasetPicker: FC<DatasetPickerProps> = ({ workspace, onChange, ...props }) => {
   const [panelOpen, setPanelOpen] = useState(false);
-  // The picker memoizes its rows on this callback, so keep it stable.
   const openPanel = useCallback(() => setPanelOpen(true), []);
 
   return (
