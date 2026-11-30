@@ -31,9 +31,8 @@ shares, so the same class runs on Harbor 0.13.2 and 0.20.0. What it adds over a 
   by the same extension, before ``main`` starts. This class puts it on ``PATH`` and checks it runs,
   so Harbor's installed agents skip their root install and work on non-root images too.
 
-Loaded by Harbor through ``environment.import_path``; see ``NEMO_OPENSANDBOX_IMPORT_PATH`` in
-``scaled_evals.dispatch.harbor_opensandbox``. This is the interim home until ``nhx-sandbox`` owns
-OpenSandbox access.
+Loaded by Harbor through ``environment.import_path``. Helix Evals subclasses it in
+``nemo_evals.harbor.opensandbox_environment``.
 """
 
 from __future__ import annotations

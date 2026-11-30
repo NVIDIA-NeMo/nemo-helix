@@ -34,9 +34,9 @@ outputs:
   evaluator-integration:
     description: "'true' if anything the evaluator integration tests exercise changed"
     value: ${{ steps.filter.outputs.evaluator-integration }}
-  scaled-evals:
-    description: "'true' if the temporary scaled-evals plugin changed"
-    value: ${{ steps.filter.outputs.scaled-evals }}
+  nhx-sandbox-ext:
+    description: "'true' if nhx-sandbox's OpenSandbox extension or Harbor runner tests need to run"
+    value: ${{ steps.filter.outputs.nhx-sandbox-ext }}
   automodel:
     description: "'true' if the automodel service or the customization code its tests import changed"
     value: ${{ steps.filter.outputs.automodel }}
@@ -176,9 +176,11 @@ runs:
             - 'plugins/nemo-evals/src/nemo_evals/api/**'
             - 'plugins/nemo-evals/src/nemo_evals/task_refs.py'
             - 'plugins/nemo-evals/src/nemo_evals/task_identity.py'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/evals/**'  # test_harbor_taskset.py imports the evals client
             - 'packages/nhx_evals_sdk/src/nhx_evals_sdk/agent_eval/**'
             - 'packages/nhx_evals_sdk/tests/agent_eval/test_harbor_*.py'
             - 'packages/nhx_evals_sdk/pyproject.toml'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/evals/client.py'
             - 'plugins/nemo-evals/tests/integration/test_harbor_*.py'
             - 'plugins/nemo-evals/tests/integration/conftest.py'
             - 'plugins/nemo-evals/examples/harbor_taskset/**'
@@ -237,24 +239,10 @@ runs:
             - 'plugins/nemo-automodel/**'
             - '.github/workflows/ci.yaml'  # the automodel-tests job definition
             - '.github/actions/changes/action.yaml'  # this filter (self-coverage)
-          scaled-evals:
-            - 'plugins/_temporary-scaled-evals/**'
-            - 'packages/nemo_helix_plugin/**'
-            - 'packages/nhx_platform_runner/**'
+          nhx-sandbox-ext:
             - 'packages/nhx_sandbox/**'
-            - 'services/core/entities/**'
-            - 'services/core/auth/src/nhx/core/auth/app/embedded_pdp/**'
-            - 'services/core/auth/src/nhx/core/auth/app/policies/**'
-            - 'services/core/auth/src/nhx/core/auth/app/scope_families.py'
-            - 'services/core/auth/src/nhx/core/auth/assets/static-authz.yaml'
-            - 'script/build_policy_wasm.sh'
-            # test_files_backend.py imports these from outside the plugin tree.
-            - 'packages/filesets/src/filesets/resources.py'
-            - 'packages/nhx_testing/src/nhx/testing/**'
-            - 'services/core/files/src/nhx/core/files/service.py'
-            - 'services/core/secrets/src/nhx/core/secrets/service.py'
-            # test_service_storage_auth_integration.py imports EntitiesService.
-            - 'services/core/entities/src/nhx/core/entities/service.py'
+            - '.github/workflows/ci.yaml'  # the python-unit-test-nhx-sandbox-ext job definition
+            - '.github/actions/changes/action.yaml'  # this filter (self-coverage)
           e2e:
             - 'e2e/**'
           docs:
