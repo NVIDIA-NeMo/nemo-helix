@@ -15,7 +15,7 @@ lets a task accept network rules it can't set.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
@@ -50,10 +50,16 @@ class SandboxPhase(StrEnum):
     """Where a sandbox is in its life, in terms every backend can report."""
 
     STARTING = "starting"
+    """Being created; commands can't run yet."""
     READY = "ready"
+    """Running and accepting commands. ``create`` returns once a sandbox gets here. Backends report
+    this, not their own "running", because a container can be running before it accepts commands."""
     STOPPED = "stopped"
+    """Deleted or exited; nothing more runs in it."""
     ERROR = "error"
+    """Failed; ``SandboxInfo.detail`` says why."""
     UNKNOWN = "unknown"
+    """The backend reported a state that doesn't map to any of these."""
 
 
 class Isolation(StrEnum):
@@ -474,10 +480,12 @@ class SandboxBackend(Protocol):
         """Read one file."""
         ...
 
-    async def upload_archive(self, ref: SandboxRef, path: str, archive: bytes) -> None:
+    async def upload_archive(self, ref: SandboxRef, path: str, archive: bytes | AsyncIterator[bytes]) -> None:
         """Unpack a tar into ``path``, creating it. Modes, symlinks and empty directories are kept.
 
-        The tar may be plain or gzipped; the backend tells which from its first bytes.
+        The tar may be plain or gzipped; the backend tells which from its first bytes. It may arrive
+        as one buffer or as chunks, so a caller producing a large tree needn't hold it all at once.
+        A backend whose API takes one body joins the chunks first.
         """
         ...
 
