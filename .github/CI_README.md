@@ -35,16 +35,19 @@ reusable actions, and supporting docs.
   module, test-data, toolchain, or Go CI changes and is included in the final
   `CI status` gate.
 
-  Python integration tests run in two duration-balanced, whole-package groups
-  with four xdist workers each. `services` covers services except core secrets;
-  `platform` covers secrets, plugins, packages, and root tests. Both retain normal
-  discovery and `loadgroup` scheduling. Reports and crash dumps are separate per
-  group; the coverage comment combines raw data from both groups.
+  Python integration tests run in four duration-balanced groups with four xdist
+  workers each, assigned by path prefix: `auth` (core auth, inference gateway,
+  jobs), `models` (core models, secrets, files), `services` (every other service),
+  and `platform` (plugins, packages, and root tests). A group collects only its
+  own files that can hold integration tests, and runs its slowest tests first.
+  Reports and crash dumps are separate per group; the coverage comment combines
+  raw data from every group and fails when one is missing.
 
   Local `make test-integration` still runs the entire suite. To select a group,
   use `make test-integration PYTEST_EXTRA=--integration-group=services` (or
-  `platform`). Allocation lives in `tests/integration_groups.py`. Grouping does
-  not change whether integration tests block merges or introduce retries.
+  `auth`, `models`, `platform`). Allocation lives in `tests/integration_groups.py`.
+  Grouping does not change whether integration tests block merges or introduce
+  retries.
 
   The final `ci-status` job is the merge gate for this workflow. Repository
   branch protection or rulesets should require `CI status`, not the individual

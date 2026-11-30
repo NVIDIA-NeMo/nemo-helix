@@ -1172,8 +1172,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Whole-package allocation based on JUnit durations; see tests/integration_groups.py.
-        group: [services, platform]
+        # Path-prefix allocation balanced on JUnit durations; see tests/integration_groups.py. The
+        # coverage-comment job lists the same groups.
+        group: [auth, models, services, platform]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -2041,11 +2042,12 @@ jobs:
           uvx --python 3.14 --from coverage==7.15.3 coverage combine --keep unit-coverage/groups/*/.coverage
           uvx --python 3.14 --from coverage==7.15.3 coverage xml -o unit-coverage/coverage.xml
       - name: Combine integration coverage
+        id: combine-integration
         # Never report one group's coverage as coverage of the whole suite.
         continue-on-error: true
         shell: bash
         run: |
-          for group in services platform; do
+          for group in auth models services platform; do
             test -s "integration-coverage/groups/python-integration-test-results-${group}/.coverage"
           done
           uvx --from coverage==7.15.3 coverage combine --keep integration-coverage/groups/*/.coverage
@@ -2081,6 +2083,12 @@ jobs:
         with:
           header: coverage-report
           path: summary.md
+      - name: Fail when an integration group's coverage is missing
+        # The comment above shows N/A rather than a partial number; this makes the job red too.
+        if: steps.combine-integration.outcome == 'failure'
+        run: |
+          echo "::error::Integration coverage is missing for at least one group; see 'Combine integration coverage'."
+          exit 1
 
   # Required-check pin: branch protection should require this final aggregate.
   # Skipped jobs count as pass so conditional jobs can remain optional.

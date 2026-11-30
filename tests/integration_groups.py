@@ -6,6 +6,7 @@
 ``--integration-group`` makes a CI runner collect only its own group's test files, and of those
 only the files that can hold integration tests (see ``may_hold_integration_tests``). Collecting the
 whole suite on every xdist worker to keep a few percent of it took about 4 minutes per group.
+The group then runs its slowest scopes first, so no worker is left alone with a long test at the end.
 Default/local integration runs still collect and run the whole suite.
 """
 
@@ -20,11 +21,31 @@ import pytest
 #: prefix claims belongs to ``DEFAULT_GROUP``. Rebalance with CI JUnit durations when one group
 #: becomes the lane's long pole.
 INTEGRATION_GROUPS: dict[str, tuple[str, ...]] = {
+    "auth": ("services/core/auth", "services/core/inference-gateway", "services/core/jobs"),
+    "models": ("services/core/models", "services/core/secrets", "services/core/files"),
     "services": ("services",),
-    # Secrets joins platform tests to balance the groups.
-    "platform": ("services/core/secrets",),
+    "platform": (),
 }
 DEFAULT_GROUP = "platform"
+
+#: Mean seconds per test for the slowest integration test files in CI (JUnit, Nov 2026). A group
+#: runs scopes (an xdist group, or one test) in order of their summed weight, so these start first.
+#: Any other test weighs ``DEFAULT_TEST_SECONDS``. Stale numbers only cost time, never coverage.
+SLOW_TEST_FILE_SECONDS: dict[str, float] = {
+    "tests/auth/integration/test_jobs_auth.py": 49.6,
+    "tests/auth/test_task_authorization.py": 45.0,
+    "services/core/auth/tests/integration/test_account_identity_migration.py": 33.2,
+    "services/intake/tests/integration/test_local_clickhouse_provisioning.py": 29.1,
+    "plugins/nemo-evals/tests/integration/test_harbor_plugin_run.py": 30.5,
+    "services/core/auth/tests/integration/test_delegated_permission_enforcement.py": 25.8,
+    "services/core/auth/tests/test_workload_secret_access.py": 25.7,
+    "services/core/models/tests/integration/test_workspace_iam_models_isolation.py": 22.8,
+    "plugins/nemo-agents/tests/integration/test_agent_labels_integration.py": 18.3,
+    "services/core/secrets/tests/integration/test_secrets_with_auth.py": 14.3,
+    "plugins/nemo-evals/tests/integration/test_agent_evaluate_job.py": 11.1,
+    "plugins/nemo-agents/tests/integration/test_execute_job_gateway_auth.py": 9.4,
+}
+DEFAULT_TEST_SECONDS = 0.5
 
 #: Every conftest that auto-marks integration tests does so for files under a directory of this name.
 _INTEGRATION_DIR = "/integration/"
@@ -59,6 +80,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="Run one duration-balanced integration group (requires -m integration).",
     )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption("integration_group") is not None:
+        # Keep the longest-first order from pytest_collection_modifyitems; xdist would re-sort
+        # scopes by test count.
+        config.option.loadscopereorder = False
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
@@ -96,6 +124,23 @@ def pytest_deselected(items: list[pytest.Item]) -> None:
     _check_skippable_files_hold_no_integration_tests(items)
 
 
+def _scope(item: pytest.Item) -> str:
+    # Matches xdist's LoadGroupScheduling: an xdist_group suffix, else the test itself.
+    return item.nodeid.rsplit("@", 1)[-1] if "@" in item.nodeid else item.nodeid
+
+
+def _run_longest_scopes_first(items: list[pytest.Item], rootpath: Path) -> None:
+    scopes: dict[str, list[pytest.Item]] = {}
+    for item in items:
+        scopes.setdefault(_scope(item), []).append(item)
+
+    def weight(item: pytest.Item) -> float:
+        return SLOW_TEST_FILE_SECONDS.get(item.path.relative_to(rootpath).as_posix(), DEFAULT_TEST_SECONDS)
+
+    ordered = sorted(scopes.values(), key=lambda scope: -sum(weight(item) for item in scope))
+    items[:] = [item for scope in ordered for item in scope]
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> Generator[None, None, None]:
     # Run last, after auto-marking, -m deselection, and service-pool expansion.
@@ -112,4 +157,5 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         target = selected if integration_group(item.path.relative_to(config.rootpath)) == group else deselected
         target.append(item)
     config.hook.pytest_deselected(items=deselected)
+    _run_longest_scopes_first(selected, config.rootpath)
     items[:] = selected

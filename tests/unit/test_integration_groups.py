@@ -4,24 +4,28 @@
 """Check that integration grouping neither drops nor duplicates collected tests."""
 
 import json
-from pathlib import PurePath
+import re
+from pathlib import Path, PurePath
 
 import pytest
+import yaml
 
 from tests import integration_groups
 from tests.integration_groups import INTEGRATION_GROUPS, integration_group
 
 pytest_plugins = ["pytester"]
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
 _INTEGRATION_TEST = "import pytest\n@pytest.mark.integration\n@pytest.mark.xdist_group('shared-service-pool')\ndef test_integration(): pass\n"
 
 # In-process pytester shares sys.modules with the outer suite. Use unique
 # probe names so already-imported real test modules cannot replace these.
 _PROBES = {
-    "services/core/auth/tests/test_group_probe_auth.py": "services",
-    "services/core/jobs/tests/integration/test_group_probe_jobs.py": "services",
-    "services/core/models/tests/test_group_probe_models.py": "services",
-    "services/core/secrets/tests/test_group_probe_secrets.py": "platform",
+    "services/core/auth/tests/test_group_probe_auth.py": "auth",
+    "services/core/jobs/tests/integration/test_group_probe_jobs.py": "auth",
+    "services/core/models/tests/test_group_probe_models.py": "models",
+    "services/core/secrets/tests/test_group_probe_secrets.py": "models",
     "services/intake/tests/test_group_probe_intake.py": "services",
     "plugins/nemo-evals/tests/test_group_probe_evals.py": "platform",
     "tests/integration/test_group_probe_root.py": "platform",
@@ -90,9 +94,9 @@ def test_group_skips_files_without_integration_tests(pytester: pytest.Pytester) 
     _write(pytester, "services/core/auth/tests/test_group_probe_marked.py", _INTEGRATION_TEST)
     # Importing either file fails, so collecting the group proves neither was imported.
     _write(pytester, "services/core/auth/tests/test_group_probe_unit_only.py", "raise RuntimeError\n")
-    _write(pytester, "plugins/nemo-evals/tests/integration/test_group_probe_other.py", "raise RuntimeError\n")
+    _write(pytester, "services/intake/tests/integration/test_group_probe_other.py", "raise RuntimeError\n")
 
-    assert list(_collect(pytester, "-m", "integration", "--integration-group=services")) == [
+    assert list(_collect(pytester, "-m", "integration", "--integration-group=auth")) == [
         "services/core/auth/tests/test_group_probe_marked.py::test_integration"
     ]
     assert pytester.runpytest("--collect-only", "-q", "-m", "integration").ret == pytest.ExitCode.INTERRUPTED
@@ -117,9 +121,47 @@ def test_collection_fails_when_skipping_would_miss_an_integration_test(
     result.stderr.fnmatch_lines(["*would skip these files*test_group_probe_indirect.py*"])
 
 
+def test_group_runs_slowest_scopes_first(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup(pytester)
+    fast = "services/core/models/tests/integration/test_group_probe_fast.py"
+    slow = "services/core/models/tests/integration/test_group_probe_slow.py"
+    _write(pytester, fast, "def test_one(): pass\ndef test_two(): pass\n")
+    _write(pytester, slow, "def test_slow(): pass\n")
+    monkeypatch.setitem(integration_groups.SLOW_TEST_FILE_SECONDS, slow, 60.0)
+
+    assert list(_collect(pytester, "-m", "integration")) == [
+        f"{fast}::test_one",
+        f"{fast}::test_two",
+        f"{slow}::test_slow",
+    ]
+    assert list(_collect(pytester, "-m", "integration", "--integration-group=models")) == [
+        f"{slow}::test_slow",
+        f"{fast}::test_one",
+        f"{fast}::test_two",
+    ]
+
+
 def test_every_path_lands_in_exactly_one_group() -> None:
     assert integration_groups.DEFAULT_GROUP in INTEGRATION_GROUPS
     for prefixes in INTEGRATION_GROUPS.values():
         for prefix in prefixes:
             assert integration_group(PurePath(prefix, "tests", "test_x.py")) in INTEGRATION_GROUPS
+    assert integration_group(PurePath("services/core/authz/tests/test_x.py")) == "services"
     assert integration_group(PurePath("packages/nhx_common/tests/test_x.py")) == integration_groups.DEFAULT_GROUP
+
+
+def test_slow_test_files_exist() -> None:
+    for relative in integration_groups.SLOW_TEST_FILE_SECONDS:
+        assert (_REPO_ROOT / relative).is_file(), relative
+
+
+def test_ci_runs_and_reports_every_group() -> None:
+    workflow = yaml.safe_load((_REPO_ROOT / ".github/workflows/ci.yaml").read_text())
+    jobs = workflow["jobs"]
+    assert jobs["python-integration-test"]["strategy"]["matrix"]["group"] == list(INTEGRATION_GROUPS)
+    combine = next(step for step in jobs["coverage-comment"]["steps"] if step.get("id") == "combine-integration")
+    match = re.search(r"for group in ([^;]+); do", combine["run"])
+    assert match is not None
+    assert match.group(1).split() == list(INTEGRATION_GROUPS)
+    fail = next(step for step in jobs["coverage-comment"]["steps"] if "steps.combine-integration" in step.get("if", ""))
+    assert "exit 1" in fail["run"]
