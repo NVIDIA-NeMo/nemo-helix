@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
+  FilesetFileOutput,
   FilesetOutput,
   FilesetOutputsPage,
   FilesListFilesetFilesParams,
@@ -27,6 +28,14 @@ export type ListFilesetFiles = (
   params?: FilesListFilesetFilesParams,
   signal?: AbortSignal
 ) => Promise<ListFilesetFilesResponse>;
+
+export type UploadFilesetFile = (
+  workspace: string,
+  name: string,
+  path: string,
+  body: Blob,
+  signal?: AbortSignal
+) => Promise<FilesetFileOutput>;
 
 // Mirror the SDK keys so Studio's invalidations reach these queries, without bundling the SDK
 // fetch client into the plugin surface.

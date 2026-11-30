@@ -96,3 +96,29 @@ export const listFilesetFilesHandler = (filesByFileset: Record<string, FilesetFi
   http.get('*/apis/files/v2/workspaces/:workspace/filesets/:name/files', ({ params }) =>
     HttpResponse.json({ data: filesByFileset[String(params.name)] ?? [] })
   );
+
+export const retrieveFilesetHandler = (filesets: FilesetOutput[]) =>
+  http.get('*/apis/files/v2/workspaces/:workspace/filesets/:name', ({ params }) => {
+    const found = filesets.find((fileset) => fileset.name === params.name);
+    return found
+      ? HttpResponse.json(found)
+      : HttpResponse.json({ detail: 'Not found' }, { status: 404 });
+  });
+
+/** Adds each uploaded file to `filesByFileset`, so the listing handler returns it afterwards. */
+export const uploadFileHandler = (filesByFileset: Record<string, FilesetFileOutput[]>) =>
+  http.put(
+    '*/apis/files/v2/workspaces/:workspace/filesets/:name/-/*',
+    async ({ request, params }) => {
+      const name = String(params.name);
+      const path = decodeURIComponent(new URL(request.url).pathname.split('/-/')[1] ?? '');
+      const uploaded: FilesetFileOutput = {
+        path,
+        size: (await request.blob()).size,
+        file_ref: path,
+        file_url: path,
+      };
+      filesByFileset[name] = [...(filesByFileset[name] ?? []), uploaded];
+      return HttpResponse.json(uploaded);
+    }
+  );

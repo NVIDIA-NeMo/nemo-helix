@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import {
+  getFilesetFilesQueryKey,
+  type UploadFilesetFile,
+} from '@nemo/common/src/api/filesets/filesetPages';
+import { isAcceptedFileType } from '@nemo/common/src/utils/file';
+import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
+import { Text, Upload } from '@nvidia/foundations-react-core';
+import { useQueryClient } from '@tanstack/react-query';
+import { type ComponentProps, type FC, useState } from 'react';
+
+type UploadItem = NonNullable<
+  Extract<ComponentProps<typeof Upload>, { multiple?: false }>['value']
+>;
+
+interface UploadState {
+  item: UploadItem;
+  /** Aborts the request while it runs. */
+  controller?: AbortController;
+  /** The fileset path, once uploaded. */
+  path?: string;
+}
+
+export interface FilesetFileUploadProps {
+  workspace: string;
+  filesetName: string;
+  /** The fileset's current files, to refuse a name that is already taken. */
+  files: readonly FilesetFileOutput[];
+  acceptedFileExtensions?: readonly string[];
+  uploadFile: UploadFilesetFile;
+  /** The picked file's path, or null. */
+  selectedPath: string | null;
+  onUploaded: (file: FilesetFileOutput) => void;
+  onUploadedRemove: () => void;
+  onUploadingChange: (uploading: boolean) => void;
+  disabled?: boolean;
+}
+
+export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
+  workspace,
+  filesetName,
+  files,
+  acceptedFileExtensions,
+  uploadFile,
+  selectedPath,
+  onUploaded,
+  onUploadedRemove,
+  onUploadingChange,
+  disabled,
+}) => {
+  const queryClient = useQueryClient();
+  const [upload, setUpload] = useState<UploadState | null>(null);
+
+  // Any other selection replaces the upload; adjusting state during render avoids an effect.
+  const stale = upload !== null && selectedPath !== (upload.path ?? null);
+  if (stale) setUpload(null);
+  const current = stale ? null : upload;
+  if (selectedPath && !current) return null;
+
+  const extensions = acceptedFileExtensions?.join(' or ');
+
+  const start = async (item: UploadItem) => {
+    const refusal = !isAcceptedFileType(item.file.name, acceptedFileExtensions)
+      ? `Choose a ${extensions} file.`
+      : files.some((file) => file.path === item.file.name)
+        ? 'A file with this name already exists. Rename your file or select the existing file.'
+        : undefined;
+    if (refusal) {
+      setUpload({ item: { ...item, status: 'error', errorMessage: refusal } });
+      return;
+    }
+
+    const controller = new AbortController();
+    setUpload({ item: { ...item, status: 'uploading' }, controller });
+    onUploadingChange(true);
+    try {
+      const uploaded = await uploadFile(
+        workspace,
+        filesetName,
+        item.file.name,
+        item.file.slice(0, item.file.size, 'application/octet-stream'),
+        controller.signal
+      );
+      await queryClient.invalidateQueries({
+        queryKey: getFilesetFilesQueryKey(workspace, filesetName),
+      });
+      setUpload({ item: { ...item, status: 'success' }, path: uploaded.path });
+      onUploaded(uploaded);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const fallback = "Couldn't upload the file. Try again.";
+      setUpload({
+        item: {
+          ...item,
+          status: 'error',
+          errorMessage: error instanceof Error ? getErrorMessage(error, fallback) : fallback,
+        },
+      });
+    } finally {
+      onUploadingChange(false);
+    }
+  };
+
+  return (
+    <>
+      {selectedPath ? null : (
+        <Text kind="label/semibold/sm" className="text-center text-secondary">
+          OR
+        </Text>
+      )}
+      <Upload
+        // KUI has no controlled "empty" value, so remount when a file comes or goes.
+        key={current?.item.id ?? 'empty'}
+        accept={acceptedFileExtensions?.join(',')}
+        multiple={false}
+        listKind="card"
+        showPreview={false}
+        disabled={disabled}
+        value={current?.item}
+        // Removing the card calls this without an item, despite the type.
+        onValueChange={(item: UploadItem | undefined) => {
+          if (item) void start(item);
+        }}
+        onFileRemove={() => {
+          current?.controller?.abort();
+          setUpload(null);
+          if (current?.path) onUploadedRemove();
+        }}
+        slotAnchor="Upload a file"
+        attributes={{ UploadInputElement: { 'aria-label': 'Upload a file' } }}
+        // The file card takes the trigger's place, so only one upload affordance shows at a time.
+        renderInput={(trigger) => (current ? null : trigger)}
+      />
+    </>
+  );
+};
