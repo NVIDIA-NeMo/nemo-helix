@@ -22,14 +22,14 @@ _INTEGRATION_TEST = "import pytest\n@pytest.mark.integration\n@pytest.mark.xdist
 # In-process pytester shares sys.modules with the outer suite. Use unique
 # probe names so already-imported real test modules cannot replace these.
 _PROBES = {
-    "services/core/auth/tests/test_group_probe_auth.py": "auth",
-    "services/core/jobs/tests/integration/test_group_probe_jobs.py": "auth",
-    "services/core/models/tests/test_group_probe_models.py": "models",
-    "services/core/secrets/tests/test_group_probe_secrets.py": "models",
-    "services/intake/tests/test_group_probe_intake.py": "services",
-    "plugins/nemo-evals/tests/test_group_probe_evals.py": "models",
-    "plugins/nemo-agents/tests/test_group_probe_agents.py": "platform",
-    "tests/integration/test_group_probe_root.py": "platform",
+    "services/core/auth/tests/test_group_probe_auth.py": "shard-1",
+    "services/core/jobs/tests/integration/test_group_probe_jobs.py": "shard-1",
+    "services/core/models/tests/test_group_probe_models.py": "shard-2",
+    "services/core/secrets/tests/test_group_probe_secrets.py": "shard-2",
+    "services/intake/tests/test_group_probe_intake.py": "shard-3",
+    "plugins/nemo-evals/tests/test_group_probe_evals.py": "shard-2",
+    "plugins/nemo-agents/tests/test_group_probe_agents.py": "shard-4",
+    "tests/integration/test_group_probe_root.py": "shard-4",
 }
 
 
@@ -97,7 +97,7 @@ def test_group_skips_files_without_integration_tests(pytester: pytest.Pytester) 
     _write(pytester, "services/core/auth/tests/test_group_probe_unit_only.py", "raise RuntimeError\n")
     _write(pytester, "services/intake/tests/integration/test_group_probe_other.py", "raise RuntimeError\n")
 
-    assert list(_collect(pytester, "-m", "integration", "--integration-group=auth")) == [
+    assert list(_collect(pytester, "-m", "integration", "--integration-group=shard-1")) == [
         "services/core/auth/tests/test_group_probe_marked.py::test_integration"
     ]
     assert pytester.runpytest("--collect-only", "-q", "-m", "integration").ret == pytest.ExitCode.INTERRUPTED
@@ -135,7 +135,7 @@ def test_group_runs_slowest_scopes_first(pytester: pytest.Pytester, monkeypatch:
         f"{fast}::test_two",
         f"{slow}::test_slow",
     ]
-    assert list(_collect(pytester, "-m", "integration", "--integration-group=models")) == [
+    assert list(_collect(pytester, "-m", "integration", "--integration-group=shard-2")) == [
         f"{slow}::test_slow",
         f"{fast}::test_one",
         f"{fast}::test_two",
@@ -147,7 +147,7 @@ def test_every_path_lands_in_exactly_one_group() -> None:
     for prefixes in INTEGRATION_GROUPS.values():
         for prefix in prefixes:
             assert integration_group(PurePath(prefix, "tests", "test_x.py")) in INTEGRATION_GROUPS
-    assert integration_group(PurePath("services/core/authz/tests/test_x.py")) == "services"
+    assert integration_group(PurePath("services/core/authz/tests/test_x.py")) == "shard-3"
     assert integration_group(PurePath("packages/nhx_common/tests/test_x.py")) == integration_groups.DEFAULT_GROUP
 
 

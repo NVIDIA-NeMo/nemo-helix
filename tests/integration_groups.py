@@ -19,14 +19,18 @@ import pytest
 
 #: Each group's path prefixes, relative to the repo root. The longest matching prefix wins; a path no
 #: prefix claims belongs to ``DEFAULT_GROUP``. Rebalance with CI JUnit durations when one group
-#: becomes the lane's long pole.
+#: becomes the lane's long pole. The names are neutral on purpose: a balanced split mixes unrelated
+#: paths, and a name describing them goes stale at the next rebalance. Keep the CPU-heavy auth suites
+#: (services/core/auth and tests/auth) in different groups: together they push
+#: test_task_authorization past the 120 s per-test timeout.
 INTEGRATION_GROUPS: dict[str, tuple[str, ...]] = {
-    "auth": ("services/core/auth", "services/core/inference-gateway", "services/core/jobs"),
-    "models": ("services/core/models", "services/core/secrets", "services/core/files", "plugins/nemo-evals"),
-    "services": ("services",),
-    "platform": (),
+    "shard-1": ("services/core/auth", "services/core/inference-gateway", "services/core/jobs"),
+    "shard-2": ("services/core/models", "services/core/secrets", "services/core/files", "plugins/nemo-evals"),
+    "shard-3": ("services",),
+    # Plugins, packages and root tests.
+    "shard-4": (),
 }
-DEFAULT_GROUP = "platform"
+DEFAULT_GROUP = "shard-4"
 
 #: Mean seconds per test for the slowest integration test files in CI (JUnit, Nov 2026). A group
 #: runs scopes (an xdist group, or one test) in order of their summed weight, so these start first.
