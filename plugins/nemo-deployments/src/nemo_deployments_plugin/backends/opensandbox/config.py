@@ -49,6 +49,7 @@ class OpenSandboxExecutorConfig(BaseModel):
         default=None,
         description=(
             "Platform endpoint sandboxes reach. Sandbox egress is denied except to this endpoint. "
+            "A host name allows every port on that host; an IP address allows only the port. "
             "Null denies all egress. The OpenSandbox server enforces this only when its egress mode is dns+nft."
         ),
     )
