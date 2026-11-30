@@ -81,18 +81,29 @@ class LocalStorageImpl(StorageImpl):
             raise RuntimeError(f"Path {path} is not a file in local storage")
 
     async def list_files(self, path: str | None = None) -> list[FileInfo]:
+        return [file async for file in self.iter_files(path)]
+
+    async def iter_files(self, path: str | None = None) -> AsyncIterator[FileInfo]:
         # Resolve symlinks for consistent path comparison (e.g., /var -> /private/var on macOS)
         resolved_path = await self._path.resolve()
         full_path = resolved_path
         if path is not None:
             full_path = await self._validate_local_path(path)
 
+        def handle_walk_error(error: OSError) -> None:
+            # An absent path and a file path both have no directory contents.
+            # Propagate other errors so an inventory cannot publish a partial result.
+            if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                raise error
+
         async def _paths_to_traverse():
             yield full_path
-            async for path_object in full_path.rglob("*"):
-                yield path_object
+            directories = os.walk(str(full_path), onerror=handle_walk_error)
+            while (directory := await to_thread.run_sync(next, directories, None)) is not None:
+                root, _, files = directory
+                for name in files:
+                    yield anyio.Path(root, name)
 
-        files = []
         async for path_object in _paths_to_traverse():
             try:
                 stat = await path_object.stat()
@@ -100,13 +111,7 @@ class LocalStorageImpl(StorageImpl):
                 continue
             if self._is_file(stat):
                 relative_path = str(path_object.relative_to(resolved_path))
-                files.append(
-                    FileInfo(
-                        path=relative_path,
-                        size=stat.st_size,
-                    )
-                )
-        return files
+                yield FileInfo(path=relative_path, size=stat.st_size)
 
     async def download(self, path: str, byte_range: ByteRange | None) -> AsyncIterator[bytes]:
         file_path = await self._validate_local_path(path)

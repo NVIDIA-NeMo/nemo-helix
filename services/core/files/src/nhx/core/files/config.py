@@ -10,6 +10,7 @@ from nhx.common.config import (
     create_service_config_class,
     get_service_config,
 )
+from nhx.common.files.storage_config import S3StorageConfig
 from nhx.core.files.app.backends.factory import StorageConfigField
 from nhx.core.files.app.backends.local import LocalStorageConfig
 from pydantic import Field, model_validator
@@ -26,6 +27,22 @@ class FilesConfig(create_service_config_class("files")):  # type: ignore
     default_storage_config: StorageConfigField = Field(
         default_factory=lambda: LocalStorageConfig(path="/data/files_storage")
     )
+
+    retained_bytes_refresh_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Seconds to wait between inventories of platform-managed fileset bytes on local or S3 storage. "
+        "Unset disables the inventory.",
+    )
+
+    @model_validator(mode="after")
+    def validate_retained_bytes_storage(self) -> "FilesConfig":
+        if self.retained_bytes_refresh_seconds is not None and not isinstance(
+            self.default_storage_config, (LocalStorageConfig, S3StorageConfig)
+        ):
+            raise ValueError("Retained-byte inventory requires local or S3 default storage")
+        return self
 
     allowed_external_hosts: str = Field(
         default="https://api.ngc.nvidia.com,https://huggingface.co,https://api.github.com",
