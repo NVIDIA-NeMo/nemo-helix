@@ -41,7 +41,8 @@ variable "NHX_PYTHON_IMAGE" {
 
 # Week whose Debian packages nhx-python-base installs, named by the date its week starts (Sunday,
 # 08:00 UTC). Empty uses the current week, so the registry cache re-runs the OS package upgrade once a
-# week. Set it to rebuild on a fixed package set.
+# week. Setting it reuses that week's cached layer while the cache still holds it. It doesn't pin package
+# versions: on a cache miss, apt installs the current ones.
 variable "NHX_OS_PACKAGES_WEEK" {
   default = ""
 }
