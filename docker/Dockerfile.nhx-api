@@ -197,9 +197,9 @@ ARG NHX_CODE_REVISION=
 ENV NHX_PLATFORM_VERSION=${NHX_PLATFORM_VERSION}
 ENV NHX_CODE_REVISION=${NHX_CODE_REVISION}
 EXPOSE 8080
-# Keep runtime UID aligned with the previous API image until Docker/K8s
-# storage mounts are consistently writable by the non-root nvs user.
-USER 0
+# Run as the non-root nvs user. A volume mounted at /data must be writable by UID 1000
+# (or GID 0); runners that need root, such as macOS quickstart, set `user` explicitly.
+USER 1000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health/ready')"]
 ENTRYPOINT ["nemo", "services", "run"]
