@@ -593,7 +593,8 @@ async def _decode_kubernetes_subject_token(
     if not host:
         raise jwt.InvalidTokenError("Kubernetes service environment is unavailable")
 
-    token_review_url = f"https://{host}:{port}/apis/authentication.k8s.io/v1/tokenreviews"
+    host_for_url = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    token_review_url = f"https://{host_for_url}:{port}/apis/authentication.k8s.io/v1/tokenreviews"
     try:
         reviewer_token, ca_path = _kubernetes_reviewer_credentials()
         async with AsyncClient(timeout=10.0, verify=ca_path) as client:

@@ -214,6 +214,76 @@ Example overlays: [k8s/helm/examples/opensandbox](https://github.com/NVIDIA-NeMo
 Shared-kernel (cluster default OCI runtime): https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/open-sandbox
 Kata QEMU: https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/opensandbox-kata
 
+## IP families
+
+The chart supports explicit IPv4, IPv6-only pod/Service networking, and dual-stack
+Services. Apply the same global settings to all six Services (API, controller
+headless, Envoy, PostgreSQL, ClickHouse, and optional development registry):
+
+```yaml
+global:
+  ipFamilyPolicy: SingleStack
+  ipFamilies: [IPv6]
+```
+
+Use `[IPv4]` for explicit IPv4. For dual-stack, use `RequireDualStack` and
+`[IPv4, IPv6]` (or reverse the order on a new installation for IPv6-primary).
+`PreferDualStack` permits fallback on single-stack clusters; `RequireDualStack`
+fails if the cluster cannot allocate both families. With either dual-stack
+policy, an omitted or primary-only family list lets Kubernetes choose the
+remaining family. Empty defaults omit both
+Service fields, preserving the cluster default and existing allocations on
+upgrade. **Set explicit families on IPv6 clusters**: omitted settings preserve
+the historical IPv4 bind behavior rather than discovering cluster networking.
+
+The first family is the primary family. Do not reorder it on existing Services;
+Kubernetes restricts primary-family/ClusterIP changes. Plan Service recreation
+and downtime separately if changing primary family. Upgrading a legacy IPv4
+release with empty settings does not request reallocation. When adopting IPv6
+with `--reuse-values`, clear any retained legacy `platformConfig.service.host`
+value (set it to `""`) so automatic bind selection can take effect. Also refresh
+`networkPolicies.jobs.externalEgress.ipv6IPBlocks` from the new defaults if
+legacy reused values omit it, including your cluster-specific exclusions. Prefer applying your
+maintained overrides file against the new chart defaults. Adding/removing a
+secondary family requires cluster support and an appropriate policy.
+
+With IPv6 enabled, API/controller sockets explicitly support both families;
+Envoy main/admin listeners enable IPv4 compatibility and STRICT_DNS uses IPv6
+or both address families. Explicit `platformConfig.service.host` remains an
+operator override; an IPv4-only override defeats IPv6 reachability. A custom
+`envoyProxy.configOverride` must supply its own family-aware listeners and DNS
+resolution. PostgreSQL probes use a Unix socket (not proof of network
+reachability); ClickHouse gets an explicit network listener configuration.
+External ClickHouse accepts bare or bracketed IPv6 literals in `host`.
+
+Ingress, HTTPRoute, and OpenShift Route reference Services by name and port;
+the installed ingress/gateway/router must itself support the chosen family.
+The optional development registry uses the global Service families, but builder
+and node image-pull reachability still depend on the registry/runtime network.
+OpenSandbox and OpenShell endpoints must be reachable from their consumers;
+these external components and GPU/multi-node networking require separate
+provider validation. Existing sandbox IPv6 destination exclusions remain in
+place. With global IPv6/dual-stack enabled, managed-job NetworkPolicy appends
+`networkPolicies.jobs.externalEgress.ipv6IPBlocks`, permitting public IPv6 while
+excluding unspecified, loopback, unique-local, link-local and multicast ranges.
+Legacy/default family settings do **not** add an IPv6 egress allow rule.
+**Before enabling IPv6 external egress, add all globally scoped but internal
+pod, Service, node and VPC IPv6 CIDRs to the `except` list**, or leave
+`ipv6IPBlocks: []` to deny external IPv6. The chart cannot infer CNI/VPC address
+ranges; ULA exclusions alone do not protect GUA-addressed internal networks. NetworkPolicy needs an
+enforcing CNI and does not restrict same-pod loopback or replace sandbox
+application-layer destination checks.
+
+CI render profiles are `ci/28-ipv4.yaml`, `ci/29-ipv6.yaml`, and
+`ci/30-dual-stack.yaml`; their builder password is **test-only**. Real kind
+smoke instructions and verification limits are in
+[`e2e/k8s/IP_FAMILY_SMOKE.md`](../../e2e/k8s/IP_FAMILY_SMOKE.md); runtime socket
+verification and audit follow-ups are in
+[`IP_FAMILY_RUNTIME.md`](../../e2e/k8s/IP_FAMILY_RUNTIME.md). IPv6-only pod/Service
+results do not certify IPv6-only hosts or image pulls from IPv4-only registries.
+The target cluster's CNI, Kubernetes/OpenShift version, ingress implementation, node network
+families and registry connectivity remain deployment prerequisites to confirm.
+
 ## NetworkPolicies
 
 The chart can render NetworkPolicy resources for the Platform API, core

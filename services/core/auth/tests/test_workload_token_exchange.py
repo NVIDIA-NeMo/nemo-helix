@@ -1829,12 +1829,23 @@ def test_subject_token_decoder_validates_jwks_after_kubernetes_setup_failure(
         assert decoded.bound_reference is None
 
 
+@pytest.mark.parametrize(
+    "host, authority",
+    [
+        ("kubernetes.default.svc", "kubernetes.default.svc"),
+        ("10.96.0.1", "10.96.0.1"),
+        ("fd00:10:96::1", "[fd00:10:96::1]"),
+        ("[fd00:10:96::1]", "[fd00:10:96::1]"),
+    ],
+)
 def test_kubernetes_subject_token_decoder_posts_token_review_with_async_client(
     exchange_config: AuthConfig,
     monkeypatch: pytest.MonkeyPatch,
+    host: str,
+    authority: str,
 ) -> None:
     captured: dict[str, Any] = {}
-    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", host)
     monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "443")
     monkeypatch.setattr(exchange, "_kubernetes_reviewer_credentials", lambda: ("reviewer-token", "/tmp/ca.crt"))
 
@@ -1880,7 +1891,7 @@ def test_kubernetes_subject_token_decoder_posts_token_review_with_async_client(
     assert captured == {
         "timeout": 10.0,
         "verify": "/tmp/ca.crt",
-        "url": "https://kubernetes.default.svc:443/apis/authentication.k8s.io/v1/tokenreviews",
+        "url": f"https://{authority}:443/apis/authentication.k8s.io/v1/tokenreviews",
         "json": {
             "apiVersion": "authentication.k8s.io/v1",
             "kind": "TokenReview",

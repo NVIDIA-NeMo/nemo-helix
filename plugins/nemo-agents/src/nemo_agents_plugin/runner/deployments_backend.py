@@ -428,7 +428,8 @@ def openshell_platform_egress_url(executor: str | None) -> str | None:
     egress = OpenShellExecutorConfig.model_validate(entry.config).platform_egress
     if egress is None:
         return None
-    return f"http://{egress.host}:{egress.port}"
+    host = f"[{egress.host}]" if ":" in egress.host and not egress.host.startswith("[") else egress.host
+    return f"http://{host}:{egress.port}"
 
 
 def require_executor_matches_mode(executor: str | None, mode: DeploymentMode) -> None:

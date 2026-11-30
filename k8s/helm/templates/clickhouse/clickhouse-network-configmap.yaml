@@ -1,0 +1,24 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if include "nemo-common.clickhouse.enabled" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nemo-common.clickhouse.fullname" . }}-network
+  labels:
+    {{- include "nemo-helix.labels" . | nindent 4 }}
+data:
+  network.xml: |
+    <clickhouse>
+      <listen_host remove="remove"/>
+      {{- if include "nemo-helix.ipv6Enabled" . }}
+      <listen_host>::</listen_host>
+      <listen_host>0.0.0.0</listen_host>
+      <listen_try>1</listen_try>
+      {{- else }}
+      <listen_host>0.0.0.0</listen_host>
+      {{- end }}
+    </clickhouse>
+{{- end }}

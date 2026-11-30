@@ -88,9 +88,15 @@ def tcp_listener_sockets(
             hosts.append(docker_host)
         for address in hosts:
             family = socket.AF_INET6 if ":" in address else socket.AF_INET
-            listener = socket.socket(family, socket.SOCK_STREAM)
+            listener = new_socket(family, socket.SOCK_STREAM)
             sockets.append(listener)
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                # asyncio's implicit IPv6 listener is v6-only. Explicitly enable
+                # mapped IPv4 connections on the wildcard listener so a single
+                # service port accepts both families regardless of OS defaults.
+                v6_only = not ipaddress.IPv6Address(address).is_unspecified
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, int(v6_only))
             listener.bind((address, port))
             listener.set_inheritable(True)
             if port == 0:

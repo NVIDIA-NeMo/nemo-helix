@@ -19,14 +19,20 @@ data:
     admin:
       address:
         socket_address:
-          address: 0.0.0.0
+          address: {{ include "nemo-helix.networkBindHost" . | quote }}
+          {{- if include "nemo-helix.ipv6Enabled" . }}
+          ipv4_compat: true
+          {{- end }}
           port_value: {{ .Values.envoyProxy.adminPort }}
     static_resources:
       listeners:
         - name: listener_0
           address:
             socket_address:
-              address: 0.0.0.0
+              address: {{ include "nemo-helix.networkBindHost" . | quote }}
+              {{- if include "nemo-helix.ipv6Enabled" . }}
+              ipv4_compat: true
+              {{- end }}
               port_value: {{ .Values.envoyProxy.service.port }}
           filter_chains:
             - filters:
@@ -75,6 +81,7 @@ data:
       clusters:
         - name: backend_cluster
           type: STRICT_DNS
+          dns_lookup_family: {{ include "nemo-helix.dnsLookupFamily" . }}
           lb_policy: ROUND_ROBIN
           connect_timeout: {{ .Values.envoyProxy.timeouts.connect | quote }}
           # Envoy's default upstream HTTP idle timeout is 1h. The chart default

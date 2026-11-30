@@ -91,6 +91,34 @@ def test_tcp_listener_cleanup_on_partial_bind_failure():
             replacement.bind(("::1", port))
 
 
+@pytest.mark.parametrize("host, v6_only", [("::", 0), ("0:0:0:0:0:0:0:0", 0), ("::1", 1)])
+def test_ipv6_listener_sets_v6_only_explicitly(monkeypatch, host, v6_only):
+    listener = MagicMock()
+    monkeypatch.setattr(local_network, "new_socket", MagicMock(return_value=listener))
+    with local_network.tcp_listener_sockets(host, 8080):
+        listener.setsockopt.assert_any_call(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, v6_only)
+        listener.bind.assert_called_once_with((host, 8080))
+    listener.close.assert_called_once()
+
+
+def test_wildcard_ipv6_listener_accepts_both_address_families():
+    if not socket.has_dualstack_ipv6():
+        pytest.skip("Dual-stack IPv6 sockets are unavailable on this host")
+    with local_network.tcp_listener_sockets("::", 0) as listeners:
+        listener = listeners[0]
+        assert listener.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY) == 0
+        listener.listen(2)
+        listener.settimeout(2)
+        port = listener.getsockname()[1]
+        for host in ("127.0.0.1", "::1"):
+            with socket.create_connection((host, port), timeout=2) as client:
+                connection, _ = listener.accept()
+                with connection:
+                    connection.settimeout(2)
+                    client.sendall(b"dual-stack")
+                    assert connection.recv(10) == b"dual-stack"
+
+
 def test_tcp_listener_cleanup_after_shutdown():
     with local_network.tcp_listener_sockets("127.0.0.1", 0) as listeners:
         assert len(listeners) == 1

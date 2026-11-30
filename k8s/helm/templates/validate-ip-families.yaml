@@ -1,0 +1,30 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- $global := .Values.global | default dict -}}
+{{- $policy := $global.ipFamilyPolicy | default "" -}}
+{{- $families := $global.ipFamilies | default list -}}
+{{- if not (has $policy (list "" "SingleStack" "PreferDualStack" "RequireDualStack")) -}}
+{{- fail "global.ipFamilyPolicy must be empty, SingleStack, PreferDualStack, or RequireDualStack" -}}
+{{- end -}}
+{{- if not (kindIs "slice" $families) -}}
+{{- fail "global.ipFamilies must be a list of IPv4 and/or IPv6" -}}
+{{- end -}}
+{{- if gt (len $families) 2 -}}
+{{- fail "global.ipFamilies must contain at most two families" -}}
+{{- end -}}
+{{- range $families -}}
+{{- if not (has . (list "IPv4" "IPv6")) -}}
+{{- fail "global.ipFamilies entries must be IPv4 or IPv6" -}}
+{{- end -}}
+{{- end -}}
+{{- if ne (len (uniq $families)) (len $families) -}}
+{{- fail "global.ipFamilies must not contain duplicates" -}}
+{{- end -}}
+{{- if and (eq $policy "SingleStack") (gt (len $families) 1) -}}
+{{- fail "SingleStack requires at most one global.ipFamilies entry" -}}
+{{- end -}}
+{{- if and (empty $policy) (gt (len $families) 1) -}}
+{{- fail "two global.ipFamilies entries require PreferDualStack or RequireDualStack" -}}
+{{- end -}}

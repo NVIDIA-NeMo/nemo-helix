@@ -31,6 +31,7 @@ validate_rendered_envoy_config() {
 
   helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
     --set platformConfig.auth.enabled=true \
+    "$@" \
     --show-only templates/proxy/envoy-configmap.yaml \
     > "${envoy_config_map}"
 
@@ -50,6 +51,8 @@ validate_rendered_envoy_config() {
     }
   ' "${envoy_config_map}" > "${envoy_config}"
   test -s "${envoy_config}"
+  # The Envoy image runs unprivileged; developer umasks may create mode 0640.
+  chmod a+r "${envoy_config}"
 
   docker run --rm \
     -v "${envoy_config}:/etc/envoy/envoy.yaml:ro" \
@@ -124,6 +127,9 @@ for postgres_case in default disabled external; do
 done
 
 validate_rendered_envoy_config
+for family_profile in 28-ipv4 29-ipv6 30-dual-stack; do
+  validate_rendered_envoy_config -f "${HELM_FOLDER}/ci/${family_profile}.yaml"
+done
 
 # StatefulSet volumeClaimTemplates are immutable, so chart metadata must not change them.
 postgres_claim_tmp="${lint_tmp}/postgres-claim"

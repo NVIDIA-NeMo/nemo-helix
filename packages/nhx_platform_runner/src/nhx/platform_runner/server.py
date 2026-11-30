@@ -55,6 +55,7 @@ from starlette.responses import RedirectResponse, Response
 from uvicorn import Config as UvicornConfig
 from uvicorn import Server as UvicornServer
 from uvicorn import run as uvicorn_run
+from uvicorn.supervisors import ChangeReload
 
 logger = logging.getLogger(__name__)
 
@@ -396,7 +397,7 @@ def run_server(
     app = create_app(services or [])
     setup_fastapi_instrumentations(app)
     docker_host = docker_listener_host(host)
-    if socket_path or docker_host:
+    if socket_path or docker_host or ":" in host:
         _run_server_on_bound_sockets(
             app,
             host=host,
@@ -462,9 +463,7 @@ def run_server_with_reload(
     ]
     logger.warning("Hot reload is enabled. Controllers will restart with each reload.")
     docker_host = docker_listener_host(host)
-    if docker_host:
-        from uvicorn.supervisors import ChangeReload
-
+    if docker_host or ":" in host:
         config = UvicornConfig(
             app_factory,
             host=host,

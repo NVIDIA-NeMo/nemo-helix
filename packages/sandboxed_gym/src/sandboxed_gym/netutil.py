@@ -12,14 +12,22 @@ DEFAULT_BROKER_PORT_RANGE_LOW = 5000
 DEFAULT_BROKER_PORT_RANGE_HIGH = 5999
 
 
+def url_host(host: str) -> str:
+    """Bracket an IPv6 literal for use in a URL authority, exactly once."""
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
 def get_node_ip() -> str:
     """Best-effort routable IP of this host (not loopback)."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect(("8.8.8.8", 80))
-            return sock.getsockname()[0]
-    except OSError:
-        return socket.gethostbyname(socket.gethostname())
+    for family, destination in ((socket.AF_INET, "8.8.8.8"), (socket.AF_INET6, "2001:4860:4860::8888")):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.connect((destination, 80))
+                return sock.getsockname()[0]
+        except OSError:
+            continue
+    addresses = socket.getaddrinfo(socket.gethostname(), None, type=socket.SOCK_DGRAM)
+    return str(addresses[0][4][0])
 
 
 def bind_socket_in_range(
@@ -27,12 +35,14 @@ def bind_socket_in_range(
     port_range_low: int,
     port_range_high: int,
     max_retries: int = 50,
+    *,
+    bind_host: str = "",
 ) -> int:
     """Bind ``sock`` to a random free port in ``[low, high)``."""
     for _ in range(max_retries):
         port = random.randint(port_range_low, port_range_high - 1)
         try:
-            sock.bind(("", port))
+            sock.bind((bind_host, port))
             return port
         except OSError:
             continue

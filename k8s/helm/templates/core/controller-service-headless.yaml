@@ -16,6 +16,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
+  {{- include "nemo-helix.serviceIpFamilies" . | nindent 2 }}
   type: ClusterIP
   clusterIP: None
   ports:

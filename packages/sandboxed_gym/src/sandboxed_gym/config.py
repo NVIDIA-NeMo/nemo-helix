@@ -93,7 +93,7 @@ class EpisodeBrokerConfig(BaseModel):
     # headless-Service DNS name where one exists, so the sandbox egress rule survives a reschedule.
     host: str | None = None
     # Full URL published into bootstrap + egress (preferred over ``host`` for cross-job Service DNS).
-    # Bind address remains 0.0.0.0:{port}; this is only what the Gym host is told to dial.
+    # Bind remains wildcard (dual-stack when supported); this is only what the Gym host is told to dial.
     advertise_url: str | None = None
     port: int | None = Field(default=None, ge=1, le=65535)
     port_range_low: int | None = Field(default=None, ge=1, le=65535)

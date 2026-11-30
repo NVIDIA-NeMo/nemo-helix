@@ -12,6 +12,7 @@ metadata:
     app.kubernetes.io/component: postgres
     {{- include "nemo-helix.labels" . | nindent 4 }}
 spec:
+  {{- include "nemo-helix.serviceIpFamilies" . | nindent 2 }}
   type: ClusterIP
   ports:
     - name: postgresql
