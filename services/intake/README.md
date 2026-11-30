@@ -337,7 +337,8 @@ This is a UI hint: DELETE still checks write scopes, authorization, and evaluati
 protection. A `403` explains authorization requirements; a `409` preserves the
 backend's conflict explanation. Neither interface deletes evaluations to bypass
 protection. A `503` offers an explicit retry using the same workspace/session,
-even if session detail returns `404`. Success refreshes affected telemetry queries
+even if session detail returns `404`, and explains that an administrator may need
+to recover an interrupted write first. Success refreshes affected telemetry queries
 and leaves the deleted detail view; missing/already-removed sessions are handled
 without treating them as a successful deletion in CLI scripts (API errors exit 3).
 
