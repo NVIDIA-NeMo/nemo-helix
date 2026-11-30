@@ -51,6 +51,7 @@ class ImageBuilder(Protocol):
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        role: str | None = None,
     ) -> SubmitBuildResponse:
         """Submit (or rejoin) one build, or copy, of one image; for the deployment's platform when ``platform`` is None."""
         ...
@@ -64,14 +65,17 @@ class ImageBuilder(Protocol):
         ...
 
 
-def builder_name(*, context_digest: str, dockerfile: str, platform: str | None = None) -> str:
+def builder_name(*, context_digest: str, dockerfile: str, platform: str | None = None, role: str | None = None) -> str:
     """Builder build-set name for an image built from a context holding ``context_digest``'s files, for one platform.
 
     Keyed by content, not by which task archive holds it: tasks whose build contexts hold the same files share
     one build (see :func:`adopt_or_build`). A build for the deployment's default platform leaves ``platform``
     out of the key.
     """
-    key = {"v": 3, "context": context_digest, "dockerfile": dockerfile}
+    key: dict[str, object] = {"v": 3, "context": context_digest, "dockerfile": dockerfile}
+    if role is not None:
+        # A helper is never reused as a main image, or the other way round: only a main image is checked.
+        key["role"] = role
     return f"{_BUILDER_NAME_PREFIX}{_key_hash(key, platform)}"
 
 
@@ -99,6 +103,7 @@ async def ensure_build(
     source: FileSetSource | ImageSource,
     dockerfile: str | None,
     platform: str | None = None,
+    role: str | None = None,
 ) -> SubmitBuildResponse:
     """Submit the newest revision of ``name`` again, or the next one when the newest failed.
 
@@ -114,11 +119,13 @@ async def ensure_build(
     if newest is not None and not await _abandoned(builder, newest):
         try:
             return await builder.submit(
-                name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
+                name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform, role=role
             )
         except ConflictError:
             logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
-    return await builder.submit(name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform)
+    return await builder.submit(
+        name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform, role=role
+    )
 
 
 #: Submits that may each lose a race for the next revision before :func:`adopt_or_build` gives up.
@@ -134,6 +141,7 @@ async def adopt_or_build(
     mounts: Sequence[BuildMount] = (),
     platform: str | None = None,
     built_after: datetime | None = None,
+    role: str | None = None,
 ) -> ContainerImage:
     """The newest usable build of ``name``, submitting one only when there is none.
 
@@ -148,7 +156,13 @@ async def adopt_or_build(
             return newest
         try:
             submitted = await builder.submit(
-                name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform, mounts=mounts
+                name=name,
+                revision=revision,
+                source=source,
+                dockerfile=dockerfile,
+                platform=platform,
+                mounts=mounts,
+                role=role,
             )
         except ConflictError as exc:
             # Builder also answers 409 when it refuses the request before writing anything (no registry, unusable
@@ -233,6 +247,7 @@ class HttpImageBuilder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        role: str | None = None,
     ) -> SubmitBuildResponse:
         # Only what is set: the client serializes with `exclude_unset`, and a copy takes no dockerfile or mounts.
         options: dict[str, object] = {}
@@ -242,6 +257,8 @@ class HttpImageBuilder:
             options["platform"] = platform
         if mounts:
             options["mounts"] = list(mounts)
+        if role is not None:
+            options["role"] = role
         spec = BuildSpec.model_validate({"source": source, **options})
         build_set = BuildSet(name=name, revision=revision, build_specs=[spec])
         return (await self._builder.submit_build(workspace=self._workspace, body=build_set)).data()

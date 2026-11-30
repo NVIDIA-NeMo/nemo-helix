@@ -94,6 +94,7 @@ class _Builder:
         self.submits: list[FileSetSource | ImageSource] = []
         #: The platform each submit named, by Builder name.
         self.platforms: dict[str, str | None] = {}
+        self.roles: dict[str, str | None] = {}
 
     async def get_image(self, name: str) -> ContainerImage | None:
         context = self.images.get(name)
@@ -111,8 +112,10 @@ class _Builder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        role: str | None = None,
     ) -> SubmitBuildResponse:
         self.platforms[name] = platform
+        self.roles[name] = role
         if self.refuse:
             raise PermissionDeniedError(httpx.Response(403, json={"detail": "not allowed to build"}))
         what = source.image if isinstance(source, ImageSource) else source.context_path
@@ -139,7 +142,12 @@ async def _allow(workspace: str) -> None:
 def _serve_archive(monkeypatch, files: dict[str, bytes]) -> None:
     """Serve a task archive holding ``files`` as the task's download, through the runner's own temporary file."""
     buffer = io.BytesIO()
+    folders = sorted({"/".join(name.split("/")[:i]) for name in files for i in range(1, name.count("/") + 1)})
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for folder in ["sort-task", *(f"sort-task/{folder}" for folder in folders)]:
+            entry = tarfile.TarInfo(folder)
+            entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+            archive.addfile(entry)
         for name, content in files.items():
             info = tarfile.TarInfo(f"sort-task/{name}")
             info.size = len(content)
@@ -452,6 +460,31 @@ async def test_a_request_for_another_platform_than_the_task_pins_fails(
     assert build.status == "failed"
     assert build.error is not None and build.error.startswith("platform_conflict: main is pinned to linux/amd64")
     assert builder.submits == []
+
+
+async def test_a_compose_service_built_from_a_dockerfile_is_a_helper(entity_store, store_task, monkeypatch) -> None:
+    _serve_archive(
+        monkeypatch,
+        {
+            "task.toml": b"",
+            "instruction.md": b"Sort the list.\n",
+            "tests/test.sh": b"exit 0\n",
+            "environment/Dockerfile": b"FROM python:3.12\n",
+            "environment/docker-compose.yaml": b"services:\n  db:\n    build: ./db\n",
+            "environment/db/Dockerfile": b"FROM postgres:16-alpine\n",
+        },
+    )
+    spec = await _start(entity_store, store_task, config={})
+    builder = _Builder({"sort-task/environment": "ready", "sort-task/environment/db": "ready"})
+
+    build = await _run(entity_store, spec, builder)
+
+    main, db = build.images
+    assert (main.type, db.type) == ("main", "service/db")
+    assert builder.roles == {
+        builder_name(context_digest=main.context_digest or "", dockerfile="Dockerfile"): None,
+        builder_name(context_digest=db.context_digest or "", dockerfile="Dockerfile", role="helper"): "helper",
+    }
 
 
 async def test_a_prebuilt_image_published_for_one_platform_is_copied_for_it(entity_store, store_task, archive) -> None:

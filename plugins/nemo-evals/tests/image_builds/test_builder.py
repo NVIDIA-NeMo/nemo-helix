@@ -85,6 +85,7 @@ class _Builder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        role: str | None = None,
     ) -> SubmitBuildResponse:
         self.submitted.append(revision)
         if revision in self.conflicting:
@@ -134,6 +135,7 @@ def test_builder_name_depends_on_the_contexts_contents_and_dockerfile() -> None:
     assert name.startswith("harbor-env-") and len(name) == len("harbor-env-") + 12
     for field, other in [("context_digest", "b" * 64), ("dockerfile", "D2")]:
         assert builder_name(**{**base, field: other}) != name
+    assert builder_name(**base, role="helper") != name
 
 
 @pytest.mark.parametrize(
@@ -362,6 +364,7 @@ class _RacingBuilder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        role: str | None = None,
     ) -> SubmitBuildResponse:
         image_name, request = f"{name}-{revision}", source.model_dump_json()
         if image_name in self.rows:

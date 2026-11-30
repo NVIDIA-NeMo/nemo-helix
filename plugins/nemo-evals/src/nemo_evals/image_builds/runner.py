@@ -39,7 +39,7 @@ from nemo_evals.image_builds.models import (
     TaskImageBuildEntity,
     build_entity_name,
 )
-from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive, plan_images
+from nemo_evals.image_builds.planning import SERVICE_TYPE_PREFIX, ImagePlanError, TaskArchive, plan_images
 from nemo_evals.revisions import get_revision
 from nemo_helix_plugin.client.errors import InternalServerError, NemoClientError, NemoTransportError
 from nemo_helix_plugin.entities import EntityClient
@@ -279,14 +279,20 @@ async def _submit_build(
     the default platform before it changed, and only Builder knows the default now.
     """
     assert image.context_path is not None and image.dockerfile is not None and image.context_digest is not None
-    name = builder_name(context_digest=image.context_digest, dockerfile=image.dockerfile, platform=image.platform)
+    # A compose service runs beside the main container: a remote build service may skip checks meant for that one.
+    role = "helper" if image.type.startswith(SERVICE_TYPE_PREFIX) else None
+    name = builder_name(
+        context_digest=image.context_digest, dockerfile=image.dockerfile, platform=image.platform, role=role
+    )
     source = archive_source(definition.source.fileset_ref, image.context_path)
     if rebuild:
         submitted = await ensure_build(
-            builder, name=name, source=source, dockerfile=image.dockerfile, platform=image.platform
+            builder, name=name, source=source, dockerfile=image.dockerfile, platform=image.platform, role=role
         )
         return submitted.images[0]
-    return await adopt_or_build(builder, name=name, source=source, dockerfile=image.dockerfile, platform=image.platform)
+    return await adopt_or_build(
+        builder, name=name, source=source, dockerfile=image.dockerfile, platform=image.platform, role=role
+    )
 
 
 async def refresh_images(builder: ImageBuilder, images: list[BuildImage]) -> bool:
