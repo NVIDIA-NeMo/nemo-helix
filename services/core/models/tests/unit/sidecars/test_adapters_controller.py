@@ -304,6 +304,12 @@ class TestDownloadAdapter:
         assert len(captured_paths) == 1
         assert os.path.basename(captured_paths[0]) == f".{dir_name}.tmp"
 
+    def test_a_peft_source_that_is_the_staging_dir_is_rejected(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("NIM_PEFT_SOURCE", str(tmp_path / ".lora-staging"))
+
+        with pytest.raises(ValueError, match="staging directory"):
+            AdaptersController()
+
     def test_staging_dir_is_outside_peft_source(self, controller, transfer_mock, tmp_path):
         """NIM scans NIM_PEFT_SOURCE at startup, so a half-downloaded adapter must never sit inside it."""
         peft_source = tmp_path / "loras"

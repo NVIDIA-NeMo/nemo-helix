@@ -55,6 +55,11 @@ class AdaptersController(HeartbeatMixin, Controller):
             logger.error(msg)
             raise ValueError(msg)
 
+        if os.path.normpath(self._staging_dir) == os.path.normpath(self.nim_peft_source):
+            msg = "NIM_PEFT_SOURCE cannot be the adapter staging directory"
+            logger.error(msg)
+            raise ValueError(msg)
+
         self.workspace = os.getenv("NHX_MODEL_ENTITY_WORKSPACE", "")
         self.model_name = os.getenv("NHX_MODEL_ENTITY_NAME", "")
 

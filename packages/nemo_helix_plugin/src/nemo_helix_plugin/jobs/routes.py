@@ -76,6 +76,7 @@ def add_job_routes(
     generate_job_name: "Callable[..., str] | None" = None,
     default_profile: str = "default",
     authz: AuthzScope | None = None,
+    job_discriminator: str | None = None,
 ) -> APIRouter:
     """Mount submit/list/get/delete routes for *job_cls* on a fresh router.
 
@@ -109,6 +110,9 @@ def add_job_routes(
             When set, every generated route is stamped with a ``@path_rule``
             (callers :data:`~nemo_helix_plugin.authz.GENERATED_ROUTE_CALLERS`)
             and the matching read/write scope.
+        job_discriminator: Marker stored in each job's spec. Name-scoped routes (get, cancel,
+            delete, rerun) then treat a job without it as not found, so a router sharing a
+            ``service_name`` with another cannot act on the other's jobs. Passthrough to the factory.
 
     Returns:
         An :class:`APIRouter` with the standard job endpoints mounted.
@@ -147,6 +151,7 @@ def add_job_routes(
         authz=authz,
         jobs_list_filter=job_cls.jobs_list_filter,
         dry_run_checks=_adapt_dry_run_checks(job_cls),
+        job_discriminator=job_discriminator,
     )
     return _rebase_job_collection_routes(router, job_collection_path_for(job_cls))
 

@@ -403,12 +403,12 @@ def _compile_vlm_config(
         cfg["model"]["num_nextn_predict_layers"] = 0
 
     cfg["processor"] = {
+        **(customizer_config.model.processor_kwargs or {}),
+        # After the caller's arguments, so they cannot change what is loaded or the registered trust policy.
         "_target_": "transformers.AutoProcessor.from_pretrained",
         "pretrained_model_name_or_path": customizer_config.model.path,
         "trust_remote_code": trust_remote_code,
     }
-    if customizer_config.model.processor_kwargs:
-        cfg["processor"].update(customizer_config.model.processor_kwargs)
     freeze_config: dict[str, Any] = {
         "freeze_vision_tower": True,
         "freeze_language_model": False,

@@ -10305,7 +10305,7 @@ nemo customization automodel merge [OPTIONS]
 
 * `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
 * `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
-* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--profile`: Execution profile (operator-configured). When omitted, the merge runs on the platform's configured Automodel training profile, 'gpu' unless the operator changed it.
 * `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
 * `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 
@@ -10743,7 +10743,7 @@ nemo customization automodel.merge [OPTIONS] [COMMAND] [ARGS]...
 
 * `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
 * `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
-* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--profile`: Execution profile (operator-configured). When omitted, the merge runs on the platform's configured Automodel training profile, 'gpu' unless the operator changed it.
 * `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
 * `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 

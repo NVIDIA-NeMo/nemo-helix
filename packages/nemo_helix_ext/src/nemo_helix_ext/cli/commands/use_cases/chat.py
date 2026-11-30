@@ -72,7 +72,11 @@ def _image_url(image: str) -> str:
         raise click.UsageError(f"Image file not found: {image}")
     if path.stat().st_size > MAX_IMAGE_BYTES:
         raise click.UsageError(f"Image '{image}' is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MiB.")
-    return f"data:{mime_type};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise click.UsageError(f"Cannot read image '{image}': {error.strerror or error}") from error
+    return f"data:{mime_type};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def build_user_content(prompt: str, images: Sequence[str]) -> UserContent:
@@ -377,6 +381,8 @@ def chat(
         raise click.UsageError("One-shot chat requires a prompt. Provide PROMPT or pipe text on stdin.")
     if image and not run_once:
         raise click.UsageError("--image works with one-shot chat only. Remove --interactive and provide a PROMPT.")
+    # Before the client exists: a bad local image must fail before any request, including auth discovery.
+    one_shot_message = build_user_content(cast(str, effective_prompt), image or []) if run_once else None
     client = state.typed_client(InferenceGatewayClient)
     chat_output_format = _resolve_chat_output_format(state, output_format) if run_once else "text"
     workspace_from_config = state.get_workspace()
@@ -426,8 +432,7 @@ def chat(
 
     if run_once:
         _run_one_shot(
-            # UsageError above guarantees a prompt.
-            user_message=build_user_content(cast(str, effective_prompt), image or []),
+            user_message=cast(UserContent, one_shot_message),
             model_for_body=model_for_body,
             get_response_func=get_response,
             temperature=temperature,

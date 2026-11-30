@@ -736,7 +736,19 @@ def test_build_user_content_rejects_an_oversized_file(tmp_path: Path) -> None:
 
 def test_chat_rejects_a_bad_image_before_any_request(runner: CliRunner, tmp_path: Path) -> None:
     """The image is validated locally, so the user sees the usage error rather than a connection failure."""
-    result = runner.invoke(app, ["chat", "-m", "my-model", "describe", "--image", str(tmp_path / "absent.png")])
+    with patch("nemo_helix_ext.cli.core.context.CLIContext.typed_client") as typed_client:
+        result = runner.invoke(app, ["chat", "-m", "my-model", "describe", "--image", str(tmp_path / "absent.png")])
 
     assert result.exit_code == 2
     assert "Image file not found" in result.output
+    typed_client.assert_not_called()  # building the client can already call the auth discovery endpoint
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions that bind the user")
+def test_build_user_content_rejects_an_unreadable_file(tmp_path: Path) -> None:
+    image = tmp_path / "locked.png"
+    image.write_bytes(PNG_BYTES)
+    image.chmod(0)
+
+    with pytest.raises(UsageError, match="Cannot read image"):
+        build_user_content("hi", [str(image)])

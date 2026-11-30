@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 from nemo_helix_plugin.jobs.constants import NEMO_JOB_STEP_CONFIG_FILE_PATH_ENVVAR
@@ -39,6 +40,17 @@ def uses_builtin_model_class(base_model_path: Path, *, override_custom_impl: boo
     return not override_custom_impl and bool(architectures) and uses_custom_automodel_impl(architectures[0])
 
 
+def clear_directory(path: Path) -> None:
+    """Empty *path* if it exists. The directory itself stays: it can be a mount point."""
+    if not path.is_dir():
+        return
+    for entry in path.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
 def run_merge(
     config: MergeAdapterStepConfig,
     *,
@@ -48,6 +60,7 @@ def run_merge(
     merge=merge_lora_adapter,
 ) -> None:
     """*merge* is ``merge_lora_adapter`` in production; a test passes a stand-in that needs no torch."""
+    clear_directory(output)  # a retried attempt may find what the failed one left
     merge(
         adapter_path=adapter,
         base_model_path=str(base),

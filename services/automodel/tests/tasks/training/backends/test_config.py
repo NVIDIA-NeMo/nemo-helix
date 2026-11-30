@@ -1493,6 +1493,22 @@ def test_processor_kwargs_reach_the_vision_processor(tmp_path: Path) -> None:
     assert "size" not in compiled["processor"]
 
 
+def test_processor_arguments_cannot_change_what_is_loaded(tmp_path: Path) -> None:
+    rows = [{"prompt": "say hi", "completion": "hi"}]
+    config = _vision_training_config(tmp_path, rows)
+    config.model.processor_kwargs = {
+        "trust_remote_code": True,
+        "pretrained_model_name_or_path": "/elsewhere",
+        "_target_": "x.y",
+    }
+
+    processor = _compile_vision(config, tmp_path)["processor"]
+
+    assert processor["trust_remote_code"] is False
+    assert processor["pretrained_model_name_or_path"] != "/elsewhere"
+    assert processor["_target_"] == "transformers.AutoProcessor.from_pretrained"
+
+
 def test_a_caller_exclude_keeps_the_vision_patterns(tmp_path: Path) -> None:
     """`*.out_proj` must not replace the compiler's vision-tower freeze."""
     rows = [{"prompt": "say hi", "completion": "hi"}]
