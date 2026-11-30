@@ -1308,12 +1308,16 @@ def delete_session(
     yes: YesOption = False,
     output_format: EntityOutputFormatOption = None,
 ) -> None:
-    """Delete all current traces and spans in a session (workspace Admin required).
+    """Delete one session's current telemetry (workspace Admin required).
 
-    Annotations and evaluator results are retained. Later ingestion can recreate
-    telemetry. Any evaluation association protects the session from deletion.
-    Pass --yes in scripts. After a storage failure, repeat the same command even
-    if sessions get returns 404: the retry can repair unfinished index cleanup.
+    Any evaluation association blocks deletion. If intake is active in the
+    workspace, retry after it completes. Evaluation records are never changed.
+    Annotations and evaluator results are retained. Later uploads may recreate
+    telemetry. Use --yes for explicit confirmation in scripts.
+
+    After a storage failure, an administrator may need to recover an interrupted
+    write before retrying. Repeat the command with the same workspace and session
+    ID, even if sessions get returns 404, to repair unfinished index deletion.
 
     Example: nemo intake sessions delete session-1 --workspace team-a --yes
     """
