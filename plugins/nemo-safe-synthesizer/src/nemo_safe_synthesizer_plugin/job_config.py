@@ -4,13 +4,20 @@
 """Safe Synthesizer job config shared by API handlers and task containers."""
 
 import logging
-from typing import Any
+from typing import Any, Self
 
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_safe_synthesizer.config.job import SafeSynthesizerJobConfig as SafeSynthesizerJobConfigInternal
 from nemo_safe_synthesizer.config.job import SafeSynthesizerParameters as SafeSynthesizerParametersInternal
 from nemo_safe_synthesizer.config.replace_pii import AUTO_DISCOVERY, ReplacePiiConfig
-from pydantic import Field, SerializationInfo, field_serializer, model_validator
+from pydantic import (
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    SerializationInfo,
+    field_serializer,
+    model_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 logger = logging.getLogger(__name__)
@@ -72,12 +79,12 @@ class SafeSynthesizerJobConfig(SafeSynthesizerJobConfigInternal):
         description="Whether to run LLM training and generation phases. "
         "When False the task only performs PII replacement and returns the processed data.",
     )
-    uses_removed_pii_v2_config: SkipJsonSchema[bool] = Field(
-        default=False,
-        exclude=True,
-        description="Whether the spec carried the removed PII replacement v2 fields. Jobs stored before v3 "
-        "still load; a new job that sets them is rejected when it is compiled.",
-    )
+    _uses_removed_pii_v2_config: bool = PrivateAttr(default=False)
+
+    @property
+    def uses_removed_pii_v2_config(self) -> bool:
+        """Whether the spec carried the removed v2 fields, which stored jobs may and new jobs may not."""
+        return self._uses_removed_pii_v2_config
 
     @field_serializer("config")
     def _serialize_config(self, config: SafeSynthesizerParameters, info: SerializationInfo) -> dict[str, Any]:
@@ -100,15 +107,14 @@ class SafeSynthesizerJobConfig(SafeSynthesizerJobConfigInternal):
             cfg["replace_pii"] = None
         return data
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _drop_removed_pii_v2_fields(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        cfg = data.get("config")
-        if isinstance(cfg, dict) and drop_removed_pii_v2_fields(cfg):
-            data["uses_removed_pii_v2_config"] = True
-        return data
+    def _drop_removed_pii_v2_fields(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        cfg = data.get("config") if isinstance(data, dict) else None
+        uses_removed_pii_v2_config = isinstance(cfg, dict) and drop_removed_pii_v2_fields(cfg)
+        spec = handler(data)
+        spec._uses_removed_pii_v2_config = uses_removed_pii_v2_config
+        return spec
 
     @model_validator(mode="before")
     @classmethod
