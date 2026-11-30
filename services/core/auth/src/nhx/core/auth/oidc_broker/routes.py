@@ -246,6 +246,8 @@ async def _resolve_identity(
     return identity, {
         "principal_id": claims.subject,
         "email": claims.email,
+        # claims.email already passed the verified-email check; sessions without this marker predate it.
+        "email_verified": True,
         "groups": list(claims.groups),
         "authz_aliases": aliases,
     }

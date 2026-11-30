@@ -29,6 +29,7 @@ def test_token_claims_extractor_projects_configured_claims(auth_config: AuthConf
     claims: JsonObject = {
         "preferred_username": "alice",
         "mail": "alice@example.com",
+        "email": "alice@example.com",
         "email_verified": True,
         "roles": "admins, developers",
         "scope": "nhx:read write",
@@ -119,7 +120,12 @@ def test_token_claims_extractor_drops_unverified_email(auth_config: AuthConfig, 
 
 @pytest.mark.parametrize("verified", [True, "true", "True"])
 def test_token_claims_extractor_keeps_verified_email(auth_config: AuthConfig, verified: object) -> None:
-    claims: JsonObject = {"preferred_username": "alice", "mail": "alice@example.com", "email_verified": verified}
+    claims: JsonObject = {
+        "preferred_username": "alice",
+        "mail": "alice@example.com",
+        "email": "alice@example.com",
+        "email_verified": verified,
+    }
 
     token_claims = TokenClaimsExtractor(auth_config).extract(claims)
 
@@ -155,3 +161,23 @@ def test_token_claims_extractor_rejects_unverified_email_used_as_subject(auth_co
 
     assert TokenClaimsExtractor(auth_config).extract({"mail": "victim-admin@corp.test"}) is None
     assert TokenClaimsExtractor(auth_config).extract({"mail": "victim-admin@corp.test", "email_verified": True})
+
+
+def test_token_claims_extractor_drops_custom_email_that_differs_from_verified_email(auth_config: AuthConfig) -> None:
+    claims: JsonObject = {
+        "preferred_username": "mallory",
+        "mail": "victim-admin@corp.test",
+        "email": "mallory@corp.test",
+        "email_verified": True,
+    }
+
+    token_claims = TokenClaimsExtractor(auth_config).extract(claims)
+
+    assert token_claims is not None
+    assert token_claims.email is None
+
+
+def test_token_claims_extractor_rejects_unverified_standard_email_used_as_subject(auth_config: AuthConfig) -> None:
+    auth_config.oidc.subject_claim = "email"
+
+    assert TokenClaimsExtractor(auth_config).extract({"email": "victim-admin@corp.test", "mail": "x@corp.test"}) is None

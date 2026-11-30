@@ -40,6 +40,7 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
 )
 from nhx.core.auth.app.access_keys import get_access_key_registry
 from nhx.core.auth.oidc_broker.routes import get_credential_store
+from nhx.core.auth.oidc_broker.web_session import _principal_from_record
 from nhx.core.entities.app.repository import AccountCredentialRecord, AccountCredentialStore
 
 
@@ -375,12 +376,24 @@ def _web_session_record() -> AccountCredentialRecord:
         public_metadata={
             "principal_id": "user-1",
             "email": "user@example.com",
+            "email_verified": True,
             "groups": ["users"],
             "authz_aliases": ["user-1", "user@example.com"],
         },
         encrypted_payload="encrypted",
         db_version=1,
     )
+
+
+def test_web_session_without_email_verified_marker_drops_email_alias():
+    record = _web_session_record()
+    del record.public_metadata["email_verified"]
+
+    principal = _principal_from_record(record)
+
+    assert principal is not None
+    assert principal.email is None
+    assert principal.authz_aliases == ["user-1"]
 
 
 def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path):

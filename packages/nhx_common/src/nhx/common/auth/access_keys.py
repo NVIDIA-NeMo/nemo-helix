@@ -45,6 +45,7 @@ from .token_claims import TokenClaims, groups_from_claim, scopes_from_claim
 ACCESS_KEY_TOKEN_TYPE = "access_key"
 ACCESS_KEY_TOKEN_TYPE_CLAIM = "nhx_token_type"
 ACCESS_KEY_METADATA_CLAIM = "nhx_access_key"
+ACCESS_KEY_EMAIL_VERIFIED_CLAIM = "nhx_email_verified"
 ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM = "nhx_service_attributes"
 # Keys travel in an Authorization header; 7 KiB leaves room under the 8 KiB header line many proxies allow by default.
 ACCESS_KEY_TOKEN_MAX_BYTES = 7 * 1024
@@ -429,6 +430,7 @@ def _build_access_key_token_payload(
         claims[ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM] = service_attributes
     if principal.email:
         claims["email"] = principal.email
+        claims[ACCESS_KEY_EMAIL_VERIFIED_CLAIM] = True
     if principal.groups:
         groups_claim = _groups_claim_for_gateway_header(principal.groups)
         if groups_claim:
@@ -555,7 +557,12 @@ async def validate_access_key_token(
         scope_claim = claims.get("scope") or claims.get("scp")
         return TokenClaims(
             subject=subject,
-            email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+            # Keys issued before email verification was enforced lack the marker; drop their email.
+            email=(
+                claims["email"]
+                if isinstance(claims.get("email"), str) and claims.get(ACCESS_KEY_EMAIL_VERIFIED_CLAIM) is True
+                else None
+            ),
             groups=groups,
             scopes=scopes_from_claim(scope_claim),
             raw_claims=claims,

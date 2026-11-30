@@ -251,6 +251,8 @@ NeMo Helix maps JWT claims to [trusted identity headers](/documentation/access-c
 
 <Warning>
 Role bindings can name an email address, so NeMo Helix only treats the email claim as an identity when the token also carries `email_verified: true`. An unverified email is dropped from the principal, and a token whose `subject_claim` is the email claim is rejected when the email is unverified. If your IdP does not emit `email_verified` but guarantees that emails are directory-managed and immutable, set `require_verified_email: false`. Never set it for an IdP where users can edit their own email or where an address can be reassigned to another user, such as Azure AD `upn`. For Azure AD, bind roles to an immutable identifier such as `oid`, or to groups.
+
+Browser sessions and access keys issued before this check carry no verified-email marker, so NeMo Helix ignores their email until the user signs in again or reissues the key. Bindings on the stable subject are unaffected.
 </Warning>
 
 <Note>

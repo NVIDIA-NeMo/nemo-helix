@@ -27,6 +27,7 @@ from nhx.common.auth.token_claims import (
     ActorClaims,
     TokenClaims,
     groups_from_claim,
+    is_unverified_email_subject,
     scopes_from_claim,
     trusted_email_from_claims,
 )
@@ -408,7 +409,8 @@ async def _resolve_workload_subject_token(
         return None
 
     email = trusted_email_from_claims(config, claims)
-    if email is None and config.oidc.subject_claim == config.oidc.email_claim and config.oidc.require_verified_email:
+    subject_claim = config.oidc.subject_claim if config.oidc.subject_claim in claims else "sub"
+    if is_unverified_email_subject(config, subject_claim, claims):
         return None
     token_claims = TokenClaims(
         subject=subject,

@@ -46,6 +46,10 @@ def _principal_from_record(record: AccountCredentialRecord) -> Principal | None:
         or not all(isinstance(alias, str) for alias in aliases)
     ):
         return None
+    if record.public_metadata.get("email_verified") is not True:
+        # Session issued before email verification was enforced: its email was never verified.
+        aliases = [alias for alias in aliases if alias != email]
+        email = None
     return Principal(
         id=principal_id,
         email=email,

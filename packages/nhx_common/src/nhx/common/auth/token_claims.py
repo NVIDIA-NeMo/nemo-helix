@@ -67,13 +67,28 @@ def trusted_email_from_claims(config: AuthConfig, claims: JsonObject) -> str | N
     """Return the email claim only if it may be used as an identity.
 
     Email is a role-binding alias, so an unverified (user-editable) value must not become one.
+    `email_verified` attests only to the standard `email` claim, so a different configured
+    `email_claim` is trusted only when it equals that verified standard value.
     """
-    email_value = claims.get(config.oidc.email_claim)
+    oidc = config.oidc
+    email_value = claims.get(oidc.email_claim)
     if not isinstance(email_value, str):
         return None
-    if config.oidc.require_verified_email and not email_verified_from_claim(claims.get("email_verified")):
+    if not oidc.require_verified_email:
+        return email_value
+    if not email_verified_from_claim(claims.get("email_verified")):
+        return None
+    if oidc.email_claim != "email" and claims.get("email") != email_value:
         return None
     return email_value
+
+
+def is_unverified_email_subject(config: AuthConfig, subject_claim: str, claims: JsonObject) -> bool:
+    """Return True when the claim selected as the subject is an email that is not verified."""
+    oidc = config.oidc
+    if not oidc.require_verified_email or subject_claim not in {"email", oidc.email_claim}:
+        return False
+    return not email_verified_from_claim(claims.get("email_verified"))
 
 
 class TokenClaimsExtractor:
@@ -90,11 +105,8 @@ class TokenClaimsExtractor:
             return None
 
         email = trusted_email_from_claims(self.config, claims)
-        if (
-            email is None
-            and self.config.oidc.subject_claim == self.config.oidc.email_claim
-            and self.config.oidc.require_verified_email
-        ):
+        subject_claim = self.config.oidc.subject_claim if self.config.oidc.subject_claim in claims else "sub"
+        if is_unverified_email_subject(self.config, subject_claim, claims):
             logger.warning("Token subject is an unverified email claim; rejecting")
             return None
 

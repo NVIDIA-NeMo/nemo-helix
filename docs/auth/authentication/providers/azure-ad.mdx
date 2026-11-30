@@ -63,7 +63,9 @@ NeMo Helix uses Azure AD as an OIDC identity provider. The Azure token must be a
 ```yaml
 auth:
   enabled: true
-  admin_email: "platform-admin@company.com"
+  # Azure access tokens carry no verified email, so seed the administrator by object ID (`oid`).
+  # Grant and verify this binding before upgrading from an email-based admin binding.
+  admin_email: "<admin-object-id>"
   oidc:
     enabled: true
     issuer: "https://login.microsoftonline.com/<tenant-id>/v2.0"

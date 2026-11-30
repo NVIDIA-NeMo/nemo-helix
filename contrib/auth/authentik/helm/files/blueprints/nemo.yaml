@@ -57,9 +57,12 @@ entries:
     attrs:
       name: "NeMo email"
       scope_name: email
-      description: "Email and email_verified for the demo users, whose emails this blueprint manages"
+      description: "Email and email_verified for the seeded demo user, whose email this blueprint manages"
       expression: |
-        return {"email": request.user.email, "email_verified": True}
+        email = request.user.email
+        # Only the seeded demo user, and only while its email is still the one seeded here.
+        verified = request.user.username == "nemo-user" and email == "nemo-user@example.com"
+        return {"email": email, "email_verified": verified}
 
   - model: authentik_providers_oauth2.scopemapping
     id: nemo-groups-scope

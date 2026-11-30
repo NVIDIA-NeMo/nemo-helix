@@ -597,6 +597,34 @@ async def test_validate_access_key_token_returns_token_claims(tmp_path):
     assert claims.scopes == []
 
 
+async def test_validate_access_key_token_drops_email_without_verified_marker(tmp_path):
+    config = _access_key_config(tmp_path, max_expires_in_seconds=None)
+    now = 1785280000
+    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    token = jwt.encode(
+        {
+            "iss": access_keys_mod.access_key_issuer(config),
+            "aud": config.access_keys.audience,
+            "sub": "alice@example.com",
+            "iat": now,
+            "nbf": now,
+            "jti": "ak_pre_upgrade",
+            "nhx_token_type": ACCESS_KEY_TOKEN_TYPE,
+            "nhx_access_key": {"version": 2},
+            "email": "alice@example.com",
+        },
+        signing_key.private_key,
+        algorithm="RS256",
+        headers={"kid": config.token_signing.key_id},
+    )
+    jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
+
+    claims = await validate_access_key_token(config, token, jwks_override=jwks)
+
+    assert claims is not None
+    assert claims.email is None
+
+
 async def test_validate_access_key_token_accepts_legacy_list_groups_claim(tmp_path):
     config = _access_key_config(tmp_path, max_expires_in_seconds=None)
     now = 1785280000

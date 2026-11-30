@@ -340,12 +340,10 @@ class OIDCConfig(BaseSettings):
 
     require_verified_email: bool = Field(
         default=True,
-        description="Only trust the email claim as an identity (principal email and authorization alias "
-        "for role bindings) when the token also carries `email_verified: true`. An unverified email is "
-        "attacker-influenceable at many IdPs, so a missing or false `email_verified` drops the email "
-        "from the principal. Tokens that name the email as the subject (`subject_claim` equal to "
-        "`email_claim`) are rejected when it is not verified. Set to false only when the IdP "
-        "guarantees emails are verified and immutable but does not emit `email_verified`.",
+        description="Trust the email claim (principal email and role-binding alias) only when the token also "
+        "carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the "
+        "email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not "
+        "emit `email_verified`.",
     )
 
     groups_claim: str = Field(
