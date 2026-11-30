@@ -147,6 +147,29 @@ def _checkpoint_renamer(base: Path, has_vision_tower: bool):
     return rename
 
 
+def _checkpoint_shards(base: Path) -> list[Path]:
+    """The safetensors files transformers loads: those the index lists, else ``model.safetensors``, else all.
+
+    Any other root-level safetensors file (Mistral's ``consolidated.safetensors``) is left out of the plan, so
+    the output has no unmerged copy of the weights.
+    """
+    on_disk = sorted(path for path in base.glob("*.safetensors") if path.is_file())
+    index = base / "model.safetensors.index.json"
+    if index.is_file():
+        try:
+            listed = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+        except (ValueError, KeyError, AttributeError) as error:
+            raise ShardMergeUnsupported(f"unreadable {index.name}: {error}") from error
+        loaded = [path for path in on_disk if path.name in listed]
+    else:
+        loaded = [path for path in on_disk if path.name == "model.safetensors"] or on_disk
+    if not loaded:
+        raise ShardMergeUnsupported("the base has no safetensors files")
+    for path in set(on_disk) - set(loaded):
+        logger.warning("Leaving %s out of the merged checkpoint: transformers does not load it", path.name)
+    return loaded
+
+
 def plan_shard_merge(adapter_path: Path, base_model_path: Path, has_vision_tower: bool = False) -> ShardMergePlan:
     """Which base tensor each adapter module changes, from safetensors headers alone.
 
@@ -175,9 +198,7 @@ def plan_shard_merge(adapter_path: Path, base_model_path: Path, has_vision_tower
         raise ShardMergeUnsupported("the adapter has no tensors")
 
     tensors: dict[str, tuple[str, dict]] = {}
-    shard_files = sorted(path for path in base.glob("*.safetensors") if path.is_file())
-    if not shard_files:
-        raise ShardMergeUnsupported("the base has no safetensors files")
+    shard_files = _checkpoint_shards(base)
     for shard in shard_files:
         for name, entry in read_safetensors_header(shard).items():
             if name in tensors:

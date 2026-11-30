@@ -128,6 +128,35 @@ def test_an_adapter_saved_without_the_peft_prefix_resolves_the_same(tmp_path: Pa
     assert plan_shard_merge(adapter, base).modules == 1
 
 
+@pytest.mark.parametrize("indexed", [True, False], ids=["index-lists-shards", "model-safetensors"])
+def test_a_root_safetensors_file_transformers_does_not_load_is_left_out_of_the_plan(
+    tmp_path: Path, indexed: bool
+) -> None:
+    """Mistral's ``consolidated.safetensors`` holds the same weights under other names; copying it would ship them unmerged."""
+    weight = {"model.q_proj.weight": ("BF16", [8, 16])}
+    base = _base(tmp_path / "base", [])
+    name = "model-00000.safetensors" if indexed else "model.safetensors"
+    _write_safetensors_header(base / name, weight)
+    _write_safetensors_header(base / "consolidated.safetensors", weight)  # even where it repeats a tensor name
+    if indexed:
+        (base / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"model.q_proj.weight": name}}))
+    adapter = _adapter(tmp_path / "adapter", {"model.q_proj": (8, 16)})
+
+    plan = plan_shard_merge(adapter, base)
+
+    assert plan.shards == (name,)
+    assert plan.modules == 1
+
+
+def test_an_unreadable_index_is_refused(tmp_path: Path) -> None:
+    base = _base(tmp_path / "base", [{"m.weight": ("BF16", [8, 16])}])
+    (base / "model.safetensors.index.json").write_text("not json")
+    adapter = _adapter(tmp_path / "adapter", {"m": (8, 16)})
+
+    with pytest.raises(ShardMergeUnsupported, match="model.safetensors.index.json"):
+        plan_shard_merge(adapter, base)
+
+
 def test_modules_named_as_transformers_class_do_when_the_checkpoint_uses_the_remote_code_names(tmp_path: Path) -> None:
     """Nemotron-H: checkpoint ``backbone.*``, adapter ``model.*``."""
     base = _base(
@@ -456,12 +485,15 @@ def test_the_merged_checkpoint_is_the_base_checkpoint_with_its_files_and_index(t
     (base / "tokenizer_config.json").write_text("{}")
     (base / "modeling_custom.py").write_text("# remote code")
     (base / ".cache").mkdir()
+    _write_safetensors_header(base / "consolidated.safetensors", {"layers.0.wq.weight": ("BF16", [8, 16])})
     merged = tmp_path / "merged"
 
     merge_into_shards(plan_shard_merge(adapter, base), merged)
 
     assert sorted(path.name for path in merged.iterdir()) == sorted(
-        path.name for path in base.iterdir() if not path.name.startswith(".")
+        path.name
+        for path in base.iterdir()
+        if not path.name.startswith(".") and path.name != "consolidated.safetensors"
     )
     assert (merged / "model.safetensors.index.json").read_bytes() == (
         base / "model.safetensors.index.json"
