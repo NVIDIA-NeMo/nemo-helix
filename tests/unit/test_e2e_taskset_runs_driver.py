@@ -15,6 +15,7 @@ deployed namespace.
 import base64
 import json
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -64,7 +65,7 @@ from e2e.taskset_runs_driver import (
     parse_results,
     parse_status,
     read_bundle,
-    token_identity,
+    token_subject,
 )
 
 RUN = "run-0123456789abcdef"
@@ -509,39 +510,47 @@ def test_wait_fails_with_the_last_state_after_its_cap(tmp_path: Path) -> None:
     assert 1 < len(nemo.calls) <= 13
 
 
-def test_wait_keeps_the_job_pods_it_saw_after_their_job_is_deleted(tmp_path: Path) -> None:
-    running = status_body(phase="running", result_state="pending", task_phases=("registered", "registered"))
-    listings = [[pod_body("task-1", "j1")], [pod_body("task-1", "j1"), pod_body("task-2", "j2")], []]
+def test_sampling_job_pods_keeps_the_pods_it_saw_after_their_job_is_deleted(tmp_path: Path) -> None:
+    listings = [[pod_body("build-1", "j1")], [pod_body("build-1", "j1"), pod_body("task-1", "j2")]]
+    sampled = threading.Event()
 
     def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
         items = listings.pop(0) if listings else []
+        if not listings:
+            sampled.set()
         return subprocess.CompletedProcess(args, 0, json.dumps({"items": items}), "")
 
-    driver, _ = make_driver(
-        tmp_path,
-        replies(done(running), done(running), done(status_body())),
-        Clock(),
-        kube_context="kind-e2e",
-        kubectl=kubectl,
-    )
+    driver, _ = make_driver(tmp_path, lambda *args: done(""), Clock(), kube_context="kind-e2e", kubectl=kubectl)
 
-    driver.wait("test_1", RUN, cap=600)
+    with driver.sampling_job_pods(interval=0.01):
+        assert sampled.wait(5)
 
-    assert [pod.name for pod in driver.job_pods()] == ["task-1", "task-2"]  # the last listing is empty
+    assert [pod.name for pod in driver.job_pods()] == ["build-1", "task-1"]  # later listings are empty
 
 
-def test_wait_rides_out_a_failing_kubectl(tmp_path: Path) -> None:
-    running = status_body(phase="running", result_state="pending", task_phases=("registered", "registered"))
+def test_sampling_job_pods_rides_out_a_failing_kubectl(tmp_path: Path) -> None:
+    calls = threading.Event()
 
     def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        calls.set()
         return subprocess.CompletedProcess(args, 1, "", "connection refused")
 
-    driver, _ = make_driver(
-        tmp_path, replies(done(running), done(status_body())), Clock(), kube_context="kind-e2e", kubectl=kubectl
-    )
+    driver, _ = make_driver(tmp_path, lambda *args: done(""), Clock(), kube_context="kind-e2e", kubectl=kubectl)
 
-    assert driver.wait("test_1", RUN, cap=600).run.phase == "completed"
+    with driver.sampling_job_pods(interval=0.01):
+        assert calls.wait(5)
+
     assert driver.seen_pods == {}
+
+
+def test_sampling_job_pods_without_a_kube_context_does_nothing(tmp_path: Path) -> None:
+    def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        raise AssertionError("no kubectl without a kube context")
+
+    driver, _ = make_driver(tmp_path, lambda *args: done(""), Clock(), kubectl=kubectl)
+
+    with driver.sampling_job_pods(interval=0.01):
+        pass
 
 
 def replies(*items: subprocess.CompletedProcess[str] | Exception) -> Respond:
@@ -1280,17 +1289,36 @@ def test_job_pods_leaves_out_storage_cleanup_pods(tmp_path: Path) -> None:
 
 
 def test_check_workload_identity_passes_when_every_pod_runs_as_the_job_service_account() -> None:
-    check_workload_identity(parse_job_pods({"items": [pod_body("p1", "j1"), pod_body("p2", "j2")]}), exchange=True)
+    pods = parse_job_pods({"items": [pod_body("p1", "j1"), pod_body("p2", "j2")]})
+
+    check_workload_identity(pods, exchange=True, jobs={"j1", "j2"})
+
+
+def test_check_workload_identity_checks_only_the_runs_own_jobs() -> None:
+    # The builder's own step Jobs run as their own ServiceAccounts.
+    builder = pod_body("fetch", "build-step", service_account="nhx-build-fetch", token=False)
+    pods = parse_job_pods({"items": [pod_body("p1", "j1"), builder]})
+
+    check_workload_identity(pods, exchange=True, jobs={"j1"})
+
+
+@pytest.mark.parametrize("exchange", [True, False])
+def test_check_workload_identity_fails_on_a_job_with_no_pod_seen(exchange: bool) -> None:
+    pods = parse_job_pods({"items": [pod_body("p1", "j1", token=exchange)]})
+
+    with pytest.raises(AssertionError, match=r"no pod seen for Jobs \['j2'\]"):
+        check_workload_identity(pods, exchange=exchange, jobs={"j1", "j2"}, submitter=SUBMITTER)
+    with pytest.raises(AssertionError, match="no Jobs to check"):
+        check_workload_identity(pods, exchange=exchange, jobs=set(), submitter=SUBMITTER)
 
 
 @pytest.mark.parametrize(
     ("pods", "message"),
     [
-        ([], "no Job pods"),
         ([pod_body("p1", "j1", service_account="default")], "ServiceAccount 'default'"),
         ([pod_body("p1", "j1", token=False)], "workload token missing"),
-        ([pod_body("p1", "j1"), pod_body("p2", "j2", token=False)], "p2 ran as .*workload token missing"),
-        ([pod_body("p1", "j1", principal={"email": SUBMITTER})], f"NHX_PRINCIPAL set to '{SUBMITTER}'"),
+        ([pod_body("p1", "j1"), pod_body("p2", "j1", token=False)], "p2 ran as .*workload token missing"),
+        ([pod_body("p1", "j1", principal={"id": SUBMITTER})], f"NHX_PRINCIPAL set to '{SUBMITTER}'"),
         # Present but empty still means the Job got the submitter's identity path, not the workload token's.
         ([pod_body("p1", "j1", principal={})], "NHX_PRINCIPAL set to None"),
         ([pod_body("p1", "j1", principal="null")], "NHX_PRINCIPAL set to '<unreadable>'"),
@@ -1298,49 +1326,54 @@ def test_check_workload_identity_passes_when_every_pod_runs_as_the_job_service_a
 )
 def test_check_workload_identity_fails_on_a_pod_acting_as_the_submitter(pods: list[dict], message: str) -> None:
     with pytest.raises(AssertionError, match=message):
-        check_workload_identity(parse_job_pods({"items": pods}), exchange=True)
+        check_workload_identity(parse_job_pods({"items": pods}), exchange=True, jobs={"j1"})
 
 
-def as_submitter(name: str, job: str, **principal: Any) -> dict:
-    return pod_body(name, job, token=False, principal={"id": SUBMITTER, "email": SUBMITTER, **principal})
+def as_principal(name: str, job: str, principal_id: str = SUBMITTER, **principal: Any) -> dict:
+    return pod_body(name, job, token=False, principal={"id": principal_id, **principal})
 
 
-def test_check_workload_identity_without_exchange_passes_when_every_pod_acts_as_the_submitter() -> None:
-    pods = parse_job_pods({"items": [as_submitter("p1", "j1"), as_submitter("p2", "j2")]})
+def for_submitter(name: str, job: str, **principal: Any) -> dict:
+    """A pod the evals API or run controller created for the submitter."""
+    return as_principal(name, job, "service:evals", on_behalf_of=SUBMITTER, **principal)
 
-    check_workload_identity(pods, exchange=False, submitter=SUBMITTER)
+
+def test_check_workload_identity_without_exchange_passes_for_direct_and_delegated_jobs() -> None:
+    pods = parse_job_pods({"items": [as_principal("build", "j1"), for_submitter("task", "j2")]})
+
+    check_workload_identity(pods, exchange=False, jobs={"j1", "j2"}, submitter=SUBMITTER)
 
 
 @pytest.mark.parametrize(
-    ("pods", "message"),
+    ("pod", "message"),
     [
-        ([], "no Job pods"),
-        (
-            [as_submitter("p1", "j1"), pod_body("p2", "j2", principal={"email": SUBMITTER})],
-            r"p2 \(workload token mounted",
-        ),
-        ([pod_body("p1", "j1", token=False)], r"p1 .*principal None"),
-        ([as_submitter("p1", "j1", email="admin@example.com")], r"principal 'admin@example.com'"),
-        ([as_submitter("p1", "j1", on_behalf_of="someone-else")], r"on behalf of 'someone-else'"),
-        ([pod_body("p1", "j1", token=False, principal="not json")], r"principal '<unreadable>'"),
+        (pod_body("p1", "j1", principal={"id": SUBMITTER}), r"p1 \(Job j1, workload token mounted"),
+        (pod_body("p1", "j1", token=False), r"principal None"),
+        (as_principal("p1", "j1", "admin@example.com"), r"principal 'admin@example.com'"),
+        # A matching email doesn't stand in for the ID.
+        (as_principal("p1", "j1", "someone-else", email=SUBMITTER), r"principal 'someone-else'"),
+        (as_principal("p1", "j1", on_behalf_of="someone-else"), r"on behalf of 'someone-else'"),
+        (as_principal("p1", "j1", "service:other", on_behalf_of=SUBMITTER), r"principal 'service:other'"),
+        (as_principal("p1", "j1", "service:evals", on_behalf_of="admin"), r"on behalf of 'admin'"),
+        (pod_body("p1", "j1", token=False, principal="not json"), r"principal '<unreadable>'"),
     ],
 )
-def test_check_workload_identity_without_exchange_fails_on_a_pod_not_acting_as_the_submitter(
-    pods: list[dict], message: str
+def test_check_workload_identity_without_exchange_fails_on_a_pod_not_acting_for_the_submitter(
+    pod: dict, message: str
 ) -> None:
     with pytest.raises(AssertionError, match=message):
-        check_workload_identity(parse_job_pods({"items": pods}), exchange=False, submitter=SUBMITTER)
+        check_workload_identity(parse_job_pods({"items": [pod]}), exchange=False, jobs={"j1"}, submitter=SUBMITTER)
 
 
 def test_check_workload_identity_without_exchange_needs_the_submitter() -> None:
     with pytest.raises(AssertionError, match="needs the submitter"):
-        check_workload_identity(parse_job_pods({"items": [as_submitter("p1", "j1")]}), exchange=False)
+        check_workload_identity(parse_job_pods({"items": [as_principal("p1", "j1")]}), exchange=False, jobs={"j1"})
 
 
-def test_parse_job_pods_falls_back_to_the_principal_id() -> None:
-    (pod,) = parse_job_pods({"items": [pod_body("p1", "j1", token=False, principal={"id": "svc-1"})]})
+def test_parse_job_pods_reads_the_principal_id_and_whom_it_acts_for() -> None:
+    (pod,) = parse_job_pods({"items": [for_submitter("p1", "j1", email="svc@example.com")]})
 
-    assert (pod.principal, pod.on_behalf_of) == ("svc-1", None)
+    assert (pod.principal_id, pod.on_behalf_of, pod.has_principal) == ("service:evals", SUBMITTER, True)
 
 
 def unsigned_jwt(claims: dict[str, Any]) -> str:
@@ -1350,15 +1383,16 @@ def unsigned_jwt(claims: dict[str, Any]) -> str:
     return f"{part({'alg': 'none'})}.{part(claims)}."
 
 
-def test_token_identity_reads_the_email_then_the_subject() -> None:
-    assert token_identity(unsigned_jwt({"sub": "abc", "email": SUBMITTER})) == SUBMITTER
-    assert token_identity(unsigned_jwt({"sub": "abc"})) == "abc"
+def test_token_subject_reads_the_subject_not_the_email() -> None:
+    assert token_subject(unsigned_jwt({"sub": "abc", "email": SUBMITTER})) == "abc"
 
 
-@pytest.mark.parametrize("token", ["opaque-token", unsigned_jwt({"aud": "x"}), "a.bm90IGpzb24.c"])
-def test_token_identity_rejects_a_token_without_an_identity(token: str) -> None:
+@pytest.mark.parametrize(
+    "token", ["opaque-token", unsigned_jwt({"aud": "x"}), unsigned_jwt({"email": SUBMITTER}), "a.bm90IGpzb24.c"]
+)
+def test_token_subject_rejects_a_token_without_a_subject(token: str) -> None:
     with pytest.raises(ValueError):
-        token_identity(token)
+        token_subject(token)
 
 
 def test_check_workload_discovery() -> None:

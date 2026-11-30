@@ -36,6 +36,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -65,7 +66,7 @@ from e2e.taskset_runs_driver import (
     cli_contexts,
     evidence_dir,
     login_hint,
-    token_identity,
+    token_subject,
 )
 
 pytestmark = [
@@ -149,6 +150,7 @@ def test_taskset_run_on_kubernetes(
     subtests: pytest.Subtests,
     tmp_path: Path,
     record_property: Callable[[str, object], None],
+    pytestconfig: pytest.Config,
 ) -> None:
     fresh = driver.evidence.data["fresh_workspace"]
     exchange = {"true": True, "false": False}.get(os.environ.get("NHX_E2E_WORKLOAD_TOKEN_EXCHANGE", ""))
@@ -159,15 +161,18 @@ def test_taskset_run_on_kubernetes(
     # The nightly's report warns when a green step used more than half its cap.
     driver.evidence.record("test_1", caps_s={"submit": TEST_1_SUBMIT_CAP, "run": RUN_CAP})
     driver.evidence.record("test_2", caps_s={"submit": TEST_2_CAP, "run": TEST_2_CAP})
-    run_id = driver.submit("test_1", "--harbor-dir", str(DATASET), "--agent", "oracle", cap=TEST_1_SUBMIT_CAP)
-    record_property("run_id", run_id)
-    taskset_ref = driver.evidence.data["test_1"].get("taskset_ref")
-    assert taskset_ref, "[submit] `runs submit` printed no published taskset"
-    before = driver.snapshot(taskset_ref)
-    driver.evidence.record("test_1", run_id=run_id, image_builds=before)
-    check_snapshot(before, fresh=fresh)
+    # The identity check needs every Job's pods, but a succeeded step's pods go with its Job: sample from before the
+    # submit, which waits out the image builds, until the run is done.
+    with driver.sampling_job_pods() if exchange is not None else nullcontext():
+        run_id = driver.submit("test_1", "--harbor-dir", str(DATASET), "--agent", "oracle", cap=TEST_1_SUBMIT_CAP)
+        record_property("run_id", run_id)
+        taskset_ref = driver.evidence.data["test_1"].get("taskset_ref")
+        assert taskset_ref, "[submit] `runs submit` printed no published taskset"
+        before = driver.snapshot(taskset_ref)
+        driver.evidence.record("test_1", run_id=run_id, image_builds=before)
+        check_snapshot(before, fresh=fresh)
 
-    status = driver.wait("test_1", run_id, cap=RUN_CAP)  # outside the subtests: every step needs a finished run
+        status = driver.wait("test_1", run_id, cap=RUN_CAP)  # outside the subtests: every step needs a finished run
     task_jobs = {task.name: task.task.job if task.task else None for task in status.tasks}
     driver.evidence.record("test_1", task_jobs=task_jobs, bundle_job=status.bundle)
     record_property("task_jobs", task_jobs)
@@ -175,15 +180,18 @@ def test_taskset_run_on_kubernetes(
 
     if exchange is not None:
         with subtests.test("workload identity"):
-            # Every Job pod seen, `wait` included: a succeeded step's pods are deleted with its Job.
-            pods = driver.job_pods()
+            pods = driver.job_pods()  # every Job pod sampled since before the submit
             driver.evidence.record("test_1", job_pods=pods)
             assert os.environ.get("NHX_E2E_KUBE_CONTEXT"), "[identity] needs NHX_E2E_KUBE_CONTEXT"
-            # Whom the row meant to submit as: an inherited NHX_ACCESS_TOKEN could have submitted as someone else.
-            token = os.environ.get("NHX_E2E_ACCESS_TOKEN")
-            submitter = token_identity(token) if token else None
-            driver.evidence.record("test_1", submitter=submitter)
-            check_workload_identity(pods, exchange=exchange, submitter=submitter)
+            # The token the e2e fixtures resolved for this run, not an inherited NHX_ACCESS_TOKEN.
+            token = pytestconfig.getoption("--access-token", default=None) or os.environ.get("NHX_E2E_ACCESS_TOKEN")
+            submitter = token_subject(token) if token else None
+            # The run's own Jobs: its task Jobs, and in a fresh workspace the image builds its submit started.
+            jobs = {job for job in task_jobs.values() if job}
+            if fresh:
+                jobs |= {build.job for build in before.values() if build.job}
+            driver.evidence.record("test_1", submitter=submitter, identity_jobs=sorted(jobs))
+            check_workload_identity(pods, exchange=exchange, jobs=jobs, submitter=submitter)
 
     with subtests.test("task jobs"):
         jobs, attempts = driver.task_jobs(status)

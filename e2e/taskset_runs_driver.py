@@ -19,9 +19,11 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -79,6 +81,8 @@ _JOB_ID_LABEL = "nhx.nvidia.com/job_id"
 WORKLOAD_SERVICE_ACCOUNT = "nemo-helix-jobs"
 #: How the Jobs controller passes the submitter to a Job when workload token exchange is off.
 NHX_PRINCIPAL = "NHX_PRINCIPAL"
+#: Who creates Jobs for a submitter: the evals API (image builds) and the run controller (task Jobs).
+EVALS_SERVICE_PRINCIPAL = "service:evals"
 #: The last ``SomethingError: message`` in a Job's log; stops at a JSON string's escapes and quotes.
 _EXCEPTION = re.compile(r"[\w.]+(?:Error|Exception): [^\n\"\\]*")
 #: Failed ``runs status`` polls in a row that ``wait`` rides out, such as a gateway 502 or a dropped port-forward.
@@ -178,9 +182,9 @@ class JobPod:
     phase: str
     service_account: str
     workload_token: bool  # the container gets NHX_WORKLOAD_IDENTITY_TOKEN_FILE
-    # Without the workload token the Jobs controller passes the submitter as NHX_PRINCIPAL: its email (or ID), and
-    # whom it acts for. None when no container has NHX_PRINCIPAL.
-    principal: str | None = None
+    # Without the workload token the Jobs controller passes the Job's creator as NHX_PRINCIPAL: its ID, and the
+    # subject it acts for when a service created the Job for someone. None when no container has NHX_PRINCIPAL.
+    principal_id: str | None = None
     on_behalf_of: str | None = None
     # Whether any container has NHX_PRINCIPAL at all, even empty: under exchange, none may.
     has_principal: bool = False
@@ -263,7 +267,7 @@ def parse_job_pods(body: Mapping[str, Any]) -> list[JobPod]:
                 phase=(item.get("status") or {}).get("phase", ""),
                 service_account=spec.get("serviceAccountName", ""),
                 workload_token=WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR in env,
-                principal=(principal.get("email") or principal.get("id")) if principal else None,
+                principal_id=principal.get("id") if principal else None,
                 on_behalf_of=principal.get("on_behalf_of") if principal else None,
                 has_principal=NHX_PRINCIPAL in env,
             )
@@ -280,17 +284,18 @@ def _principal(value: str | None) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {"id": "<unreadable>"}
 
 
-def token_identity(token: str) -> str:
-    """The email, else the subject, an access token was issued for. Read without verifying: the platform checked it."""
+def token_subject(token: str) -> str:
+    """The subject (``sub``) an access token was issued for: the principal ID the platform gives its bearer. Read
+    without verifying: the platform checked it."""
     try:
         payload = token.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     except (IndexError, ValueError) as exc:
         raise ValueError("not a JWT") from exc
-    identity = (claims.get("email") or claims.get("sub")) if isinstance(claims, dict) else None
-    if not isinstance(identity, str) or not identity:
-        raise ValueError("the token has neither an email nor a subject")
-    return identity
+    subject = claims.get("sub") if isinstance(claims, dict) else None
+    if not isinstance(subject, str) or not subject:
+        raise ValueError("the token has no subject")
+    return subject
 
 
 def last_exception(log: str) -> str | None:
@@ -399,6 +404,7 @@ class RunDriver:
         # Every Job pod seen so far, by name: the Jobs controller deletes a succeeded step's Job, and its pods with it,
         # so `wait` samples them while the run is in flight.
         self.seen_pods: dict[str, JobPod] = {}
+        self._pods_lock = threading.Lock()
 
     # --- Calls -----------------------------------------------------------------------------------------------
 
@@ -517,7 +523,6 @@ class RunDriver:
             if self._clock() + poll >= deadline:
                 states = {task.name: _value(task.task.phase) if task.task else "waiting" for task in status.tasks}
                 raise AssertionError(f"[dispatch] run {run_id} still {phase} after {cap:.0f} s; tasks: {states}")
-            self._sample_job_pods()
             self._sleep(poll)
 
     def wait_for[T](
@@ -604,15 +609,43 @@ class RunDriver:
         args = ["--context", self._kube_context, "get", "pods", "-A", "-l", selector]
         out = self._kubectl([*args, "-o", "json"], self.sec_left(cap))
         assert out.returncode == 0, f"[identity] kubectl get pods failed: {out.stderr.strip()}"
-        self.seen_pods.update({pod.name: pod for pod in parse_job_pods(json.loads(out.stdout))})
-        return list(self.seen_pods.values())
+        listed = parse_job_pods(json.loads(out.stdout))
+        with self._pods_lock:
+            self.seen_pods.update({pod.name: pod for pod in listed})
+            return list(self.seen_pods.values())
 
     def _sample_job_pods(self) -> None:
         """Record the Job pods that exist now, for ``job_pods`` to report after their Jobs are gone. Never raises."""
         try:
             self.job_pods(cap=10)
         except (AssertionError, subprocess.TimeoutExpired, ValueError, OSError):
-            pass  # a missed sample only narrows the evidence; the check still sees later ones
+            pass  # a missed sample only narrows the evidence; the check reports a Job with no pod seen
+
+    @contextmanager
+    def sampling_job_pods(self, interval: float = 2.0) -> Generator[None]:
+        """Sample the workspace's Job pods every ``interval`` seconds while the block runs, and once more at its end.
+
+        ``runs submit`` waits out the image builds, and the Jobs controller deletes a succeeded step's Job and its
+        pods; sampling from before the submit is what sees them.
+        """
+        if self._kube_context is None:
+            yield
+            return
+        stop = threading.Event()
+
+        def sample() -> None:
+            while not stop.is_set():
+                self._sample_job_pods()
+                stop.wait(interval)
+
+        thread = threading.Thread(target=sample, name="job-pod-sampler", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=15)
+            self._sample_job_pods()
 
     def build_failure(self, step: str, since: datetime) -> str | None:
         """Why an image build started at or after ``since`` failed, when one did: ``[image-build] <job>: <error>``.
@@ -931,29 +964,45 @@ def check_workload_discovery(config: NHXOIDCConfig, *, exchange: bool) -> None:
     )
 
 
-def check_workload_identity(pods: Sequence[JobPod], *, exchange: bool, submitter: str | None = None) -> None:
-    """Every Job pod ran as the row expects.
+def check_workload_identity(
+    pods: Sequence[JobPod], *, exchange: bool, jobs: Collection[str], submitter: str | None = None
+) -> None:
+    """Every expected Job had a pod, and each of their pods ran as the row expects.
 
-    With exchange, as the Job ServiceAccount with the workload token, and with no NHX_PRINCIPAL. Without it, with no
-    workload token and as ``submitter`` itself: NHX_PRINCIPAL names the submitter and acts for no one else.
+    ``jobs`` names the Jobs the run created for the submitter (image builds and tasks); only their pods count. The
+    builder's own step Jobs run under their own ServiceAccounts and aren't checked.
+
+    With exchange: as the Job ServiceAccount with the workload token, and with no NHX_PRINCIPAL. Without it: with no
+    workload token, and NHX_PRINCIPAL either the submitter itself (a Job it created) or ``service:evals`` on behalf
+    of the submitter (a Job the evals API or run controller created for it). ``submitter`` is the token's subject.
     """
-    assert pods, "[identity] no Job pods found in the workspace"
+    assert jobs, "[identity] no Jobs to check"
+    checked = [pod for pod in pods if pod.job in jobs]
+    unseen = sorted(set(jobs) - {pod.job for pod in checked})
+    assert not unseen, f"[identity] no pod seen for Jobs {unseen}"
     if not exchange:
         assert submitter, "[identity] without workload token exchange the check needs the submitter"
         wrong = [
-            f"{pod.name} (workload token {'mounted' if pod.workload_token else 'absent'}, principal "
-            f"{pod.principal!r}, on behalf of {pod.on_behalf_of!r})"
-            for pod in pods
-            if pod.workload_token or pod.principal != submitter or pod.on_behalf_of
+            f"{pod.name} (Job {pod.job}, workload token {'mounted' if pod.workload_token else 'absent'}, "
+            f"principal {pod.principal_id!r}, on behalf of {pod.on_behalf_of!r})"
+            for pod in checked
+            if pod.workload_token or not acts_for(pod, submitter)
         ]
-        assert not wrong, f"[identity] workload token exchange is off; Jobs must act as {submitter} itself: {wrong}"
+        assert not wrong, f"[identity] workload token exchange is off; Jobs must act for {submitter}: {wrong}"
         return
-    for pod in pods:
+    for pod in checked:
         assert pod.service_account == WORKLOAD_SERVICE_ACCOUNT and pod.workload_token and not pod.has_principal, (
             f"[identity] {pod.name} ran as ServiceAccount {pod.service_account!r}, "
             f"workload token {'mounted' if pod.workload_token else 'missing'}, "
-            f"NHX_PRINCIPAL {'set to ' + repr(pod.principal) if pod.has_principal else 'absent'}"
+            f"NHX_PRINCIPAL {'set to ' + repr(pod.principal_id) if pod.has_principal else 'absent'}"
         )
+
+
+def acts_for(pod: JobPod, submitter: str) -> bool:
+    """Whether the pod's NHX_PRINCIPAL is ``submitter`` itself, or the evals service on its behalf."""
+    if pod.on_behalf_of:
+        return pod.principal_id == EVALS_SERVICE_PRINCIPAL and pod.on_behalf_of == submitter
+    return pod.principal_id == submitter
 
 
 # --- Cancel paths (nightly only) --------------------------------------------------------------------------------

@@ -45,7 +45,8 @@ import json, os, sys
 body = json.load(sys.stdin)
 token = body.get("access_token")
 if not token:
-    sys.exit("token request failed: " + json.dumps({k: v for k, v in body.items() if "token" not in k}))
+    print("token request failed: " + json.dumps({k: v for k, v in body.items() if "token" not in k}), file=sys.stderr)
+    sys.exit(3 if body.get("error") == "invalid_grant" else 1)  # 3: Authentik refused the password
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 os.fchmod(fd, 0o600)  # the O_CREAT mode applies only to a new file
 os.fdopen(fd, "w").write(token)
@@ -53,11 +54,15 @@ os.fdopen(fd, "w").write(token)
 }
 
 # A cached app password dies with its cluster: a cluster recreated under the same name has a new Authentik. Mint
-# a new one once when the cached one is refused.
-if ! request_token; then
-    [[ -n "${password_file}" && "${fresh}" == 0 ]] || die "no token for ${user}"
-    log "the cached app password for ${user} was refused; minting a new one"
+# a new one once, only when Authentik refuses the cached one (invalid_grant): any other failure, such as the gateway
+# being down, keeps it, since each mint leaves another non-expiring credential.
+status=0
+request_token || status=$?
+if (( status == 3 )) && [[ -n "${password_file}" && "${fresh}" == 0 ]]; then
+    log "Authentik refused the cached app password for ${user}; minting a new one"
     authentik_admin app-password "${user}" "${password_file}"
     request_token || die "no token for ${user}"
+elif (( status != 0 )); then
+    die "no token for ${user}"
 fi
 log "token for ${user} written to ${out}"

@@ -89,10 +89,13 @@ jobs:
         run: |
           set -euo pipefail
           auths='["off", "on"]'
-          if [[ ! -f e2e/k8s/scripts/setup_authentik_taskset_runs.sh ]]; then
-            echo "::notice::No auth-row harness at this revision: running the auth-off row only"
-            auths='["off"]'
-          fi
+          # One auth-on row needs each helper; a revision missing either runs neither.
+          for helper in setup_authentik_taskset_runs.sh unsigned_user_token.sh; do
+            if [[ ! -f "e2e/k8s/scripts/${helper}" ]]; then
+              echo "::notice::No ${helper} at this revision: running the auth-off row only"
+              auths='["off"]'
+            fi
+          done
           echo "auths=${auths}" >> "${GITHUB_OUTPUT}"
 
       - name: Select Bake image families
