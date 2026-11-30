@@ -49,6 +49,7 @@ from nemo_agent_hardener_plugin.api.v2.schemas import (
 )
 from nemo_agent_hardener_plugin.authz import scope
 from nemo_agent_hardener_plugin.cli.client import base_url
+from nemo_agent_hardener_plugin.config import manifest_agent
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.filesets import (
     UploadedFileset,
@@ -451,14 +452,20 @@ _PROJECT_BUILD_FIELDS = (
 )
 
 
-def _stored_agent_block(manifest_yaml: str) -> dict[str, Any]:
-    """The ``agent`` mapping of a saved manifest's YAML, or {} when it has none we can read."""
+def _stored_agent_block(stored: AgentHardenerManifest) -> dict[str, Any]:
+    """The ``agent`` mapping of the manifest a re-init updates.
+
+    Unparseable YAML is a 409, not ``{}``: a re-init keeps the operator's start command, harness and Relay
+    confirmation from this block, and an empty one would drop them without a word.
+    """
     try:
-        data = yaml.safe_load(manifest_yaml) or {}
-    except yaml.YAMLError:
-        return {}
-    agent = data.get("agent") if isinstance(data, dict) else None
-    return agent if isinstance(agent, dict) else {}
+        return manifest_agent(stored.manifest_yaml)
+    except yaml.YAMLError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Manifest {stored.name!r} cannot be updated: its saved YAML is unreadable ({exc}). "
+            "Pass another name to save the project as a new manifest.",
+        ) from exc
 
 
 def _merged(kept: list[str], derived: list[str]) -> list[str]:
@@ -575,7 +582,7 @@ async def _build_project_manifest(
     confirmation) is kept unless *body* sets it; egress and secrets also take any new entries the
     project now declares, so a requirement it added is not dropped.
     """
-    stored_agent = _stored_agent_block(stored.manifest_yaml) if stored else {}
+    stored_agent = _stored_agent_block(stored) if stored else {}
     if stored is None or body.backends is not None:
         backends = _backends_or_422(body.backends)
     else:

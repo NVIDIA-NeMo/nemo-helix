@@ -1089,17 +1089,30 @@ def test_refresh_points_a_project_manifest_at_init(client, mock_entity_client) -
         (RuntimeError("db down"), 500, "the saved manifest is unchanged"),
     ],
 )
-def test_init_twice_reports_a_failed_write_and_tolerates_unreadable_yaml(
-    client, mock_entity_client, monkeypatch, failure, status, says
-) -> None:
-    saved = _saved_project_manifest().model_copy(update={"manifest_yaml": "agent: ["})
-    mock_entity_client.get = AsyncMock(return_value=saved)
+def test_init_twice_reports_a_failed_write(client, mock_entity_client, monkeypatch, failure, status, says) -> None:
+    mock_entity_client.get = AsyncMock(return_value=_saved_project_manifest())
     mock_entity_client.update = AsyncMock(side_effect=failure)
 
     resp = _reinit(client, monkeypatch)
 
     assert resp.status_code == status
     assert says in resp.json()["detail"]
+
+
+def test_a_reinit_over_unreadable_saved_yaml_is_a_409_and_never_writes(client, mock_entity_client, monkeypatch) -> None:
+    """The kept start command, harness and Relay confirmation come from the saved YAML; unreadable is not {}."""
+    saved = _saved_project_manifest().model_copy(update={"manifest_yaml": "agent: ["})
+    mock_entity_client.get = AsyncMock(return_value=saved)
+    monkeypatch.setattr(manifests_module, "download_and_extract_project", lambda *_a, **_k: pytest.fail("read"))
+
+    resp = client.post(
+        "/apis/agent-hardener/v2/workspaces/default/manifests",
+        json={"name": "p1", "source_type": "project", "project_fileset": "default/proj-v2", "update_existing": True},
+    )
+
+    assert resp.status_code == 409
+    assert "saved YAML is unreadable" in resp.json()["detail"]
+    mock_entity_client.update.assert_not_awaited()
 
 
 def test_a_reinit_the_project_cannot_satisfy_never_writes(client, mock_entity_client, monkeypatch) -> None:

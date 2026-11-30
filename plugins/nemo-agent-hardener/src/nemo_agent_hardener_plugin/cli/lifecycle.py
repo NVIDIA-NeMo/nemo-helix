@@ -28,7 +28,7 @@ from nemo_agent_hardener_plugin.cli._shared import (
     preflight_models,
     wait_for_job,
 )
-from nemo_agent_hardener_plugin.config import AgentHardenerConfig
+from nemo_agent_hardener_plugin.config import AgentHardenerConfig, manifest_agent
 from nemo_agent_hardener_plugin.filesets import download_and_extract_project, upload_project_dir
 from nemo_helix_plugin.client.errors import NotFoundError
 
@@ -88,7 +88,16 @@ def _project_init_body(
         _say_unchanged(stored)
         raise typer.Exit(code=1)
 
-    kept = _stored_project_answers(stored)
+    try:
+        kept = _stored_project_answers(stored)
+    except yaml.YAMLError as exc:
+        typer.secho(
+            f"Error: manifest '{(stored or {}).get('name')}' cannot be updated: its saved YAML is unreadable ({exc}).",
+            fg="red",
+        )
+        typer.echo("Fix: pass --name to save the project as a new manifest.")
+        _say_unchanged(stored)
+        raise typer.Exit(code=1) from exc
     try:
         fileset = upload_project_dir(ctx.sdk, root, workspace=ctx.workspace).ref
     except Exception as exc:
@@ -180,15 +189,14 @@ def _say_unchanged(stored: dict[str, Any] | None) -> None:
 
 
 def _stored_project_answers(stored: dict[str, Any] | None) -> dict[str, Any]:
-    """What a saved project manifest already answered that `init` would otherwise ask for."""
+    """What a saved project manifest already answered that `init` would otherwise ask for.
+
+    Raises :class:`yaml.YAMLError` when the saved YAML is unreadable, rather than answering nothing and
+    asking again for settings the operator already gave.
+    """
     if not stored:
         return {}
-    try:
-        data = yaml.safe_load(str(stored.get("manifest_yaml") or "")) or {}
-    except yaml.YAMLError:
-        data = {}
-    agent = data.get("agent") if isinstance(data, dict) else None
-    agent = agent if isinstance(agent, dict) else {}
+    agent = manifest_agent(str(stored.get("manifest_yaml") or ""))
     return {
         "dockerfile": stored.get("dockerfile") or None,
         "binaries": json_string_list(stored.get("binaries")) or None,

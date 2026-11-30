@@ -367,10 +367,31 @@ def test_init_project_dir_on_an_agent_manifest_name_stops_before_uploading(
     assert "created from agent 'default/clockbot'; pass --name" in result.output
 
 
-def test_stored_project_answers_ignore_unreadable_yaml() -> None:
-    answers = lifecycle._stored_project_answers({"manifest_yaml": "agent: [", "dockerfile": "Dockerfile"})
-    assert answers["dockerfile"] == "Dockerfile"
-    assert answers["harness"] is None
+def test_a_reinit_over_unreadable_saved_yaml_stops_before_uploading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unreadable saved YAML is an error, not "nothing answered": the re-init would otherwise ask again."""
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+    from typer.testing import CliRunner
+
+    project = _project(tmp_path)
+    created: dict = {}
+    app = _patch_cli(
+        cli_main,
+        monkeypatch,
+        [],
+        created,
+        project,
+        get=lambda name, *, workspace: {**_saved_project(project.name), "manifest_yaml": "agent: ["},
+    )
+    monkeypatch.setattr(lifecycle, "upload_project_dir", lambda *_a, **_k: pytest.fail("uploaded"))
+    result = CliRunner().invoke(app, ["init", "--project-dir", str(project)])
+
+    assert result.exit_code == 1
+    assert "its saved YAML is unreadable" in result.output
+    assert "Fix: pass --name" in result.output
+    assert f"Manifest '{project.name}' was not changed" in result.output
+    assert not created
 
 
 def test_a_failed_reinit_says_the_saved_manifest_is_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

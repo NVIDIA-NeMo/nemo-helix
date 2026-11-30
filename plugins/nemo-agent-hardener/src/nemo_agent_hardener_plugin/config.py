@@ -99,6 +99,17 @@ def write_private_file(path: Path, body: str) -> None:
     os.chmod(path, 0o600)  # O_CREAT ignores the mode when the file already exists
 
 
+def manifest_agent(manifest_yaml: str) -> dict[str, Any]:
+    """The ``agent`` section of a manifest's YAML text (``{}`` when it has none).
+
+    Raises :class:`yaml.YAMLError` when the text cannot be parsed; each caller turns that into its own
+    error, never into "declares nothing".
+    """
+    data = yaml.safe_load(manifest_yaml) or {}
+    agent = data.get("agent") if isinstance(data, dict) else None
+    return agent if isinstance(agent, dict) else {}
+
+
 def read_manifest_agent(manifest_path: Path) -> dict[str, Any]:
     """The manifest's ``agent`` section (``{}`` when it has none).
 
@@ -106,7 +117,7 @@ def read_manifest_agent(manifest_path: Path) -> dict[str, Any]:
     declares, so treating an unreadable manifest as "declares nothing" would let a run through unchecked.
     """
     try:
-        data = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+        return manifest_agent(manifest_path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise AgentHardenerRunError(
             CATEGORY_MANIFEST,
@@ -114,8 +125,6 @@ def read_manifest_agent(manifest_path: Path) -> dict[str, Any]:
             remediation="Check the manifest path and that it is valid YAML, or re-create it with "
             "`nemo agent-hardener init`.",
         ) from exc
-    agent = data.get("agent") if isinstance(data, dict) else None
-    return agent if isinstance(agent, dict) else {}
 
 
 def declared_secrets(agent: Mapping[str, Any]) -> list[str]:
