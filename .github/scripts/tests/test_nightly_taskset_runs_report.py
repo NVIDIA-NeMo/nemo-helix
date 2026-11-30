@@ -338,6 +338,23 @@ def test_read_artifacts_keeps_row_xml_separate_and_preserves_rows_without_junit(
     ]
 
 
+def test_a_failed_jobs_lookup_still_files_the_red_report() -> None:
+    """Listing the jobs only adds detail: its failure must not suppress the alert."""
+
+    class JobsDown(FakeGitHub):
+        def __call__(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any:
+            if "/actions/runs/" in path:
+                raise RuntimeError("gh api GET .../jobs exited 1: HTTP 502")
+            return super().__call__(method, path, body)
+
+    github = JobsDown()
+
+    outcome = report_module.report(github, make_run(RED_TEST), [], JUNIT_DISPATCH, {})
+
+    assert outcome == {"action": "reported", "stage": "dispatch"}
+    assert ("POST", f"repos/{REPO}/issues") in github.writes()
+
+
 def test_a_failed_job_with_passing_junit_is_listed() -> None:
     """A job can fail after pytest passed, such as in finalization; its green JUnit must not hide the failure."""
     jobs = ({"name": "Kind taskset runs e2e (auth-on, exchange-true, 1)", "conclusion": "failure"},)

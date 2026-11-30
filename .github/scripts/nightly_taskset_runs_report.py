@@ -152,8 +152,15 @@ def failed_rows(rows: Mapping[str, str | None], failed_jobs: Collection[str] = (
 
 
 def failed_job_rows(github: GitHub, run: Run) -> list[str]:
-    """The rows whose e2e matrix job failed, from the run's jobs: a row that failed early may upload no artifact."""
-    body = github("GET", f"repos/{run.repo}/actions/runs/{run.run_id}/jobs?per_page=100")
+    """The rows whose e2e matrix job failed, from the run's jobs: a row that failed early may upload no artifact.
+
+    Only adds detail to a red report, so a failed lookup is a warning and the report goes out without it.
+    """
+    try:
+        body = github("GET", f"repos/{run.repo}/actions/runs/{run.run_id}/jobs?per_page=100")
+    except RuntimeError as exc:
+        print(f"::warning::couldn't list this run's jobs, so rows without artifacts aren't listed: {exc}")
+        return []
     jobs = body.get("jobs", []) if isinstance(body, Mapping) else []
     return sorted(
         f"auth-{m['auth'].removeprefix('auth-')}-exchange-{m['exchange'].removeprefix('exchange-')}-{m['copy']}"
