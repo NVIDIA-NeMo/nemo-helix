@@ -1205,7 +1205,10 @@ def test_build_failure_attributes_pod_logs_to_their_own_jobs(tmp_path: Path) -> 
             assert args[args.index("-n") + 1] == "nemo"
             return done(logs[args[args.index("-n") + 2]])
         assert "--context" in args and args[args.index("--context") + 1] == "kind-e2e"
-        assert "-A" in args and args[args.index("-l") + 1] == "nhx.nvidia.com/job_workspace_id=ws"
+        assert "-A" in args
+        assert (
+            args[args.index("-l") + 1] == "nhx.nvidia.com/job_workspace_id=ws,nhx.nvidia.com/job_type!=storage-cleanup"
+        )
         return done({"items": pods})
 
     driver, _ = make_driver(
@@ -1225,6 +1228,20 @@ def test_build_failure_attributes_pod_logs_to_their_own_jobs(tmp_path: Path) -> 
         {"job": "task-image-build-first", "status": "error", "error": logs["first"], "pods": ["first"]},
         {"job": "task-image-build-second", "status": "error", "error": logs["second"], "pods": ["second"]},
     ]
+
+
+def test_job_pods_leaves_out_storage_cleanup_pods(tmp_path: Path) -> None:
+    calls: list[Sequence[str]] = []
+
+    def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, json.dumps({"items": [pod_body("p1", "j1")]}), "")
+
+    driver, _ = make_driver(tmp_path, lambda *args: done(""), Clock(), kube_context="kind-e2e", kubectl=kubectl)
+
+    assert [pod.name for pod in driver.job_pods()] == ["p1"]
+    selector = calls[0][list(calls[0]).index("-l") + 1]
+    assert selector == f"nhx.nvidia.com/job_workspace_id={driver.workspace},nhx.nvidia.com/job_type!=storage-cleanup"
 
 
 def test_check_workload_identity_passes_when_every_pod_runs_as_the_job_service_account() -> None:

@@ -73,6 +73,8 @@ _CLEANUP_RESERVE = 60.0  # of CLEANUP, kept for the cancels however slow the dia
 #: The Jobs controller's pod labels (``nhx.core.jobs.app.constants``), and who a Job runs as under workload token
 #: exchange: the chart's Job ServiceAccount, acting for the submitter through the projected token.
 _JOB_WORKSPACE_LABEL = "nhx.nvidia.com/job_workspace_id"
+# A storage-cleanup pod only deletes a finished Job's folder: it calls no API and acts for no one.
+_NOT_STORAGE_CLEANUP = "nhx.nvidia.com/job_type!=storage-cleanup"
 _JOB_ID_LABEL = "nhx.nvidia.com/job_id"
 WORKLOAD_SERVICE_ACCOUNT = "nemo-helix-jobs"
 #: How the Jobs controller passes the submitter to a Job when workload token exchange is off.
@@ -587,10 +589,11 @@ class RunDriver:
         return snapshot
 
     def job_pods(self, cap: float = 30) -> list[JobPod]:
-        """The pods of this workspace's Jobs; none without a kube context."""
+        """The pods of this workspace's Jobs, without storage cleanup; none without a kube context."""
         if self._kube_context is None:
             return []
-        args = ["--context", self._kube_context, "get", "pods", "-A", "-l", f"{_JOB_WORKSPACE_LABEL}={self.workspace}"]
+        selector = f"{_JOB_WORKSPACE_LABEL}={self.workspace},{_NOT_STORAGE_CLEANUP}"
+        args = ["--context", self._kube_context, "get", "pods", "-A", "-l", selector]
         out = self._kubectl([*args, "-o", "json"], self.sec_left(cap))
         assert out.returncode == 0, f"[identity] kubectl get pods failed: {out.stderr.strip()}"
         return parse_job_pods(json.loads(out.stdout))
