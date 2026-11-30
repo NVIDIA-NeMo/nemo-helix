@@ -21,7 +21,7 @@ from nhx_sandbox.core.backend import (
     require_own_ref,
 )
 from nhx_sandbox.core.errors import SandboxLost, SandboxNotFound, UnsupportedOperation
-from nhx_sandbox.egress import EgressPolicy
+from nhx_sandbox.egress import EgressPolicy, EgressRule
 from pydantic import ValidationError
 
 # A backend shaped like a managed service: no root, an assigned uid, the platform's egress, one command at a time.
@@ -74,6 +74,19 @@ def test_a_backend_with_per_sandbox_egress_refuses_the_platforms_rules() -> None
     with pytest.raises(UnsupportedOperation):
         require_egress_policy(accepting, "test")
     assert require_egress_policy(SandboxSpec(image="i"), "test") == EgressPolicy()
+
+
+def test_tld_wildcards_are_refused_where_the_backend_cant_allow_them() -> None:
+    broad = SandboxSpec(image="i", egress=EgressPolicy(rules=(EgressRule(target="*.com"),)))
+    narrow = SandboxSpec(
+        image="i",
+        egress=EgressPolicy(rules=(EgressRule(target="*.example.com"), EgressRule(target="*.org", action="deny"))),
+    )
+
+    (reason,) = capability_refusals(PER_SANDBOX, broad, WorkloadNeeds())
+    assert "*.com" in reason
+    assert capability_refusals(PER_SANDBOX, narrow, WorkloadNeeds()) == []
+    assert capability_refusals(_caps(egress_per_sandbox=True, egress_tld_wildcards=True), broad, WorkloadNeeds()) == []
 
 
 def test_every_need_the_backend_cant_meet_is_named() -> None:

@@ -327,6 +327,9 @@ class Capabilities(BaseModel):
     It describes the backend as configured, not any one sandbox. Runners read it to refuse tasks,
     the conformance suite reads it to skip cases that don't apply, and ``capability_refusals`` turns it
     into reasons for ``check``.
+
+    The egress flags say what the backend accepts and reports, and ``isolation`` says what it enforces.
+    A backend with ``Isolation.NONE`` can keep a policy and read it back without blocking anything.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -471,11 +474,14 @@ class SandboxBackend(Protocol):
         """Read one file."""
         ...
 
-    async def upload_dir(self, ref: SandboxRef, path: str, archive: bytes) -> None:
-        """Unpack a gzipped tar into ``path``, creating it. Modes, symlinks and empty directories are kept."""
+    async def upload_archive(self, ref: SandboxRef, path: str, archive: bytes) -> None:
+        """Unpack a tar into ``path``, creating it. Modes, symlinks and empty directories are kept.
+
+        The tar may be plain or gzipped; the backend tells which from its first bytes.
+        """
         ...
 
-    async def download_dir(self, ref: SandboxRef, path: str) -> bytes:
+    async def download_archive(self, ref: SandboxRef, path: str) -> bytes:
         """Return the contents of ``path`` as a gzipped tar, with members relative to ``path``."""
         ...
 
@@ -552,4 +558,18 @@ def capability_refusals(capabilities: Capabilities, spec: SandboxSpec, needs: Wo
             "this backend can't set egress per sandbox, so the task must accept the platform's rules "
             "(PlatformEgress) to run here"
         )
+    elif not capabilities.egress_tld_wildcards and (
+        wildcards := [
+            rule.target for rule in spec.egress.rules if rule.action == "allow" and _is_tld_wildcard(rule.target)
+        ]
+    ):
+        reasons.append(
+            f"the task allows whole top-level domains ({', '.join(wildcards)}), and this backend can't allow "
+            "a wildcard that broad"
+        )
     return reasons
+
+
+def _is_tld_wildcard(target: str) -> bool:
+    """Whether ``target`` is a wildcard on a whole top-level domain, such as ``*.com``."""
+    return target.startswith("*.") and "." not in target[2:]
