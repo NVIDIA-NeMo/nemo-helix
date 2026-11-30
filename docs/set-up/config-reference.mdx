@@ -223,7 +223,7 @@ entities:
   principal_bindings_cache_max_size: 256
   # Enable in-process caching of resolved (issuer, subject) account identities, so each authorization does not query the database. Only active identities are cached. A deactivated account stays authorized on a given replica for up to the TTL. Set via NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_ENABLED. | default: True
   account_identity_cache_enabled: true
-  # TTL in seconds for cached account identities (NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_TTL_SEC). | default: 30.0
+  # TTL in seconds for cached account identities, at most 60 so a deactivated identity cannot stay cached for long (NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_TTL_SEC). | default: 30.0
   account_identity_cache_ttl_sec: 30.0
   # Max distinct (issuer, subject) pairs in the account identity cache before LRU eviction (NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_MAX_SIZE). | default: 4096
   account_identity_cache_max_size: 4096

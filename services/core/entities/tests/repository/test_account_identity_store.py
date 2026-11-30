@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
+from typing import Protocol
 
 import pytest
 from nhx.common.config import Configuration
@@ -10,6 +11,8 @@ from nhx.core.entities.app.repository.account_identity import (
     AccountIdentityStore,
     AccountIdentityUnavailableError,
     _identity_cache,
+    _identity_caches,
+    _IdentityCache,
     evict_account_identity,
 )
 from nhx.core.entities.app.repository.sqlalchemy.models import DBAccount, DBAccountIdentity
@@ -156,24 +159,65 @@ def _count_statements(session_maker: async_sessionmaker[AsyncSession]) -> list[s
     return statements
 
 
-async def _resolve(store: AccountIdentityStore, subject: str = "sub-cache"):
-    return await store.resolve_or_materialize(issuer=ISSUER, subject=subject, subject_claim="sub", account_type="user")
+async def _resolve(store: AccountIdentityStore, subject: str = "sub-cache", *, use_cache: bool = True):
+    return await store.resolve_or_materialize(
+        issuer=ISSUER, subject=subject, subject_claim="sub", account_type="user", use_cache=use_cache
+    )
+
+
+_CACHE_ENV_VARS = (
+    "NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_ENABLED",
+    "NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_TTL_SEC",
+    "NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_MAX_SIZE",
+)
 
 
 @pytest.fixture
-def cache_config() -> Iterator[Callable[..., None]]:
-    """Override the entities config for one test."""
+def no_cache_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop the identity cache settings from the environment, which outranks constructor arguments."""
+    for name in _CACHE_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
 
-    def configure(**fields: object) -> None:
-        Configuration.set_override(EntitiesConfig(**fields))
 
+class CacheConfigurer(Protocol):
+    def __call__(self, *, enabled: bool = True, ttl_sec: float = 30.0, max_size: int = 4096) -> None: ...
+
+
+@pytest.fixture
+def cache_config(monkeypatch: pytest.MonkeyPatch) -> Iterator[CacheConfigurer]:
+    """Set the identity cache settings for one test, whatever the surrounding environment says.
+
+    Environment variables outrank constructor arguments in ``EntitiesConfig``, so the settings go through
+    them; a developer's or CI's own opt-out cannot change what a test exercises.
+    """
+
+    def configure(*, enabled: bool = True, ttl_sec: float = 30.0, max_size: int = 4096) -> None:
+        monkeypatch.setenv(_CACHE_ENV_VARS[0], str(enabled).lower())
+        monkeypatch.setenv(_CACHE_ENV_VARS[1], str(ttl_sec))
+        monkeypatch.setenv(_CACHE_ENV_VARS[2], str(max_size))
+        Configuration.set_override(EntitiesConfig())
+
+    configure()
     yield configure
     Configuration.clear_override(EntitiesConfig)
 
 
+class _Clock:
+    """A settable monotonic clock for the identity cache."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
 @pytest.mark.asyncio
 async def test_cached_identity_resolves_without_a_database_query(session_maker, cache_config):
-    cache_config(account_identity_cache_enabled=True)
+    cache_config()
     store = AccountIdentityStore(session_maker)
     first = await _resolve(store)
     statements = _count_statements(session_maker)
@@ -187,7 +231,7 @@ async def test_cached_identity_resolves_without_a_database_query(session_maker, 
 @pytest.mark.asyncio
 async def test_each_session_maker_has_its_own_cache(session_maker, cache_config):
     """A maker that never cached an identity reads the database once, then serves it from its own cache."""
-    cache_config(account_identity_cache_enabled=True)
+    cache_config()
     created = await _resolve(AccountIdentityStore(session_maker))
     other = async_sessionmaker(bind=session_maker.kw["bind"], class_=AsyncSession, expire_on_commit=False)
     store = AccountIdentityStore(other)
@@ -202,7 +246,7 @@ async def test_each_session_maker_has_its_own_cache(session_maker, cache_config)
 
 @pytest.mark.asyncio
 async def test_disabled_cache_queries_every_time(session_maker, cache_config):
-    cache_config(account_identity_cache_enabled=False)
+    cache_config(enabled=False)
     store = AccountIdentityStore(session_maker)
     await _resolve(store)
     statements = _count_statements(session_maker)
@@ -214,7 +258,7 @@ async def test_disabled_cache_queries_every_time(session_maker, cache_config):
 
 @pytest.mark.asyncio
 async def test_cached_identity_survives_deactivation_only_until_the_ttl(session_maker, cache_config):
-    cache_config(account_identity_cache_enabled=True, account_identity_cache_ttl_sec=60)
+    cache_config(ttl_sec=60)
     store = AccountIdentityStore(session_maker)
     await _resolve(store)
     async with session_maker() as session, session.begin():
@@ -231,7 +275,7 @@ async def test_cached_identity_survives_deactivation_only_until_the_ttl(session_
 
 @pytest.mark.asyncio
 async def test_inactive_identity_is_never_cached(session_maker, cache_config):
-    cache_config(account_identity_cache_enabled=True)
+    cache_config()
     store = AccountIdentityStore(session_maker)
     await _resolve(store)
     async with session_maker() as session, session.begin():
@@ -249,7 +293,7 @@ async def test_inactive_identity_is_never_cached(session_maker, cache_config):
 
 @pytest.mark.asyncio
 async def test_evicted_identity_is_read_from_the_database_again(session_maker, cache_config):
-    cache_config(account_identity_cache_enabled=True)
+    cache_config()
     store = AccountIdentityStore(session_maker)
     await _resolve(store)
     async with session_maker() as session, session.begin():
@@ -266,7 +310,7 @@ async def test_lookup_in_flight_during_an_eviction_does_not_repopulate_the_cache
     session_maker, cache_config, monkeypatch
 ):
     """A lookup that read the row before the eviction must not publish it afterwards."""
-    cache_config(account_identity_cache_enabled=True)
+    cache_config()
     store = AccountIdentityStore(session_maker)
     await _resolve(store)
     evict_account_identity(session_maker, issuer=ISSUER, subject="sub-cache")
@@ -290,6 +334,114 @@ async def test_lookup_in_flight_during_an_eviction_does_not_repopulate_the_cache
     assert (ISSUER, "sub-cache") in cache
 
 
-def test_non_positive_cache_ttl_is_rejected():
+@pytest.mark.asyncio
+async def test_use_cache_false_reads_the_database_and_drops_a_stale_active_entry(session_maker, cache_config):
+    """Issuing a credential must see a disabled identity even while its cached copy is still live."""
+    store = AccountIdentityStore(session_maker)
+    await _resolve(store)
+    async with session_maker() as session, session.begin():
+        await session.execute(update(DBAccountIdentity).values(status="disabled"))
+    await _resolve(store)  # the cached copy still says active
+
+    with pytest.raises(AccountIdentityUnavailableError):
+        await _resolve(store, use_cache=False)
+
+    with pytest.raises(AccountIdentityUnavailableError):  # ordinary lookups on this replica now reject it too
+        await _resolve(store)
+
+
+@pytest.mark.asyncio
+async def test_use_cache_false_queries_the_database_for_an_active_identity(session_maker, cache_config):
+    store = AccountIdentityStore(session_maker)
+    first = await _resolve(store)
+    statements = _count_statements(session_maker)
+
+    assert await _resolve(store, use_cache=False) == first
+
+    assert statements != []
+
+
+@pytest.fixture
+def clocked_cache(session_maker, cache_config) -> _Clock:
+    """Give ``session_maker`` an identity cache whose clock the test controls."""
+    clock = _Clock(1000.0)
+    _identity_caches[session_maker] = _IdentityCache(maxsize=16, ttl=30, timer=clock)
+    return clock
+
+
+@pytest.mark.asyncio
+async def test_a_delayed_lookup_does_not_restart_the_ttl(session_maker, clocked_cache, monkeypatch):
+    """The TTL runs from when the lookup began, so a slow lookup cannot extend how long an old read is served."""
+    store = AccountIdentityStore(session_maker)
+    await _resolve(store)
+    cache = _identity_cache(session_maker)
+    assert cache is not None
+    cache.clear()
+    read_row = store.get_active_identity
+
+    async def read_then_stall(*, issuer: str, subject: str):
+        record = await read_row(issuer=issuer, subject=subject)
+        clocked_cache.advance(20)  # the lookup stalls after reading the active row
+        return record
+
+    monkeypatch.setattr(store, "get_active_identity", read_then_stall)
+    await _resolve(store)  # began at t=1000, so it is good until t=1030, not t=1050
+    monkeypatch.setattr(store, "get_active_identity", read_row)
+    async with session_maker() as session, session.begin():
+        await session.execute(update(DBAccountIdentity).values(status="disabled"))
+
+    clocked_cache.advance(5)  # t=1025: inside the original window
+    await _resolve(store)
+    clocked_cache.advance(10)  # t=1035: past it, though inside a window restarted at t=1020
+    with pytest.raises(AccountIdentityUnavailableError):
+        await _resolve(store)
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_that_outlives_the_ttl_is_not_cached(session_maker, clocked_cache, monkeypatch):
+    store = AccountIdentityStore(session_maker)
+    await _resolve(store)
+    cache = _identity_cache(session_maker)
+    assert cache is not None
+    cache.clear()
+    read_row = store.get_active_identity
+
+    async def read_then_stall(*, issuer: str, subject: str):
+        record = await read_row(issuer=issuer, subject=subject)
+        clocked_cache.advance(31)
+        return record
+
+    monkeypatch.setattr(store, "get_active_identity", read_then_stall)
+
+    assert (await _resolve(store)).account_id.startswith("account-")  # the caller still gets its record
+
+    assert (ISSUER, "sub-cache") not in cache
+
+
+def test_cache_settings_ignore_an_opt_out_in_the_surrounding_environment(monkeypatch, cache_config):
+    monkeypatch.setenv(_CACHE_ENV_VARS[0], "false")
+
+    cache_config()
+
+    assert EntitiesConfig.get().account_identity_cache_enabled is True
+
+
+@pytest.mark.parametrize("ttl", [0, -1, 61, float("inf"), float("nan")])
+def test_out_of_range_cache_ttl_is_rejected(ttl, no_cache_env):
     with pytest.raises(ValidationError):
-        EntitiesConfig(account_identity_cache_ttl_sec=0)
+        EntitiesConfig(account_identity_cache_ttl_sec=ttl)
+
+
+@pytest.mark.parametrize("ttl", ["0", "61", "inf"])
+def test_out_of_range_cache_ttl_is_rejected_from_the_environment(monkeypatch, ttl):
+    monkeypatch.setenv(_CACHE_ENV_VARS[1], ttl)
+
+    with pytest.raises(ValidationError):
+        EntitiesConfig()
+
+
+@pytest.mark.parametrize("ttl", ["0.5", "30", "60"])
+def test_in_range_cache_ttl_is_accepted_from_the_environment(monkeypatch, ttl):
+    monkeypatch.setenv(_CACHE_ENV_VARS[1], ttl)
+
+    assert EntitiesConfig().account_identity_cache_ttl_sec == float(ttl)
