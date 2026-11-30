@@ -12,7 +12,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
-from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, UnprocessableEntityError
+from nemo_helix_plugin.client.errors import (
+    ConflictError,
+    InternalServerError,
+    NemoTransportError,
+    RateLimitError,
+    UnprocessableEntityError,
+)
+from nemo_helix_plugin.client.retry import is_retryable
 from nemo_helix_plugin.dependencies import get_entity_client, get_nemo_client
 from nemo_helix_plugin.jobs.api_factory import (
     ContainerSpec,
@@ -75,8 +82,11 @@ def _compile(workspace: str, input_spec: _Spec, spec: _Spec, *args: object) -> H
     return HelixJobSpec(steps=[HelixJobStep(name="work", executor=executor, config={"label": spec.label})])
 
 
+_JOBS_REQUEST = httpx.Request("POST", "http://jobs/apis/jobs/v2")
+
+
 def _http_error(error: type[Exception], status_code: int) -> Exception:
-    return error(httpx.Response(status_code, request=httpx.Request("POST", "http://jobs/apis/jobs/v2")))
+    return error(httpx.Response(status_code, request=_JOBS_REQUEST))
 
 
 def _post(
@@ -146,11 +156,41 @@ def test_a_job_type_that_stores_its_spec_as_is_keeps_the_retries() -> None:
     jobs.with_retry.assert_not_called()
 
 
-def test_the_create_of_a_job_that_stored_its_spec_is_sent_once() -> None:
+def _create_retry_policy() -> Any:
     _, jobs = _post(_Storer())
-
     [(policy,), _] = jobs.with_retry.call_args
-    assert policy.max_retries == 0
+    return policy
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.ConnectError("refused", request=_JOBS_REQUEST), httpx.Response(429, request=_JOBS_REQUEST)],
+    ids=["never connected", "rate limited"],
+)
+def test_the_create_of_a_job_that_stored_its_spec_is_resent_after_a_try_jobs_cannot_have_acted_on(
+    failure: httpx.Response | httpx.TransportError,
+) -> None:
+    policy = _create_retry_policy()
+
+    assert policy.max_retries > 0
+    assert is_retryable(policy, failure)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("no reply", request=_JOBS_REQUEST),
+        httpx.RemoteProtocolError("dropped", request=_JOBS_REQUEST),
+        httpx.Response(409, request=_JOBS_REQUEST),
+        httpx.Response(500, request=_JOBS_REQUEST),
+        httpx.Response(503, request=_JOBS_REQUEST),
+    ],
+    ids=["read timeout", "dropped connection", "conflict", "server error", "unavailable"],
+)
+def test_the_create_of_a_job_that_stored_its_spec_is_not_resent_after_a_try_that_may_have_made_it(
+    failure: httpx.Response | httpx.TransportError,
+) -> None:
+    assert not is_retryable(_create_retry_policy(), failure)
 
 
 def test_a_dry_run_stores_nothing() -> None:
@@ -185,11 +225,15 @@ def test_a_spec_that_cannot_be_stored_creates_no_job(refusal: Exception, status:
         (_http_error(UnprocessableEntityError, 422), 1),
         # Sent once, so a 409 refuses this create too, such as for a missing secret or a taken name.
         (_http_error(ConflictError, 409), 1),
-        # Neither of these says whether the job exists.
+        (_http_error(RateLimitError, 429), 1),
+        # Nothing was sent, so no job exists.
+        (NemoTransportError(httpx.ConnectError("refused", request=_JOBS_REQUEST)), 1),
+        # None of these says whether the job exists.
         (_http_error(InternalServerError, 500), 0),
+        (NemoTransportError(httpx.ReadTimeout("no reply", request=_JOBS_REQUEST)), 0),
         (RuntimeError("connection lost"), 0),
     ],
-    ids=["refused", "conflict", "server error", "unknown"],
+    ids=["refused", "conflict", "rate limited", "never connected", "server error", "no reply", "unknown"],
 )
 def test_only_a_refused_job_undoes_what_its_spec_stored(create_error: Exception, discarded: int) -> None:
     storer = _Storer()

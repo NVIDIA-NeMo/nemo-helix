@@ -49,7 +49,7 @@ from fastapi.routing import APIRoute
 from nemo_helix_plugin.authz import AuthzScope
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.dependencies import RequestAuthorizer
-from nemo_helix_plugin.job import job_collection_path_for
+from nemo_helix_plugin.job import NemoJob, job_collection_path_for
 from nemo_helix_plugin.jobs.api_factory import (
     DeferWrite,
     HelixJobResultRoute,
@@ -64,8 +64,6 @@ from nemo_helix_plugin.jobs.spec import HelixJobSpec
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-    from nemo_helix_plugin.job import NemoJob
 
 
 def add_job_routes(
@@ -332,7 +330,7 @@ def _adapt_compile(
     return compile_adapter
 
 
-def _adapt_store_spec(job_cls: type["NemoJob"]) -> SpecStorer | None:
+def _adapt_store_spec(job_cls: type[NemoJob]) -> SpecStorer | None:
     """Bridge ``NemoJob.store_spec`` to the factory's ``store_spec`` for a job type that sets ``stored_spec_schema``."""
     if job_cls.stored_spec_schema is None:
         return None

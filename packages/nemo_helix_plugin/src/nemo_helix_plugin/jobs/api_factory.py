@@ -40,7 +40,8 @@ from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
 from nemo_helix_plugin.authz import GENERATED_ROUTE_CALLERS, AuthzScope, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError
+from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError, NemoTransportError
+from nemo_helix_plugin.client.retry import body_was_sent
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.dependencies import (
@@ -164,6 +165,16 @@ _JOB_PERMISSION_DESCRIPTIONS: dict[str, str] = {
 # on typed definition updates; direct core Jobs updates remain a generic surface. The factory
 # strips this reserved field before validating or returning the plugin's public spec.
 _JOB_ROUTE_DISCRIMINATOR_SPEC_KEY = "_nemo_job_route"
+
+#: Retries for creating a job that stored its spec: only after a try the Jobs service can't have acted on, a
+#: connection that never opened or a 429. Every refusal then answers the only try that could have made the job,
+#: so undoing what the spec stored can't break a job an earlier try made.
+_STORED_SPEC_CREATE_RETRY = RetryPolicy(
+    max_retries=2,
+    retryable_status_codes=(429,),
+    retry_all_server_errors=False,
+    resend_after_body_sent=False,
+)
 
 JobConfigT = TypeVar("JobConfigT", bound=BaseModel)
 JobInputT = TypeVar("JobInputT", bound=BaseModel)
@@ -1449,7 +1460,8 @@ def job_route_factory(
                     and not isinstance(job_spec, job_output)
                 ):
                     # The job's replies render another schema (``NemoJob.stored_spec_schema``), so the spec is
-                    # shown as they would show it once stored.
+                    # rendered through it too. Nothing is stored yet, so a job that keeps its spec's parts
+                    # elsewhere once created (agent-evaluate's tasks file) still shows them inline here.
                     preview = handle_job_spec_mismatch(job_output, job_spec.model_dump(mode="json"))
                 return TypedJobResponse(
                     name=dry_run_name,
@@ -1515,9 +1527,7 @@ def job_route_factory(
 
             jobs = AsyncJobsClient.from_client(async_client)
             if stored is not None:
-                # Sent once: after a resend, a refusal could answer a retry whose earlier try made the job,
-                # and undoing the stored writes would then break that job.
-                jobs = jobs.with_retry(RetryPolicy(max_retries=0))
+                jobs = jobs.with_retry(_STORED_SPEC_CREATE_RETRY)
             try:
                 job_resp = (
                     await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))
@@ -1525,6 +1535,11 @@ def job_route_factory(
             except HTTPClientError:
                 # A refused job owns nothing it stored. A 5xx or a lost reply leaves the job unknown, so those keep it.
                 if stored is not None:
+                    await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
+                raise
+            except NemoTransportError as exc:
+                # A connection that never opened sent nothing, so no job exists to own what the spec stored.
+                if stored is not None and not body_was_sent(exc.error):
                     await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
                 raise
             return from_response(job_resp)

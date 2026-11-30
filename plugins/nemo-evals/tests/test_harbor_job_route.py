@@ -154,8 +154,10 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
             "metadata": [],
         }
     ]
-    # The create is sent once, so a refusal can safely undo the file.
-    assert [policy.max_retries for policy in jobs.retry_policies] == [0]
+    # The create is resent only after a try the Jobs service can't have acted on, so a refusal can safely undo the file.
+    [policy] = jobs.retry_policies
+    assert policy.retryable_status_codes == (429,)
+    assert not policy.retry_all_server_errors and not policy.resend_after_body_sent
     # The job keeps its tasks in a file, and its record and reply only count them.
     [tasks_file] = written
     assert json.loads(tasks_file["body"])["tasks"] == expected
