@@ -91,6 +91,10 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
       await queryClient.invalidateQueries({
         queryKey: getFilesetFilesQueryKey(workspace, filesetName),
       });
+      // Removed while the listing refreshed.
+      if (controller.signal.aborted) {
+        return;
+      }
       setUpload({ item: { ...item, status: 'success' }, path: uploaded.path });
       onUploaded(uploaded);
     } catch (error) {

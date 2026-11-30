@@ -316,6 +316,49 @@ describe('FilesetFilePickerCore uploads', () => {
     expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['still loading', 'Loading files…', () => new Promise<never>(() => {})],
+    ['failed to load', "Couldn't load files", () => Promise.reject(new Error('boom'))],
+  ])(
+    'offers no upload while the file listing is %s',
+    async (_case, emptyMessage, listing: () => ReturnType<ListFilesetFiles>) => {
+      listFilesetFiles.mockImplementation(listing);
+      render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+      await waitFor(() => expect(retrieveFileset).toHaveBeenCalled());
+
+      await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
+      await waitFor(() =>
+        expect(
+          screen
+            .getAllByRole('listbox')
+            .some((listbox) => listbox.getAttribute('data-empty-message') === emptyMessage)
+        ).toBe(true)
+      );
+
+      expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+    }
+  );
+
+  it('does not select an upload removed while the listing refreshes', async () => {
+    const onValue = vi.fn();
+    let release: (files: FilesetFileOutput[]) => void = () => {};
+    uploadFile.mockImplementation(async (_workspace, _name, path) => {
+      listFilesetFiles.mockImplementation(
+        () => new Promise((resolve) => (release = (files) => resolve({ data: files })))
+      );
+      return file(path);
+    });
+    render(withQueryClient(<Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />));
+
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+    await waitFor(() => expect(listFilesetFiles).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
+    release([file('a.csv'), file('new.csv')]);
+
+    expect(await uploadInput()).toBeInTheDocument();
+    expect(onValue).not.toHaveBeenCalledWith({ filesetRef: 'default/eval-a', filePath: 'new.csv' });
+  });
+
   it('offers no upload without an upload fetcher', async () => {
     render(withQueryClient(<Harness initial={picked} />));
     await screen.findByRole('combobox', { name: 'File' });

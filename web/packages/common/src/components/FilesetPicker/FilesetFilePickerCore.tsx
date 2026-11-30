@@ -75,7 +75,7 @@ export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
   const fileFieldId = useId();
   const [uploading, setUploading] = useState(false);
   const { workspace, name } = getPartsFromReference(value.filesetRef ?? '');
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, isSuccess } = useQuery({
     queryKey: getFilesetFilesQueryKey(workspace, name),
     queryFn: ({ signal }) => listFilesetFiles(workspace, name, undefined, signal),
     enabled: Boolean(value.filesetRef && name),
@@ -135,7 +135,8 @@ export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
           )}
         </FormField>
       ) : null}
-      {value.filesetRef && uploadFile && fileset?.storage.type === 'local' ? (
+      {/* The duplicate-name check needs the listing, or an upload could overwrite a file. */}
+      {value.filesetRef && uploadFile && isSuccess && fileset?.storage.type === 'local' ? (
         <FilesetFileUpload
           key={value.filesetRef}
           workspace={workspace}
