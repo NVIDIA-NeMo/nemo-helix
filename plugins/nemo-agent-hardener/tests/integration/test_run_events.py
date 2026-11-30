@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run events against a real (SQLite) Entity Store: ingest, ordered reads, resends, legacy runs, deletion."""
+"""Run events against a real (SQLite) Entity Store: ingest, ordered reads, resends, deletion."""
 
 from __future__ import annotations
 

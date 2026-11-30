@@ -11,7 +11,6 @@ take different numbers.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -27,8 +26,6 @@ from nemo_helix_plugin.entity_client import (
 )
 from nemo_helix_plugin.filter_ops import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from pydantic import BaseModel, Field
-
-logger = logging.getLogger(__name__)
 
 _EVENT_PAGE_SIZE = 200
 _SEQ_ATTEMPTS = 5

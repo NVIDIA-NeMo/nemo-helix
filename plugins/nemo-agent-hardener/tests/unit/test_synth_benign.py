@@ -14,7 +14,6 @@ import pytest
 import yaml
 from _doubles import make_job_context, make_sdk
 from nemo_agent_hardener_plugin.cli import _shared, war_game
-from nemo_agent_hardener_plugin.jobs import _common
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.job_context import JobContext
 from typer.testing import CliRunner
@@ -22,10 +21,7 @@ from typer.testing import CliRunner
 _HEADER = "tool,payload,label,rationale,persona\n"
 
 
-@pytest.fixture(autouse=True)
-def _no_provisioned_inference_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The jobs here run against SDK doubles that are not real clients, so no provisioned key is looked up."""
-    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: None)
+pytestmark = pytest.mark.usefixtures("no_provisioned_inference_key")
 
 
 def _ctx(tmp_path: Path, workspace: str = "ws1") -> JobContext:

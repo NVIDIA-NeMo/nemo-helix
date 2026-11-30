@@ -28,11 +28,7 @@ from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.job_context import JobContext
 
-
-@pytest.fixture(autouse=True)
-def _no_provisioned_inference_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The jobs here run against SDK doubles that are not real clients, so no provisioned key is looked up."""
-    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: None)
+pytestmark = pytest.mark.usefixtures("no_provisioned_inference_key")
 
 
 def _provisioned_config(tmp_path: Path) -> AgentHardenerConfig:

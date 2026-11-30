@@ -631,6 +631,12 @@ class EventIn(BaseModel):
 
     event: str
     payload: JsonMap = Field(default_factory=dict)
+    sink_id: str | None = Field(
+        default=None, description="Id of the sending process's sink; with `seq`, makes a resent event idempotent."
+    )
+    seq: int | None = Field(
+        default=None, ge=1, description="The sender's own counter for this event, increasing within one `sink_id`."
+    )
 
 
 class EventsResponse(BaseModel):

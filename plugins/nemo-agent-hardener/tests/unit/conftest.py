@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from nemo_agent_hardener_plugin import sdk as sdk_module
 from nemo_agent_hardener_plugin.cli import _shared as shared_module
+from nemo_agent_hardener_plugin.jobs import _common as common_module
 from nemo_agent_hardener_plugin.jobs import manifest as manifest_module
 from nemo_agent_hardener_plugin.jobs import records as records_module
 from nemo_helix_plugin.jobs import executor as executor_module
@@ -106,3 +107,9 @@ def _fake_jobs_profiles(monkeypatch: pytest.MonkeyPatch, execution_profiles: lis
 
     jobs_client = SimpleNamespace(get_execution_profiles=_get_execution_profiles)
     monkeypatch.setattr(executor_module, "client_from_platform", lambda *_a: jobs_client)
+
+
+@pytest.fixture
+def no_provisioned_inference_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For jobs run against SDK doubles that are not real clients: no provisioned model key is looked up."""
+    monkeypatch.setattr(common_module, "resolve_model_key", lambda *_a, **_k: None)

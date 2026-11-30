@@ -337,10 +337,7 @@ class AgentHardenerRunJob(NemoJob):
                 HelixJobStep(
                     name="war-game",
                     executor=executor,
-                    config={
-                        **war_game.model_dump(mode="json"),
-                        **({"run_name": run_name} if run_name else {}),
-                    },
+                    config={**war_game.model_dump(mode="json"), **({"run_name": run_name} if run_name else {})},
                     environment=environment,
                 ),
             ],

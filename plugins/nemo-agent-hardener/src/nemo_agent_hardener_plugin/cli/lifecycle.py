@@ -590,6 +590,7 @@ def register(app: typer.Typer) -> None:
         )
 
     @app.command()
+    @api_errors
     def status(
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace to read runs from."),
         limit: int = typer.Option(5, "--limit", help="How many recent runs to show."),

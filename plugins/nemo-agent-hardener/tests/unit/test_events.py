@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for the event relay: the job's sink identity and the legacy fileset read.
+"""Unit tests for the event relay: the job's sink identity.
 
 Ingest and reads against a real Entity Store are in ``tests/integration/test_run_events.py``.
 """
