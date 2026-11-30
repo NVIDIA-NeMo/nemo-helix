@@ -1053,9 +1053,10 @@ def job_route_factory(
             step's execution profile is configured.
         store_spec: Turns a create's canonical spec into the spec the job stores, an instance of
             ``job_output``, writing what the job keeps outside its record. It runs after compile, never on a
-            dry run. The route sends that create once, without retries, so a refusal means no job was made:
-            when the Jobs service refuses the job with a 4xx, it undoes those writes. A 5xx or a lost reply
-            leaves the job's existence unknown, so the writes stay. A job route that stores its spec refuses
+            dry run. The route resends that create only after a try the Jobs service can't have acted on, so a
+            refusal means no job was made: when the Jobs service refuses the job with a 4xx, or the
+            connection never opened, it undoes those writes. A 5xx or a lost reply leaves the job's existence
+            unknown, so the writes stay. A job route that stores its spec refuses
             a ``PATCH`` that sets ``spec`` with 422, since an update would store a canonical spec as is;
             ``description`` can still change.
 

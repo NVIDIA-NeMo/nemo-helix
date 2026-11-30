@@ -417,18 +417,31 @@ class _AgentEvalJobBase(NemoJob):
         """Keep the job's resolved tasks and trials in a file, so its record doesn't grow with them.
 
         The job stores its settings, its task count and the file, ``tasks.json`` in a new fileset with a random name
-        (:func:`~nemo_evals.jobs.attempt_tasks.freeze_tasks_in_file`). Its replies show that file. Helix never
-        deletes the fileset; that's left to the user.
+        (:func:`~nemo_evals.jobs.attempt_tasks.freeze_tasks_in_file`). Its replies show that file. The worker
+        deletes the fileset once the job succeeds; a job that fails or is cancelled keeps it.
+
+        The returned ``discard``, which the route calls when the job is refused, deletes that fileset and the
+        registered agent's files snapshot resolution took, since no job will own either.
         """
         assert isinstance(spec, AgentEvalSpec)
         try:
-            return await freeze_tasks_in_file(spec, workspace=workspace, job_name=job_name, async_client=async_sdk)
+            stored = await freeze_tasks_in_file(spec, workspace=workspace, job_name=job_name, async_client=async_sdk)
         except Exception as exc:
             # As in ``compile``: a submission that fails here creates no job to own the agent's files snapshot.
             await _discard_resolved_agent_files(spec.target, async_sdk)
             if isinstance(exc, PlanStoragePermissionDeniedError):
                 raise PermissionError(str(exc)) from exc
             raise
+        discard_tasks_file = stored.discard
+
+        async def discard() -> None:
+            try:
+                if discard_tasks_file is not None:
+                    await discard_tasks_file()
+            finally:
+                await _discard_resolved_agent_files(spec.target, async_sdk)
+
+        return StoredJobSpec(spec=stored.spec, discard=discard)
 
     @classmethod
     async def compile(
@@ -902,9 +915,10 @@ class _AgentEvalJobBase(NemoJob):
                 async_client=async_client,
             )
 
-        # The run is complete and its bundle durable; the files snapshot taken at submit has served its
-        # purpose (the staged copy stays on job storage). A failed run keeps it for the retry.
-        if self.discard_agent_files:
+        # The run is complete and its bundle durable, so the files snapshot taken at submit has served its
+        # purpose. A run that scored nothing ends the job in error, and a rerun stages the agent's files from
+        # the snapshot again, so it stays, as it does for a run that raised.
+        if self.discard_agent_files and not outcome.failed:
             discard_snapshot_sync(spec.target, platform_client)
 
         return output

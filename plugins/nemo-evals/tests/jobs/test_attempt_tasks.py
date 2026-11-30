@@ -51,7 +51,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
-from nemo_helix_plugin.jobs.types import HelixJobAttemptResponse, HelixJobSpec, HelixJobStatus
+from nemo_helix_plugin.jobs.types import HelixJobAttemptResponse, HelixJobSpec, HelixJobStatus, StoredJobSpec
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput
 
 BASE = "http://platform.test"
@@ -780,6 +780,44 @@ async def test_a_job_whose_tasks_cannot_be_frozen_gives_back_the_agents_files(
     # No job will own the registered agent's files snapshot that resolution took.
     assert discarded == [harbor_spec.target]
     assert isinstance(caught.value, raised)
+
+
+@pytest.mark.parametrize("tasks_file_deleted", [True, False], ids=["deleted", "delete failed"])
+async def test_a_refused_job_gives_back_its_tasks_file_and_the_agents_files(
+    harbor_spec: AgentEvalSpec, tasks_file_deleted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    undone: list[str] = []
+    shown = AgentEvalOutputSpec.keeping_tasks_in(harbor_spec, _TASKS_FILE)
+
+    async def delete_tasks_file() -> None:
+        undone.append("tasks file")
+        if not tasks_file_deleted:
+            raise RuntimeError("files are down")
+
+    async def freeze(*_: object, **__: object) -> StoredJobSpec:
+        return StoredJobSpec(spec=shown, discard=delete_tasks_file)
+
+    async def discard_agent_files(target: object, async_sdk: object) -> None:
+        del async_sdk
+        assert target == harbor_spec.target
+        undone.append("agent files")
+
+    monkeypatch.setattr("nemo_evals.jobs.agent_evaluate.freeze_tasks_in_file", freeze)
+    monkeypatch.setattr("nemo_evals.jobs.agent_evaluate._discard_resolved_agent_files", discard_agent_files)
+    async with AsyncNemoClient(base_url=BASE, workspace="default") as client:
+        stored = await AgentEvalJob.store_spec(harbor_spec, workspace="default", job_name=JOB, async_sdk=client)
+        # Storing gives nothing back: the job may yet be created.
+        assert stored.spec is shown and undone == []
+        assert stored.discard is not None
+        if tasks_file_deleted:
+            await stored.discard()
+        else:
+            # The route logs this and still answers with the refusal.
+            with pytest.raises(RuntimeError, match="files are down"):
+                await stored.discard()
+
+    # The Jobs service refused the job, so no job will own the tasks file or the agent's files snapshot.
+    assert undone == ["tasks file", "agent files"]
 
 
 # --- Taskset-run task Jobs ---------------------------------------------------------------------------------

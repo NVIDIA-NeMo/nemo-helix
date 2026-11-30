@@ -256,8 +256,8 @@ class StoredJobSpec:
             something outside the record, ``spec`` should bind it with a digest that the job's reader checks
             before using it, as agent-evaluate's ``frozen_tasks.digest`` does.
         discard: Undoes what storing the spec wrote outside the record. The job route calls it when the Jobs
-            service refuses the job with a 4xx, so no job will own those writes. A 5xx or a lost reply leaves the
-            job's existence unknown, so the route doesn't call it.
+            service refuses the job with a 4xx, or when the create's connection never opened, so no job will own
+            those writes. A 5xx or a lost reply leaves the job's existence unknown, so the route doesn't call it.
     """
 
     spec: BaseModel
