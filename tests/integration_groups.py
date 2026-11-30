@@ -21,12 +21,9 @@ import pytest
 #: prefix claims belongs to ``DEFAULT_GROUP``. Rebalance with CI JUnit durations when one group
 #: becomes the lane's long pole.
 INTEGRATION_GROUPS: dict[str, tuple[str, ...]] = {
-    # Every auth test: the auth service's own suite and the cross-service tests/auth suite.
-    "auth": ("services/core/auth", "tests/auth"),
-    # The rest of services/core: models, secrets, files, inference gateway, jobs, entities.
-    "core": ("services/core",),
+    "auth": ("services/core/auth", "services/core/inference-gateway", "services/core/jobs"),
+    "models": ("services/core/models", "services/core/secrets", "services/core/files", "plugins/nemo-evals"),
     "services": ("services",),
-    # Plugins, packages and the other root tests.
     "platform": (),
 }
 DEFAULT_GROUP = "platform"

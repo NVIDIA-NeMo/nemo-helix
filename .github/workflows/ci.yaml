@@ -1173,7 +1173,7 @@ jobs:
       matrix:
         # Path-prefix allocation balanced on JUnit durations; see tests/integration_groups.py. The
         # coverage-comment job lists the same groups.
-        group: [auth, core, services, platform]
+        group: [auth, models, services, platform]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -2053,7 +2053,7 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          for group in auth core services platform; do
+          for group in auth models services platform; do
             test -s "integration-coverage/groups/python-integration-test-results-${group}/.coverage"
           done
           uvx --from coverage==7.15.3 coverage combine --keep integration-coverage/groups/*/.coverage
