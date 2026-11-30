@@ -238,7 +238,7 @@
         {
           "package": {
             "name": "authlib",
-            "version": "1.7.2",
+            "version": "1.9.10",
             "ecosystem": "PyPI"
           },
           "licenses": [
