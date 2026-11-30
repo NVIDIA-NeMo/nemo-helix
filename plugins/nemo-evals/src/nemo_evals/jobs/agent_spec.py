@@ -31,6 +31,7 @@ from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, v
 from nemo_evals.jobs.publication_spec import PublicationSpec
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_helix_plugin.agents.types import EnvironmentSpecInline
+from nemo_helix_plugin.models.refs import split_adapter_ref
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
@@ -243,7 +244,9 @@ class HarborGatewayModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ref: ModelRef = Field(
-        description="A model the Inference Gateway serves, as `workspace/name`: a model or a VirtualModel. The "
+        description="A model the Inference Gateway serves, as `workspace/name`: a model or a VirtualModel. A LoRA "
+        "adapter is named by its base model and the adapter, `workspace/name&adapters/workspace/adapter`; it needs "
+        "an OpenAI-style agent and cannot be used with `closed_book`. The "
         "agent must declare an OpenAI- or Anthropic-style model connection, or take its provider from the model "
         "name, as `codex`, `claude-code`, `aider`, `goose` and `openhands` do; an agent of that last kind calls "
         "the gateway's OpenAI-style route and is given the model as `openai/<name>`. Other agents are refused."
@@ -445,6 +448,16 @@ class HarborRunnerTarget(_EvalTarget):
                 'an OpenAI- or Anthropic-style provider. Give the model as `{"name": ...}` instead.'
             )
         validate_gateway_env(env, self.env_vars, self.env_secrets)
+        if split_adapter_ref(self.gateway_model.root)[1] is not None:
+            if env.api_style != "openai":
+                raise ValueError(
+                    f"Harbor agent {self.source.name!r} calls the gateway in Anthropic style, which does not serve a "
+                    "LoRA adapter; use an OpenAI-style agent."
+                )
+            if self.closed_book:
+                raise ValueError(
+                    "`closed_book` needs a VirtualModel, not a LoRA adapter; give a closed-book VirtualModel."
+                )
         return self
 
     @property
@@ -486,7 +499,10 @@ class HarborRunnerTarget(_EvalTarget):
         if isinstance(source.model, HarborModelName):
             return source.model.name
         env = gateway_agent_env(source.name)
-        return (env.model_prefix if env is not None else "") + source.model.ref.root.partition("/")[2]
+        ref = source.model.ref.root
+        # An adapter is called by its full composite id on the workspace route; a model by its name on its own route.
+        name = ref if split_adapter_ref(ref)[1] is not None else ref.partition("/")[2]
+        return (env.model_prefix if env is not None else "") + name
 
 
 class GymAgentSource(BaseModel):
