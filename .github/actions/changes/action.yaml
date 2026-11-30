@@ -179,6 +179,7 @@ runs:
             - 'packages/nhx_evals_sdk/src/nhx_evals_sdk/agent_eval/**'
             - 'packages/nhx_evals_sdk/tests/agent_eval/test_harbor_*.py'
             - 'packages/nhx_evals_sdk/pyproject.toml'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/evals/client.py'
             - 'plugins/nemo-evals/tests/integration/test_harbor_*.py'
             - 'plugins/nemo-evals/tests/integration/conftest.py'
             - 'plugins/nemo-evals/examples/harbor_taskset/**'
