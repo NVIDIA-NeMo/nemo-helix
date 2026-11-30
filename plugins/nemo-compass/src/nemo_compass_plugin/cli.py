@@ -33,7 +33,6 @@ from nemo_helix_plugin.cli_output import Column, check_output_columns_with_forma
 from nemo_helix_plugin.cli_pagination import PaginationType, collect_offset_pages, warn_if_more_pages
 from nemo_helix_plugin.cli_state import CLIState, cli_state, resolve_cli_workspace, resolve_output_format
 from nemo_helix_plugin.cli_warnings import collect_warnings
-from nemo_helix_plugin.nooa_model_client import configured_fast_model, configured_model_refs
 
 _CONFIG_COLUMNS = [
     Column("agent"),
@@ -111,9 +110,6 @@ class CompassCLI(NemoCLI):
             kwargs.update({key: value for key, value in optional.items() if value is not None})
             if handle_code_generation(CompassClient, "analyze", kwargs, resolved_output_format, state):
                 return
-            for model in dict.fromkeys(model for model in models.values() if model):
-                if warning := model_warning(model):
-                    typer.echo(f"Warning: {warning}", err=True)
             try:
                 response = state.typed_client(CompassClient).analyze(**kwargs)
             except CompassAgentNotFoundError as exc:
@@ -155,12 +151,12 @@ class CompassCLI(NemoCLI):
             """Enable periodic analysis for an agent."""
             state = cli_state(ctx)
             resolved_output_format = resolve_output_format(ctx, output_format)
-            default_model, fast_model = _resolve_model_refs(default_model, fast_model)
-            kwargs = {
-                "workspace": resolve_cli_workspace(ctx, workspace),
-                "agent": agent,
-                "body": EnableAnalysisConfigRequest(default_model=default_model, fast_model=fast_model),
-            }
+            models = _analysis_models(default_model, fast_model)
+            # Each periodic run is submitted with these, so the pair is stored in full.
+            body = EnableAnalysisConfigRequest(
+                default_model=models["default_model"], fast_model=models.get("fast_model", models["default_model"])
+            )
+            kwargs = {"workspace": resolve_cli_workspace(ctx, workspace), "agent": agent, "body": body}
             if handle_code_generation(CompassClient, "enable_analysis_config", kwargs, resolved_output_format, state):
                 return
             response = state.typed_client(CompassClient).enable_analysis_config(**kwargs)
@@ -282,10 +278,12 @@ def _print_list(
         warn_if_more_pages(result, PaginationType.PAGE_NUMBER)
 
 
-def _analysis_models(default_model: str | None, fast_model: str | None) -> dict[str, str | None]:
+def _analysis_models(default_model: str | None, fast_model: str | None) -> dict[str, str]:
     """Fill the models of a Compass run from the CLI config, as ``nemo agents execute`` does.
 
-    The SDK never reads the config, so the CLI passes the models explicitly.
+    The Platform and the SDK never read the operator's CLI config, so the CLI
+    passes the models explicitly. Returns ``default_model``, and ``fast_model``
+    when one is given or configured.
     """
     models = {"default_model": default_model, "fast_model": fast_model}
     given = {key: value for key, value in models.items() if value}
@@ -296,29 +294,8 @@ def _analysis_models(default_model: str | None, fast_model: str | None) -> dict[
         raise click.ClickException(
             "No default model is configured. Run `nemo setup` and select agent models, or pass --default-model."
         )
-    return models
-
-
-def _resolve_model_refs(default_model: str | None, fast_model: str | None) -> tuple[str, str]:
-    pair = _configured_model_pair(default_model, fast_model)
-    for model in dict.fromkeys(pair):
+    filled = {key: value for key, value in models.items() if value}
+    for model in dict.fromkeys(filled.values()):
         if warning := model_warning(model):
             typer.echo(f"Warning: {warning}", err=True)
-    return pair
-
-
-def _configured_model_pair(default_model: str | None, fast_model: str | None) -> tuple[str, str]:
-    """Fill either model ref from the operator's CLI config when not given.
-
-    The Helix process cannot read that config, so the request has to carry
-    the pair; the CLI is where it is known.
-    """
-    if default_model and fast_model:
-        return default_model, fast_model
-    if default_model:
-        return default_model, configured_fast_model() or default_model
-    try:
-        configured = configured_model_refs()
-    except ValueError as exc:
-        raise click.ClickException(f"{exc} Or pass --default-model and --fast-model.") from None
-    return default_model or configured.default, fast_model or configured.fast
+    return filled

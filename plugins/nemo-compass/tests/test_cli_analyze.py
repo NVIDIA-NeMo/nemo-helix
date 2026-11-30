@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,25 +21,12 @@ from nemo_compass_plugin.testing.cli import (
     WireState,
     page_json,
 )
-from nemo_helix_plugin.agents import context_defaults
 from typer.testing import CliRunner
 
 runner = CliRunner()
 
 COMPASS_AGENT = {"name": "compass-analyst", "plugin_managed_agent": {"type": "compass.analyst"}}
 JOB = {"name": "job-1", "status": "created"}
-
-
-@pytest.fixture
-def configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The models chosen at ``nemo setup``, read from the active CLI context."""
-    configured = SimpleNamespace(default_model=CONFIGURED_DEFAULT, fast_model=CONFIGURED_FAST)
-    monkeypatch.setattr(context_defaults, "get_context", lambda: configured)
-
-
-@pytest.fixture
-def unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(context_defaults, "get_context", lambda: SimpleNamespace(default_model=None, fast_model=None))
 
 
 @pytest.fixture
@@ -59,7 +45,7 @@ def _submitted(api: FakeCompassAPI) -> Any:
     return submit.body
 
 
-@pytest.mark.usefixtures("configured", "compass_agent")
+@pytest.mark.usefixtures("configured_models", "compass_agent")
 def test_submits_the_compass_agent_with_the_configured_models(app: typer.Typer, api: FakeCompassAPI) -> None:
     result = _invoke(app, "my-agent")
 
@@ -76,7 +62,7 @@ def test_submits_the_compass_agent_with_the_configured_models(app: typer.Typer, 
     assert "nemo jobs watch job-1 --workspace default" in result.stderr
 
 
-@pytest.mark.usefixtures("configured", "compass_agent")
+@pytest.mark.usefixtures("configured_models", "compass_agent")
 def test_optional_flags_reach_the_context(app: typer.Typer, api: FakeCompassAPI) -> None:
     result = _invoke(
         app,
@@ -105,7 +91,7 @@ def test_optional_flags_reach_the_context(app: typer.Typer, api: FakeCompassAPI)
     assert "Using the configured" not in result.stderr
 
 
-@pytest.mark.usefixtures("configured", "compass_agent")
+@pytest.mark.usefixtures("configured_models", "compass_agent")
 def test_an_explicit_default_model_still_takes_the_configured_fast_model(app: typer.Typer, api: FakeCompassAPI) -> None:
     result = _invoke(app, "my-agent", "--default-model", "default/big")
 
@@ -114,7 +100,7 @@ def test_an_explicit_default_model_still_takes_the_configured_fast_model(app: ty
     assert (context["default_model"], context["fast_model"]) == ("default/big", CONFIGURED_FAST)
 
 
-@pytest.mark.usefixtures("configured", "compass_agent")
+@pytest.mark.usefixtures("configured_models", "compass_agent")
 def test_a_malformed_since_fails_before_any_request(app: typer.Typer, api: FakeCompassAPI) -> None:
     result = _invoke(app, "my-agent", "--since", "last tuesday")
 
@@ -123,7 +109,7 @@ def test_a_malformed_since_fails_before_any_request(app: typer.Typer, api: FakeC
     assert api.requests == []
 
 
-@pytest.mark.usefixtures("unconfigured", "compass_agent")
+@pytest.mark.usefixtures("unconfigured_models", "compass_agent")
 def test_no_model_given_or_configured_fails_before_any_request(app: typer.Typer, api: FakeCompassAPI) -> None:
     result = _invoke(app, "my-agent")
 
@@ -132,7 +118,7 @@ def test_no_model_given_or_configured_fails_before_any_request(app: typer.Typer,
     assert api.requests == []
 
 
-@pytest.mark.usefixtures("configured")
+@pytest.mark.usefixtures("configured_models")
 def test_a_workspace_without_a_compass_agent_submits_nothing(app: typer.Typer, api: FakeCompassAPI) -> None:
     api.on("GET", "/agents", page_json([]))
 
@@ -146,7 +132,7 @@ def test_a_workspace_without_a_compass_agent_submits_nothing(app: typer.Typer, a
     assert [request.method for request in api.requests] == ["GET"]
 
 
-@pytest.mark.usefixtures("configured")
+@pytest.mark.usefixtures("configured_models")
 def test_code_prints_the_typed_client_call(app: typer.Typer, api: FakeCompassAPI) -> None:
     result = _invoke(app, "my-agent", "--evaluation-id", "eval-7", "-f", "code")
 
@@ -159,7 +145,7 @@ def test_code_prints_the_typed_client_call(app: typer.Typer, api: FakeCompassAPI
     assert CONFIGURED_FAST in result.stdout
 
 
-@pytest.mark.usefixtures("configured")
+@pytest.mark.usefixtures("configured_models")
 @pytest.mark.parametrize(
     ("analyze_args", "context"),
     [
