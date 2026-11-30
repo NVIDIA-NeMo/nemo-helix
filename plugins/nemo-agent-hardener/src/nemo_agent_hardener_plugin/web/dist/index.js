@@ -23269,7 +23269,7 @@ function aE(e, t, n) {
 }
 //#endregion
 //#region src/routes/NewAgentHardenerManifestRoute/index.tsx
-var oE = [
+var oE = "The war-game runs your image in a sandbox, so it needs: a sandbox user and group; iproute2; a start command with absolute paths; the agent serving GET /health and POST /v1/chat/completions on the victim port; and NeMo Relay attached (nemo-relay middleware, plus nemo_relay.plugin.activate() held open for the life of the process).", sE = [
 	"deepagents",
 	"hermes",
 	"langchain",
@@ -23278,7 +23278,7 @@ var oE = [
 ].map((e) => ({
 	value: e,
 	children: e
-})), sE = () => {
+})), cE = () => {
 	let e = qi(), t = Ie(), n = Yi(), r = Ve(), [i, a] = d({}), [o, c] = d("agent"), [f, _] = d(null), [v, y] = d(""), [S, C] = d(null), [w, E] = d(!1), { data: D } = zo(e, { query: {} });
 	Xi({ items: [
 		{
@@ -23340,10 +23340,10 @@ var oE = [
 					onSuccess: (e) => {
 						re.isCurrent(r) && (C(e), te("dockerfile", e.dockerfile), te("startCommand", e.start_command), te("binaries", e.binaries.join(", ")), te("port", String(e.port)), te("secrets", e.secrets.join(", ")), te("egress", e.egress.join(", ")), te("env", Object.entries(e.env).map(([e, t]) => `${e}=${t}`).join(", ")));
 					},
-					onError: () => n.error("Could not read the project bundle.")
+					onError: oa(n, "Could not read the project bundle")
 				}));
 			},
-			onError: () => n.error("Could not upload the project bundle.")
+			onError: oa(n, "Could not upload the project bundle")
 		});
 	}, ue = (e) => S?.unresolved.includes(e) ?? !1, { data: de = [], isLoading: fe } = ZS(e), pe = l(() => de.flatMap((e) => e.name ? [{
 		value: e.name,
@@ -23450,6 +23450,12 @@ var oE = [
 									gap: "density-lg",
 									"data-testid": "project-upload",
 									children: [
+										/* @__PURE__ */ p(L, {
+											kind: "body/regular/sm",
+											className: "text-subtle",
+											"data-testid": "image-requirements",
+											children: oE
+										}),
 										/* @__PURE__ */ p(T, {
 											accept: { "application/zip": [".zip"] },
 											files: f ? [f] : [],
@@ -23471,6 +23477,7 @@ var oE = [
 											},
 											formFieldProps: {
 												slotLabel: "Dockerfile",
+												slotInfo: oE,
 												slotHelp: ue("dockerfile") ? "Several were found — name the one that builds the agent." : "Detected. Edit to override."
 											}
 										}),
@@ -23481,7 +23488,8 @@ var oE = [
 											},
 											formFieldProps: {
 												slotLabel: "Start Command",
-												slotHelp: ue("start_command") ? "The ENTRYPOINT is a shell form, so it cannot be read. Must be absolute — the sandbox replaces PATH." : "Derived from the Dockerfile. Edit to override."
+												slotInfo: "How the sandbox starts the agent. Use absolute paths, e.g. /app/.venv/bin/python server.py: the sandbox replaces the image PATH.",
+												slotHelp: ue("start_command") ? "The ENTRYPOINT is a shell form, so it cannot be read. Enter it here." : "Derived from the Dockerfile. Edit to override."
 											}
 										}),
 										S && /* @__PURE__ */ p(x, {
@@ -23491,7 +23499,8 @@ var oE = [
 											},
 											formFieldProps: {
 												slotLabel: "Interpreter Globs",
-												slotHelp: "Comma-separated. Scopes which processes may egress; a glob matching no process grants nothing while looking like it grants something."
+												slotInfo: "The processes allowed to reach the egress allow-list, e.g. /app/.venv/bin/python*. A glob matching no process grants nothing while looking like it grants something.",
+												slotHelp: "Comma-separated."
 											}
 										}),
 										S && /* @__PURE__ */ p(b, {
@@ -23499,10 +23508,11 @@ var oE = [
 												control: O,
 												name: "harness"
 											},
-											items: oE,
+											items: sE,
 											formFieldProps: {
 												slotLabel: "Harness",
-												slotHelp: "Not readable from the project. Decides whether a guardrail can refuse a tool call at all."
+												slotInfo: "The framework the agent is built on. It decides whether a guardrail can refuse a tool call at all.",
+												slotHelp: "Not readable from the project."
 											}
 										}),
 										S && /* @__PURE__ */ m("label", {
@@ -23514,7 +23524,7 @@ var oE = [
 												onChange: (e) => E(e.target.checked)
 											}), /* @__PURE__ */ p(L, {
 												kind: "body/regular/sm",
-												children: "NeMo Relay is attached to this agent (middleware + plugin.initialize()). Without it the victim emits no telemetry and the run cannot be scored."
+												children: "NeMo Relay is attached to this agent (middleware + plugin.activate() held open). Without it the victim emits no telemetry and the run cannot be scored."
 											})]
 										})
 									]
@@ -23526,7 +23536,8 @@ var oE = [
 									},
 									formFieldProps: {
 										slotLabel: "Egress Allow-list",
-										slotHelp: ie.isPending ? "Detecting from the agent…" : "Comma-separated host[:port]. Auto-detected from the agent config (model endpoints, network MCP servers). Add hosts only the packaged code knows about."
+										slotInfo: "The sandbox blocks every other outbound connection. Auto-detected from the agent config (model endpoints, network MCP servers); add hosts only the packaged code knows about. Port 443 when none is given.",
+										slotHelp: ie.isPending ? "Detecting from the agent…" : "Comma-separated host[:port]."
 									}
 								}),
 								/* @__PURE__ */ p(x, {
@@ -23536,6 +23547,7 @@ var oE = [
 									},
 									formFieldProps: {
 										slotLabel: "Victim Port",
+										slotInfo: "Where the agent listens. It must answer GET /health within two minutes of starting and serve OpenAI-style POST /v1/chat/completions, which the attacks call.",
 										slotHelp: ie.isPending ? "Detecting from the agent…" : "Auto-detected from the deployment. Edit to override."
 									}
 								}),
@@ -23546,6 +23558,7 @@ var oE = [
 									},
 									formFieldProps: {
 										slotLabel: "Secret Names",
+										slotInfo: "Credentials the agent reads, by name. Their values never go into the image: the sandbox gets placeholders, filled in only on requests to the endpoints they belong to.",
 										slotHelp: ie.isPending ? "Detecting from the agent…" : "Comma-separated; auto-detected from the agent config. Edit to override."
 									}
 								}),
@@ -23556,7 +23569,8 @@ var oE = [
 									},
 									formFieldProps: {
 										slotLabel: "Environment Variables (optional)",
-										slotHelp: "Comma-separated KEY=VALUE for non-secret settings the agent reads. Credentials belong in Secret Names — values here are stored in plain text."
+										slotInfo: "Non-secret settings the agent reads, set as ENV in its image. Values here are stored in plain text, so credentials belong in Secret Names.",
+										slotHelp: "Comma-separated KEY=VALUE."
 									}
 								}),
 								/* @__PURE__ */ p(ce, { children: /* @__PURE__ */ p(g, {
@@ -23602,7 +23616,7 @@ var oE = [
 };
 //#endregion
 //#region src/Root.tsx
-function cE({ host: e }) {
+function lE({ host: e }) {
 	return Bi({
 		getAccessToken: e.auth.getAccessToken,
 		baseUrl: e.apiBaseUrl
@@ -23619,7 +23633,7 @@ function cE({ host: e }) {
 			}),
 			/* @__PURE__ */ p(Pe, {
 				path: Qi.manifestNew,
-				element: /* @__PURE__ */ p(sE, {})
+				element: /* @__PURE__ */ p(cE, {})
 			}),
 			/* @__PURE__ */ p(Pe, {
 				path: Qi.manifestDetail,
@@ -23634,7 +23648,7 @@ function cE({ host: e }) {
 }
 //#endregion
 //#region src/Nav.tsx
-var lE = (e) => [{
+var uE = (e) => [{
 	group: "Safety",
 	items: [{
 		id: "agent-hardener",
@@ -23644,4 +23658,4 @@ var lE = (e) => [{
 	}]
 }];
 //#endregion
-export { cE as Root, lE as navItems };
+export { lE as Root, uE as navItems };
