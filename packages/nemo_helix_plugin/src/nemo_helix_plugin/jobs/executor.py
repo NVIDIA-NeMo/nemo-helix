@@ -24,16 +24,17 @@ async def resolve_task_executor(
     *,
     profile: str,
     async_sdk: AsyncNemoClient,
-    image: str,
+    image: str | None,
     entrypoint: list[str],
     command: list[str],
     step: str,
 ) -> ExecutorSpec:
-    """Prefer a ``subprocess`` profile named *profile*; otherwise run *image* on the ``cpu`` profile.
+    """Prefer a ``subprocess`` profile named *profile*, with a ``cpu`` fallback.
 
     Local platforms register a subprocess backend, so the step runs in the host's own venv. Helm and
     Minikube register none, so the step runs in a container on whichever backend the deployment
-    registered as ``cpu/<profile>`` (docker or kubernetes_job).
+    registered as ``cpu/<profile>`` (docker or kubernetes_job). With *image* set to ``None``, the
+    backend resolves the task image from the profile or platform default.
     """
     try:
         profiles = (await client_from_platform(async_sdk, AsyncJobsClient).get_execution_profiles()).data()
@@ -52,7 +53,11 @@ async def resolve_task_executor(
         return CPUExecutionProviderSpec(
             provider="cpu",
             profile=profile,
-            container=ContainerSpec(image=get_qualified_image(image), entrypoint=entrypoint, command=command),
+            container=ContainerSpec(
+                image=get_qualified_image(image) if image is not None else None,
+                entrypoint=entrypoint,
+                command=command,
+            ),
         )
 
     available = sorted({f"{candidate.provider}/{candidate.profile}" for candidate in profiles})
