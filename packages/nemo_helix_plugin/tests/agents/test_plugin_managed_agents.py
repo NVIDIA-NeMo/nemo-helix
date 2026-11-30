@@ -18,7 +18,7 @@ from nemo_helix_plugin.agents.plugin_managed_agents import (
     helix_default,
 )
 from nemo_helix_plugin.agents.types import Agent, PluginManagedAgentSpec, RegisterAgentRequest
-from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 BASE = "http://test:8000"
@@ -130,8 +130,9 @@ def test_is_instance_matches_only_agents_of_the_type() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
 @pytest.mark.parametrize("found", [True, False])
-async def test_find_agent_returns_the_oldest_agent_of_the_type(found: bool) -> None:
+async def test_find_agent_returns_the_oldest_agent_of_the_type(found: bool, sync: bool) -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -151,9 +152,16 @@ async def test_find_agent_returns_the_oldest_agent_of_the_type(found: bool) -> N
             },
         )
 
-    client = AsyncNemoClient(base_url=BASE, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-
-    agent = await _OneModelType.find_agent(workspace="research", client=client)
+    transport = httpx.MockTransport(handler)
+    if sync:
+        agent = _OneModelType.find_agent_sync(
+            workspace="research", client=NemoClient(base_url=BASE, http_client=httpx.Client(transport=transport))
+        )
+    else:
+        agent = await _OneModelType.find_agent(
+            workspace="research",
+            client=AsyncNemoClient(base_url=BASE, http_client=httpx.AsyncClient(transport=transport)),
+        )
 
     assert (agent.name if agent else None) == ("example-one" if found else None)
     [request] = seen
