@@ -69,7 +69,7 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
 
   const handleDelete = async () => {
     if (!job.workspace || !job.name) {
-      throw new Error('Cannot delete 1 job: missing workspace or name.');
+      throw new Error('Cannot delete job: missing workspace or name.');
     }
     try {
       await deleteJobMutation.mutateAsync({ workspace: job.workspace, name: job.name });
