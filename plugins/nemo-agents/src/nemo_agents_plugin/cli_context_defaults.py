@@ -45,7 +45,8 @@ def fill_context_defaults_on_submit(group: typer.Typer) -> None:
     @functools.wraps(original)
     def submit(*args: Any, **kwargs: Any) -> Any:
         typer_ctx = kwargs.get("typer_ctx", args[0] if args else None)
-        # The ``nemo`` CLI's context is a click.Context subclass, not a typer.Context.
+        # Typer hands commands a click.Context (an NhxContext under `nemo`), never a
+        # typer.Context, which is only an annotation marker. Check the base class.
         if isinstance(typer_ctx, click.Context) and typer_ctx.invoked_subcommand is None:
             kwargs["spec"] = spec_with_context_defaults(typer_ctx, kwargs, get_agent=_get_agent_context_schema)
         return original(*args, **kwargs)
@@ -54,7 +55,7 @@ def fill_context_defaults_on_submit(group: typer.Typer) -> None:
 
 
 def spec_with_context_defaults(
-    typer_ctx: click.Context,
+    typer_ctx: typer.Context,
     kwargs: dict[str, Any],
     *,
     get_agent: Callable[[str, str], dict[str, Any] | None],

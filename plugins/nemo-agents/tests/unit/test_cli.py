@@ -1807,9 +1807,10 @@ class TestExecuteContextDefaults:
         assert looked_up == []
         assert spec == {"agent": {"config": {}}}
 
-    def test_the_wrapper_fills_under_the_nemo_clis_click_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """``nemo`` hands commands a click.Context subclass, not a typer.Context; filling must still run."""
+    def test_the_wrapper_fills_under_the_nemo_clis_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``nemo`` hands commands an NhxContext, a click.Context but not a typer.Context; filling must still run."""
         from nemo_agents_plugin import cli_context_defaults
+        from nemo_helix_ext.cli.core.help_formatter import NhxContext
         from nemo_helix_plugin.agents import context_defaults
 
         received: list[str] = []
@@ -1827,7 +1828,7 @@ class TestExecuteContextDefaults:
         monkeypatch.setattr(context_defaults, "get_context", lambda: configured)
         assert group.registered_callback is not None and group.registered_callback.callback is not None
 
-        ctx = click.Context(click.Command("execute"), obj=_CLIState())
+        ctx = NhxContext(click.Command("execute"), obj=_CLIState())
         assert not isinstance(ctx, typer.Context)
         with ctx:
             group.registered_callback.callback(
