@@ -35,7 +35,7 @@ from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive
 from nemo_evals.image_builds.service import BuildJob, ImageBuildForbiddenError, ImageBuildService
 from nemo_evals.jobs.agent_spec import ResolvedTask
 from nemo_evals.jobs.harbor_task_spec import PreparedImage
-from nemo_helix_plugin.client.errors import ConflictError, InternalServerError
+from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, UnprocessableEntityError
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 
 SEPARATE = {"environment": {}, "verifier": {"environment_mode": "separate"}}
@@ -274,20 +274,71 @@ async def test_a_followed_build_that_is_ready_gives_its_images(building, store_t
     assert (result.build, result.build_status, result.retried) == ("1", "ready", False)
 
 
-async def test_a_followed_build_that_fails_fails_the_task_with_its_error(
+async def test_a_followed_build_that_fails_twice_fails_the_task_with_its_error(
     building, store_task, sandbox_policy, entity_store, jobs
 ):
-    """A workspace without builder secrets: Builder refuses the build, and its Job records why."""
+    """A workspace without builder secrets: Builder refuses the build, and its Job records why. The first failure
+    might be an outage, so the build is requested once more, as `--wait` does."""
     digest = await store_task(config=SEPARATE)
     started = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
     refusal = "Builder refused build harbor-env-main-1: secret builder-registry-password not found"
     await settle(entity_store, digest, 1, "failed", error=refusal)
-    result = await prepare(task(digest), building, sandbox_policy, started)
+    again = await prepare(task(digest), building, sandbox_policy, started)
+    assert (again.status, again.build, again.retried) == ("pending", "2", True)
+    await settle(entity_store, digest, 2, "failed", error=refusal)
+    result = await prepare(task(digest), building, sandbox_policy, again)
     code, detail = failure(result)
     assert code == "build_failed"
-    assert detail == f"image build 1 of default/sort-task#{digest} failed: {refusal}"
-    assert (result.build, result.build_status) == ("1", "failed")
+    assert detail == f"image build 2 of default/sort-task#{digest} failed: {refusal}"
+    assert (result.build, result.build_status) == ("2", "failed")
+    assert jobs.creates == 2
+
+
+async def test_a_task_following_an_attempt_another_run_retried_follows_the_retry(
+    building, store_task, sandbox_policy, entity_store, jobs
+):
+    """Two runs follow attempt 1; one starts attempt 2 after attempt 1's Job dies. The other follows attempt 2
+    instead of failing on attempt 1, and starts nothing."""
+    digest = await store_task(config=SEPARATE)
+    first = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
+    jobs.ended.update(jobs.created)
+    retried = await prepare(task(digest), building, sandbox_policy, first)
+    assert retried.build == "2"
+    other = await prepare(task(digest), building, sandbox_policy, first)
+    assert (other.status, other.build, other.retried) == ("pending", "2", True)
+    assert jobs.creates == 2
+
+
+async def test_a_result_recorded_just_before_the_job_ended_is_used(
+    building, store_task, sandbox_policy, entity_store, jobs, monkeypatch
+):
+    """The build read pending, then its Job wrote ready images and ended: that's a ready build, not a dead one."""
+    digest = await store_task(config=SEPARATE)
+    started = await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending"))
+    service = building.image_builds("default")
+    job_ended = service.job_ended
+
+    async def ended_after_recording(build):
+        await settle(entity_store, digest, 1, "ready", images=READY)
+        return await job_ended(build)
+
+    jobs.ended.update(jobs.created)
+    monkeypatch.setattr(service, "job_ended", ended_after_recording)
+    result = await prepare(task(digest), building, sandbox_policy, started.model_copy(update={"retried": True}))
+    assert result.status == "ready" and result.build == "1"
     assert jobs.creates == 1
+
+
+async def test_a_build_request_jobs_refuses_fails_the_task(building, store_task, sandbox_policy, jobs, monkeypatch):
+    """A 422 from Jobs would answer the same every cycle: the task fails instead of waiting for the deadline."""
+    digest = await store_task(config=SEPARATE)
+
+    async def refuse(request):
+        raise UnprocessableEntityError(httpx.Response(422, json={"detail": "execution profile not allowed"}))
+
+    monkeypatch.setattr(jobs, "create", refuse)
+    code, detail = failure(await prepare(task(digest), building, sandbox_policy, TaskPreparation(status="pending")))
+    assert code == "image_unavailable" and "execution profile not allowed" in detail
 
 
 async def test_a_build_whose_job_died_is_started_once_more_then_fails(building, store_task, sandbox_policy, jobs):

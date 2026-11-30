@@ -199,7 +199,7 @@ A run accepts tasks whose images aren't built yet, and builds them:
 - To accept such tasks, you must be allowed to submit Builder builds in each task's workspace. Without that permission, submit returns a 422 that names the tasks. Images that are already built need no Builder permission.
 - Each task waits in `image_preparing` while its build runs, then starts as soon as its images are ready. Other tasks don't wait for it.
 - `runs status` shows the builds by status (`image builds: 3 running, 7 ready`). `runs tasks` shows each task's build (`image_preparing (build running)`), and `--json` has its `image_build.id` and `image_build.status`.
-- A build that fails fails only its task, with the build's error. A build whose Job ended without a result is started once more.
+- A build that fails, or whose Job ends without a result, is started once more. A second failure fails only its task, with the build's error.
 - Cancelling the run doesn't stop its builds. Other runs of the same tasks reuse them.
 
 ### Submit and track with the Python SDK
@@ -653,8 +653,8 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
 ```
 
 - **It runs every check submit runs:** your access to the taskset, its tasks and the agent, the
-  execution settings, the agent and model, and that every task's images are built. It also checks that
-  you may store the run's plan in the workspace.
+  execution settings, the agent and model, and that you may build the images of tasks that aren't built
+  yet. It also checks that you may store the run's plan in the workspace.
 - **It writes nothing:** no run, no plan, no Intake Evaluation, no agent layer, and no copy of a
   registered agent's files.
 - **When every check passes,** it returns 200 with the taskset revision the run would pin, its task
@@ -664,7 +664,8 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
   {"taskset": "default/swe-tasks#3f9c…", "task_count": 20, "warnings": []}
   ```
 
-- **Otherwise it returns the error submit would,** such as 422 for a task whose images aren't built, or
+- **Otherwise it returns the error submit would,** such as 422 for a task whose images aren't built when you
+  may not build them, or
   409 for an idempotency key used for a different request. A key that already started this same run
   isn't an error: the dry run checks the request again and warns that submitting returns that run.
 

@@ -2293,7 +2293,8 @@ async def test_a_task_built_after_submit_waits_for_its_build_then_runs_on_its_im
     assert await harness.phases(run) == ["image_preparing", "registered"]
     assert [r.name for r in jobs.created] == [task(run, 1)]
     first = (await harness.members(run))[0]
-    assert first.preparation == building("1", "pending") and harness.builds.calls == [(0, None)]
+    assert first.preparation == building("1", "pending")
+    assert harness.builds.calls == [(0, TaskPreparation(status="pending"))]
 
     await harness.cycle()
     assert (await harness.members(run))[0].preparation == building("1", "running")
@@ -2409,6 +2410,21 @@ async def test_a_run_of_many_unbuilt_tasks_steps_a_window_of_them_each_cycle(har
         stepped.append({index for index, _ in harness.builds.calls[before:]})
     assert all(len(window) == 2 for window in stepped)
     assert set().union(*stepped) == set(range(5))
+
+
+async def test_no_build_step_starts_past_the_runs_execution_deadline(harness, harbor_plan, jobs):
+    """The cycle's clock is read once; one read before each step keeps a slow pass from starting builds late."""
+    plan = unbuilt(harbor_plan, 0)
+    harness.builds.steps = {0: [building()]}
+    run = await harness.submit(plan, name="run-a")
+    deadline = (await harness.run(run)).execution_deadline_at
+    harness.clock.now = deadline - timedelta(seconds=1)
+    original = harness.reconciler._clock
+    reads = iter([deadline - timedelta(seconds=1), deadline])
+    harness.reconciler._clock = lambda: next(reads, deadline)
+    await harness.reconciler.reconcile()
+    harness.reconciler._clock = original
+    assert harness.builds.calls == []
 
 
 async def test_a_run_stopped_while_its_tasks_build_settles_them_without_another_step(harness, harbor_plan, jobs):

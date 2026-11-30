@@ -39,7 +39,13 @@ from nemo_evals.jobs.agent_spec import ResolvedTask
 from nemo_evals.revisions import RevisionNotFoundError
 from nemo_evals.task_identity import UnsupportedTaskKindError
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NemoHTTPError, PermissionDeniedError
+from nemo_helix_plugin.client.errors import (
+    BadRequestError,
+    NemoHTTPError,
+    NotFoundError,
+    PermissionDeniedError,
+    UnprocessableEntityError,
+)
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -82,6 +88,9 @@ PreparationErrorCode = Literal[
     "build_timeout",
 ]
 """Stable strings: they end up on member records and in ``runs tasks`` output. Add codes; never rename one."""
+
+_REFUSALS = (BadRequestError, NotFoundError, UnprocessableEntityError)
+"""Answers that a repeated build request gets again, so the task fails instead of trying every cycle."""
 
 _PREPARATION_TYPE_BY_BUILD_TYPE: dict[str, ImageType] = {MAIN_SERVICE: "agent", VERIFIER_TYPE: "verifier"}
 
@@ -142,7 +151,10 @@ class TaskPreparation(BaseModel):
     build_status: BuildStatus | None = Field(default=None, description="That build's status when last read.")
     retried: bool = Field(
         default=False,
-        description="Whether a build whose Job ended or vanished without a result was started again. A build is started again at most once.",
+        description=(
+            "Whether the task's build was started again after it failed, or its Job ended or vanished without a "
+            "result. It is started again at most once."
+        ),
     )
 
     @model_validator(mode="after")
@@ -300,6 +312,8 @@ class ImageBuildPreparer:
                 raise ImagePreparationUnavailableError(
                     f"could not read the image builds of task {task.id}: {exc}"
                 ) from exc
+            if isinstance(exc, _REFUSALS):
+                return _failed("image_unavailable", f"could not start or read the image build: {exc}")
             logger.info("Image build of %s: %s; trying again next cycle", definition.provenance.entity_name, exc)
             return recorded
 
@@ -307,25 +321,31 @@ class ImageBuildPreparer:
 async def _advance(
     service: ImageBuildService, recorded: TaskPreparation, definition: ResolvedHarborTaskDefinition
 ) -> TaskPreparation:
-    """Start the task's build, or follow the one ``recorded`` names, by one step."""
-    workspace, _, name = definition.provenance.entity_name.partition("/")
-    revision = definition.provenance.revision_digest
+    """Start the task's build, or follow the one ``recorded`` names, by one step.
+
+    A build that failed, or whose Job ended or vanished without a result, is requested once more: that starts the
+    next attempt, or returns one another run already started.
+    """
+    entity_name, revision = definition.provenance.entity_name, definition.provenance.revision_digest
+    workspace, _, name = entity_name.partition("/")
     if recorded.build is None:
         return await _request(service, definition, retried=False)
     build = await service.get_build(workspace, name, revision, recorded.build)
+    if build is not None and build.status in ("pending", "running"):
+        if not await service.job_ended(build):
+            return _following(build, definition, retried=recorded.retried)
+        build = await service.get_build(workspace, name, revision, recorded.build)
     if build is None:
-        return _failed("invalid_task_config", f"task {definition.provenance.entity_name} no longer exists")
-    if build.status in ("ready", "failed"):
+        return _failed("invalid_task_config", f"task {entity_name} no longer exists")
+    if build.status == "ready" or (build.status == "failed" and recorded.retried):
         return _following(build, definition, retried=recorded.retried)
-    if not await service.job_ended(build):
-        return _following(build, definition, retried=recorded.retried)
-    if recorded.retried:
-        target = f"{definition.provenance.entity_name}#{revision}"
-        failed = _failed(
-            "build_failed", f"image build {build.id} of {target}: its Job {build.job} ended without a result"
-        )
-        return failed.model_copy(update={"build": build.id, "build_status": "failed", "retried": True})
-    return await _request(service, definition, retried=True)
+    if not recorded.retried:
+        return await _request(service, definition, retried=True)
+    failed = _failed(
+        "build_failed",
+        f"image build {build.id} of {entity_name}#{revision}: its Job {build.job} ended without a result",
+    )
+    return failed.model_copy(update={"build": build.id, "build_status": "failed", "retried": True})
 
 
 async def _request(

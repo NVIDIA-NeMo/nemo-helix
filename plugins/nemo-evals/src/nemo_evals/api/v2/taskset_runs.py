@@ -124,8 +124,9 @@ async def submit_taskset_run(
 
     Returns:
         Public run status with advisory notices; 201 for acceptance or 200 for replay. Submission starts
-        no task Jobs (the run controller does) and no image builds: a task whose image isn't built yet is
-        rejected (422). A keyed replay returns the stored status. With ``dry_run``, 200 with what submitting
+        no task Jobs and no image builds: the run controller starts both, building a task's images that
+        aren't built yet when the caller may build in its workspace (otherwise 422). A keyed replay returns
+        the stored status. With ``dry_run``, 200 with what submitting
         would run (:class:`TasksetRunDryRunResponse`).
 
     Raises:

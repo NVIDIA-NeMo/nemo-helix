@@ -654,7 +654,8 @@ class TasksetRunReconciler:
 
         A member whose build fails, or can't be started, fails with its error. One whose images are ready waits for
         the agent layer started on them, or is queued when it gets none. Up to ``_BUILD_STEPS_PER_CYCLE`` members a
-        cycle, moving the window on by that many each cycle; a step that raises is retried in the next cycle.
+        cycle, moving the window on by that many each cycle; a step that raises is retried in the next cycle. No step
+        starts past the run's execution deadline.
         """
         building = [
             m for m in state.members if m.phase is MemberPhase.IMAGE_PREPARING and task_environment(plan, m) is None
@@ -667,8 +668,11 @@ class TasksetRunReconciler:
 
             async def step(member: TasksetRunMemberEntity) -> TaskPreparation | None:
                 async with limit:
+                    if self._clock() >= _utc(state.run.execution_deadline_at):
+                        return None
                     try:
-                        return await builds.prepare(plan, member.task_index, member.preparation)
+                        recorded = member.preparation or TaskPreparation(status="pending")
+                        return await builds.prepare(plan, member.task_index, recorded)
                     except Exception:
                         logger.warning(
                             "Run %s: a build step of %s failed; next cycle tries again",
