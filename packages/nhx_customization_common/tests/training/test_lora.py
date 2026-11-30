@@ -111,7 +111,7 @@ def test_merge_loads_the_model_class_for_the_checkpoint(
     adapter = tmp_path / "adapter"
     output = tmp_path / "output"
 
-    lora.merge_lora_adapter(
+    lora.merge_lora_adapter_with_peft(
         adapter,
         "/models/base",
         output,
@@ -149,7 +149,9 @@ def test_merge_loads_the_class_whose_module_names_the_adapter_uses(
     monkeypatch.setattr(lora, "_has_builtin_model_class", lambda path: has_builtin_class)
     output = tmp_path / "output"
 
-    lora.merge_lora_adapter(tmp_path / "adapter", "/models/base", output, True, builtin_model_class=builtin_model_class)
+    lora.merge_lora_adapter_with_peft(
+        tmp_path / "adapter", "/models/base", output, True, builtin_model_class=builtin_model_class
+    )
 
     assert _Peft.loaded is not None
     assert _Peft.loaded.kwargs["trust_remote_code"] is model_trust_remote_code
