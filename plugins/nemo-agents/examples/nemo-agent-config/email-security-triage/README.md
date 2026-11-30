@@ -23,10 +23,22 @@ labeled data.
   uv tool install "nemo-helix[all,nemo-agents-plugin-deepagents]"
   ```
 
-  For a source checkout, sync from the repo root with the harness extra:
+  `uv tool install` manages an isolated tool environment, not an activated virtual environment. When updating an existing tool, repeat **all previously selected extras**: omitted extras can be removed. For example, **only if you already use the Claude harness**, retain it too:
 
   ```bash
-  uv sync --frozen --all-packages --extra deepagents
+  uv tool install "nemo-helix[all,nemo-agents-plugin-claude,nemo-agents-plugin-deepagents]"
+  ```
+
+  For a virtual-environment install, activate the platform's environment and use:
+
+  ```bash
+  uv pip install "nemo-helix[all,nemo-agents-plugin-deepagents]"
+  ```
+
+  For a source checkout, sync from the repo root with the harness extra. `--inexact` retains existing packages from other optional extras; repeat those extras on future exact syncs to keep them selected:
+
+  ```bash
+  uv sync --frozen --all-packages --extra deepagents --inexact
   ```
 
   Restart running platform services after changing their environment. If the platform is remote, its operator must install the harness there; installing it only on the client is insufficient. A deployment reporting `running` does not verify that the harness can start on invocation.
