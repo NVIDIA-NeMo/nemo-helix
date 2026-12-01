@@ -5,6 +5,7 @@ import { ToastProvider } from '@nemo/common/src/providers/toast/ToastProvider';
 import { TooltipProvider } from '@nvidia/foundations-react-core';
 import type { Meta, StoryObj } from '@storybook/react';
 import { ROUTES } from '@studio/constants/routes';
+import { agentDeploymentCapabilitiesHandlers } from '@studio/mocks/handlers/agentDeploymentCapabilities';
 import { PluginContext } from '@studio/plugins/PluginContext';
 import { BreadcrumbsProvider } from '@studio/providers/breadcrumbs/BreadcrumbsProvider';
 import { AgentsListRoute } from '@studio/routes/agents/AgentsListRoute';
@@ -52,6 +53,7 @@ const agentsApi = (tracedNames: readonly string[]) => {
     agent('triage-agent', 'Routes support tickets to the right queue', '2026-11-28T10:00:00Z'),
   ];
   return [
+    ...agentDeploymentCapabilitiesHandlers,
     http.get('*/apis/intake/v2/workspaces/:workspace/traces', () =>
       HttpResponse.json({
         data: tracedNames.map((agent_name, index) => ({
@@ -133,5 +135,11 @@ type Story = StoryObj<typeof AgentsListRoute>;
 export const WithUnregisteredTracedAgents: Story = {
   parameters: {
     msw: { handlers: agentsApi(['billing-agent', 'research-agent', 'docs-qa-agent']) },
+  },
+};
+
+export const NoUnregisteredTracedAgents: Story = {
+  parameters: {
+    msw: { handlers: agentsApi(['docs-qa-agent', 'triage-agent']) },
   },
 };
