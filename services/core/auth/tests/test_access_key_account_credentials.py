@@ -11,8 +11,14 @@ from nhx.common.entities import EntityNotFoundError
 from nhx.core.auth.app.access_key_credentials import AccessKeyCredentialAdapter
 from nhx.core.auth.app.access_keys import AccessKeyRegistry
 from nhx.core.auth.entities import AccessKeyEntity
-from nhx.core.entities.app.repository import AccountCredentialStore, AccountIdentityStore
+from nhx.core.entities.app.repository import (
+    AccountCredentialStore,
+    AccountIdentityStore,
+    AccountIdentityUnavailableError,
+)
 from nhx.core.entities.app.repository.sqlalchemy.base import Base
+from nhx.core.entities.app.repository.sqlalchemy.models import DBAccountIdentity
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 # Relative to the real clock, which the registry's active check reads, so the keys stay unexpired.
@@ -160,3 +166,32 @@ async def test_without_a_credential_store_entity_records_keep_their_attributes()
     rotatable = await registry.get_rotatable("ak_only", "alice")
 
     assert rotatable.service_attributes == {"evals": {"kind": "trial"}}
+
+
+@pytest.mark.asyncio
+async def test_service_bound_key_is_not_issued_for_an_identity_disabled_after_it_was_cached(credential_backend) -> None:
+    """The service identity is read from the database at issuance, even while a cached copy is still live."""
+    adapter, owner_account_id = credential_backend
+    legacy_client = AsyncMock()
+    legacy_client.get.side_effect = EntityNotFoundError("missing")
+    registry = AccessKeyRegistry(legacy_client, adapter)
+
+    def service_key(jti: str) -> AccessKeyCreateResponse:
+        return _key(jti).model_copy(update={"principal": "service-account:svc-1", "entity_type": "SERVICE_ACCOUNT"})
+
+    await registry.add(service_key("ak_first"), owner_principal="alice", owner_account_id=owner_account_id)
+    # Warm the cache the way ordinary authorization does, then disable only the identity.
+    await adapter.identity_store.resolve_or_materialize(
+        issuer="nemo:service-account", subject="svc-1", subject_claim="service_account_id", account_type="service"
+    )
+    async with adapter.identity_store.session_maker() as session, session.begin():
+        await session.execute(
+            update(DBAccountIdentity)
+            .where(DBAccountIdentity.issuer == "nemo:service-account")
+            .values(status="disabled")
+        )
+
+    with pytest.raises(AccountIdentityUnavailableError):
+        await registry.add(service_key("ak_second"), owner_principal="alice", owner_account_id=owner_account_id)
+
+    assert await registry.is_active("ak_second", "alice") is False

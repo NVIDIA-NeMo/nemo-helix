@@ -57,3 +57,19 @@ Wrong — transparent dropdown:
 
 Exception: call sites that fill SelectContent with custom children containing their
 own background (e.g. a sticky Block with bg-surface) are fine as-is.
+
+### Delete and remove menu items
+
+- Pass the Delete or Remove option as `deleteAction` on `ActionsMenu` or `QuickActionsMenuRoot`. It renders last, in red, below a divider. Never add it to `actions` or `rowActions`, and never set `danger` on a menu item.
+- In a DataView, override the `rowActionsColumn` `cell` to render `QuickActionsMenuRoot` (see `SafeSynthesizerJobsDataView`).
+- Confirm with `DeleteConfirmationModal`, passing `entity`, `ids` and a one-sentence `description`.
+- For a Remove (taking an item out of a group without deleting it), pass `label: 'Remove'` on `deleteAction` and `verb="remove"` on `DeleteConfirmationModal`. Both default to Delete.
+
+```tsx
+<QuickActionsMenuRoot
+  actions={[{ label: 'Edit', onSelect: openEdit }]}
+  deleteAction={{ onSelect: () => setToDelete(row.original) }}
+/>
+```
+
+ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on a Delete/Remove entry in an item array and on `danger` in a menu.
