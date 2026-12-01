@@ -403,6 +403,40 @@ def test_reinitialization_drains_old_exporter_and_preserves_console(monkeypatch,
     assert [record.log_record.body for record in exporter.get_finished_logs()] == ["log before reinitialization"]
 
 
+@pytest.mark.parametrize("replace_root", [False, True])
+def test_extra_log_config_only_shuts_down_detached_exporters(monkeypatch, replace_root):
+    shutdown = Mock()
+
+    class TrackingExporter(InMemoryLogRecordExporter):
+        def shutdown(self) -> None:
+            super().shutdown()
+            shutdown()
+
+    exporter = TrackingExporter()
+    monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
+    monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
+    initialize_logging()
+    logger = logging.getLogger(__name__)
+    logger.info("log before extra config")
+
+    config = {"root": {"handlers": []}} if replace_root else {"loggers": {"extra-config-test": {"level": "WARNING"}}}
+    monkeypatch.setattr(
+        settings, "extra_log_config", json.dumps({**config, "incremental": False, "disable_existing_loggers": False})
+    )
+    structured_logging.apply_extra_log_config()
+
+    expected = ["log before extra config"]
+    if replace_root:
+        shutdown.assert_called_once()
+    else:
+        shutdown.assert_not_called()
+        logger.info("log after extra config")
+        expected.append("log after extra config")
+    structured_logging.clear_loggers()
+    shutdown.assert_called_once()
+    assert [record.log_record.body for record in exporter.get_finished_logs()] == expected
+
+
 @pytest.mark.parametrize("entrypoint", ["observability", "task"])
 @pytest.mark.parametrize("enabled", [True, False])
 def test_shared_observability_and_task_initialization(monkeypatch, flush_logs, entrypoint, enabled):

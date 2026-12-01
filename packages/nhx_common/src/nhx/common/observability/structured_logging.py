@@ -145,21 +145,27 @@ def _sanitize_log_strings(logger: logging.Logger, method_name: str, event_dict: 
     return event_dict
 
 
-def _replace_root_handlers(handlers: list[logging.Handler], provider: LoggerProvider | None = None) -> None:
-    root_logger = logging.getLogger()
-    # Keep ownership with the root logger even if extra logging config replaces its handlers.
-    state = vars(root_logger)
-    previous_provider: LoggerProvider | None = state.pop("_nhx_otel_logger_provider", None)
-    if provider is not None:
-        state["_nhx_otel_logger_provider"] = provider
-    root_logger.handlers = handlers
-
-    # Install the filtered console before the old provider flushes and shuts down.
-    if previous_provider is not None and previous_provider is not provider:
+def _shutdown_removed_otel_handlers(
+    previous_handlers: list[logging.Handler], current_handlers: list[logging.Handler]
+) -> None:
+    for handler in previous_handlers:
+        if handler in current_handlers:
+            continue
+        provider: LoggerProvider | None = vars(handler).pop("_nhx_otel_logger_provider", None)
+        if provider is None:
+            continue
         try:
-            previous_provider.shutdown()
+            provider.shutdown()
         except Exception:
-            root_logger.warning("Could not shut down the previous OpenTelemetry log provider", exc_info=True)
+            logging.getLogger().warning("Could not shut down the previous OpenTelemetry log provider", exc_info=True)
+
+
+def _replace_root_handlers(handlers: list[logging.Handler]) -> None:
+    root_logger = logging.getLogger()
+    previous_handlers = root_logger.handlers
+    # Install the filtered console before the old provider flushes and shuts down.
+    root_logger.handlers = handlers
+    _shutdown_removed_otel_handlers(previous_handlers, handlers)
 
 
 def clear_loggers() -> None:
@@ -251,7 +257,6 @@ def initialize_logging(resource: Resource | None = None):
 
     final_processors: list = [structlog.stdlib.ProcessorFormatter.remove_processors_meta]
 
-    logger_provider = None
     otel_handler = None
     if not settings.otel_sdk_disabled and settings.otel_python_log_auto_instrumentation:
         from opentelemetry.sdk._logs import LoggingHandler
@@ -263,6 +268,8 @@ def initialize_logging(resource: Resource | None = None):
         logger_provider = _new_logger_provider(resource)
         logger_provider.add_log_record_processor(_source_path_log_processor())
         otel_handler = LoggingHandler(logger_provider=logger_provider)
+        # Track the provider this handler owns without depending on SDK private attributes.
+        vars(otel_handler)["_nhx_otel_logger_provider"] = logger_provider
         otel_handler.addFilter(DiscardSensitiveMessages())
         if not settings.log_internal_requests:
             otel_handler.addFilter(DiscardInternalRequests())
@@ -306,7 +313,7 @@ def initialize_logging(resource: Resource | None = None):
     if otel_handler is not None:
         handlers.append(otel_handler)
     logging.getLogger().setLevel(settings.log_level)
-    _replace_root_handlers(handlers, logger_provider)
+    _replace_root_handlers(handlers)
     quiet_loggers()
     apply_extra_log_config()
 
@@ -349,7 +356,12 @@ def apply_extra_log_config() -> None:
     config.setdefault("version", 1)
     config.setdefault("incremental", True)
 
+    root_logger = logging.getLogger()
+    previous_handlers = root_logger.handlers[:]
     try:
         logging.config.dictConfig(config)
     except Exception as e:
-        logging.getLogger().warning(f"Failed to apply EXTRA_LOG_CONFIG: {e}")
+        root_logger.warning(f"Failed to apply EXTRA_LOG_CONFIG: {e}")
+    finally:
+        # Exporter shutdown can wait on code that logs. Run it after dictConfig releases its lock.
+        _shutdown_removed_otel_handlers(previous_handlers, root_logger.handlers)
