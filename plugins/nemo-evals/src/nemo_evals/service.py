@@ -149,7 +149,7 @@ class EvaluatorPluginService(NemoService):
                 prefix="/v2/workspaces/{workspace}",
             ),
             RouterSpec(
-                # /apis/evals/v2/workspaces/{workspace}/job-runtime/{job}.
+                # GET/PUT /apis/evals/v2/workspaces/{workspace}/job-runtime/tasks/.../image-builds/{attempt}.
                 router=job_runtime_routes.router,
                 tag="Evals Plugin Job Runtime Routes",
                 description="Build-record reads and writes for the task-builder Job that runs the build.",

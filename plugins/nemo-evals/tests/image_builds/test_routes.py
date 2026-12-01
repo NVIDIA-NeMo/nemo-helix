@@ -352,7 +352,7 @@ def _string_pattern(schema: dict) -> str:
 
 
 async def test_build_jobs_are_created_by_evals_for_the_caller(monkeypatch) -> None:
-    """Jobs records Evals as a build Job's creator, which is what admits the Job to the job-runtime routes."""
+    """Evals creates build Jobs as itself acting for the caller: only a service may grant a Job its build."""
     seen: dict = {}
 
     def client(**kwargs):
