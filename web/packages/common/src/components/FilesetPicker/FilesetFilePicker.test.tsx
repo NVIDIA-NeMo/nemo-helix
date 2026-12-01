@@ -302,6 +302,7 @@ describe('FilesetFilePickerCore uploads', () => {
 
     expect(await screen.findByText('boom')).toBeInTheDocument();
     expect(onValue).not.toHaveBeenCalled();
+    expect(listFilesetFiles).toHaveBeenCalledTimes(2);
   });
 
   it('offers no upload into an external fileset', async () => {
@@ -385,21 +386,25 @@ describe('FilesetFilePickerCore uploads', () => {
     expect(onValue).not.toHaveBeenCalledWith({ filesetRef: 'default/eval-a', filePath: 'new.csv' });
   });
 
-  it('refreshes the listing when a running upload is cancelled', async () => {
-    uploadFile.mockImplementation(
-      (_workspace, _name, _path, _body, signal) =>
-        new Promise((_resolve, reject) =>
-          signal?.addEventListener('abort', () => reject(new Error('aborted')))
-        )
-    );
+  it('waits for the listing refresh before offering another upload after a cancel', async () => {
+    let release: (files: FilesetFileOutput[]) => void = () => {};
+    uploadFile.mockImplementation((_workspace, _name, _path, _body, signal) => {
+      listFilesetFiles.mockImplementation(
+        () => new Promise((resolve) => (release = (files) => resolve({ data: files })))
+      );
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      );
+    });
     render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
     await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
-    await waitFor(() => expect(listFilesetFiles).toHaveBeenCalledTimes(1));
 
     await userEvent.click(await screen.findByRole('button', { name: 'Cancel upload' }));
-
-    expect(await uploadInput()).toBeInTheDocument();
     await waitFor(() => expect(listFilesetFiles).toHaveBeenCalledTimes(2));
+
+    expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+    release([file('a.csv'), file('new.csv')]);
+    expect(await uploadInput()).toBeInTheDocument();
   });
 
   it('offers no upload without an upload fetcher', async () => {
