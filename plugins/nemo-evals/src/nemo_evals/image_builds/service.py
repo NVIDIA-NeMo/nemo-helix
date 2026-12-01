@@ -114,7 +114,7 @@ class JobsServiceBuildJobs:
         status = job.status.value
         stalled = (
             status == "created"
-            and datetime.now(UTC) - job.created_at >= _STALLED_CREATE
+            and datetime.now(UTC) - _utc(job.created_at) >= _STALLED_CREATE
             and (job.attempt_id is None or not await self._has_steps(job.id, job.attempt_id))
         )
         return BuildJob(status=status, custom_fields=job.custom_fields, stalled=stalled)
@@ -320,6 +320,11 @@ class ImageBuildService:
                 raise ImageBuildJobConflictError(f"Job {build.job} exists and does not run this build") from None
             return
         logger.info("Started image build %s of %s as job %s", build.name, build.task, build.job)
+
+
+def _utc(value: datetime) -> datetime:
+    """Jobs returns naive timestamps; they are UTC."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 def _builds_of(head: TaskEntity, revision_digest: str) -> LogicalOperation:

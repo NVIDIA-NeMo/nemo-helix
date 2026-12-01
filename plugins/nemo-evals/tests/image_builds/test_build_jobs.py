@@ -10,12 +10,13 @@ from nemo_evals.image_builds.service import JobsServiceBuildJobs
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 
 
-def _jobs(*, status: str, age: timedelta, attempt_id: str | None, steps: int) -> AsyncJobsClient:
+def _jobs(*, status: str, age: timedelta, attempt_id: str | None, steps: int, naive: bool) -> AsyncJobsClient:
+    created_at = datetime.now(UTC) - age
     job = SimpleNamespace(
         id="job-1",
         status=SimpleNamespace(value=status),
         custom_fields=None,
-        created_at=datetime.now(UTC) - age,
+        created_at=created_at.replace(tzinfo=None) if naive else created_at,
         attempt_id=attempt_id,
     )
     page = SimpleNamespace(items=[object()] * steps)
@@ -25,6 +26,7 @@ def _jobs(*, status: str, age: timedelta, attempt_id: str | None, steps: int) ->
     return jobs
 
 
+@pytest.mark.parametrize("naive", [False, True], ids=["aware", "naive"])
 @pytest.mark.parametrize(
     ("status", "age", "attempt_id", "steps", "stalled"),
     [
@@ -36,13 +38,13 @@ def _jobs(*, status: str, age: timedelta, attempt_id: str | None, steps: int) ->
     ],
 )
 async def test_a_build_job_is_stalled_only_when_created_long_ago_without_a_step(
-    status: str, age: timedelta, attempt_id: str | None, steps: int, stalled: bool
+    status: str, age: timedelta, attempt_id: str | None, steps: int, stalled: bool, naive: bool
 ) -> None:
     """Jobs schedules only steps, so a Job left without one by a half-failed create stays ``created`` forever.
 
-    A young stepless Job may still be mid-create, so it isn't stalled yet.
+    A young stepless Job may still be mid-create, so it isn't stalled yet. Jobs returns naive UTC timestamps.
     """
-    jobs = _jobs(status=status, age=age, attempt_id=attempt_id, steps=steps)
+    jobs = _jobs(status=status, age=age, attempt_id=attempt_id, steps=steps, naive=naive)
 
     job = await JobsServiceBuildJobs(jobs, workspace="default").get("job-1")
 
