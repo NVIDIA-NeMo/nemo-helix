@@ -104,4 +104,22 @@ describe('OptimizerRoute', () => {
     expect(await findCell('Zero count', 'Last Seen')).toHaveTextContent('—');
     expect(experimentRequest).not.toHaveBeenCalled();
   });
+
+  it('requests the workspace-wide list without an agent filter', async () => {
+    const agentParams: (string | null)[] = [];
+    server.use(
+      http.get(INSIGHTS_URL, ({ request }) => {
+        agentParams.push(new URL(request.url).searchParams.get('agent'));
+        return HttpResponse.json(
+          insightsPage([makeInsight('insight-1', 'Workspace wide finding')])
+        );
+      })
+    );
+
+    renderList();
+
+    expect(await screen.findByRole('row', { name: /Workspace wide finding/ })).toBeInTheDocument();
+    expect(agentParams.length).toBeGreaterThan(0);
+    expect(agentParams.every((agent) => agent === null)).toBe(true);
+  });
 });
