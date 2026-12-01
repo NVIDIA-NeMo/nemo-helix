@@ -619,6 +619,16 @@ class TestProcessRequest:
     :class:`TestProcessRequestErrorSurfacing` and the integration suite.
     """
 
+    async def test_rejects_responses_when_input_rails_are_enabled_in_flight(
+        self, middleware: GuardrailsMiddleware
+    ) -> None:
+        ctx = _make_ctx({"input": "hi"})
+        ctx.original_request.path = "v1/responses"
+        config = _inline_source(input_flows=["self check input"])
+        with pytest.raises(InferenceMiddlewareError, match="/v1/chat/completions") as exc:
+            await middleware.process_request(ctx, ctx.original_request, config)
+        assert exc.value.status_code == 400
+
     async def test_no_input_rails_short_circuits(self, middleware: GuardrailsMiddleware) -> None:
         request_body = {"model": "ws/llama", "messages": [{"role": "user", "content": "Hello"}]}
 

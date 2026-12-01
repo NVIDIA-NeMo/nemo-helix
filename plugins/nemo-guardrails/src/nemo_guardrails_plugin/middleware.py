@@ -398,6 +398,8 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         request: InferenceRequest,
         middleware_config: GuardrailConfigSource,
     ) -> InferenceRequest | ImmediateResponse:
+        # Input rails may have been enabled after the request passed its access check.
+        _require_chat_completions(ctx.original_request.path)
         source = middleware_config
         provenance = provenance_of(source)
         # ``provenance.label`` (with ``updated_at``) is what we log;
