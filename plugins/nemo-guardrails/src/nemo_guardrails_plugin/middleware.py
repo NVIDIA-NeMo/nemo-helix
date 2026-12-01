@@ -72,6 +72,7 @@ from nemo_helix_plugin.guardrail.types import GenerationLogOptionsParam
 from nemo_helix_plugin.guardrail.types import RailsConfig as HelixRailsConfig
 from nemo_helix_plugin.inference_middleware import (
     ImmediateResponse,
+    InferenceAccessRequest,
     InferenceMiddlewareContext,
     InferenceMiddlewareError,
     InferenceMiddlewareUnavailableError,
@@ -381,6 +382,13 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
     # ------------------------------------------------------------------
     # Request / Response hooks
     # ------------------------------------------------------------------
+
+    async def check_access(self, request: InferenceAccessRequest) -> None:
+        if PLUGIN_NAME in request.middleware_names and request.path.lstrip("/") not in (
+            "v1/chat/completions",
+            "chat/completions",
+        ):
+            raise InferenceMiddlewareError("Guarded models only support /v1/chat/completions.", status_code=400)
 
     async def process_request(
         self,

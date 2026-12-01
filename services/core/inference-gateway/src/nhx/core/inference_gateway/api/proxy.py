@@ -1118,6 +1118,9 @@ async def virtual_model_proxy(
             headers=dict(request.headers),
             virtual_model_id=f"{workspace}/{vm_name}",
             requested_model=json_body["model"] if isinstance(json_body.get("model"), str) else None,
+            middleware_names=frozenset(
+                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
+            ),
         ),
     )
     if (workspace, vm_name) in registry.broken_vms:

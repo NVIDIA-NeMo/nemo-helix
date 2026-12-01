@@ -420,6 +420,7 @@ class InferenceAccessRequest:
             URL's model name when it names a LoRA adapter. IGW then replaces it with the VirtualModel's
             ``default_model_entity``, keeping a LoRA adapter suffix.
         provider_name: The ModelProvider a ``provider`` route call names.
+        middleware_names: Plugins in the VirtualModel's request and response middleware lists.
     """
 
     request_id: str
@@ -429,6 +430,7 @@ class InferenceAccessRequest:
     virtual_model_id: str | None = None
     requested_model: str | None = None
     provider_name: str | None = None
+    middleware_names: frozenset[str] = frozenset()
 
 
 @dataclass
