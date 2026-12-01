@@ -431,7 +431,8 @@ override-dependencies = [
 
 [tool.uv.sources]
 # Vendored: its only other host is a GitHub Release asset, which intermittently
-# serves an error page to CI. Bump by replacing the wheel and relocking.
+# serves an error page to CI. To bump it, replace the wheel, update both path sources
+# and the `==` pin in the nemo-data-designer-plugin `retrieval-sdg` extra, then relock.
 data-designer-retrieval-sdg = { path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" }
 nhx-auth = { workspace = true }
 nemo-anonymizer-plugin = { workspace = true }

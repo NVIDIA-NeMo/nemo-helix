@@ -16,7 +16,7 @@ Move nemo-helix from one `data-designer` release to another. Read this whole fil
 
 - **In scope:** `data-designer`, `data-designer-config`, `data-designer-engine` (always released together and pinned to each other with `==`), and whatever transitive dependency changes the bump forces.
 - **Out of scope:** `nemo-anonymizer`. It does not bump in lockstep with Data Designer. Leave its pin alone unless the user asks. You still must confirm the pinned anonymizer accepts the new DD version (Step 1).
-- `data-designer-retrieval-sdg` is versioned separately and vendored as a wheel in `third_party/wheels/`, so a relock never changes it. Leave it unless the bump needs a newer release; then replace the wheel and update both path sources (root and `plugins/nemo-data-designer/pyproject.toml`).
+- `data-designer-retrieval-sdg` is versioned separately and vendored as a wheel in `third_party/wheels/`, so a relock never changes it. Leave it unless the bump needs a newer release; then replace the wheel, update both path sources (root and `plugins/nemo-data-designer/pyproject.toml`), and update the `data-designer-retrieval-sdg==` pin in the `retrieval-sdg` extra of `plugins/nemo-data-designer/pyproject.toml`.
 
 Throughout, `$OLD` is the currently pinned version and `$NEW` is the target. Use a scratch directory for anything downloaded.
 
