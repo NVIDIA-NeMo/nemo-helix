@@ -65,19 +65,15 @@ class ImageBuilder(Protocol):
         ...
 
 
-def builder_name(
-    *, context_digest: str, dockerfile: str, platform: str | None = None, role: Literal["helper"] | None = None
-) -> str:
+def builder_name(*, context_digest: str, dockerfile: str, platform: str | None = None) -> str:
     """Builder build-set name for an image built from a context holding ``context_digest``'s files, for one platform.
 
     Keyed by content, not by which task archive holds it: tasks whose build contexts hold the same files share
     one build (see :func:`adopt_or_build`). A build for the deployment's default platform leaves ``platform``
-    out of the key.
+    out of the key. The role an image is built as is no part of it either: a name's revisions may hold builds of
+    either role, told apart by the labels Builder records on each.
     """
-    key: dict[str, object] = {"v": 3, "context": context_digest, "dockerfile": dockerfile}
-    if role is not None:
-        # A helper is never reused as a main image, or the other way round: only a main image is checked.
-        key["role"] = role
+    key = {"v": 3, "context": context_digest, "dockerfile": dockerfile}
     return f"{_BUILDER_NAME_PREFIX}{_key_hash(key, platform)}"
 
 
@@ -107,26 +103,23 @@ async def ensure_build(
     platform: str | None = None,
     role: Literal["helper"] | None = None,
 ) -> SubmitBuildResponse:
-    """Submit the newest revision of ``name`` again, or the next one when the newest failed.
+    """Submit the newest revision of ``name`` built as ``role`` again, or the next one when that one failed.
 
     A pending revision whose job has ended, or has none, counts as failed: Builder leaves it pending for good.
     So does one Builder refuses as another request's: the same name can mean another platform once the
-    deployment's default changes.
+    deployment's default changes. A revision built as the other role is another request too, so it is passed over.
     """
-    newest: ContainerImage | None = None
-    revision = 1
-    while (image := await builder.get_image(f"{name}-{revision}")) is not None:
-        newest = image
-        revision += 1
-    if newest is not None and not await _abandoned(builder, newest):
+    builds = await _revisions(builder, name)
+    newest = _newest_built_as(builds, helper=role == "helper")
+    if newest is not None and not await _abandoned(builder, builds[newest]):
         try:
             return await builder.submit(
-                name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform, role=role
+                name=name, revision=newest, source=source, dockerfile=dockerfile, platform=platform, role=role
             )
         except ConflictError:
-            logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
+            logger.info("Builder holds %s-%d for another request; submitting the next revision", name, newest)
     return await builder.submit(
-        name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform, role=role
+        name=name, revision=len(builds) + 1, source=source, dockerfile=dockerfile, platform=platform, role=role
     )
 
 
@@ -151,11 +144,15 @@ async def adopt_or_build(
     a ready build, or a pending one whose job still runs, is used as it is. A failed or abandoned one, or one made
     before ``built_after``, gets the next revision. Builder refuses a revision another request holds, so a submit
     that loses that race reads the winner's build instead.
+
+    A main image never uses a build made as a helper: a remote build service checks only a main image, so it may
+    refuse to run a helper build as one. With only such a build there, the main image gets the next revision. A
+    helper uses a build of either role.
     """
     for _ in range(_ADOPT_ATTEMPTS):
-        newest, revision = await _newest(builder, name)
-        if newest is not None and not await _unusable(builder, newest, built_after):
-            return newest
+        usable, revision = await _usable(builder, name, built_after, role)
+        if usable is not None:
+            return usable
         try:
             submitted = await builder.submit(
                 name=name,
@@ -171,7 +168,7 @@ async def adopt_or_build(
             # execution profiles, missing secrets). A lost race leaves the winner's revision behind; a refusal doesn't.
             if await builder.get_image(f"{name}-{revision}") is None:
                 raise RuntimeError(f"Builder refused build {name}-{revision}: {exc.detail}") from exc
-            logger.info("Another request submitted %s-%d first; using its build", name, revision)
+            logger.info("Another request submitted %s-%d first; reading the builds again", name, revision)
             continue
         return submitted.images[0]
     raise RuntimeError(f"Builder build {name} kept being submitted by other requests; try again")
@@ -180,22 +177,50 @@ async def adopt_or_build(
 async def usable_build(
     builder: ImageBuilder, name: str, *, built_after: datetime | None = None
 ) -> ContainerImage | None:
-    """The newest build of ``name`` that is ready, or still building; None when there is none to use.
+    """The newest build of ``name`` made as a main image that is ready, or still building; None when there is none.
 
-    What :func:`adopt_or_build` would use without submitting, so a caller can skip preparing a source it won't need.
+    What :func:`adopt_or_build` would use for a main image without submitting, so a caller can skip preparing a
+    source it won't need.
     """
-    newest, _ = await _newest(builder, name)
-    return newest if newest is not None and not await _unusable(builder, newest, built_after) else None
+    usable, _ = await _usable(builder, name, built_after, None)
+    return usable
 
 
-async def _newest(builder: ImageBuilder, name: str) -> tuple[ContainerImage | None, int]:
-    """The newest revision of ``name`` and the next revision number."""
-    newest: ContainerImage | None = None
-    revision = 1
-    while (image := await builder.get_image(f"{name}-{revision}")) is not None:
-        newest = image
-        revision += 1
-    return newest, revision
+async def _usable(
+    builder: ImageBuilder, name: str, built_after: datetime | None, role: Literal["helper"] | None
+) -> tuple[ContainerImage | None, int]:
+    """The build of ``name`` an image of ``role`` uses, when there is one, and the next revision number.
+
+    The newest revision built as a role speaks for that role, as the newest revision does for a name built as one
+    role only. A helper goes by its own role's first: a main build still pending may yet fail a check that a helper
+    build skips. Without a usable one, a helper uses a main build, ready or still pending, so a service that
+    shares its task's main context shares that build; if a pending one then fails, the helper's image fails with
+    it and its next attempt builds its own.
+    """
+    builds = await _revisions(builder, name)
+    for helper in (True, False) if role == "helper" else (False,):
+        newest = _newest_built_as(builds, helper=helper)
+        if newest is not None and not await _unusable(builder, builds[newest], built_after):
+            return builds[newest], len(builds) + 1
+    return None, len(builds) + 1
+
+
+async def _revisions(builder: ImageBuilder, name: str) -> dict[int, ContainerImage]:
+    """Every revision of ``name`` by its number, oldest first."""
+    builds: dict[int, ContainerImage] = {}
+    while (image := await builder.get_image(f"{name}-{len(builds) + 1}")) is not None:
+        builds[len(builds) + 1] = image
+    return builds
+
+
+def _newest_built_as(builds: dict[int, ContainerImage], *, helper: bool) -> int | None:
+    """The newest revision built as a helper, or as a main image; None when there is none."""
+    return next((revision for revision in reversed(builds) if _built_as_helper(builds[revision]) is helper), None)
+
+
+def _built_as_helper(image: ContainerImage) -> bool:
+    """Whether Builder recorded ``role: helper`` on the image; one it recorded no labels on was built as main."""
+    return image.labels.get("role") == "helper"
 
 
 async def _unusable(builder: ImageBuilder, image: ContainerImage, built_after: datetime | None) -> bool:

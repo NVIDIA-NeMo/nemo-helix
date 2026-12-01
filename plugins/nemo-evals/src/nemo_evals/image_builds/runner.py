@@ -280,10 +280,9 @@ async def _submit_build(
     """
     assert image.context_path is not None and image.dockerfile is not None and image.context_digest is not None
     # A compose service runs beside the main container: a remote build service may skip checks meant for that one.
+    # The role is no part of the name: Builder records it on each build, and the build to use is chosen by it.
     role = "helper" if image.type.startswith(SERVICE_TYPE_PREFIX) else None
-    name = builder_name(
-        context_digest=image.context_digest, dockerfile=image.dockerfile, platform=image.platform, role=role
-    )
+    name = builder_name(context_digest=image.context_digest, dockerfile=image.dockerfile, platform=image.platform)
     source = archive_source(definition.source.fileset_ref, image.context_path)
     if rebuild:
         submitted = await ensure_build(
