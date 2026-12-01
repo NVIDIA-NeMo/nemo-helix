@@ -12,6 +12,7 @@ class _VirtualModelsMethods:
     create_virtual_model = method(endpoints.create_virtual_model)
     list_virtual_models = method(endpoints.list_virtual_models)
     get_virtual_model = method(endpoints.get_virtual_model)
+    get_virtual_model_status = method(endpoints.get_virtual_model_status)
     update_virtual_model = method(endpoints.update_virtual_model)
     delete_virtual_model = method(endpoints.delete_virtual_model)
 

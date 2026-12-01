@@ -1458,6 +1458,18 @@ authz:
         scopes:
         - inference:write
         - platform:write
+    /apis/inference-gateway/v2/workspaces/{workspace}/virtual-models/{name}/status:
+      get:
+        direct:
+          actor_perms:
+          - inference.virtual-models.read
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - inference.virtual-models.read
+        scopes:
+        - inference:read
+        - platform:read
     /apis/intake/v2/workspaces/{workspace}/annotations:
       get:
         direct:

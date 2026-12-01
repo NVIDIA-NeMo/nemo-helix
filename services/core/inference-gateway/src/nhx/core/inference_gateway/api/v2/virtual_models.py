@@ -38,15 +38,27 @@ from nemo_helix_plugin.inference_middleware_models import (
     VirtualModel,
     guardrail_config_membership_filter,
 )
-from nemo_helix_plugin.virtual_models.types import CreateVirtualModelRequest, UpdateVirtualModelRequest
+from nemo_helix_plugin.virtual_models.types import (
+    CreateVirtualModelRequest,
+    UpdateVirtualModelRequest,
+    VirtualModelStatus,
+)
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.entities import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.common.entities.values import DatetimeFilter, Filter, StringFilter, map_entity_field
 from nhx.common.service.dependencies import get_entity_client
-from nhx.core.inference_gateway.api.dependencies import global_middleware_registry
+from nhx.core.inference_gateway.api.dependencies import (
+    global_middleware_registry,
+    global_model_cache,
+    global_virtual_model_cache,
+)
+from nhx.core.inference_gateway.api.errors import raise_virtual_model_not_found
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
+from nhx.core.inference_gateway.api.model_cache import ModelCache
+from nhx.core.inference_gateway.api.virtual_model_cache import VirtualModelCache
+from nhx.core.inference_gateway.api.virtual_model_status import virtual_model_status
 from pydantic import Field
 
 logger = logging.getLogger(__name__)
@@ -55,6 +67,8 @@ router = APIRouter()
 
 EntityClientDep = Annotated[EntityClient, Depends(get_entity_client)]
 MiddlewareRegistryDep = Annotated[MiddlewareRegistry, Depends(global_middleware_registry)]
+ModelCacheDep = Annotated[ModelCache, Depends(global_model_cache)]
+VirtualModelCacheDep = Annotated[VirtualModelCache, Depends(global_virtual_model_cache)]
 
 
 class VirtualModelFilter(Filter):
@@ -393,6 +407,35 @@ async def get_virtual_model(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to get VirtualModel.",
         )
+
+
+@router.get(
+    "/v2/workspaces/{workspace}/virtual-models/{name}/status",
+    summary="Get VirtualModel Status",
+    response_description="Whether the VirtualModel's requests would reach a working provider",
+    operation_id="get_virtual_model_status",
+    status_code=status.HTTP_200_OK,
+    response_model=VirtualModelStatus,
+    response_model_exclude_none=True,
+    responses={
+        404: {"description": "VirtualModel not found."},
+    },
+)
+async def get_virtual_model_status(
+    workspace: str,
+    name: str,
+    model_cache: ModelCacheDep,
+    virtual_model_cache: VirtualModelCacheDep,
+) -> VirtualModelStatus:
+    """Whether requests to a VirtualModel would reach a working provider.
+
+    Answers from the routing data the gateway proxies with, so the provider it reports is the one
+    requests go to. Status is as fresh as the gateway's last cache refresh.
+    """
+    virtual_model = virtual_model_cache.get(workspace, name)
+    if virtual_model is None:
+        raise_virtual_model_not_found(workspace, name)
+    return await virtual_model_status(virtual_model, model_cache)
 
 
 @router.patch(

@@ -15,6 +15,7 @@ from nemo_helix_plugin.virtual_models.types import (
     ListVirtualModelsQueryParams,
     UpdateVirtualModelRequest,
     VirtualModel,
+    VirtualModelStatus,
 )
 
 _VIRTUAL_MODELS = "/apis/inference-gateway/v2/workspaces/{workspace}/virtual-models"
@@ -23,6 +24,11 @@ _VIRTUAL_MODELS = "/apis/inference-gateway/v2/workspaces/{workspace}/virtual-mod
 @get(_VIRTUAL_MODELS + "/{name}")
 @abstractmethod
 def get_virtual_model(*, workspace: str | None = None, name: str) -> VirtualModel: ...
+
+
+@get(_VIRTUAL_MODELS + "/{name}/status")
+@abstractmethod
+def get_virtual_model_status(*, workspace: str | None = None, name: str) -> VirtualModelStatus: ...
 
 
 def _get_virtual_model_on_conflict(

@@ -15,7 +15,7 @@ expression as a string through :class:`ListVirtualModelsQueryParams`.
 
 from __future__ import annotations
 
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from nemo_helix_plugin.inference_middleware_models import (
     _AUTOPROVISIONED_DESC,
@@ -33,6 +33,7 @@ __all__ = [
     "UpdateVirtualModelRequest",
     "VirtualModel",
     "VirtualModelInferenceConfig",
+    "VirtualModelStatus",
 ]
 
 
@@ -124,3 +125,19 @@ class DeleteVirtualModelQueryParams(TypedDict, total=False):
     """Query parameters accepted by the VirtualModel delete operation."""
 
     expected_db_version: NotRequired[int]
+
+
+class VirtualModelStatus(BaseModel):
+    """Whether the Inference Gateway can route a VirtualModel's requests to a working provider."""
+
+    virtual_model: str = Field(description='The VirtualModel, in "workspace/name" format.')
+    status: Literal["ready", "unavailable", "unknown"] = Field(
+        description=(
+            "ready: requests route to a READY provider. unavailable: requests will fail; see message. "
+            "unknown: the gateway can't tell before a request arrives, such as when request middleware picks "
+            "the model."
+        )
+    )
+    model_entity: str | None = Field(default=None, description="The model entity requests route to.")
+    model_provider: str | None = Field(default=None, description="The provider requests route to.")
+    message: str | None = Field(default=None, description="Why the status isn't ready.")

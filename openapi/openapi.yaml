@@ -5055,6 +5055,47 @@ paths:
             , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
             \ ${response.status}`);\nconsole.log(response.status); // no response\
             \ body\n"
+  /apis/inference-gateway/v2/workspaces/{workspace}/virtual-models/{name}/status:
+    get:
+      tags:
+      - Virtual Models
+      summary: Get VirtualModel Status
+      description: 'Whether requests to a VirtualModel would reach a working provider.
+
+
+        Answers from the routing data the gateway proxies with, so the provider it
+        reports is the one
+
+        requests go to. Status is as fresh as the gateway''s last cache refresh.'
+      operationId: get_virtual_model_status
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Whether the VirtualModel's requests would reach a working provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualModelStatus'
+        '404':
+          description: VirtualModel not found.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/intake/v2/workspaces/{workspace}/annotations:
     post:
       tags:
@@ -25061,6 +25102,41 @@ components:
       - model
       title: VirtualModelInferenceConfig
       description: Inference configuration for one model entity referenced by a VirtualModel.
+    VirtualModelStatus:
+      properties:
+        virtual_model:
+          type: string
+          title: Virtual Model
+          description: The VirtualModel, in "workspace/name" format.
+        status:
+          type: string
+          enum:
+          - ready
+          - unavailable
+          - unknown
+          title: Status
+          description: 'ready: requests route to a READY provider. unavailable: requests
+            will fail; see message. unknown: the gateway can''t tell before a request
+            arrives, such as when request middleware picks the model.'
+        model_entity:
+          title: Model Entity
+          description: The model entity requests route to.
+          type: string
+        model_provider:
+          title: Model Provider
+          description: The provider requests route to.
+          type: string
+        message:
+          title: Message
+          description: Why the status isn't ready.
+          type: string
+      type: object
+      required:
+      - virtual_model
+      - status
+      title: VirtualModelStatus
+      description: Whether the Inference Gateway can route a VirtualModel's requests
+        to a working provider.
     VirtualModelsPage:
       properties:
         data:
