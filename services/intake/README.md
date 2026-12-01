@@ -246,7 +246,9 @@ All pairs must match on **one live span**. Trace filtering can match a child spa
 root-only filters such as `status` and `started_at` keep their existing meaning.
 Filtering happens before counting and pagination, in every response mode. Trace
 rollups still include **all** live spans, not just matching spans. Span groups use
-the same attribute filters and count only matching spans.
+the same attribute filters and count only matching spans. The trace metrics endpoint
+(`/traces/metrics`) accepts the same attribute syntax and aggregates full matching
+traces, with its existing default seven-day window.
 
 Keys address the stored typed attribute bags. Source aliases consumed during
 normalization and fields nested inside serialized JSON payloads are not searched;

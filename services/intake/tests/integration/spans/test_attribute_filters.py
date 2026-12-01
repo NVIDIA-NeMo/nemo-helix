@@ -96,6 +96,13 @@ def test_attribute_filters_match_one_span_and_keep_full_trace_rollups(
     assert empty_page.status_code == 200, empty_page.text
     assert empty_page.json()["data"] == []
     assert empty_page.json()["pagination"]["total_results"] == 2
+    metrics = client.get(
+        "/apis/intake/v2/workspaces/default/traces/metrics",
+        params={"filter": json.dumps(criteria), "bucket": "total"},
+    )
+    assert metrics.status_code == 200, metrics.text
+    assert metrics.json()["data"][0]["run_count"] == 2
+    assert metrics.json()["data"][0]["input_tokens"]["sum"] == 7
 
 
 @pytest.mark.parametrize("value", [0, False, "0"])
