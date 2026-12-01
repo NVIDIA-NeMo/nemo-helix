@@ -25,6 +25,7 @@ from harbor_fixtures import ErrorAwareQualityMetric, write_harbor_trial_result
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.metrics import AgentPhaseSuccessMetric
 from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
+from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import (
     HOST_ALIAS_JOB,
     NETWORK_RESTRICTED_JOB,
@@ -1173,7 +1174,10 @@ async def test_under_covered_job_resumes_when_harbor_can(tmp_path: Path, monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mutation", ["agent", "agent_kwargs", "env_secrets", "env_vars", "task", "option"])
+@pytest.mark.parametrize(
+    "mutation",
+    ["agent", "agent_kwargs", "env_secrets", "env_vars", "mcp_servers", "task", "option"],
+)
 async def test_changed_inputs_invalidate_the_cache(tmp_path: Path, mutation: str) -> None:
     # Each of these changes what a run would produce, so the stamped dir must not be
     # served. Reaching run_job (and failing there) is the observable signal.
@@ -1195,6 +1199,9 @@ async def test_changed_inputs_invalidate_the_cache(tmp_path: Path, mutation: str
         config = config.model_copy(update={"env_secrets": {"OPENAI_API_KEY": SecretRef("openai-api-key")}})
     elif mutation == "env_vars":
         config = config.model_copy(update={"env_vars": {"AGENT_MODE": "fast"}})
+    elif mutation == "mcp_servers":
+        server = HarborMcpServer(name="docs", transport="streamable-http", url="https://mcp.example.com/mcp")
+        config = config.model_copy(update={"mcp_servers": [server]})
     elif mutation == "task":
         (dataset_path / "t" / "task.toml").write_text('[task]\nname = "t"\nchanged = true\n')
     else:
@@ -1262,6 +1269,63 @@ async def test_agent_kwargs_and_env_reach_harbor_agent_config_unchanged(
         assert agent_config.name == "oracle"
     else:
         assert agent_config.import_path is not None and agent_config.import_path.endswith(":WrappedAgent")
+
+
+@pytest.mark.asyncio
+async def test_mcp_servers_reach_harbor_agent_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Harbor is handed the run's MCP servers as given."""
+    from nhx_evals_sdk.agent_eval.runtimes.harbor import runtime as harbor_runtime
+
+    config = HarborRuntimeConfig.model_validate(
+        {
+            "jobs_dir": tmp_path / "jobs",
+            "job_name": "served",
+            "agent_name": "codex",
+            "mcp_servers": [
+                {"name": "docs", "transport": "http", "url": "https://mcp.example.com/mcp"},
+                {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem"]},
+            ],
+        }
+    )
+    created: list[Any] = []
+
+    class FakeJob(_HookableJob):
+        @classmethod
+        async def create(cls, job_config: Any) -> "FakeJob":
+            created.append(job_config)
+            return cls()
+
+        async def run(self) -> None:
+            return None
+
+    monkeypatch.setattr(harbor_runtime, "_create_harbor_job", FakeJob.create)
+    _, run_job = _build_native_job(config, tmp_path / "dataset", None, job_name="served", env_templates={})
+    await run_job()
+
+    (agent_config,) = created[0].agents
+    assert [server.model_dump() for server in agent_config.mcp_servers] == [
+        {
+            "name": "docs",
+            "transport": "streamable-http",
+            "url": "https://mcp.example.com/mcp",
+            "command": None,
+            "args": [],
+        },
+        {"name": "files", "transport": "stdio", "url": None, "command": "npx", "args": ["-y", "server-filesystem"]},
+    ]
+
+
+def test_a_cache_stamp_from_before_mcp_servers_still_matches_a_run_without_them(tmp_path: Path) -> None:
+    """Adding the field must not cost every cached job dir a Docker re-run."""
+    from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import CACHE_STAMP_FILENAME, _cache_is_stale, _cache_stamp
+
+    config, job_dir, task = _seed_cached_job(tmp_path)
+    dataset_path = Path(str(task.metadata["harbor_dataset_path"]))
+    stamp_file = job_dir / CACHE_STAMP_FILENAME
+    older = {key: value for key, value in json.loads(stamp_file.read_text()).items() if key != "mcp_servers"}
+    stamp_file.write_text(json.dumps(older))
+
+    assert _cache_is_stale(job_dir, _cache_stamp(config, dataset_path, [task])) is False
 
 
 @pytest.mark.asyncio
@@ -2288,7 +2352,7 @@ _STAMP_COVERED_HARBOR_FIELDS = {
     # Carries TRACE_DIR, the container trace path verifiers read.
     "verifier": {"trace_dir"},
     "retry": {"max_retries"},
-    "agents": {"agent_name", "agent_import_path", "agent_model_name"},
+    "agents": {"agent_name", "agent_import_path", "agent_model_name", "mcp_servers"},
     "timeout_multiplier": {"timeout_multiplier"},
     "agent_timeout_multiplier": {"agent_timeout_multiplier"},
     "verifier_timeout_multiplier": {"verifier_timeout_multiplier"},

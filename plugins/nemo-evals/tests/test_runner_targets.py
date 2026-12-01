@@ -69,6 +69,10 @@ HARBOR_REJECTED_VALUES = {
     "environment_build_timeout_multiplier": 2.0,
     "environment": HarborEnvironmentConfig(import_path="custom.environment:Environment"),
 }
+#: Travels on a built-in agent's source, so an import-path agent can't carry it.
+HARBOR_BUILTIN_AGENT_VALUES = {
+    "mcp_servers": [{"name": "docs", "transport": "sse", "url": "https://mcp.example.com/sse"}]
+}
 
 
 class _OfflinePath(Path):
@@ -142,8 +146,30 @@ def test_a_harbor_runner_without_an_import_path_submits_its_built_in_agent(tmp_p
 
 def test_every_harbor_runtime_field_has_a_submission_policy():
     assert set(HarborRuntimeConfig.model_fields) == (
-        set(HARBOR_AGENT_VALUES) | set(HARBOR_CARRIED_VALUES) | set(HARBOR_REJECTED_VALUES) | {"jobs_dir"}
+        set(HARBOR_AGENT_VALUES)
+        | set(HARBOR_CARRIED_VALUES)
+        | set(HARBOR_REJECTED_VALUES)
+        | set(HARBOR_BUILTIN_AGENT_VALUES)
+        | {"jobs_dir"}
     )
+
+
+def test_a_built_in_agents_mcp_servers_travel_on_its_source(tmp_path):
+    def runner(**agent: object) -> HarborAgentTaskRunner:
+        return HarborAgentTaskRunner(
+            config=HarborRuntimeConfig.model_validate({"jobs_dir": tmp_path, **agent, **HARBOR_BUILTIN_AGENT_VALUES})
+        )
+
+    target = runner_to_target(runner(agent_name="codex"))
+    assert isinstance(target, HarborRunnerTarget)
+    assert target.model_dump(mode="json")["source"]["mcp_servers"] == [
+        {**HARBOR_BUILTIN_AGENT_VALUES["mcp_servers"][0], "command": None, "args": []}
+    ]
+    with pytest.raises(UnsubmittableRunnerError, match="mcp_servers travel with a built-in agent"):
+        runner_to_target(runner(agent_import_path="custom_agent:Agent"))
+    # The submit-time refusal, here: every trial of an agent that takes no MCP servers would fail.
+    with pytest.raises(UnsubmittableRunnerError, match="doesn't support MCP servers"):
+        runner_to_target(runner(agent_name="oracle"))
 
 
 def test_harbor_unset_trial_concurrency_stays_optional_on_the_wire():
