@@ -7,7 +7,10 @@ import { Banner, Block, Stack } from '@nvidia/foundations-react-core';
 import { useMcpStatus } from '@studio/api/agents/useMcpStatus';
 import { ModelChat } from '@studio/components/ModelChat';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
-import { NoHealthyDeploymentsBanner } from '@studio/routes/agents/AgentDetailRoute/NoHealthyDeploymentsBanner';
+import {
+  NO_HEALTHY_DEPLOYMENTS_MESSAGE,
+  NoHealthyDeploymentsBanner,
+} from '@studio/routes/agents/AgentDetailRoute/NoHealthyDeploymentsBanner';
 import type { FC, RefObject } from 'react';
 
 interface ChatPlaygroundContentProps {
@@ -39,6 +42,10 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
 }) => {
   const chatDeployment = deployment?.status === 'running' ? deployment : undefined;
   const showBanner = !isDeploymentsLoading && !chatDeployment;
+  const unavailableMessage =
+    deployment && hasHealthyDeployments
+      ? `${deployment.name} is ${deployment.status ?? 'unavailable'}. Switch to a running deployment to chat.`
+      : NO_HEALTHY_DEPLOYMENTS_MESSAGE;
   const { data: mcpStatus } = useMcpStatus(workspace, chatDeployment?.name);
   const downServers = mcpStatus?.servers.filter(
     ({ state }) => state === 'failed' || state === 'unresolved'
@@ -54,11 +61,7 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
             onDeploy={onDeploy}
             canDeploy={canDeploy}
             isAgentPending={isAgentPending}
-            message={
-              deployment && hasHealthyDeployments
-                ? `${deployment.name} is ${deployment.status ?? 'unavailable'}. Switch to a running deployment to chat.`
-                : undefined
-            }
+            message={unavailableMessage}
           />
         </Block>
       )}
@@ -79,6 +82,11 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
               : undefined
           }
           disabled={isDeploymentsLoading || !chatDeployment}
+          emptyState={
+            showBanner
+              ? { slotHeading: 'Chat Unavailable', slotSubheading: unavailableMessage }
+              : undefined
+          }
           describeError={describeChatError}
         />
       </Block>

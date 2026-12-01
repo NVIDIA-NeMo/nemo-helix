@@ -18,7 +18,12 @@ from typing import ClassVar, TypeVar
 from zoneinfo import ZoneInfo
 
 from nemo_compass_plugin.analysis.backend import make_backend
-from nemo_compass_plugin.analyst import COMPASS_ANALYST_TYPE_ID, SAVE_INSIGHTS_ACTION_KIND, CompassAnalyst
+from nemo_compass_plugin.analyst import (
+    COMPASS_ANALYST_TYPE_ID,
+    SAVE_INSIGHTS_ACTION_KIND,
+    CompassAnalyst,
+    missing_compass_agent_message,
+)
 from nemo_compass_plugin.config import CompassConfig
 from nemo_compass_plugin.entities import AnalysisConfig, AnalysisConfigStatus, AnalysisRunStatus
 from nemo_compass_plugin.schedule import is_due
@@ -334,13 +339,7 @@ class CompassAnalysisController(NemoController):
             # Saving the analysis config creates the agent, as the user; this
             # service principal never does. A config saved before that existed
             # needs it created once.
-            await self._record_error(
-                config,
-                status,
-                f"Workspace '{config.workspace}' has no Compass agent; run "
-                f"`nemo agents create {COMPASS_ANALYST_TYPE_ID} --workspace {config.workspace}`, "
-                f"adding `--name <name>` if another agent is already named '{CompassAnalyst.default_name}'.",
-            )
+            await self._record_error(config, status, missing_compass_agent_message(config.workspace))
             return
         since = status.last_successful_run_at if status is not None else None
         context: JsonObject = {

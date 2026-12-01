@@ -117,6 +117,23 @@ class CompassAnalyst(PluginManagedAgent[CompassContext, CompassPreparedContext])
         )
 
 
+def missing_compass_agent_message(workspace: str) -> str:
+    """How to fix a workspace that has no Compass agent to run analysis with."""
+    return (
+        f"Workspace '{workspace}' has no Compass agent; run "
+        f"`nemo agents create {COMPASS_ANALYST_TYPE_ID} --workspace {workspace}`, "
+        f"adding `--name <name>` if another agent is already named '{CompassAnalyst.default_name}'."
+    )
+
+
+class CompassAgentNotFoundError(ValueError):
+    """The workspace has no Compass agent to run analysis with."""
+
+    def __init__(self, workspace: str) -> None:
+        super().__init__(missing_compass_agent_message(workspace))
+        self.workspace = workspace
+
+
 async def read_ethos(files_client: AsyncFilesClient, *, workspace: str, agent: str) -> str | None:
     """Return *agent*'s Ethos Markdown from its conventional fileset, or None when it has none.
 

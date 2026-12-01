@@ -466,6 +466,10 @@ By default, this shows only the effective current context (from `--context`,
 NHX_CURRENT_CONTEXT, or the config file) and its referenced cluster and user.
 Use `--all-contexts` to show the full configuration.
 
+The output format follows the same rules as other commands: `--output-format`,
+then the global `--output-format`, then the context's output_format preference.
+Table-style formats render as YAML, and piped output defaults to JSON.
+
 **Usage:**
 
 ```shell
@@ -503,6 +507,8 @@ nemo config set --context staging --base-url https://nhx.staging.example.com
 nemo config set --context production --base-url https://nhx.example.com --activate
 nemo config set --context local-tls --base-url https://localhost:8443 --certificate-authority /path/to/ca.crt
 nemo config set --workspace my-workspace --output-format json
+nemo config set --default-model default/nvidia-nemotron-3-5-super-vl-120b-a12b
+nemo config set --fast-model default/nvidia-nemotron-3.5-lightning-30b-a3b
 nemo config set --api-key YOUR_API_KEY
 nemo config set --api-key -        # prompts for API key securely
 nemo config set --access-token YOUR_ACCESS_TOKEN
@@ -522,6 +528,8 @@ nemo config set [OPTIONS]
 * `--api-key`: API key for authentication
 * `--access-token`: OAuth access token for authentication
 * `--workspace, -w`: Default workspace
+* `--default-model`: Default model entity ID ('workspace/name') for chat and agents; the value 'nemo setup' writes
+* `--fast-model`: Low-latency model entity ID ('workspace/name'); falls back to the default model when unset
 * `--output-format, -f <CHOICE>`: Default output format [possible values: table, json, yaml, markdown, csv, raw, code]
 * `--timestamp-format <CHOICE>`: Timestamp display format [possible values: relative, iso8601]
 * `--truncate, --no-truncate`: Truncate long output values
@@ -6623,6 +6631,7 @@ nemo agents deploy [OPTIONS]
 * `--image, -i`: Container image for docker/k8s/openshell modes. Falls back to the agent's reference.container_image, then deployments.default_image.
 * `--use-image-entrypoint`: For docker/k8s modes, preserve the image ENTRYPOINT/CMD instead of injecting the platform-owned agent server command.
 * `--environment, -e`: AgentEnvironment to deploy under, as a 'workspace/name' ref (e.g. 'default/repo-research-ben'). Its EnvironmentSpec is merged into the agent config and its ComputeSpec/secret refs are snapshotted onto the deployment at create time.
+* `--gateway-read-timeout-seconds <INTEGER RANGE>`: Maximum seconds the gateway waits between reads from the agent.
 * `--wait, --no-wait`: Wait for the deployment to reach a terminal status (running or failed) before returning.  Exits 0 only on running; exits 1 with the failure reason if runtime startup fails or readiness times out. Pass `--no-wait` for fire-and-forget behaviour (the original default — returns the pending deployment immediately as JSON).
 * `--timeout, -t <INTEGER>`: Maximum seconds to wait for a terminal status (only with `--wait`). [default: 300]
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
@@ -6662,6 +6671,7 @@ nemo agents redeploy [OPTIONS]
 * `--image, -i`: Container image for docker/k8s/openshell modes. Auto-detected from the existing deployment when omitted.
 * `--use-image-entrypoint, --no-use-image-entrypoint`: For docker/k8s modes, preserve the image ENTRYPOINT/CMD instead of injecting the platform-owned agent server command. Auto-detected from the existing deployment when omitted.
 * `--environment, -e`: AgentEnvironment to deploy under, as a 'workspace/name' ref. Auto-detected from the existing deployment when omitted; pass an empty string to deploy with no environment.
+* `--gateway-read-timeout-seconds <INTEGER RANGE>`: Maximum seconds the gateway waits between reads from the agent.
 * `--wait, --no-wait`: Wait for the new deployment to reach a terminal status (running or failed) before returning. Exits 0 only on running; exits 1 on failure or timeout. Pass `--no-wait` to return the pending deployment immediately as JSON.
 * `--timeout, -t <INTEGER>`: Maximum seconds to wait for a terminal status (only with `--wait`). [default: 300]
 * `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
@@ -10973,7 +10983,41 @@ nemo compass [OPTIONS] COMMAND [ARGS]...
 
 **Commands:**
 
+* `analyze`: Run the Compass analyst on an agent's telemetry.
 * `analysis`: Manage periodic agent analysis opt-in state.
+
+#### nemo compass analyze
+
+Run the Compass analyst on an agent's telemetry.
+
+Submits the same job as `nemo agents execute --agent <compass agent>`
+and prints it without waiting. Watch it with `nemo jobs watch <name>`.
+
+**Usage:**
+
+```shell
+nemo compass analyze [OPTIONS] TARGET_AGENT
+```
+
+**Arguments:**
+
+* `<TARGET_AGENT>`: Name of the agent whose telemetry to analyze.
+
+**Options:**
+
+* `--workspace, -w`: Workspace of the target agent and the Compass agent. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--since`: Analyze only telemetry from this ISO-8601 time on, e.g. 2026-11-01T00:00:00Z. Default: all of the agent's traces.
+* `--evaluation-id`: Analyze only the spans of this evaluation run.
+* `--default-model`: Model Entity ref for analysis work. Default: the configured default model.
+* `--fast-model`: Faster Model Entity ref Compass uses for part of its analysis. Default: the configured fast model.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
 
 #### nemo compass analysis
 

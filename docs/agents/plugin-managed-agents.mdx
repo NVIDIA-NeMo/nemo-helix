@@ -70,6 +70,9 @@ nemo agents execute --agent reviewer \
   --spec '{"context": {"target": "support-bot"}}'
 ```
 
+A plugin can also ship its own command for this. For example, `nemo compass analyze <agent>`
+submits the same execute job of the Compass agent.
+
 As with any agent, a job that omits `input` uses the agent's `default_input`.
 What the agent does with the prompt is up to its type: types may build their
 prompt from the context and ignore `input`.

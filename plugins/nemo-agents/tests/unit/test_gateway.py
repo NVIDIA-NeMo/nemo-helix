@@ -13,7 +13,7 @@ Covers:
 - Proxy by agent name resolves the active deployment endpoint
 - Proxy by deployment name targets the deployment directly
 
-Mocking strategy: patch the gateway module's ``AsyncClient`` so tests run with no real network.
+Most tests patch the gateway module's ``AsyncClient``. The streaming timeout test uses a loopback HTTP server.
 The mock replicates the async-context-manager chain::
 
     async with httpx.AsyncClient(...) as client:
@@ -23,7 +23,9 @@ The mock replicates the async-context-manager chain::
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from time import sleep
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
@@ -47,6 +49,8 @@ from nemo_agents_plugin.session_protocol import SESSION_ID_HEADER
 from nemo_deployments_plugin.endpoint_transport import EndpointTransport
 from nemo_helix_plugin.dependencies import get_effective_principal_id
 from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
+from pytest_httpserver import HTTPServer
+from werkzeug.wrappers import Response
 
 OWNER_PRINCIPAL_ID = "session-owner"
 SESSION_ID = "agent-session-RFppQd3GgwudZJeKDx5t8K"
@@ -204,6 +208,53 @@ def client(test_app: FastAPI) -> TestClient:
 
 
 class TestProxyByDeploymentName:
+    @pytest.mark.parametrize(
+        ("override", "env_timeout", "expected"),
+        [(900, "45", 900), (None, "12.5", 12.5), (None, None, 300)],
+    )
+    def test_gateway_read_timeout(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+        override: int | None,
+        env_timeout: str | None,
+        expected: float,
+    ) -> None:
+        if env_timeout is None:
+            monkeypatch.delenv("NEMO_AGENTS_GATEWAY_READ_TIMEOUT", raising=False)
+        else:
+            monkeypatch.setenv("NEMO_AGENTS_GATEWAY_READ_TIMEOUT", env_timeout)
+        deployment = _make_deployment()
+        deployment.gateway_read_timeout_seconds = override
+        mock_entity_client.get.return_value = deployment
+
+        with patch.object(gateway_module, "AsyncClient", return_value=_make_httpx_mock(200)) as upstream:
+            response = client.get("/apis/agents/v2/workspaces/default/deployments/calc-dep/-/health")
+
+        assert response.status_code == 200
+        assert upstream.call_args.kwargs["timeout"].read == expected
+
+    def test_stream_activity_restarts_read_timeout(
+        self, client: TestClient, mock_entity_client: AsyncMock, httpserver: HTTPServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NEMO_AGENTS_GATEWAY_READ_TIMEOUT", "0.1")
+        deployment = _make_deployment(endpoint=httpserver.url_for("/"))
+        deployment.gateway_read_timeout_seconds = 1
+        mock_entity_client.get.return_value = deployment
+
+        def events() -> Iterator[bytes]:
+            for _ in range(4):
+                sleep(0.4)
+                yield b"data: ping\n\n"
+
+        httpserver.expect_oneshot_request("/chat", method="POST").respond_with_handler(
+            lambda _: Response(events(), mimetype="text/event-stream")
+        )
+        response = client.post("/apis/agents/v2/workspaces/default/deployments/calc-dep/-/chat", json={"stream": True})
+        assert response.status_code == 200
+        assert response.content == b"data: ping\n\n" * 4
+
     def test_2xx_passed_through(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
         dep = _make_deployment(status="running", endpoint="http://localhost:9001")
         mock_entity_client.get = AsyncMock(return_value=dep)

@@ -59,7 +59,7 @@ export {
   FilesetPickerCore as FilesetPicker,
   type FilesetPickerCoreProps as FilesetPickerProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetPickerCore';
-// Also pass `host.sdk.platform.filesListFilesetFiles`.
+// Also pass `host.sdk.platform.filesListFilesetFiles`, and `filesUploadFile` to offer uploads.
 export {
   FilesetFilePickerCore as FilesetFilePicker,
   type FilesetFilePickerCoreProps as FilesetFilePickerProps,
@@ -79,6 +79,7 @@ export type {
   ListFilesetFiles,
   ListFilesets,
   RetrieveFileset,
+  UploadFilesetFile,
 } from '@nemo/common/src/api/filesets/filesetPages';
 
 export { FormModal } from '@nemo/common/src/components/FormModal';

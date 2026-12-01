@@ -7,9 +7,10 @@
 ARG NHX_PYTHON_DEPS_BASE=nhx-python-deps-base
 ARG NHX_API_RUNTIME_BASE=nhx-python-base
 
-# Third-party packages, installed from the lock and the workspace members'
-# pyproject.toml files only, so this stage stays cached until uv.lock or a
-# member's metadata changes. It builds on nhx-python-deps-base, which takes
+# Third-party packages, installed from the lock, the workspace members'
+# pyproject.toml files and the vendored wheels in third_party/wheels only, so
+# this stage stays cached until uv.lock, a member's metadata or a vendored wheel
+# changes. It builds on nhx-python-deps-base, which takes
 # nothing from the build context: on top of nhx-python-base, a registry-cache
 # read re-runs this sync even when the files it copies are unchanged.
 # A new member outside these globs fails the sync.
@@ -23,6 +24,7 @@ COPY --parents \
     services/*/pyproject.toml \
     services/*/*/pyproject.toml \
     tools/*/pyproject.toml \
+    third_party/wheels/*.whl \
     ./
 # --reinstall-package pip forces uv to uninstall the seed pip (planted by
 # `uv venv --seed` in the base image) via its RECORD before installing the
