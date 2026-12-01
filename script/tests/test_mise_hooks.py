@@ -216,11 +216,12 @@ def test_make_dev_shell_keeps_directory_and_dependency_hooks(
 
 
 @pytest.mark.parametrize("entry", ["activate", "cd"])
-def test_fish_first_entry_uses_venv_created_by_prepare(tmp_path: Path, entry: str) -> None:
+@pytest.mark.parametrize("shell", ["fish", "bash", "zsh"])
+def test_first_entry_uses_venv_created_by_prepare(tmp_path: Path, entry: str, shell: str) -> None:
     mise = shutil.which("mise")
-    fish = shutil.which("fish")
-    if not mise or not fish:
-        pytest.skip("mise and fish are required for shell integration tests")
+    shell_bin = shutil.which(shell)
+    if not mise or not shell_bin:
+        pytest.skip(f"mise and {shell} are required for shell integration tests")
     project = tmp_path / "fresh worktree"
     project.mkdir()
     config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
@@ -228,7 +229,7 @@ def test_fish_first_entry_uses_venv_created_by_prepare(tmp_path: Path, entry: st
         f"[[hooks.{event}]]\nshell = {json.dumps(hook['shell'])}\nscript = {json.dumps(hook['script'])}\n"
         for event, items in config["hooks"].items()
         for hook in items
-        if hook["shell"] == "fish"
+        if hook["shell"] == shell
     )
     (project / "mise.toml").write_text(
         '[settings]\npython.uv_venv_auto = "source"\n[tasks.prepare-dev]\nrun = "sh prepare.sh"\n' + hooks
@@ -241,13 +242,15 @@ def test_fish_first_entry_uses_venv_created_by_prepare(tmp_path: Path, entry: st
         "chmod +x .venv/bin/python\n"
         "echo prepared >> prepared.log\n"
     )
-    command = f"{mise} activate fish | source\n"
+    command = f"{mise} activate fish | source\n" if shell == "fish" else f'eval "$("{mise}" activate {shell})"\n'
     if entry == "cd":
         command += 'cd "fresh worktree"\n'
     # Check the first command, before any prompt can refresh the environment.
-    command += 'printf "VENV=%s\\n" "$VIRTUAL_ENV"\ncommand -s python\npython\n'
+    command += 'printf "VENV=%s\\n" "$VIRTUAL_ENV"\n'
+    command += "command -s python\npython\n" if shell == "fish" else "command -v python\npython\n"
+    flags = {"fish": ["--no-config"], "bash": ["--noprofile", "--norc"], "zsh": ["-f"]}[shell]
     result = subprocess.run(
-        [fish, "--no-config", "--interactive", "-c", command],
+        [shell_bin, *flags, "-i", "-c", command],
         cwd=project if entry == "activate" else tmp_path,
         env=mise_test_env(tmp_path),
         capture_output=True,

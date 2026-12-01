@@ -74,7 +74,11 @@ end
 shell = "bash"
 script = '''
 case $- in
-  *i*) MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev ;;
+  *i*)
+    if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev; then
+      eval "$(mise env --shell bash)"
+    fi
+    ;;
 esac
 '''
 
@@ -82,7 +86,11 @@ esac
 shell = "zsh"
 script = '''
 case $- in
-  *i*) MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev ;;
+  *i*)
+    if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev; then
+      eval "$(mise env --shell zsh)"
+    fi
+    ;;
 esac
 '''
 
