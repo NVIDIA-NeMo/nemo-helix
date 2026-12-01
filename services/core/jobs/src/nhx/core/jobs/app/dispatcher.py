@@ -1768,6 +1768,8 @@ class JobDispatcher:
         if job_entity.workspace != workspace:
             return None
         self._require_published(job_entity)
+        if job_entity.parent is not None:
+            raise JobOperationConflictError(f"Cannot rerun job '{job_entity.name}' directly. Retry its JobGroup.")
 
         attempt = await self._current_attempt_for_job(job_entity)
         if attempt is None:
