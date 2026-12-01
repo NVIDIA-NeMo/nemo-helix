@@ -85,9 +85,12 @@ class _Builder:
         return _Response(SubmitBuildResponse(job=f"builder-{body.name}-{body.revision}", images=[row]))
 
 
+_PROJECT = "default/finance-project"
+
+
 class _Manifests:
     def __init__(self) -> None:
-        self.manifest = AgentHardenerManifest(name="finance", workspace="default")
+        self.manifest = AgentHardenerManifest(name="finance", workspace="default", project_fileset=_PROJECT)
         self.updates: list[str] = []
 
     async def get(self, entity_type: type[AgentHardenerManifest], *, name: str, workspace: str) -> Any:
@@ -113,6 +116,7 @@ async def _build(builder: _Builder, manifests: _Manifests, context_ref: str = _C
         workspace="default",
         manifest_id="finance",
         context_ref=context_ref,
+        project_fileset=_PROJECT,
         poll_interval=0,
     )
 
@@ -209,6 +213,7 @@ def test_the_job_builds_from_the_saved_archive_only_when_asked(tmp_path: Path, m
     monkeypatch.setattr(victim_context.AgentHardenerConfig, "get", lambda: None)
     monkeypatch.setattr(victim_context._common, "require_provisioned", lambda _config: None)
     monkeypatch.setattr(victim_context, "_materialize_manifest", lambda *_a: "m.yaml")
+    monkeypatch.setattr(victim_context, "_project_fileset", lambda *_a: _PROJECT)
     monkeypatch.setattr(victim_context, "_stage", lambda *_a: tmp_path)
     monkeypatch.setattr(victim_context, "_archive_context", lambda _dir, _archive: None)
     builds: list[dict[str, str]] = []
@@ -226,4 +231,23 @@ def test_the_job_builds_from_the_saved_archive_only_when_asked(tmp_path: Path, m
 
     assert "victim_image" not in staged
     assert built["victim_image"] == "registry.test/victim@" + _DIGEST
-    assert builds == [{"workspace": "default", "manifest_id": "finance", "context_ref": _CONTEXT_REF}]
+    assert builds == [
+        {"workspace": "default", "manifest_id": "finance", "context_ref": _CONTEXT_REF, "project_fileset": _PROJECT}
+    ]
+
+
+class _ReuploadedManifests(_Manifests):
+    """The project is re-uploaded while the build runs, which clears the image the build is about to set."""
+
+    async def get(self, entity_type: type[AgentHardenerManifest], *, name: str, workspace: str) -> Any:
+        return self.manifest.model_copy(update={"project_fileset": "default/finance-project-v2", "victim_image": ""})
+
+
+async def test_a_build_of_a_replaced_upload_is_not_recorded() -> None:
+    manifests = _ReuploadedManifests()
+
+    with pytest.raises(AgentHardenerRunError, match="re-uploaded during the build") as exc:
+        await _build(_Builder(), manifests)
+
+    assert manifests.updates == []
+    assert "stage --manifest-id finance --build" in exc.value.remediation

@@ -54,7 +54,7 @@ def victim_build_name(manifest_id: str) -> str:
     return f"{_SET_PREFIX}{kept}-{digest}" if kept else f"{_SET_PREFIX}{digest}"
 
 
-async def build_in_cluster(*, workspace: str, manifest_id: str, context_ref: str) -> str:
+async def build_in_cluster(*, workspace: str, manifest_id: str, context_ref: str, project_fileset: str) -> str:
     """Build the victim from the staged archive at *context_ref*, as the job's submitter; return its image."""
     async with get_async_task_nemo_client("agent-hardener") as client:
         return await build_victim_image(
@@ -63,6 +63,7 @@ async def build_in_cluster(*, workspace: str, manifest_id: str, context_ref: str
             workspace=workspace,
             manifest_id=manifest_id,
             context_ref=context_ref,
+            project_fileset=project_fileset,
         )
 
 
@@ -73,10 +74,15 @@ async def build_victim_image(
     workspace: str,
     manifest_id: str,
     context_ref: str,
+    project_fileset: str,
     poll_interval: float = 10.0,
     timeout: float = 60 * 60,
 ) -> str:
-    """Build the staged context, wait for the image, and set it as the manifest's ``victim_image`` once ready."""
+    """Build the staged context, wait for the image, and set it as the manifest's ``victim_image`` once ready.
+
+    *project_fileset* is the upload the context was staged from: the image is recorded only while the
+    manifest still points at it.
+    """
     if context_ref.startswith("file://"):
         raise AgentHardenerRunError(
             CATEGORY_PROVISIONING,
@@ -103,7 +109,13 @@ async def build_victim_image(
             f"Building the victim image failed (builder job {submitted.job}): {detail}",
             remediation=job_hint,
         )
-    await _record_victim_image(entities, workspace=workspace, manifest_id=manifest_id, image_ref=image.image_ref)
+    await _record_victim_image(
+        entities,
+        workspace=workspace,
+        manifest_id=manifest_id,
+        image_ref=image.image_ref,
+        project_fileset=project_fileset,
+    )
     return image.image_ref
 
 
@@ -150,10 +162,19 @@ async def _wait(
     return image
 
 
-async def _record_victim_image(entities: EntityClient, *, workspace: str, manifest_id: str, image_ref: str) -> None:
+async def _record_victim_image(
+    entities: EntityClient, *, workspace: str, manifest_id: str, image_ref: str, project_fileset: str
+) -> None:
     """Set the manifest's ``victim_image``, re-reading it once if another edit landed in between."""
     for attempt in range(2):
         manifest = await entities.get(AgentHardenerManifest, name=manifest_id, workspace=workspace)
+        if manifest.project_fileset != project_fileset:
+            raise AgentHardenerRunError(
+                CATEGORY_MANIFEST,
+                f"The project of manifest {manifest_id!r} was re-uploaded during the build, so the image "
+                f"{image_ref} is of the previous upload and was not recorded.",
+                remediation=f"Build again: `nemo agent-hardener stage --manifest-id {shlex.quote(manifest_id)} --build`.",
+            )
         manifest.victim_image = image_ref
         try:
             await entities.update(manifest)
