@@ -1029,13 +1029,15 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(entry, destination, symlinks=False)
             staged.append(f"{kind}/{entry.name}")
-    # The tree merge below already copies environment servers and their supporting files.
-    # A package that ships only an environment server also needs that checkout as its search root.
-    staged.extend(
-        f"environment_servers/{server.name}"
-        for server in sorted((package.root / "environment_servers").glob("*"))
-        if ships_server(server)
-    )
+    # The tree merge below copies environment servers with their supporting files.
+    # Clear only shipped servers first so stale image dependency manifests cannot survive.
+    for server in sorted((package.root / "environment_servers").glob("*")):
+        if ships_server(server):
+            relative = server.relative_to(package.root)
+            destination = image / relative
+            if destination.exists():
+                shutil.rmtree(destination)
+            staged.append(str(relative))
     if not staged:
         return False
     for kind, entry in loose_files:

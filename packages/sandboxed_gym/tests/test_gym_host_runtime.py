@@ -836,13 +836,19 @@ def test_environment_server_stages_without_a_packaged_agent_or_resources_server(
     (package / server / "app.py").write_text("# packaged environment server\n")
     (package / server / "requirements.txt").write_text("nemo-gym @ ../../\n")
     checkout = tmp_path / "Gym"
-    checkout.mkdir()
+    (checkout / server).mkdir(parents=True)
+    (checkout / server / "pyproject.toml").touch()
+    builtin = checkout / "environment_servers/other/app.py"
+    builtin.parent.mkdir()
+    builtin.write_text("# image server\n")
     monkeypatch.setenv(runtime.IMAGE_GYM_SRC_ENV_KEY, str(checkout))
 
     loaded = load_environment_package(package)
     assert runtime._stage_packaged_servers_into_gym_checkout(loaded)
     assert (checkout / server / "app.py").read_text() == "# packaged environment server\n"
     assert (checkout / server / "requirements.txt").read_text() == "nemo-gym @ ../../\n"
+    assert not (checkout / server / "pyproject.toml").exists()
+    assert builtin.read_text() == "# image server\n"
 
 
 def test_a_reference_only_server_does_not_replace_the_image_checkout(tmp_path, monkeypatch):
