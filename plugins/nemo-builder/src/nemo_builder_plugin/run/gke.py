@@ -16,11 +16,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-import ssl
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from ssl import create_default_context
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -52,11 +52,18 @@ TARGET_ANNOTATION = "nhx-build/target"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PINNED_IMAGE = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
 DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
+#: A Kubernetes service account name; at most 253 characters, which ``from_settings`` checks.
+DNS_SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*")
+#: A host under .gke.goog, with at least one label before it.
+GKE_HOST = re.compile(r"([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+gke\.goog")
 BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
 PREFIX = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
-CPU = re.compile(r"[0-9]+(\.[0-9]+)?m?")
+CPU = re.compile(r"[0-9]+m|[0-9]+(\.[0-9]+)?")
 #: A unit is required: a bare number is bytes, never what was meant.
 SIZE = re.compile(r"[0-9]+(Ki|Mi|Gi|Ti)")
+#: What Kaniko needs of the container runtime's default capabilities: the list ``supervise.py`` gives its Kaniko
+#: pod, copied so this client doesn't import the ``kubernetes`` package.
+KANIKO_CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
 KNOWN = {
     "bucket",
     "prefix",
@@ -113,15 +120,26 @@ class Settings:
         if endpoint is not None:
             endpoint = endpoint.rstrip("/")
             parts = urlsplit(endpoint)
-            if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or parts.path or parts.query:
+            try:
+                parts.port
+            except ValueError:
+                raise SettingsError("settings.cluster_endpoint has an invalid port") from None
+            if (
+                parts.scheme != "https"
+                or not parts.hostname
+                or "@" in parts.netloc
+                or parts.path
+                or parts.query
+                or parts.fragment
+            ):
                 raise SettingsError("settings.cluster_endpoint must be https://<host>[:<port>], with nothing after it")
             # The client sends it a Google token: only a GKE DNS endpoint may have one.
-            if not parts.hostname.endswith(".gke.goog"):
+            if not GKE_HOST.fullmatch(parts.hostname):
                 raise SettingsError("settings.cluster_endpoint must be a GKE DNS endpoint, under .gke.goog")
         optional: dict[str, str] = {}
         if "prefix" in values:
             optional["prefix"] = values["prefix"].strip("/")
-            if not PREFIX.fullmatch(optional["prefix"]) or ".." in optional["prefix"].split("/"):
+            if not PREFIX.fullmatch(optional["prefix"]) or {".", ".."} & set(optional["prefix"].split("/")):
                 raise SettingsError("settings.prefix must be a plain object path, such as nhx-build-contexts")
         for name, pattern, example in [
             ("cpu", CPU, "2 or 500m"),
@@ -136,10 +154,13 @@ class Settings:
             if not PINNED_IMAGE.fullmatch(values["builder_image"]):
                 raise SettingsError("settings.builder_image must be pinned by digest: <image>@sha256:<hex>")
             optional["builder_image"] = values["builder_image"]
+        service_account = required("service_account", DNS_SUBDOMAIN, "a Kubernetes service account name")
+        if len(service_account) > 253:
+            raise SettingsError("settings.service_account must be a Kubernetes service account name")
         return cls(
             bucket=required("bucket", BUCKET, "a Cloud Storage bucket name"),
             namespace=required("namespace", DNS_LABEL, "a Kubernetes namespace"),
-            service_account=required("service_account", DNS_LABEL, "a Kubernetes service account name"),
+            service_account=service_account,
             cluster_endpoint=endpoint,
             **optional,
         )
@@ -181,9 +202,28 @@ def _same_build(job: dict[str, Any], expected: dict[str, Any]) -> bool:
         == expected["metadata"]["annotations"][TARGET_ANNOTATION]
         and pod.get("serviceAccountName") == want["serviceAccountName"]
         and not pod.get("initContainers")
-        and [(c.get("image"), c.get("args"), c.get("command")) for c in pod.get("containers") or []]
+        and [(c.get("image"), c.get("args"), c.get("command") or None) for c in pod.get("containers") or []]
         == [(c["image"], c["args"], None) for c in want["containers"]]
     )
+
+
+def _failure(failed: dict[str, Any], terminated: dict[str, Any]) -> str:
+    """Why a job failed: its Failed condition, and what its newest pod said. A disrupted pod's replacement is the
+    one that counts."""
+    message = (terminated.get("message") or "").strip()
+    if DIGEST.fullmatch(message):
+        said = f"the push failed after the build ({message}); see the build pod's log"
+    elif message:
+        said = message.splitlines()[-1][:200]
+    elif terminated.get("reason"):
+        # Such as OOMKilled, which leaves no message.
+        said = str(terminated["reason"])
+    elif terminated.get("exitCode") is not None:
+        said = f"exit code {terminated['exitCode']}"
+    else:
+        said = ""
+    condition = ": ".join(str(failed[k]) for k in ("reason", "message") if failed.get(k))
+    return "; ".join(part for part in (condition, said) if part)[:300] or "the build job failed"
 
 
 class GkeBuildService:
@@ -220,6 +260,8 @@ class GkeBuildService:
             if (
                 job["metadata"].get("deletionTimestamp") is None
                 and _same_build(job, expected)
+                # A failed job is not rejoined: no need to read its pods to say why.
+                and _condition(job, "Failed") is None
                 and not isinstance(self._outcome(job), Failed)
             ):
                 return job["metadata"]["name"]
@@ -267,6 +309,8 @@ class GkeBuildService:
                         "serviceAccountName": self._settings.service_account,
                         # Workload Identity serves Google tokens from the metadata server: no Kubernetes token needed.
                         "automountServiceAccountToken": False,
+                        # Otherwise the kubelet injects env vars naming every Service in the namespace.
+                        "enableServiceLinks": False,
                         # Kaniko builds for the node it runs on.
                         "nodeSelector": {"kubernetes.io/os": operating_system, "kubernetes.io/arch": architecture},
                         "containers": [
@@ -283,6 +327,15 @@ class GkeBuildService:
                                 # A failed build's message is the end of its log; but Kaniko writes the digest
                                 # before it pushes, so a failed push's message is the digest.
                                 "terminationMessagePolicy": "FallbackToLogsOnError",
+                                # As the in-cluster Kaniko pod: root, but no escalation and only the capabilities
+                                # Kaniko needs.
+                                "securityContext": {
+                                    # Kaniko unpacks layers owned by many users, even with a non-root builder_image.
+                                    "runAsUser": 0,
+                                    "allowPrivilegeEscalation": False,
+                                    "seccompProfile": {"type": "RuntimeDefault"},
+                                    "capabilities": {"drop": ["ALL"], "add": KANIKO_CAPABILITIES},
+                                },
                                 "resources": {"requests": resources, "limits": resources},
                             }
                         ],
@@ -306,19 +359,17 @@ class GkeBuildService:
         if _condition(job, "Complete") is None and failed is None:
             return None
         pods = _newest(self._kubernetes.job_pods(job["metadata"]["uid"]))
-        if failed is None:
-            # Only the pod that succeeded pushed; a disrupted one may have written a digest it never pushed.
-            pods = [p for p in pods if _terminated(p).get("exitCode") == 0]
-        message = next((m for p in pods if (m := (_terminated(p).get("message") or "").strip())), "")
         if failed is not None:
-            if DIGEST.fullmatch(message):
-                said = f"the push failed after the build ({message}); see the build pod's log"
-            else:
-                said = (message.splitlines() or [""])[-1][:200]
-            return Failed(f"{failed.get('reason')}: {failed.get('message')}; {said}"[:300])
+            return Failed(_failure(failed, _terminated(pods[0]) if pods else {}))
+        # Only the pod that succeeded pushed; a disrupted one may have written a digest it never pushed.
+        pods = [p for p in pods if _terminated(p).get("exitCode") == 0]
+        message = next((m for p in pods if (m := (_terminated(p).get("message") or "").strip())), "")
         if not DIGEST.fullmatch(message):
             return Failed("the build job completed without writing a digest")
-        repository = job["metadata"]["annotations"][TARGET_ANNOTATION].rpartition(":")[0]
+        target = (job["metadata"].get("annotations") or {}).get(TARGET_ANNOTATION)
+        if not isinstance(target, str):
+            return Failed("the build job is missing its target annotation")
+        repository = target.rpartition(":")[0]
         return Succeeded(reference=f"{repository}@{message}", attributes={"job": job["metadata"]["name"]})
 
     def _pod_detail(self, job: dict[str, Any]) -> str:
@@ -355,7 +406,7 @@ def build_service(
             IN_CLUSTER_URL,
             settings.namespace,
             file_token(in_cluster / "token"),
-            verify=ssl.create_default_context(cafile=in_cluster / "ca.crt"),
+            verify=create_default_context(cafile=in_cluster / "ca.crt"),
             transport=transport,
         )
     return GkeBuildService(settings, Storage(google, transport), kubernetes)

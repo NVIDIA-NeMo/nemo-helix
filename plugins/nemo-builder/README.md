@@ -841,7 +841,12 @@ builder:
       ephemeral_storage: 20Gi           # optional; disk for the base image and layers Kaniko unpacks
 ```
 
-Unknown `settings` keys are refused. Two identities, both through Workload Identity:
+Unknown `settings` keys are refused. `namespace` must be a DNS label and `service_account` a DNS
+subdomain; `cluster_endpoint` is `https://<host>[:<port>]` with a host under `.gke.goog` and nothing after
+it; `prefix` is a plain object path, with no `.` or `..` segment; `cpu` is a whole number of millicores
+(`500m`) or a number of cores (`1.5`). The build pod runs as the in-cluster Kaniko pod does: no privilege
+escalation, the `RuntimeDefault` seccomp profile, every capability dropped but the few Kaniko needs, and
+no Service links. Two identities, both through Workload Identity:
 
 - The step pod (the Kubernetes service account of the `build-remote` profile): `roles/storage.objectViewer`
   and `roles/storage.objectCreator` on the bucket (or a custom role with `storage.objects.get` and

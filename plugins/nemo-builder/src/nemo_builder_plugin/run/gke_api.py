@@ -55,12 +55,25 @@ def _send(client: httpx.Client, what: str, request: httpx.Request, ok: tuple[int
     raise HttpError(what, response.status_code)
 
 
-def _json(response: httpx.Response, what: str, key: str | None = None) -> Any:
+def _json(response: httpx.Response, what: str) -> dict[str, Any]:
+    """The body, which must be a JSON object."""
     try:
         body = response.json()
-        return body if key is None else body[key]
-    except (ValueError, KeyError, TypeError):
-        raise PermanentError(f"{what}: unexpected response") from None
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise PermanentError(f"{what}: unexpected response")
+    return body
+
+
+def _items(response: httpx.Response, what: str) -> list[dict[str, Any]]:
+    """A list's ``items``: none when the API leaves them out."""
+    items = _json(response, what).get("items")
+    if items is None:
+        return []
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise PermanentError(f"{what}: unexpected response")
+    return items
 
 
 def _authorized(
@@ -88,15 +101,16 @@ class MetadataToken:
             return self._token
         what = "reading the Google token from the metadata server"
         request = self._client.build_request("GET", METADATA_TOKEN, headers={"Metadata-Flavor": "Google"})
-        response = _send(self._client, what, request, (200,))
+        body = _json(_send(self._client, what, request, (200,)), what)
         try:
-            body = response.json()
             token, expires_in = body["access_token"], float(body["expires_in"])
         except (ValueError, KeyError, TypeError):
             raise PermanentError(f"{what}: unexpected response") from None
         if not isinstance(token, str) or not token:
             raise PermanentError(f"{what}: unexpected response")
-        self._token, self._refresh_at = token, self._clock() + expires_in - REFRESH_MARGIN_SECONDS
+        # A token that lives less than twice the margin is still cached, for half its life.
+        margin = min(REFRESH_MARGIN_SECONDS, expires_in / 2)
+        self._token, self._refresh_at = token, self._clock() + expires_in - margin
         return token
 
 
@@ -166,7 +180,7 @@ class Kubernetes:
 
     def list_jobs(self, selector: str) -> list[dict[str, Any]]:
         what = "listing build jobs"
-        return _json(self._call(what, "GET", self._jobs, params={"labelSelector": selector}), what, "items")
+        return _items(self._call(what, "GET", self._jobs, params={"labelSelector": selector}), what)
 
     def create_job(self, job: dict[str, Any]) -> None:
         self._call("creating the build job", "POST", self._jobs, (201,), json=job)
@@ -189,4 +203,4 @@ class Kubernetes:
         """The pods of the job with this UID: not of an earlier, deleted job of the same name."""
         what = "reading the build pod"
         selector = f"batch.kubernetes.io/controller-uid={uid}"
-        return _json(self._call(what, "GET", self._pods, params={"labelSelector": selector}), what, "items")
+        return _items(self._call(what, "GET", self._pods, params={"labelSelector": selector}), what)
