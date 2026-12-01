@@ -14,7 +14,6 @@ export interface ChatUnavailableProps {
   /** The model to deploy; for an adapter, its base model. */
   deployModelRef: ResourceRef;
   deployModelLabel?: string;
-  reason?: string;
 }
 
 /** Why a model or adapter can't be chatted with yet, and how to fix it. */
@@ -23,7 +22,6 @@ export const ChatUnavailable: FC<ChatUnavailableProps> = ({
   isAdapterUnserved,
   deployModelRef,
   deployModelLabel,
-  reason,
 }) => {
   if (isAdapterUnserved || status === 'enabled') {
     return (
@@ -38,8 +36,7 @@ export const ChatUnavailable: FC<ChatUnavailableProps> = ({
   const { slotHeading, slotSubheading, slotAction } = statusEmptyState(
     status,
     deployModelRef,
-    deployModelLabel,
-    reason
+    deployModelLabel
   );
   return <Empty title={slotHeading} description={slotSubheading} slotAction={slotAction} />;
 };
