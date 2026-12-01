@@ -339,7 +339,9 @@ class GRPOTraining(_TrainingBase):
         description="Keyword arguments passed as-is to AutoProcessor.from_pretrained for a vision-language "
         "checkpoint, for the policy and the Gym actor. They set how the processor resizes images, and each "
         "processor reads different keys: min_num_patches and max_num_patches for Nemotron Omni, size for "
-        "Qwen3-VL. Each key must be one the model's processor config sets, or the job is rejected. The vLLM "
+        "Qwen3-VL. A key the model's processor config does not set is rejected, except use_fast, which "
+        "AutoProcessor itself reads. When the model records no processor config keys, nothing is checked and "
+        "a key the processor does not read is ignored. The vLLM "
         "rollout engine reads its own settings from vllm_kwargs.mm_processor_kwargs, so set the same bound "
         "there to keep training and generation at one resolution. Rejected for text checkpoints.",
     )

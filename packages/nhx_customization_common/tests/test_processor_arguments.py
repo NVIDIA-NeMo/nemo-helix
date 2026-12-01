@@ -29,3 +29,18 @@ def test_unknown_keys_check_nothing() -> None:
 def test_a_target_key_at_any_depth_is_refused(arguments: dict, accepted: list[str] | None) -> None:
     with pytest.raises(ValueError, match="_target_"):
         check_processor_arguments(arguments, accepted)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"size": "${oc.env:SECRET}"},
+        {"size": {"longest_edge": "${policy.model_name}"}},
+        {"size": [{"a": "x${y}"}]},
+    ],
+    ids=["top-level", "nested", "inside-a-list"],
+)
+def test_a_config_interpolation_at_any_depth_is_refused(arguments: dict) -> None:
+    """The GRPO driver resolves its config with OmegaConf, so the worker would swap in its own value."""
+    with pytest.raises(ValueError, match=r"cannot contain '\$\{'"):
+        check_processor_arguments(arguments, None)

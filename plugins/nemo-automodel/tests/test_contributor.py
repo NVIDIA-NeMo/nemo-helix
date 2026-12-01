@@ -65,6 +65,25 @@ def test_the_merge_router_marks_its_jobs_so_it_cannot_act_on_training_jobs(monke
     assert seen["AutomodelMergeJob"] == "automodel-merge"
 
 
+def test_the_training_router_cannot_act_on_merge_jobs() -> None:
+    """Both share one job source: a caller with this backend's job permissions must not reach a merge job."""
+    from nemo_automodel_plugin.jobs.jobs import AutomodelJob
+    from nhx.customization_common.contributor import base as base_module
+
+    seen: dict[str, object] = {}
+    real = base_module.add_job_routes
+
+    def spy(job_cls, **kwargs):
+        seen[job_cls.__name__] = kwargs.get("excluded_job_discriminator")
+        return real(job_cls, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(base_module, "add_job_routes", spy)
+        AutomodelContributor().get_routers()
+
+    assert seen[AutomodelJob.__name__] == "automodel-merge"
+
+
 def test_contributor_get_cli_exposes_flat_verbs() -> None:
     import typer
 
