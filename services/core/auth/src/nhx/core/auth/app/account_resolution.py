@@ -34,8 +34,7 @@ CallerKind = Literal["principal", "service_principal"]
 AccountType = Literal["user", "service"]
 
 _TRUSTED_IDENTIFIER_RE = re.compile(r"^[a-zA-Z0-9@._\-:+/]+$")
-# POST routes that mint a Scoped Access Key: create, and rotate (which issues the replacement).
-_ACCESS_KEY_ISSUANCE_PATH_RE = re.compile(r"^/apis/auth/v2/access-keys(?:/[^/]+/rotate)?/?$")
+_ACCESS_KEYS_PATH = "/apis/auth/v2/access-keys"
 _BUILT_IN_SERVICE_NAMES = {
     "auth",
     "customizer",
@@ -131,14 +130,18 @@ def _caller_kind_from_principal_id(auth_input: Mapping[str, Any]) -> CallerKind:
 def _issues_access_key(auth_input: Mapping[str, Any]) -> bool:
     """Whether the request being authorized mints a Scoped Access Key.
 
-    A key outlives the cached identity that authorized it, so issuing one must see the identity's current
-    status rather than a cached copy.
+    Two POST routes do: create (``/access-keys``) and rotate (``/access-keys/{jti}/rotate``, which issues
+    the replacement). A key outlives the cached identity that authorized it, so issuing one must see the
+    identity's current status rather than a cached copy.
     """
     method = _string_value(auth_input, "method")
     path = _string_value(auth_input, "path")
-    if method is None or path is None:
+    if method is None or path is None or method.upper() != "POST":
         return False
-    return method.upper() == "POST" and _ACCESS_KEY_ISSUANCE_PATH_RE.match(path) is not None
+    path = path.rstrip("/")
+    is_create = path == _ACCESS_KEYS_PATH
+    is_rotate = path.startswith(f"{_ACCESS_KEYS_PATH}/") and path.endswith("/rotate")
+    return is_create or is_rotate
 
 
 def _account_type_from_descriptor(descriptor: Mapping[str, Any]) -> AccountType:

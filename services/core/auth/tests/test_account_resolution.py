@@ -391,6 +391,8 @@ _ACTOR_AND_DELEGATE_INPUT = {
         ("POST", "/apis/auth/v2/access-keys", False),
         ("post", "/apis/auth/v2/access-keys", False),
         ("POST", "/apis/auth/v2/access-keys/ak_123/rotate", False),
+        ("POST", "/apis/auth/v2/access-keys/", False),
+        ("POST", "/apis/auth/v2/access-keys/ak_123/rotate/", False),
         ("GET", "/apis/auth/v2/access-keys", True),
         ("POST", "/apis/auth/v2/access-keys/ak_123/suspend", True),
         ("POST", "/apis/auth/v2/access-keys/ak_123/unsuspend", True),
