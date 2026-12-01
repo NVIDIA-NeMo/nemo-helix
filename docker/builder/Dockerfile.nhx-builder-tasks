@@ -18,8 +18,13 @@ ADD --checksum=sha256:a52cc7d61f8b2f043b7f0be1febecead5fceb791543c4790d699440f12
 RUN tar -xzf /tmp/crane.tar.gz --strip-components=1 -C /src
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
+    # v0.22.1 resolves klauspost/compress v1.19.2 (GO-2026-6865); raise it to the fixed release before building.
+    # The checkout vendors its modules, so the vendor tree has to be regenerated after the bump.
+    go get github.com/klauspost/compress@v1.20.2 && \
+    go mod vendor && \
     go build -trimpath -ldflags="-s -w -X github.com/google/go-containerregistry/cmd/crane/cmd.Version=v0.22.1" -o /ko-app/crane ./cmd/crane && \
-    go version -m /ko-app/crane | grep -q 'go1.27.4'
+    go version -m /ko-app/crane | grep -q 'go1.27.4' && \
+    go version -m /ko-app/crane | grep -q 'github.com/klauspost/compress[[:space:]]v1.20.2'
 
 FROM ${NHX_PYTHON_BASE} AS builder
 COPY --from=nhx-workspace . .
