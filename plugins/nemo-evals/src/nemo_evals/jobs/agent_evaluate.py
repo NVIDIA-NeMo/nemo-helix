@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 import nemo_evals.agent_seeds  # noqa: F401 - registers the platform 'fileset' workspace-seed handler
+from nemo_agents_plugin.fabric.adapters import adapter_writes_atif
 from nemo_agents_plugin.jobs.gateway_proxy import (
     platform_auth_proxy,
     rewrite_fabric_gateway_models,
@@ -230,6 +231,17 @@ def _require_fabric_env_secrets_resolved(target: FabricRunnerTarget) -> None:
             f"`env_secrets` entries {missing} were not resolved into this job's environment, so the Fabric "
             "harness cannot read them."
         )
+
+
+def _fabric_captures_trajectory(target: FabricRunnerTarget, config: Mapping[str, Any]) -> bool:
+    """The target's ``capture_trajectory``, off for a harness that cannot write an ATIF trajectory."""
+    if not target.capture_trajectory:
+        return False
+    adapter_id = str((config.get("harness") or {}).get("adapter_id") or "")
+    if adapter_writes_atif(adapter_id):
+        return True
+    logger.warning("Harness %s writes no ATIF trajectory, so this run captures none.", adapter_id)
+    return False
 
 
 def _staged_agent_files(target: FabricRunnerTarget | HarborRunnerTarget, ctx: JobContext) -> Path | None:
@@ -630,7 +642,7 @@ class _AgentEvalJobBase(NemoJob):
                 config=config,
                 model=target.model,
                 timeout_s=target.timeout_s,
-                capture_trajectory=target.capture_trajectory,
+                capture_trajectory=_fabric_captures_trajectory(target, config),
                 base_dir=_staged_agent_files(target, ctx),
                 env_secrets=target.env_secrets,
                 secret_resolver=JobEnvSecretSource(workspace=ctx.workspace),

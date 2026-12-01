@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.api.schemas import AgentRef
 from nemo_evals.filesets import FilesetRef
-from nemo_evals.jobs.agent_compiler import _secret_refs, compile_agent_eval_job
+from nemo_evals.jobs.agent_compiler import _secret_refs, _staged_fileset, compile_agent_eval_job
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.agent_spec import (
     REGISTERED_AGENT_GYM_COMPONENT,
@@ -51,6 +51,7 @@ from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nhx_evals_sdk import ExactMatchMetric
+from nhx_evals_sdk.agent_eval.runtimes.fabric.runtime import FabricAgentRuntime
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborRuntimeConfig
 from nhx_evals_sdk.values import SecretRef
 from pydantic import ValidationError
@@ -112,6 +113,23 @@ def _calculator_with_mcp_config() -> dict[str, Any]:
         "servers": {"calculator": {"transport": "streamable-http", "url": "http://calculator.internal/mcp"}}
     }
     return config
+
+
+def _remote_agent_config() -> dict[str, Any]:
+    """The shipped `agent-remote.yaml` example: an agent hosted elsewhere, reached by its URL."""
+    return {
+        "config_format": "nemo-agents-spec-v1",
+        "name": "calculator-agent",
+        "default_harness": "remote-agent",
+        "harnesses": {
+            "remote-agent": {
+                "kind": "remote-agent",
+                "settings": {"base_url": "https://agent.example.com/v1", "api_type": "openai-responses"},
+            }
+        },
+        "models": {"default": {"provider": "remote", "model": "remote-agent", "api_key_env": "REMOTE_AGENT_API_KEY"}},
+        "telemetry": {"enabled": False},
+    }
 
 
 def _not_found() -> NotFoundError:
@@ -546,6 +564,32 @@ def test_the_host_runtime_expands_stdio_env_templates_only_in_memory(
     )
 
 
+async def test_a_remote_agent_runs_without_the_trajectory_its_harness_cannot_write(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fabric refuses to plan a Relay ATIF request for the remote-agent adapter, which would fail every trial."""
+    _platform(mocker, _agent(_remote_agent_config()))
+    monkeypatch.setenv("REMOTE_AGENT_API_KEY", "sk-remote")
+    environment = EnvironmentSpecInline(secrets={"REMOTE_AGENT_API_KEY": "dev/remote-key"})
+
+    resolved = await _resolve(_by_agent(environment=environment))
+    ctx = _job_context(tmp_path)
+    runtime, _, _ = AgentEvalJob._resolve_target(resolved, ctx)
+
+    assert isinstance(runtime, FabricAgentRuntime)
+    runner = runtime.runner_info().config
+    assert runner["adapter_id"] == "nvidia.fabric.remote-agent"
+    assert runner["capture_trajectory"] is False
+    assert runner["env_secrets"] == {"REMOTE_AGENT_API_KEY": "dev/remote-key"}
+    assert getattr(runtime, "_config")["harness"]["settings"]["base_url"] == "https://agent.example.com/v1"
+
+    deepagents = FabricRunnerTarget(
+        source=FabricConfigSource(config={"harness": {"adapter_id": "nvidia.fabric.langchain.deepagents"}})
+    )
+    runtime, _, _ = AgentEvalJob._resolve_target(deepagents, ctx)
+    assert isinstance(runtime, FabricAgentRuntime) and runtime.runner_info().config["capture_trajectory"] is True
+
+
 async def test_conflicting_environment_secret_bindings_are_a_submit_error(mocker: MockerFixture) -> None:
     _platform(mocker, _agent())
     # Bound both as a secret ref and as plaintext env: the merge refuses rather than picking an order.
@@ -661,6 +705,20 @@ def test_every_harness_extra_the_resolver_names_exists_in_the_installed_fabric()
     provided = set(importlib.metadata.distribution("nemo-fabric").metadata.get_all("Provides-Extra") or [])
     assert set(FABRIC_ADAPTER_EXTRAS.values()) <= provided, set(FABRIC_ADAPTER_EXTRAS.values()) - provided
     assert "relay" in provided
+
+
+async def test_harbor_and_gym_targets_install_a_remote_agents_harness(mocker: MockerFixture) -> None:
+    _platform(mocker, _agent(_remote_agent_config()))
+
+    harbor = await _resolve(_harbor_by_agent())
+    gym = await _resolve(_gym_by_agent())
+
+    assert harbor.agent_kwargs["fabric_package"].startswith("nemo-fabric[remote-agent,relay]==")
+    assert harbor.agent_kwargs["fabric_config"]["harness"]["settings"]["base_url"] == "https://agent.example.com/v1"
+    spec = AgentEvalSpec.model_validate({"tasks": [_RESOLVED_TASK], "target": gym.model_dump(mode="json")})
+    staged = _staged_fileset(spec)
+    assert staged is not None and staged.gym_registered_agent is not None
+    assert staged.gym_registered_agent.requirements[0].startswith("nemo-fabric[remote-agent,relay]==")
 
 
 async def test_a_harbor_stdio_servers_secret_stays_a_template_the_container_fills_in(mocker: MockerFixture) -> None:

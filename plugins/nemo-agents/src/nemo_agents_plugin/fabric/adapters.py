@@ -213,6 +213,22 @@ def adapter_reads_request_context(adapter_id: str) -> bool:
     return False
 
 
+def adapter_writes_atif(adapter_id: str) -> bool:
+    """Return whether an adapter can write a Relay ATIF trajectory.
+
+    False is definitive only for a stock adapter whose descriptor declares no
+    Relay ATIF output, such as ``nvidia.fabric.remote-agent``, which runs its
+    agent elsewhere. Fabric refuses to plan a Relay ATIF request for one.
+    Other adapters are assumed able.
+    """
+    try:
+        descriptor = get_adapter_descriptor(adapter_id)
+    except KeyError:
+        return True
+    relay = descriptor.get("telemetry", {}).get("providers", {}).get("relay", {})
+    return "atif" in relay.get("outputs", [])
+
+
 def context_unaware_harness(config: AgentConfig) -> tuple[str, str] | None:
     """Return ``(harness name, adapter ID)`` when the default harness's adapter drops request context.
 

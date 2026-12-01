@@ -17,6 +17,7 @@ FABRIC_ADAPTER_EXTRAS: dict[str, str] = {
     "nvidia.fabric.codex": "codex",
     "nvidia.fabric.claude": "claude",
     "nvidia.fabric.hermes": "hermes-agent",
+    "nvidia.fabric.remote-agent": "remote-agent",
 }
 
 #: Distributions a harness leaves unpinned but must match the service: deepagents' ``langchain-mcp-adapters``

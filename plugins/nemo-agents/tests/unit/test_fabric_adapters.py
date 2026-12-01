@@ -18,6 +18,7 @@ from nemo_agents_plugin.fabric.adapters import (
     accepted_adapter_ids,
     adapter_accepts_models,
     adapter_reads_request_context,
+    adapter_writes_atif,
     context_unaware_harness,
     installed_adapter_ids,
     resolve_adapter_id,
@@ -184,6 +185,12 @@ def test_catalog_adapters_without_a_short_name_are_stock_too(adapter_id: str) ->
 @pytest.mark.parametrize("adapter_id", ["nvidia.helix.compass.analyst", "acme.custom.native"])
 def test_plugin_and_user_adapters_are_assumed_to_read_request_context(adapter_id: str) -> None:
     assert adapter_reads_request_context(adapter_id)
+
+
+def test_only_a_remote_agent_writes_no_atif_trajectory() -> None:
+    writes_none = {adapter_id for adapter_id in HARNESS_ADAPTER_IDS.values() if not adapter_writes_atif(adapter_id)}
+    assert writes_none == {"nvidia.fabric.remote-agent"}
+    assert adapter_writes_atif("acme.custom.native")
 
 
 def _config(**harnesses: str) -> AgentConfig:
