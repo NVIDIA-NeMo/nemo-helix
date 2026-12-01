@@ -14,7 +14,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncGenerator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, NoReturn
 
 import httpx
@@ -38,6 +38,7 @@ from nemo_helix_plugin.entities import EntityClient, parse_qualified_name
 from nemo_helix_plugin.entity_client import get_entity_client
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.testing.files import InMemoryFilesService
+from nhx.testing.loop_responsiveness import diagnose_loop_responsiveness
 from nhx.testing.secrets import InMemorySecretsService
 from nhx_evals_sdk import inference as sdk_inference
 from nhx_evals_sdk.execution import benchmark_execution
@@ -249,7 +250,11 @@ async def test_slow_scoring_does_not_block_the_event_loop(monkeypatch: pytest.Mo
 
     async def slow_inference(model, request, max_retries=3, **kwargs) -> dict[str, Any]:
         del model, request, max_retries, kwargs
-        await asyncio.sleep(inference_delay)
+        diagnostics.record("inference_start")
+        try:
+            await asyncio.sleep(inference_delay)
+        finally:
+            diagnostics.record("inference_end")
         return _chat_response("Paris")
 
     monkeypatch.setattr(benchmark_execution, "make_inference_request", slow_inference)
@@ -259,30 +264,43 @@ async def test_slow_scoring_does_not_block_the_event_loop(monkeypatch: pytest.Mo
     loop = asyncio.get_running_loop()
     ticks: list[float] = []
 
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    # NMP-673: capture the stall while it happens, including pauses overlapping inference's sleep.
+    # Keep the assertion below unchanged; instrumentation is not a reason to relax the bound.
+    with diagnose_loop_responsiveness(
+        "test_slow_scoring_does_not_block_the_event_loop", stall_threshold=inference_delay / 4
+    ) as diagnostics:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
 
-        async def sample_ping() -> None:
-            while True:
-                ping = await client.get("/ping")
-                assert ping.status_code == 200
-                ticks.append(loop.time())
-                await asyncio.sleep(0.01)
+            async def sample_ping() -> None:
+                while True:
+                    diagnostics.record("ping_start")
+                    ping = await client.get("/ping")
+                    assert ping.status_code == 200
+                    ticks.append(loop.time())
+                    diagnostics.ping()
+                    await asyncio.sleep(0.01)
 
-        sampler = asyncio.create_task(sample_ping())
-        scored = await asyncio.wait_for(
-            client.post(
-                _BASE,
-                json={
-                    "dataset": [{"expected": "Paris", "question": "Capital of France?"}],
-                    "metrics": [_exact_match_metric()],
-                    "target": {"url": "http://models.test/v1/chat/completions", "name": "test-model"},
-                    "prompt_template": {"messages": [{"role": "user", "content": "{{item.question}}"}]},
-                },
-                timeout=30.0,
-            ),
-            timeout=30.0,
-        )
-        sampler.cancel()
+            sampler = asyncio.create_task(sample_ping(), name="live-ping-sampler")
+            try:
+                diagnostics.record("request_start")
+                scored = await asyncio.wait_for(
+                    client.post(
+                        _BASE,
+                        json={
+                            "dataset": [{"expected": "Paris", "question": "Capital of France?"}],
+                            "metrics": [_exact_match_metric()],
+                            "target": {"url": "http://models.test/v1/chat/completions", "name": "test-model"},
+                            "prompt_template": {"messages": [{"role": "user", "content": "{{item.question}}"}]},
+                        },
+                        timeout=30.0,
+                    ),
+                    timeout=30.0,
+                )
+                diagnostics.record("request_end", status=scored.status_code)
+            finally:
+                sampler.cancel()
+                with suppress(asyncio.CancelledError):
+                    await sampler
 
     assert scored.status_code == 200, scored.text
     assert len(ticks) > 2, f"the event loop was blocked: only {len(ticks)} ping(s) completed"

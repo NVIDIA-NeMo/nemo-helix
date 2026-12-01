@@ -541,8 +541,6 @@ Consolidated configuration for the Models service.
 
 ```yaml wordWrap
 models:
-  # Image used to pull model weights. Its entrypoint is overridden to the Hugging Face CLI ('hf download ...'), so any image with the 'hf' CLI on PATH works. Defaults to the platform's nhx-api image (registry/tag from platform config); override to use a different puller image.
-  huggingface_model_puller: my-registry/nhx-api:local
   # Controller service configuration
   controller:
     # Interval in seconds for the Models Controller to run its control loop | default: 5
@@ -864,6 +862,8 @@ automodel:
   training_staleness_timeout_seconds: 3600
   # How long a paused training step may take to finish its current step, save a checkpoint, and exit. Past this, the step is stopped and fails. 0 means training cannot be paused. | default: 1800
   training_pause_deadline_seconds: 1800
+  # Extra environment variables for the GPU training step, set by the operator, e.g. {'PYTORCH_CUDA_ALLOC_CONF': 'expandable_segments:True'}. Applied after the platform's own.
+  training_extra_env: {}
   # Default GPU execution profile when the job spec omits training.execution_profile. | default: 'gpu'
   default_training_execution_profile: gpu
 ```

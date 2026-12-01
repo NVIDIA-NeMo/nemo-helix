@@ -124,24 +124,135 @@ def test_embedded_clickhouse_image_accepts_mirrored_repository_and_digest() -> N
     )
 
 
-def test_core_service_group_can_skip_embedded_clickhouse_dependency() -> None:
+@pytest.mark.parametrize(
+    ("selection", "expected_arg"),
+    [
+        ("api.serviceGroup=core", "--service-group=core"),
+        (
+            "api.services={guardrails,entities,models,inference-gateway}",
+            "--services=guardrails,entities,models,inference-gateway",
+        ),
+    ],
+)
+def test_api_without_intake_needs_no_clickhouse(selection: str, expected_arg: str) -> None:
     documents = _helm_template(
         "--set",
         "clickhouse.enabled=false",
         "--set",
-        "externalClickhouse.host=unused-clickhouse",
-        "--set",
-        "externalClickhouse.existingSecret=shared-postgresql",
-        "--set",
-        "externalClickhouse.existingSecretPasswordKey=nemo-password",
-        "--set",
-        "api.serviceGroup=core",
+        selection,
+        "--set-string",
+        "api.extraArgs[0]=--host=localhost",
     )
 
     assert _clickhouse_resources(documents) == []
-    args = _api_container(documents)["args"]
-    assert "--service-group=core" in args
-    assert "--service-group=all" not in args
+    container = _api_container(documents)
+    assert expected_arg in container["args"]
+    assert "--service-group=all" not in container["args"]
+    assert not any(name.startswith("NHX_INTAKE_CLICKHOUSE_") for name in _env_by_name(container))
+
+
+@pytest.mark.parametrize("selection", ["api.serviceGroup=core", "api.services={guardrails,entities}"])
+def test_api_without_intake_ignores_external_clickhouse_host(selection: str) -> None:
+    documents = _helm_template(
+        "--set",
+        "clickhouse.enabled=false",
+        "--set",
+        selection,
+        "--set",
+        "externalClickhouse.host=unused.example.internal",
+    )
+    assert _clickhouse_resources(documents) == []
+    assert not any(name.startswith("NHX_INTAKE_CLICKHOUSE_") for name in _env_by_name(_api_container(documents)))
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        (),
+        ("--set", "api.serviceGroup=api"),
+        ("--set", "api.serviceGroup=core", "--set", "api.services={intake}"),
+        ("--set", "api.serviceGroup=core", "--set-string", "api.extraArgs[0]=--services=guardrails"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("external", "missing"),
+    [
+        ((), "host"),
+        (("--set", "externalClickhouse.host=clickhouse.example.internal"), "existingSecret"),
+        (
+            (
+                "--set",
+                "externalClickhouse.host=clickhouse.example.internal",
+                "--set",
+                "externalClickhouse.existingSecret=credentials",
+            ),
+            "existingSecretPasswordKey",
+        ),
+    ],
+)
+def test_selected_intake_requires_complete_external_clickhouse(
+    selection: tuple[str, ...], external: tuple[str, ...], missing: str
+) -> None:
+    stderr = _helm_template_failure("--set", "clickhouse.enabled=false", *selection, *external)
+    assert f"externalClickhouse.{missing} is required" in stderr
+
+
+def test_comma_packed_services_match_split_intake_configuration() -> None:
+    configurations = []
+    for services in ('["guardrails", "intake"]', '["guardrails,intake"]'):
+        documents = _helm_template(
+            "--set-json",
+            f"api.services={services}",
+            "--set",
+            "clickhouse.enabled=false",
+            "--set",
+            "externalClickhouse.host=clickhouse.example.internal",
+            "--set",
+            "externalClickhouse.existingSecret=credentials",
+            "--set",
+            "externalClickhouse.existingSecretPasswordKey=password",
+        )
+        container = _api_container(documents)
+        assert "--services=guardrails,intake" in container["args"]
+        configurations.append(
+            {
+                name: value
+                for name, value in _env_by_name(container).items()
+                if name.startswith("NHX_INTAKE_CLICKHOUSE_")
+            }
+        )
+    assert len(configurations[0]) == 4
+    assert configurations[0] == configurations[1]
+
+
+@pytest.mark.parametrize(
+    ("external", "missing"),
+    [
+        ((), "host"),
+        (("--set", "externalClickhouse.host=clickhouse.example.internal"), "existingSecret"),
+        (
+            (
+                "--set",
+                "externalClickhouse.host=clickhouse.example.internal",
+                "--set",
+                "externalClickhouse.existingSecret=credentials",
+            ),
+            "existingSecretPasswordKey",
+        ),
+    ],
+)
+def test_comma_packed_intake_requires_external_configuration(external: tuple[str, ...], missing: str) -> None:
+    stderr = _helm_template_failure(
+        "--set-json", 'api.services=["guardrails,intake"]', "--set", "clickhouse.enabled=false", *external
+    )
+    assert f"externalClickhouse.{missing} is required" in stderr
+
+
+def test_comma_packed_services_without_intake_omit_clickhouse() -> None:
+    documents = _helm_template(
+        "--set-json", 'api.services=["guardrails,entities"]', "--set", "clickhouse.enabled=false"
+    )
+    assert not any(name.startswith("NHX_INTAKE_CLICKHOUSE_") for name in _env_by_name(_api_container(documents)))
 
 
 def test_api_services_override_default_service_group() -> None:
@@ -153,6 +264,8 @@ def test_api_services_override_default_service_group() -> None:
     args = _api_container(documents)["args"]
     assert "--services=evals,guardrails" in args
     assert not any(arg.startswith("--service-group=") for arg in args)
+    assert not any(name.startswith("NHX_INTAKE_CLICKHOUSE_") for name in _env_by_name(_api_container(documents)))
+    assert {doc["kind"] for doc in _clickhouse_resources(documents)} >= {"Secret", "Service", "StatefulSet"}
 
 
 def test_legacy_api_extra_args_service_selection_suppresses_default_service_group() -> None:
@@ -168,6 +281,8 @@ def test_legacy_api_extra_args_service_selection_suppresses_default_service_grou
 
 def test_legacy_api_extra_args_services_selection_suppresses_default_service_group() -> None:
     documents = _helm_template(
+        "--set",
+        "api.services={guardrails}",
         "--set-string",
         "api.extraArgs[0]=--services=evals",
     )
@@ -175,6 +290,7 @@ def test_legacy_api_extra_args_services_selection_suppresses_default_service_gro
     args = _api_container(documents)["args"]
     assert args.count("--services=evals") == 1
     assert not any(arg.startswith("--service-group=") for arg in args)
+    assert "NHX_INTAKE_CLICKHOUSE_PASSWORD" in _env_by_name(_api_container(documents))
 
 
 def test_default_controller_selection_renders_controller_group_all() -> None:
@@ -263,7 +379,10 @@ def test_legacy_controller_extra_args_controllers_selection_suppresses_default_c
     assert not any(arg.startswith("--controller-group=") for arg in args)
 
 
-def test_external_clickhouse_disables_embedded_dependency() -> None:
+@pytest.mark.parametrize(
+    "selection", [(), ("--set", "api.serviceGroup=core", "--set", "api.services={guardrails,intake}")]
+)
+def test_external_clickhouse_disables_embedded_dependency(selection: tuple[str, ...]) -> None:
     documents = _helm_template(
         "--set",
         "clickhouse.enabled=false",
@@ -273,6 +392,7 @@ def test_external_clickhouse_disables_embedded_dependency() -> None:
         "externalClickhouse.existingSecret=clickhouse-credentials",
         "--set",
         "externalClickhouse.existingSecretPasswordKey=password",
+        *selection,
     )
 
     assert _clickhouse_resources(documents) == []

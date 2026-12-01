@@ -605,3 +605,61 @@ def test_malformed_checked_spec_is_rejected_before_mutation(path):
     assert result.status_code == 404
     assert caller_jobs.action_calls == []
     assert ownership_jobs.get_calls == ["war-1"]
+
+
+# --- a router that excludes another router's marker, without marking its own jobs ---------------------
+
+
+def _build_excluding_app(jobs_client: _JobsClient) -> FastAPI:
+    """Training-style routes: no marker of their own, but they must not touch the ``synth-benign`` kind."""
+
+    async def allow(_method: str, _path: str) -> None:
+        return None
+
+    app = FastAPI()
+    app.include_router(
+        job_route_factory(
+            service_name="agent-hardener",
+            job_type="Train",
+            job_input=_Spec,
+            platform_job_config_compiler=_compiler,
+            route_options=[JobRouteOption.CORE, JobRouteOption.RERUN],
+            excluded_job_discriminator="synth-benign",
+        ),
+        prefix="/train/{workspace}",
+    )
+    app.dependency_overrides[get_nemo_client] = lambda: SimpleNamespace(jobs_client=jobs_client)
+    app.dependency_overrides[get_entity_client] = lambda: SimpleNamespace()
+    app.dependency_overrides[get_request_authorizer] = lambda: allow
+    return app
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/train/default/jobs/merge-1"),
+        ("delete", "/train/default/jobs/merge-1"),
+        ("post", "/train/default/jobs/merge-1/cancel"),
+        ("post", "/train/default/jobs/merge-1/rerun"),
+    ],
+)
+def test_a_router_that_excludes_a_marker_treats_those_jobs_as_not_found_before_any_action(
+    method: str, path: str
+) -> None:
+    jobs = _JobsClient({"merge-1": _job("merge-1", "synth-benign")})
+    client = TestClient(_build_excluding_app(jobs))
+
+    with patch("nemo_helix_plugin.jobs.api_factory.get_async_nemo_client", return_value=_InternalNemoClient(jobs)):
+        response = client.request(method, path)
+
+    assert response.status_code == 404, response.text
+    assert jobs.action_calls == []
+
+
+@pytest.mark.parametrize("marker", [None, "war-game"], ids=["unmarked", "another-marker"])
+def test_a_router_that_excludes_a_marker_still_serves_every_other_job(marker: str | None) -> None:
+    jobs = _JobsClient({"train-1": _job("train-1", marker)})
+
+    response = TestClient(_build_excluding_app(jobs)).get("/train/default/jobs/train-1")
+
+    assert response.status_code == 200, response.text

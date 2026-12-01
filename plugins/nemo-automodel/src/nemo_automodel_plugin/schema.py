@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from nemo_helix_plugin.deployment import (
     DEPLOYMENT_CONFIG_DESCRIPTION,
@@ -15,7 +15,6 @@ from nemo_helix_plugin.deployment import (
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
 from nhx.automodel.entities.values import TrainingType
-from nhx.customization_common.image_size import check_image_size_edges, check_max_pixels_or_image_size
 from nhx.customization_common.schema import (
     LearningRateDefault,
     NamespacedModel,
@@ -33,7 +32,6 @@ __all__ = [
     "DatasetSpec",
     "DeploymentParams",
     "ExportSpec",
-    "ImageSize",
     "LoRAParams",
     "MTPSpec",
     "ModuleSelector",
@@ -312,29 +310,6 @@ class PipelineSpec(AutomodelSchema):
     )
 
 
-class ImageSize(AutomodelSchema):
-    """Pixel-area bounds passed to the vision processor as ``size``.
-
-    Both edges are required. ``longest_edge`` is the maximum pixel count and matches ``max_pixels``.
-    """
-
-    longest_edge: int | None = Field(
-        default=None,
-        gt=0,
-        description="Maximum pixels (an area, not a side length) in a resized image. Larger images are scaled down, which loses fine detail. The same ceiling as max_pixels.",
-    )
-    shortest_edge: int | None = Field(
-        default=None,
-        gt=0,
-        description="Minimum pixels (an area, not a side length) in a resized image. Smaller images are scaled up, which adds no detail.",
-    )
-
-    @model_validator(mode="after")
-    def _has_both_edges(self) -> Self:
-        check_image_size_edges(self.longest_edge, self.shortest_edge)
-        return self
-
-
 class TrainingSpec(AutomodelSchema):
     model_config = AutomodelSchema.model_config | {"populate_by_name": True}
 
@@ -355,20 +330,16 @@ class TrainingSpec(AutomodelSchema):
     finetuning_type: Literal["lora", "all_weights", "lora_merged"] = "lora"
     lora: LoRAParams | None = None
     max_seq_length: int = Field(default=2048, gt=0)
-    max_pixels: int | None = Field(
-        default=None,
-        gt=0,
-        description=(
-            "Shorthand for image_size.longest_edge. The compiler writes it as the processor size and does not "
-            "pass this name to transformers. Unset keeps the checkpoint ceiling. Rejected for text checkpoints."
-        ),
-    )
-    image_size: ImageSize | None = Field(
+    processor_arguments: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Pixel-area bounds for a vision-language processor, as size.longest_edge and size.shortest_edge. "
-            "Both edges are required, and shortest_edge must be less than longest_edge. Set this or max_pixels, "
-            "not both. Rejected for text checkpoints."
+            "Keyword arguments passed as-is to AutoProcessor.from_pretrained for a vision-language model. "
+            "They set how the processor resizes images, and each processor reads different keys: "
+            "min_num_patches and max_num_patches for Nemotron Omni, size for Qwen3-VL. "
+            "A key the model's processor config does not set is rejected rather than ignored, except "
+            "use_fast, which AutoProcessor itself reads. When the model records no processor config keys, "
+            "nothing is checked and a key the processor does not read is ignored. "
+            "Rejected for text checkpoints."
         ),
     )
     precision: Literal["bf16", "fp16", "fp32", "fp8"] | None = Field(
@@ -455,7 +426,6 @@ class TrainingSpec(AutomodelSchema):
                 "freeze_modules and unfreeze_modules need training_type partial_sft or partial_distillation, "
                 f"not {self.training_type}"
             )
-        check_max_pixels_or_image_size(self.max_pixels, self.image_size is not None)
         return self
 
 

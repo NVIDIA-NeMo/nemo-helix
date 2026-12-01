@@ -137,17 +137,12 @@ export const AgentHardenerRunsDataView: FC = () => {
         const jobId = row.original.job_id;
         return (
           <QuickActionsMenuRoot
-            actions={[
-              ...(row.original.status === 'running' && jobId
-                ? [
-                    {
-                      label: 'Cancel',
-                      onSelect: () => cancelJob.mutate({ workspace, name: jobId }),
-                    },
-                  ]
-                : []),
-              { label: 'Delete', onSelect: () => setToDelete(row.original) },
-            ]}
+            actions={
+              row.original.status === 'running' && jobId
+                ? [{ label: 'Cancel', onSelect: () => cancelJob.mutate({ workspace, name: jobId }) }]
+                : []
+            }
+            deleteAction={{ onSelect: () => setToDelete(row.original) }}
           />
         );
       },
@@ -178,21 +173,24 @@ export const AgentHardenerRunsDataView: FC = () => {
           },
         }}
       />
-      <DeleteConfirmationModal
-        onNotify={notify}
-        open={!!toDelete}
-        onClose={() => setToDelete(null)}
-        title={`Delete ${toDelete?.name ?? 'run'}?`}
-        description="This permanently deletes the run record and its platform job."
-        successText="Run deleted."
-        errorText="Failed to delete the run."
-        onDelete={async () => {
-          if (!toDelete?.name) return false;
-          await deleteRunWithJob(workspace, { name: toDelete.name, job_id: toDelete.job_id });
-          invalidateRuns();
-          return true;
-        }}
-      />
+      {toDelete && (
+        <DeleteConfirmationModal
+          onNotify={notify}
+          open
+          onClose={() => setToDelete(null)}
+          entity="run"
+          ids={[toDelete.name ?? 'unnamed']}
+          description="The run record and its platform job are deleted and can't be restored."
+          onDelete={async () => {
+            if (!toDelete.name) {
+              return false;
+            }
+            await deleteRunWithJob(workspace, { name: toDelete.name, job_id: toDelete.job_id });
+            invalidateRuns();
+            return true;
+          }}
+        />
+      )}
     </>
   );
 };

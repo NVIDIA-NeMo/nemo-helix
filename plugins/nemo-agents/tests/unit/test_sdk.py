@@ -189,6 +189,7 @@ def test_deployments_create_forwards_image_entrypoint_mode() -> None:
         deployment_mode="docker",
         image="repo/calc:1.0",
         use_image_entrypoint=True,
+        gateway_read_timeout_seconds=900,
     )
 
     assert captured["body"] == {
@@ -196,6 +197,7 @@ def test_deployments_create_forwards_image_entrypoint_mode() -> None:
         "deployment_mode": "docker",
         "image": "repo/calc:1.0",
         "use_image_entrypoint": True,
+        "gateway_read_timeout_seconds": 900,
     }
 
 

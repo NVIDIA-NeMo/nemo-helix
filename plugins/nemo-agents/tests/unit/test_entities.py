@@ -235,10 +235,11 @@ class TestAgentDeploymentEntity:
         assert data["_auth_context"]["principal_id"] == "user:alice"
         assert data["_auth_context"]["principal_email"] == "alice@example.com"
 
-    def test_auth_context_schema_is_nullable(self) -> None:
+    def test_response_schema_preserves_nullable_fields(self) -> None:
         schema = AgentDeployment.model_json_schema(mode="serialization")
 
         assert schema["properties"]["auth_context"]["nullable"] is True
+        assert schema["properties"]["gateway_read_timeout_seconds"]["type"] == ["integer", "null"]
 
 
 # ---------------------------------------------------------------------------

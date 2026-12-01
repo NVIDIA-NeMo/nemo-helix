@@ -1,17 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Compass scheduling CLI."""
+"""``nemo compass``: run the Compass analyst and manage periodic analysis."""
 
 from importlib.metadata import entry_points
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
 import click
 import typer
+from nemo_compass_plugin.analyst import CompassAgentNotFoundError, CompassContext
 from nemo_compass_plugin.client import CompassClient
 from nemo_compass_plugin.model_guidance import model_warning
 from nemo_compass_plugin.schema import EnableAnalysisConfigRequest
 from nemo_compass_plugin.sdk_resources.analysis_configs import _list_params as _config_list_params
+from nemo_helix_plugin.agents.context_defaults import context_defaults
 from nemo_helix_plugin.cli import NemoCLI, create_typer_app
 from nemo_helix_plugin.cli_codegen import handle_code_generation
 from nemo_helix_plugin.cli_error_handling import handle_errors
@@ -23,13 +25,14 @@ from nemo_helix_plugin.cli_options import (
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    page_option,
+    page_size_option,
     workspace_help,
 )
 from nemo_helix_plugin.cli_output import Column, check_output_columns_with_format, format_output
 from nemo_helix_plugin.cli_pagination import PaginationType, collect_offset_pages, warn_if_more_pages
 from nemo_helix_plugin.cli_state import CLIState, cli_state, resolve_cli_workspace, resolve_output_format
 from nemo_helix_plugin.cli_warnings import collect_warnings
-from nemo_helix_plugin.nooa_model_client import configured_fast_model, configured_model_refs
 
 _CONFIG_COLUMNS = [
     Column("agent"),
@@ -52,6 +55,68 @@ class CompassCLI(NemoCLI):
         @app.callback()
         def _root() -> None:
             """Force subcommand dispatch even when only one verb is registered."""
+
+        @app.command("analyze")
+        @collect_warnings
+        @handle_errors
+        def analyze(
+            ctx: typer.Context,
+            target_agent: str = typer.Argument(
+                ...,
+                metavar="TARGET_AGENT",
+                help="Name of the agent whose telemetry to analyze.",
+            ),
+            workspace: str | None = typer.Option(
+                None,
+                *WORKSPACE_FLAGS,
+                help=workspace_help("Workspace of the target agent and the Compass agent."),
+            ),
+            since: str | None = typer.Option(
+                None,
+                "--since",
+                help="Analyze only telemetry from this ISO-8601 time on, e.g. 2026-11-01T00:00:00Z. "
+                "Default: all of the agent's traces.",
+            ),
+            evaluation_id: str | None = typer.Option(
+                None,
+                "--evaluation-id",
+                help="Analyze only the spans of this evaluation run.",
+            ),
+            default_model: str | None = typer.Option(
+                None,
+                "--default-model",
+                help="Model Entity ref for analysis work. Default: the configured default model.",
+            ),
+            fast_model: str | None = typer.Option(
+                None,
+                "--fast-model",
+                help="Faster Model Entity ref Compass uses for part of its analysis. Default: the configured fast model.",
+            ),
+            output_format: EntityOutputFormatOption = None,
+        ) -> None:
+            """Run the Compass analyst on an agent's telemetry.
+
+            Submits the same job as `nemo agents execute --agent <compass agent>`
+            and prints it without waiting. Watch it with `nemo jobs watch <name>`.
+            """
+            state = cli_state(ctx)
+            resolved_output_format = resolve_output_format(ctx, output_format)
+            models = _analysis_models(default_model, fast_model)
+            kwargs: dict[str, Any] = {
+                "workspace": resolve_cli_workspace(ctx, workspace),
+                "target_agent": target_agent,
+            }
+            optional = {"since": since, "evaluation_id": evaluation_id, **models}
+            kwargs.update({key: value for key, value in optional.items() if value is not None})
+            if handle_code_generation(CompassClient, "analyze", kwargs, resolved_output_format, state):
+                return
+            try:
+                response = state.typed_client(CompassClient).analyze(**kwargs)
+            except CompassAgentNotFoundError as exc:
+                raise click.ClickException(str(exc)) from None
+            format_output(response, output_format=resolved_output_format)
+            if name := response.data().get("name"):
+                typer.echo(f"Watch it with: nemo jobs watch {name} --workspace {kwargs['workspace']}", err=True)
 
         analysis_app = create_typer_app(help="Manage periodic agent analysis opt-in state.")
         app.add_typer(analysis_app, name="analysis")
@@ -86,12 +151,12 @@ class CompassCLI(NemoCLI):
             """Enable periodic analysis for an agent."""
             state = cli_state(ctx)
             resolved_output_format = resolve_output_format(ctx, output_format)
-            default_model, fast_model = _resolve_model_refs(default_model, fast_model)
-            kwargs = {
-                "workspace": resolve_cli_workspace(ctx, workspace),
-                "agent": agent,
-                "body": EnableAnalysisConfigRequest(default_model=default_model, fast_model=fast_model),
-            }
+            models = _analysis_models(default_model, fast_model)
+            # Each periodic run is submitted with these, so the pair is stored in full.
+            body = EnableAnalysisConfigRequest(
+                default_model=models["default_model"], fast_model=models.get("fast_model", models["default_model"])
+            )
+            kwargs = {"workspace": resolve_cli_workspace(ctx, workspace), "agent": agent, "body": body}
             if handle_code_generation(CompassClient, "enable_analysis_config", kwargs, resolved_output_format, state):
                 return
             response = state.typed_client(CompassClient).enable_analysis_config(**kwargs)
@@ -138,8 +203,8 @@ class CompassCLI(NemoCLI):
                 *WORKSPACE_FLAGS,
                 help=workspace_help("Workspace to inspect."),
             ),
-            page: int = typer.Option(1, "--page", help="Page number (1-indexed). Ignored with --agent."),
-            page_size: int = typer.Option(100, "--page-size", help="Items per page. Ignored with --agent."),
+            page: Annotated[int, page_option(note="Ignored with --agent.")] = 1,
+            page_size: Annotated[int, page_size_option(note="Ignored with --agent.")] = 100,
             all_pages: AllPagesOption = False,
             output_format: ListOutputFormatOption = None,
             no_truncate: NoTruncateOption = None,
@@ -213,26 +278,24 @@ def _print_list(
         warn_if_more_pages(result, PaginationType.PAGE_NUMBER)
 
 
-def _resolve_model_refs(default_model: str | None, fast_model: str | None) -> tuple[str, str]:
-    pair = _configured_model_pair(default_model, fast_model)
-    for model in dict.fromkeys(pair):
+def _analysis_models(default_model: str | None, fast_model: str | None) -> dict[str, str]:
+    """Fill the models of a Compass run from the CLI config, as ``nemo agents execute`` does.
+
+    The Platform and the SDK never read the operator's CLI config, so the CLI
+    passes the models explicitly. Returns ``default_model``, and ``fast_model``
+    when one is given or configured.
+    """
+    models = {"default_model": default_model, "fast_model": fast_model}
+    given = {key: value for key, value in models.items() if value}
+    for default in context_defaults(CompassContext.model_json_schema(), given):
+        typer.echo(default.notice, err=True)
+        models[default.key] = default.value
+    if not models["default_model"]:
+        raise click.ClickException(
+            "No default model is configured. Run `nemo setup` and select agent models, or pass --default-model."
+        )
+    filled = {key: value for key, value in models.items() if value}
+    for model in dict.fromkeys(filled.values()):
         if warning := model_warning(model):
             typer.echo(f"Warning: {warning}", err=True)
-    return pair
-
-
-def _configured_model_pair(default_model: str | None, fast_model: str | None) -> tuple[str, str]:
-    """Fill either model ref from the operator's CLI config when not given.
-
-    The Helix process cannot read that config, so the request has to carry
-    the pair; the CLI is where it is known.
-    """
-    if default_model and fast_model:
-        return default_model, fast_model
-    if default_model:
-        return default_model, configured_fast_model() or default_model
-    try:
-        configured = configured_model_refs()
-    except ValueError as exc:
-        raise click.ClickException(f"{exc} Or pass --default-model and --fast-model.") from None
-    return default_model or configured.default, fast_model or configured.fast
+    return filled

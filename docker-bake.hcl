@@ -36,7 +36,7 @@ variable "NHX_COLLECT_SOURCES" {
 }
 
 variable "NHX_PYTHON_IMAGE" {
-  default = "python:3.13.16-slim-trixie"
+  default = "python:3.13.18-slim-trixie"
 }
 
 variable "DISTROLESS_BASE_3_13" {
@@ -105,7 +105,7 @@ variable "BAKE_TAG" {
 }
 
 # Tag for a published nhx-python-base image. Bake builds that target from
-# NHX_PYTHON_IMAGE (currently python:3.13.16-slim-trixie); this SHA is not
+# NHX_PYTHON_IMAGE (currently python:3.13.18-slim-trixie); this SHA is not
 # wired as a FROM pin. Rebuild the target in CI after changing NHX_PYTHON_IMAGE.
 variable "BASE_TAG_PYTHON" {
   default = "658a648b8d821fbac9236bafad5c177b9af8789e"
@@ -604,6 +604,8 @@ target "nhx-rl-training-smoke-test" {
 }
 
 # Base images for consolidated containers
+# Bake builds a target used as a context as its own build, so only its own cache settings apply:
+# without cache-to here, its OS package install re-runs in every image job.
 target "nhx-python-base" {
   target     = "nhx-python-base-builder"
   context    = "."
@@ -611,6 +613,21 @@ target "nhx-python-base" {
   args = {
     NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
   }
+  cache-to   = maybe_registry_cache_to("nhx-python-base")
+  cache-from = maybe_registry_cache_from("nhx-python-base")
+  platforms  = get_platforms()
+}
+
+# Python, OS packages, uv and the base image's venv, with no input from the build context. The tasks
+# and API images install locked third-party packages on it so a registry-cache read can reuse them.
+target "nhx-python-deps-base" {
+  target     = "nhx-python-deps-base"
+  context    = "."
+  dockerfile = "docker/base/Dockerfile.nhx-python-base"
+  args = {
+    NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
+  }
+  # Shares nhx-python-toolchain with nhx-python-base, so that target's cache covers the slow steps.
   cache-from = maybe_registry_cache_from("nhx-python-base")
   platforms  = get_platforms()
 }
@@ -658,6 +675,8 @@ target "nhx-jobs-launcher" {
   target     = "artifacts"
   context    = "."
   dockerfile = "docker/base/Dockerfile.nhx-jobs-launcher"
+  cache-to   = maybe_registry_cache_to("nhx-jobs-launcher")
+  cache-from = maybe_registry_cache_from("nhx-jobs-launcher")
   platforms  = get_platforms()
 }
 
@@ -667,9 +686,10 @@ target "nhx-studio-ui" {
   dockerfile = "docker/base/Dockerfile.nhx-studio-ui"
   platforms  = get_platforms()
   args = {
-    VITE_VERSION_SHA = CI_COMMIT_SHA
     DOCKERHUB_MIRROR = DOCKERHUB_MIRROR
   }
+  cache-to   = maybe_registry_cache_to("nhx-studio-ui")
+  cache-from = maybe_registry_cache_from("nhx-studio-ui")
 }
 
 target "nhx-gpu-base" {
@@ -736,6 +756,7 @@ target "nhx-api-docker" {
   dockerfile = "docker/Dockerfile.nhx-api"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
@@ -763,6 +784,7 @@ target "nhx-agents-deepagents-e2e-docker" {
   dockerfile = "docker/Dockerfile.nhx-api"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
@@ -814,6 +836,7 @@ target "nhx-tasks-docker" {
   dockerfile = "docker/Dockerfile.nhx-tasks"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     root-busybox              = "target:root-busybox"
   }
@@ -835,6 +858,7 @@ target "nhx-tasks-smoke-test" {
   dockerfile = "docker/Dockerfile.nhx-tasks"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     root-busybox              = "target:root-busybox"
   }
@@ -857,6 +881,7 @@ target "nhx-tasks-openshell-docker" {
   dockerfile = "docker/Dockerfile.nhx-tasks"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     root-busybox              = "target:root-busybox"

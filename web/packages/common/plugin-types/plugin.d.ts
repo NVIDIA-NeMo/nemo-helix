@@ -3,9 +3,11 @@
 import * as React$1 from "react";
 import react__default, { AriaAttributes, CSSProperties, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, RefAttributes, RefObject, SVGProps } from "react";
 import { ThreadMessageLike, ThreadPrimitive, ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { HelixJobLog, HelixJobStatus, InferenceParams, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelsListModelsParams, PromptData } from "@nemo/sdk/generated/platform/schema";
+import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelsListModelsParams, ModelsListProvidersParams, PromptData } from "@nemo/sdk/generated/platform/schema";
 import { Agent } from "@nemo/sdk/generated/agents/schema";
 import { VariantProps } from "class-variance-authority";
+import { ModelCapability } from "@nemo/sdk/generated/platform/schema/ModelCapability";
+import { ModelModality } from "@nemo/sdk/generated/platform/schema/ModelModality";
 import { ModelEntitySortField } from "@nemo/sdk/generated/platform/schema/ModelEntitySortField";
 import { HelixJobStatus as HelixJobStatus$1 } from "@nemo/sdk/generated/platform/schema/HelixJobStatus";
 //#endregion
@@ -10039,6 +10041,88 @@ interface Props$4<DataType> {
 }
 export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
 //#endregion
+//#region src/api/filesets/filesetPages.d.ts
+type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal?: AbortSignal) => Promise<FilesetOutputsPage>;
+type RetrieveFileset = (workspace: string, name: string, signal?: AbortSignal) => Promise<FilesetOutput>;
+type ListFilesetFiles = (workspace: string, name: string, params?: FilesListFilesetFilesParams, signal?: AbortSignal) => Promise<ListFilesetFilesResponse>;
+type UploadFilesetFile = (workspace: string, name: string, path: string, body: Blob, signal?: AbortSignal) => Promise<FilesetFileOutput>;
+//#endregion
+//#region src/components/FilesetPicker/types.d.ts
+interface FilesetPickerNoun {
+  readonly one: string;
+  readonly many: string;
+}
+type FilesetPickerPurpose = FilesetPurpose | readonly FilesetPurpose[];
+interface FilesetFileValue {
+  /** `workspace/name`, or null. */
+  filesetRef: string | null;
+  /** Path inside the fileset, or null. Always null while `filesetRef` is null. */
+  filePath: string | null;
+}
+interface FilesetFileSelection {
+  fileset?: FilesetOutput;
+  file?: FilesetFileOutput;
+}
+//#endregion
+//#region src/components/FilesetPicker/FilesetPickerCore.d.ts
+interface FilesetPickerCoreProps {
+  workspace: string;
+  listFilesets: ListFilesets;
+  retrieveFileset: RetrieveFileset;
+  /** Selected fileset reference (`workspace/name`), or null. */
+  value: string | null;
+  onChange: (value: string | null, fileset?: FilesetOutput) => void;
+  label: ReactNode;
+  purpose?: FilesetPickerPurpose;
+  noun?: FilesetPickerNoun;
+  onRequestNew?: () => void;
+  disabled?: boolean;
+  required?: boolean;
+  slotHelp?: ReactNode;
+  slotInfo?: ReactNode;
+  errorText?: string;
+  onBlur?: () => void;
+}
+declare const FilesetPickerCore: FC<FilesetPickerCoreProps>;
+//#endregion
+//#region src/components/FilesetPicker/FilesetFilePickerCore.d.ts
+interface FilesetFilePickerCoreProps extends Omit<FilesetPickerCoreProps, 'value' | 'onChange' | 'errorText'> {
+  listFilesetFiles: ListFilesetFiles;
+  value: FilesetFileValue;
+  onChange: (value: FilesetFileValue, selection: FilesetFileSelection) => void;
+  fileLabel?: ReactNode;
+  /** Files with other extensions stay listed but can't be picked. Omit to accept every file. */
+  acceptedFileExtensions?: readonly string[];
+  /** Shown on the file field once a fileset is picked, otherwise on the fileset field. */
+  errorText?: string;
+  /** Offers an upload when the picked fileset is local. */
+  uploadFile?: UploadFilesetFile;
+}
+/** Takes its fetchers so plugins can run it on `host.sdk`; Studio code uses `FilesetFilePicker`. */
+declare const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps>;
+//#endregion
+//#region src/api/filesets/useFilesetSearchCore.d.ts
+interface UseFilesetSearchCoreOptions {
+  workspace: string;
+  listFilesets: ListFilesets;
+  purpose?: FilesetPurpose | readonly FilesetPurpose[];
+  description?: string;
+  enabled?: boolean;
+  pageSize?: number;
+}
+interface UseFilesetSearchResult {
+  filesets: FilesetOutput[];
+  search: string;
+  setSearch: (value: string) => void;
+  loadMore: () => Promise<void>;
+  hasMore: boolean;
+  isLoading: boolean;
+  isLoadingMore: boolean;
+  isError: boolean;
+  error: Error | null;
+}
+declare const useFilesetSearchCore: ({ workspace, listFilesets, purpose, description, enabled, pageSize }: UseFilesetSearchCoreOptions) => UseFilesetSearchResult;
+//#endregion
 //#region src/utils/logs.d.ts
 /** Whether more lines may still arrive (`live`) or the log has ended (`ended`). */
 type LogStatus = 'live' | 'ended';
@@ -10070,6 +10154,48 @@ interface LogViewerProps {
 }
 export declare const LogViewer: FC<LogViewerProps>;
 //#endregion
+//#region src/api/models/modelFilters.d.ts
+declare const SIZE_BUCKETS: readonly [{
+  readonly value: 'small';
+  readonly label: 'Under 3B';
+  readonly minParameters: 0;
+  readonly maxParameters: number;
+}, {
+  readonly value: 'medium';
+  readonly label: '3B to 10B';
+  readonly minParameters: number;
+  readonly maxParameters: number;
+}, {
+  readonly value: 'large';
+  readonly label: '10B to 50B';
+  readonly minParameters: number;
+  readonly maxParameters: number;
+}, {
+  readonly value: 'xlarge';
+  readonly label: '50B and over';
+  readonly minParameters: number;
+}];
+type ModelSizeBucket = (typeof SIZE_BUCKETS)[number]['value'];
+interface ModelFilterValues {
+  providers?: string[];
+  capabilities?: ModelCapability[];
+  inputModalities?: ModelModality[];
+  sizes?: ModelSizeBucket[];
+}
+interface ModelFilterOption {
+  value: string;
+  label: string;
+}
+interface ModelFilterControls {
+  values: ModelFilterValues;
+  onChange: (values: ModelFilterValues) => void;
+  providerOptions: ModelFilterOption[];
+  capabilityOptions: ModelFilterOption[];
+  inputModalityOptions: ModelFilterOption[];
+  sizeOptions: ModelFilterOption[];
+  providersLoading: boolean;
+}
+//#endregion
 //#region src/api/models/modelPages.d.ts
 /**
  * Lists one page of a workspace's models. Studio passes the SDK's `modelsListModels`; a plugin
@@ -10080,6 +10206,7 @@ type ModelWorkspaceGroup = {
   workspace: string;
   models: ModelEntity[];
 };
+type ListProviders = (workspace: string, params: ModelsListProvidersParams) => Promise<ModelProvidersPage>;
 //#endregion
 //#region src/components/TrainingParameterSlider/types.d.ts
 type SliderProps = ComponentProps<typeof Slider>;
@@ -10170,6 +10297,8 @@ interface ModelSelectProps extends ModelSelectParamsProps {
   doneLoadingMessage?: string;
   /** Copy shown when no models match. */
   emptyMessage?: string;
+  /** The failed model request, if any. Shown in place of the empty message. */
+  error?: Error | null;
   /** Whether the first page of models is still loading */
   loading?: boolean;
   /** Whether the component is disabled */
@@ -10185,6 +10314,8 @@ interface ModelSelectProps extends ModelSelectParamsProps {
    * the caller owns the filter and the dropdown stops applying it to {@link groups}.
    */
   onModelTypeChange?: (modelType: ModelType) => void;
+  /** Provider, capability, input and size filters. Spread from `useModelSearch`; omit to hide the filter bar. */
+  modelFilters?: ModelFilterControls;
   /**
    * Hide each model's adapter sub-list. When true, models render as flat,
    * directly-selectable items even if they have adapters.
@@ -10262,6 +10393,8 @@ interface UseModelSearchCoreOptions {
   /** Workspace to search. The query stays idle while this is null. */
   workspace: string | null;
   listModels: ListModels;
+  /** Fills the provider filter's options. Without it the provider filter offers only its current value. */
+  listProviders?: ListProviders;
   /** Extra filters merged into the request (e.g. `lora_enabled`, `base_model`). */
   filter?: ModelSearchFilter;
   sort?: ModelEntitySortField;
@@ -10285,11 +10418,12 @@ interface ModelSearchProps {
   onLoadMore: () => Promise<void>;
   hasMore: boolean;
   isLoadingMore: boolean;
+  modelFilters: ModelFilterControls;
+  error: Error | null;
 }
 interface UseModelSearchResult extends ModelSearchProps {
   models: ModelEntity[];
   search: string;
-  error: Error | null;
 }
 /**
  * Server-side model search with progressive paging — the counterpart to `useAllModels`, which
@@ -10303,13 +10437,15 @@ interface UseModelSearchResult extends ModelSearchProps {
  * const models = useModelSearchCore({ workspace, listModels, enabled: open });
  * return <ModelSelect {...models} value={value} onValueChange={onChange} onOpenChange={setOpen} />;
  */
-declare const useModelSearchCore: ({ workspace, listModels, filter, sort, pageSize, enabled, include }: UseModelSearchCoreOptions) => UseModelSearchResult;
+declare const useModelSearchCore: ({ workspace, listModels, listProviders, filter, sort, pageSize, enabled, include }: UseModelSearchCoreOptions) => UseModelSearchResult;
 //#endregion
 //#region src/components/ModelSelectV2/WorkspaceModelSelectCore.d.ts
 interface WorkspaceModelSelectCoreProps extends Omit<ModelSelectProps, keyof ModelSearchProps> {
   /** Workspace to search. Nothing is fetched while this is null. */
   workspace: string | null;
   listModels: ListModels;
+  /** Fills the provider filter's options. */
+  listProviders?: ListProviders;
   /** Extra filters merged into the search request (e.g. `lora_enabled`). */
   filter?: ModelSearchFilter;
   /** Client-side predicate for conditions the API cannot express (e.g. "has a deployment"). */
@@ -11657,4 +11793,4 @@ export declare const CJobLaunchableStatuses: HelixJobStatus$1[];
 export declare const CJobTerminalStatuses: HelixJobStatus$1[];
 export declare const HelixJobTerminalStatuses: HelixJobStatus$1[];
 //#endregion
-export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, type FilterOperators, type FormModalProps, type ListModels, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useModelSearchCore as useModelSearch };
+export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };

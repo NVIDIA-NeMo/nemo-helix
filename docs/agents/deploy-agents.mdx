@@ -215,6 +215,22 @@ period. A deployment that loses readiness after being `READY` gets a fresh timeo
 Status-message updates while it remains `STARTING` do not reset the window; recovering readiness
 ends it.
 
+## Gateway Read Timeout
+
+`gateway_read_timeout_seconds` sets how long the gateway waits for response data from this
+deployment. The timer starts while waiting for the first byte and resets each time more data
+arrives. This example allows up to 15 minutes of silence.
+
+```bash
+nemo agents deploy --agent research-agent --gateway-read-timeout-seconds 900
+```
+
+The API and Python SDK accept the field in positive whole seconds.
+When unset, the gateway uses `NEMO_AGENTS_GATEWAY_READ_TIMEOUT` (default 300 seconds).
+`nemo agents redeploy` keeps the current setting. `--timeout` controls the CLI's startup wait.
+
+Clients and evaluators can cancel sooner. The gateway does not retry timed-out requests.
+
 ## Build and Publish Agent Images
 
 `nemo agents package` builds an image from an `agent.yaml` and the files beside it. It runs locally
