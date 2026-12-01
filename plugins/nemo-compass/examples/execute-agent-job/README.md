@@ -120,41 +120,39 @@ nemo agents create compass.analyst
 Submit an analysis of `demo-agent` and watch it finish:
 
 ```bash
-nemo agents execute --agent compass-analyst \
-  --spec '{"context": {"agent": "demo-agent"}}'
+nemo compass analyze demo-agent
 nemo jobs watch <job-name>
 ```
 
-`execute` prints the created job; its `name` is the `<job-name>` used below.
+`analyze` prints the created job; its `name` is the `<job-name>` used below.
 `nemo jobs watch` streams the job's logs and exits non-zero if the job does
 not complete.
 
-The model pair is **required** in the context. It lives only in the
+The model pair is **required** in the run's context. It lives only in the
 operator's local CLI config (`~/.config/nhx/config.yaml`), which the
 Platform process cannot read, so the request has to carry it. The CLI fills
-in `default_model` and `fast_model` from that config when the context leaves
-them out. Set either one in the context to override it.
+in the default and fast models from that config when you leave them out. Pass
+`--default-model` or `--fast-model` to override either one.
 
-The same run through the typed Python client. Unlike the CLI, the client does
-not read your CLI config for model defaults, so both models are passed
-explicitly:
+`nemo compass analyze` is a shortcut for the generic execute job of the
+Compass agent. This submits the same job:
+
+```bash
+nemo agents execute --agent compass-analyst \
+  --spec '{"context": {"agent": "demo-agent"}}'
+```
+
+The same run through the Python SDK. The SDK does not read the models from
+your CLI config, so pass them:
 
 ```python
 from nemo_helix_plugin.client.client import NemoClient
-from nemo_agents_plugin.sdk import AgentsResource
 
 client = NemoClient.from_config()
-agents = AgentsResource(client)
-job = agents.jobs.execute.create(
-    spec={
-        "agent": "compass-analyst",
-        "context": {
-            "agent": "demo-agent",
-            "default_model": "default/<default-model>",
-            "fast_model": "default/<fast-model>",
-        },
-    },
+job = client.compass.analyze(
+    target_agent="demo-agent",
     workspace="default",
+    default_model="default/nvidia-nemotron-3-super-120b-a12b",
 )
 print(job["name"])
 ```

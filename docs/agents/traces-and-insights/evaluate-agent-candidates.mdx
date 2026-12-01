@@ -104,15 +104,14 @@ same filter as `filter[evaluation_name]=support-agent-short-prompt`.
 
 ### Analyze One Candidate with Compass
 
-Set the run's `evaluation_id` to the Evaluation name:
+Pass the Evaluation name as `--evaluation-id`:
 
 ```bash
-nemo agents execute --agent compass-analyst \
-  --spec '{"context": {"agent": "support-agent", "evaluation_id": "support-agent-short-prompt"}}'
+nemo compass analyze support-agent --evaluation-id support-agent-short-prompt
 ```
 
-`evaluation_id` restricts every trace and span the run reads to that Evaluation. `agent` is still
-required and must match the traces' `agent_name`. Do not use `since` to isolate a candidate. See
+`--evaluation-id` restricts every trace and span the run reads to that Evaluation. The target agent is
+still required and must match the traces' `agent_name`. Do not use `--since` to isolate a candidate. See
 [Run an Analysis On Demand](/documentation/agents/traces-and-insights/insights-from-traces#run-an-analysis-on-demand).
 
 Two things stay true when the run reads only one Evaluation:

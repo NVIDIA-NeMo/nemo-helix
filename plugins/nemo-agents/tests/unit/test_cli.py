@@ -1759,6 +1759,7 @@ class TestExecuteContextDefaults:
     @staticmethod
     def _fill(kwargs: dict[str, Any], *, schema: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[Any]]:
         from nemo_agents_plugin import cli_context_defaults
+        from nemo_helix_plugin.agents import context_defaults
 
         looked_up: list[Any] = []
 
@@ -1768,7 +1769,7 @@ class TestExecuteContextDefaults:
 
         typer_ctx = typer.Context(click.Command("execute"), obj=_CLIState())
         configured = SimpleNamespace(default_model="default/big", fast_model="default/small")
-        with patch.object(cli_context_defaults, "get_context", lambda: configured):
+        with patch.object(context_defaults, "get_context", lambda: configured):
             spec = cli_context_defaults.spec_with_context_defaults(
                 typer_ctx,
                 {"spec": "{}", "spec_file": None, "workspace": None, **kwargs},
@@ -1808,6 +1809,40 @@ class TestExecuteContextDefaults:
 
         assert looked_up == []
         assert spec == {"agent": {"config": {}}}
+
+    def test_the_wrapper_fills_under_the_nemo_clis_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``nemo`` hands commands an NhxContext, a click.Context but not a typer.Context; filling must still run."""
+        from nemo_agents_plugin import cli_context_defaults
+        from nemo_helix_ext.cli.core.help_formatter import NhxContext
+        from nemo_helix_plugin.agents import context_defaults
+
+        received: list[str] = []
+        group = typer.Typer()
+
+        @group.callback(invoke_without_command=True)
+        def submit(typer_ctx: typer.Context, spec: str = "{}", agent: str | None = None) -> None:
+            received.append(spec)
+
+        cli_context_defaults.fill_context_defaults_on_submit(group)
+        monkeypatch.setattr(
+            cli_context_defaults, "_get_agent_context_schema", lambda workspace, name: _ANALYST_TYPE["context_schema"]
+        )
+        configured = SimpleNamespace(default_model="default/big", fast_model="default/small")
+        monkeypatch.setattr(context_defaults, "get_context", lambda: configured)
+        assert group.registered_callback is not None and group.registered_callback.callback is not None
+
+        ctx = NhxContext(click.Command("execute"), obj=_CLIState())
+        assert not isinstance(ctx, typer.Context)
+        with ctx:
+            group.registered_callback.callback(
+                typer_ctx=ctx, spec=json.dumps({"context": {"target": "bot"}}), agent="a"
+            )
+
+        assert json.loads(received[0])["context"] == {
+            "target": "bot",
+            "model": "default/big",
+            "fast_model": "default/small",
+        }
 
     def test_execute_keeps_its_generated_flags(self) -> None:
         from nemo_agents_plugin.jobs.execute import ExecuteAgentJob
