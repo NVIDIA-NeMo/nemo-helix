@@ -4,7 +4,6 @@
 import type { DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
 import {
   AGENT_OPTIMIZATIONS_ENABLED,
-  AGENT_TRACES_TAB_ENABLED,
   INTAKE_ENABLED,
   OPTIMIZER_ENABLED,
 } from '@studio/constants/environment';
@@ -36,7 +35,7 @@ const TAB_LABELS: Record<AgentDetailTab, string> = {
 };
 
 const TAB_ENABLED: Partial<Record<AgentDetailTab, boolean>> = {
-  traces: INTAKE_ENABLED && AGENT_TRACES_TAB_ENABLED,
+  traces: INTAKE_ENABLED,
   insights: OPTIMIZER_ENABLED,
   optimizations: AGENT_OPTIMIZATIONS_ENABLED,
 };

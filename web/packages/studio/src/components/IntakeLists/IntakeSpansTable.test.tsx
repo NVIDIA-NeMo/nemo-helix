@@ -45,7 +45,7 @@ describe('IntakeSpansTable', () => {
       history: '/workspaces/default/intake/spans',
       routes: [
         {
-          path: ROUTES.workspace.intakeSpans,
+          path: '/workspaces/:workspace/intake/spans',
           element: <IntakeSpansTable workspace="default" />,
         },
         {

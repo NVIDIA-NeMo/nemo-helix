@@ -4,8 +4,6 @@
 vi.hoisted(() => {
   vi.stubEnv('VITE_FF_OPTIMIZER_ENABLED', 'true');
   vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'true');
-  vi.stubEnv('VITE_FF_AGENT_TRACES_TAB_ENABLED', 'true');
-  vi.stubEnv('VITE_FF_AGENT_INSIGHTS_TAB_ENABLED', 'true');
 });
 
 import {
@@ -17,7 +15,7 @@ import {
 
 const ws = 'test-workspace';
 
-describe('link helpers with agent-scoped flags on', () => {
+describe('Traces and Insights link helpers', () => {
   it('links Traces to the agent Traces tab, or the agents list without an agent', () => {
     expect(getIntakeTracesRoute(ws, { agentName: 'a' })).toBe(
       `${getAgentDetailRoute(ws, 'a')}?tab=traces`

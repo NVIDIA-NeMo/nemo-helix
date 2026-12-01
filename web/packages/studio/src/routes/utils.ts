@@ -1,15 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  encodeColumnFiltersParam,
-  FILTERS_SEARCH_PARAM,
-} from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
 import { getPartsFromNamedEntityRef, type NamedEntityRef } from '@nemo/common/src/namedEntity';
-import { AGENT_NAME_FILTER_ID } from '@studio/components/IntakeLists/traceFilterIds';
 import {
-  AGENT_INSIGHTS_TAB_ENABLED,
-  AGENT_TRACES_TAB_ENABLED,
   ANONYMIZER_ENABLED,
   ASSISTANT_STUDIO_ENABLED,
   CUSTOMIZER_ENABLED,
@@ -489,8 +482,7 @@ export const getGuardrailsRoute = (workspace: string) => {
 };
 
 export const getOptimizerRoute = (workspace: string, options: { agentName?: string } = {}) => {
-  if (AGENT_INSIGHTS_TAB_ENABLED) return getAgentTabRoute(workspace, options.agentName, 'insights');
-  return generatePath(ROUTES.workspace.optimizer, { workspace });
+  return getAgentTabRoute(workspace, options.agentName, 'insights');
 };
 
 export const getOptimizerInsightRoute = (workspace: string, insightId: string) => {
@@ -607,19 +599,7 @@ export const getFilesetRoute = (
 ) => getFilesetDetailRoute(workspace, filesetRef.split('/').pop() ?? filesetRef, options);
 
 export const getIntakeTracesRoute = (workspace: string, options: { agentName?: string } = {}) => {
-  if (AGENT_TRACES_TAB_ENABLED) return getAgentTabRoute(workspace, options.agentName, 'traces');
-  const path = generatePath(ROUTES.workspace.intakeTraces, { workspace });
-  if (!options.agentName) return path;
-  const search = createSearchParams({
-    [FILTERS_SEARCH_PARAM]: encodeColumnFiltersParam([
-      { id: AGENT_NAME_FILTER_ID, value: options.agentName },
-    ]),
-  });
-  return `${path}?${search}`;
-};
-
-export const getIntakeSpansRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.intakeSpans, { workspace });
+  return getAgentTabRoute(workspace, options.agentName, 'traces');
 };
 
 export const getIntakeSessionRoute = (workspace: string, sessionId: string) => {
@@ -721,7 +701,7 @@ export const getAgentDetailRoute = (workspace: string, agentName: string) => {
   return generatePath(ROUTES.workspace.agentDetail, { workspace, agentName });
 };
 
-// With an agent-scoped tab flag on, the workspace-wide page is gone: link to the agent's tab, or the agents list.
+// Traces and Insights live on the agent detail page: link to the agent's tab, or the agents list.
 const getAgentTabRoute = (workspace: string, agentName: string | undefined, tab: string) =>
   agentName
     ? `${getAgentDetailRoute(workspace, agentName)}?${TAB_SEARCH_PARAM}=${tab}`

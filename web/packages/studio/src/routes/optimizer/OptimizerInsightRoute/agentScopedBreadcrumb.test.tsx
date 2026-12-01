@@ -4,8 +4,6 @@
 vi.hoisted(() => {
   vi.stubEnv('VITE_FF_OPTIMIZER_ENABLED', 'true');
   vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'true');
-  vi.stubEnv('VITE_FF_AGENT_TRACES_TAB_ENABLED', 'true');
-  vi.stubEnv('VITE_FF_AGENT_INSIGHTS_TAB_ENABLED', 'true');
 });
 
 import { getCompassGetInsightQueryKey } from '@nemo/sdk/generated/compass/compass-insights';

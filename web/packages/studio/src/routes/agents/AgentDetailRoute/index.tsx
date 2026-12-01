@@ -17,7 +17,6 @@ import {
   AGENT_CONTAINER_DEPLOYMENTS_ENABLED,
   AGENT_OPTIMIZATION_FORM_ENABLED,
   AGENT_OPTIMIZATIONS_ENABLED,
-  AGENT_TRACES_TAB_ENABLED,
   INTAKE_ENABLED,
   OPTIMIZER_ENABLED,
 } from '@studio/constants/environment';
@@ -379,7 +378,7 @@ export const AgentDetailRoute: FC = () => {
           </TabsContent>
         )}
 
-        {AGENT_TRACES_TAB_ENABLED && INTAKE_ENABLED && (
+        {INTAKE_ENABLED && (
           <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="traces">
             <TracesTab
               workspace={workspace}

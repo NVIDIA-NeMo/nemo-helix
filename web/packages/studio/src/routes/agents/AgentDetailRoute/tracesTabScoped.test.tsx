@@ -3,7 +3,6 @@
 
 vi.hoisted(() => {
   vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'true');
-  vi.stubEnv('VITE_FF_AGENT_TRACES_TAB_ENABLED', 'true');
 });
 
 import { getListSpansQueryKey } from '@nemo/sdk/generated/platform/spans';

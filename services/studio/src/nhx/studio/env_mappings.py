@@ -83,11 +83,6 @@ ENV_MAPPINGS: list[EnvMapping] = [
         default="true",
     ),
     EnvMapping(
-        marker="STUDIO_UI_VITE_FF_AGENT_INSIGHTS_TAB_ENABLED",
-        config_path="studio.feature_flags.agent_insights_tab_enabled",
-        default="false",
-    ),
-    EnvMapping(
         marker="STUDIO_UI_VITE_FF_AGENT_OPTIMIZATIONS_ENABLED",
         config_path="studio.feature_flags.agent_optimizations_enabled",
         default="true",
@@ -96,11 +91,6 @@ ENV_MAPPINGS: list[EnvMapping] = [
         marker="STUDIO_UI_VITE_FF_AGENT_OPTIMIZATION_FORM_ENABLED",
         config_path="studio.feature_flags.agent_optimization_form_enabled",
         default="true",
-    ),
-    EnvMapping(
-        marker="STUDIO_UI_VITE_FF_AGENT_TRACES_TAB_ENABLED",
-        config_path="studio.feature_flags.agent_traces_tab_enabled",
-        default="false",
     ),
     EnvMapping(
         marker="STUDIO_UI_VITE_FF_ANONYMIZER_ENABLED",

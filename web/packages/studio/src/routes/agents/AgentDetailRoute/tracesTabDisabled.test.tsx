@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 vi.hoisted(() => {
-  vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'true');
-  vi.stubEnv('VITE_FF_AGENT_TRACES_TAB_ENABLED', 'false');
+  vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'false');
 });
 
 import { ROUTES } from '@studio/constants/routes';
@@ -18,7 +17,7 @@ const renderDetail = (search = '') =>
     routes: [{ path: ROUTES.workspace.agentDetail, element: <AgentDetailRoute /> }],
   });
 
-describe('AgentDetailRoute with the agent traces tab flag off', () => {
+describe('AgentDetailRoute with intake disabled', () => {
   it('hides the traces tab', async () => {
     renderDetail();
 

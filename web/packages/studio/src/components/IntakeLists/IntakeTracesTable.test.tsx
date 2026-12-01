@@ -96,7 +96,7 @@ describe('IntakeTracesTable', () => {
       history: '/workspaces/default/intake/traces',
       routes: [
         {
-          path: ROUTES.workspace.intakeTraces,
+          path: '/workspaces/:workspace/intake/traces',
           element: <IntakeTracesTable workspace="default" />,
         },
         {
@@ -153,7 +153,7 @@ describe('IntakeTracesTable', () => {
       history: '/workspaces/default/intake/traces',
       routes: [
         {
-          path: ROUTES.workspace.intakeTraces,
+          path: '/workspaces/:workspace/intake/traces',
           element: <IntakeTracesTable workspace="default" />,
         },
         {
@@ -268,21 +268,6 @@ describe('IntakeTracesTable', () => {
     expect(screen.queryByText('Evaluation Run ID')).not.toBeInTheDocument();
   });
 
-  it('filters trace list requests by agent from a deep link', async () => {
-    const agentParams: (string | null)[] = [];
-    server.use(
-      http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), ({ request }) => {
-        agentParams.push(new URL(request.url).searchParams.get('filter[agent_name]'));
-        return HttpResponse.json(mockTracesPage);
-      })
-    );
-
-    renderRoute(<IntakeTracesTable workspace="default" />, {
-      history: getIntakeTracesRoute('default', { agentName: 'email-security-triage' }),
-    });
-
-    await waitFor(() => expect(agentParams).toContain('email-security-triage'));
-  });
   it('scopes list requests to agentName and does not offer the agent column filter', async () => {
     const user = userEvent.setup();
     const agentParams: (string | null)[] = [];
