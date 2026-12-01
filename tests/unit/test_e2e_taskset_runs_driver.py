@@ -1213,8 +1213,8 @@ def test_submit_keeps_its_own_error_when_the_failed_build_is_not_its_own(
     assert "image_build_failures" not in evidence_file(driver)["test_1"]
 
 
-def build_view(job: str | None, created_at: datetime | None) -> BuildView:
-    return BuildView(id="b", job=job, status="ready", error=None, images=(), created_at=created_at)
+def build_view(job: str | None, created_at: datetime | None, id: str = "b") -> BuildView:
+    return BuildView(id=id, job=job, status="ready", error=None, images=(), created_at=created_at)
 
 
 def test_snapshot_follows_the_default_platform_build_the_cli_follows(
@@ -1250,6 +1250,21 @@ def test_build_jobs_keeps_every_attempt_a_submit_started_and_exempts_cache_hits(
     assert build_jobs(attempts, SINCE) == {"build-2", "build-1", "build-skewed"}
     # A workspace made for the test: every attempt is the submit's.
     assert build_jobs(attempts) == {"build-2", "build-1", "build-skewed", "build-old", "build-undated"}
+
+
+def test_build_jobs_ends_each_tasks_attempts_at_the_build_the_submit_followed() -> None:
+    """Someone else's rebuild after the submit isn't the submit's; the retries before its build are."""
+    attempts = {
+        "t1": [
+            build_view("rebuild-3", SINCE, id="3"),
+            build_view("ready-2", SINCE, id="2"),
+            build_view("failed-1", SINCE, id="1"),
+        ],
+        "t2": [build_view("only-1", SINCE, id="9")],
+    }
+    upto = {"t1": build_view("ready-2", SINCE, id="2")}
+
+    assert build_jobs(attempts, SINCE, upto=upto) == {"ready-2", "failed-1", "only-1"}
 
 
 def image_build(job: str, status: str, platform: str | None = None) -> SimpleNamespace:
@@ -1532,11 +1547,13 @@ def test_check_workload_identity_without_exchange_fails_on_a_pod_not_acting_for_
 
 def test_bundle_jobs_names_every_bundle_attempt_that_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     driver, _ = make_driver(tmp_path, lambda *args: done(""), Clock())
-    # The controller skipped bundle-2: its create left the name unreadable.
-    monkeypatch.setattr(driver, "job_status", lambda name: "error" if name == "run-1-bundle-1" else None)
+    # The controller moved on from bundle-2, whose create left the name unreadable, and from bundle-3, saved
+    # without its first step.
+    statuses = {"run-1-bundle-1": "error", "run-1-bundle-3": "created"}
+    monkeypatch.setattr(driver, "job_status", statuses.get)
 
-    bundle = BundleJob(job="run-1-bundle-3", attempt=3, status="completed")
-    assert driver.bundle_jobs("run-1", bundle) == {"run-1-bundle-1", "run-1-bundle-3"}
+    bundle = BundleJob(job="run-1-bundle-4", attempt=4, status="completed")
+    assert driver.bundle_jobs("run-1", bundle) == {"run-1-bundle-1", "run-1-bundle-4"}
     assert driver.bundle_jobs("run-1", None) == set()
 
 

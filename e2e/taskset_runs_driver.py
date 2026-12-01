@@ -695,12 +695,13 @@ class RunDriver:
         }
 
     def bundle_jobs(self, run_id: str, bundle: BundleJob | None) -> set[str]:
-        """The run's bundle Jobs: each attempt up to ``bundle``'s that exists. The controller skips a name whose
-        create left it unreadable, so a missing attempt is no Job of the run."""
+        """The run's bundle Jobs: each attempt up to ``bundle``'s that launched. The controller moves on from a name
+        whose create left it unreadable, or saved without its first step (still ``created`` once the run ends): no
+        pod ever runs for either."""
         if bundle is None:
             return set()
         names = (bundle_job_name(run_id, attempt) for attempt in range(1, bundle.attempt))
-        return {name for name in names if self.job_status(name) is not None} | {bundle.job}
+        return {name for name in names if self.job_status(name) not in (None, "created")} | {bundle.job}
 
     def build_failure(self, step: str, since: datetime, builds: Collection[str]) -> str | None:
         """Why one of ``builds``, the image-build Jobs the failed call started, failed at or after ``since``, when
@@ -1061,16 +1062,25 @@ def check_workload_identity(
         )
 
 
-def build_jobs(attempts: Mapping[str, Sequence[BuildView]], since: datetime | None = None) -> set[str]:
+def build_jobs(
+    attempts: Mapping[str, Sequence[BuildView]], since: datetime | None = None, upto: Snapshot | None = None
+) -> set[str]:
     """The image-build Jobs of every attempt, or with ``since`` of the attempts created at or after it: the ones a
-    submit started, not cache hits."""
+    submit started, not cache hits. With ``upto``, the build snapshot taken once the submit returned, each task's
+    attempts end at its snapshotted build: a later rebuild by someone else in a shared workspace isn't the submit's.
+    """
     after = since - _CLOCK_SKEW if since is not None else None
-    return {
-        build.job
-        for builds in attempts.values()
-        for build in builds
-        if build.job and (after is None or (build.created_at is not None and _aware(build.created_at) >= after))
-    }
+    jobs = set()
+    for task, builds in attempts.items():  # newest first
+        ids = [build.id for build in builds]
+        if upto is not None and task in upto and upto[task].id in ids:
+            builds = builds[ids.index(upto[task].id) :]
+        jobs |= {
+            build.job
+            for build in builds
+            if build.job and (after is None or (build.created_at is not None and _aware(build.created_at) >= after))
+        }
+    return jobs
 
 
 def acts_for(pod: JobPod, submitter: str) -> bool:
