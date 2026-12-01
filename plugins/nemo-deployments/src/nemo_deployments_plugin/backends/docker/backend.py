@@ -528,6 +528,8 @@ class DockerDeploymentBackend(DeploymentBackend):
                     workload_identity_volume_name=sidecar_identity[0] if sidecar_identity is not None else None,
                 )
                 sidecar_container = await asyncio.to_thread(self._client.containers.create, **sidecar_create_kwargs)
+                if config.config_files:
+                    await self._deliver_config_files(sidecar_container, config.config_files)
                 await asyncio.to_thread(sidecar_container.start)
             except Exception as exc:
                 logger.exception("Failed to start sidecar container %s", sidecar_name)
