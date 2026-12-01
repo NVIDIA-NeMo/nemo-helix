@@ -213,3 +213,50 @@ def test_make_dev_shell_keeps_directory_and_dependency_hooks(
         assert result.stdout.count("(NeMo Helix) USER_PROMPT> ") == 2, result.stdout
     if shell == "zsh":
         assert f"STARTUP=loaded:loaded:{redirected}" in result.stdout, result.stderr
+
+
+@pytest.mark.parametrize("entry", ["activate", "cd"])
+def test_fish_first_entry_uses_venv_created_by_prepare(tmp_path: Path, entry: str) -> None:
+    mise = shutil.which("mise")
+    fish = shutil.which("fish")
+    if not mise or not fish:
+        pytest.skip("mise and fish are required for shell integration tests")
+    project = tmp_path / "fresh worktree"
+    project.mkdir()
+    config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
+    hooks = "\n".join(
+        f"[[hooks.{event}]]\nshell = {json.dumps(hook['shell'])}\nscript = {json.dumps(hook['script'])}\n"
+        for event, items in config["hooks"].items()
+        for hook in items
+        if hook["shell"] == "fish"
+    )
+    (project / "mise.toml").write_text(
+        '[settings]\npython.uv_venv_auto = "source"\n[tasks.prepare-dev]\nrun = "sh prepare.sh"\n' + hooks
+    )
+    shutil.copy2(REPO_ROOT / ".miserc.toml", project)
+    (project / "uv.lock").touch()
+    (project / "prepare.sh").write_text(
+        "mkdir -p .venv/bin\n"
+        "printf '#!/bin/sh\\necho project-python\\n' > .venv/bin/python\n"
+        "chmod +x .venv/bin/python\n"
+        "echo prepared >> prepared.log\n"
+    )
+    command = f"{mise} activate fish | source\n"
+    if entry == "cd":
+        command += 'cd "fresh worktree"\n'
+    # Check the first command, before any prompt can refresh the environment.
+    command += 'printf "VENV=%s\\n" "$VIRTUAL_ENV"\ncommand -s python\npython\n'
+    result = subprocess.run(
+        [fish, "--no-config", "--interactive", "-c", command],
+        cwd=project if entry == "activate" else tmp_path,
+        env=mise_test_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"VENV={project}/.venv" in result.stdout, result.stderr + result.stdout
+    assert f"{project}/.venv/bin/python" in result.stdout, result.stderr + result.stdout
+    assert "project-python" in result.stdout, result.stderr + result.stdout
+    assert (project / "prepared.log").read_text().splitlines() == ["prepared"]
