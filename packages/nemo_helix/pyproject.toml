@@ -715,29 +715,27 @@ unsloth-service = [
 
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.scripts]
 nemo = "nemo_helix_ext.cli.app:cli"
 nhx = "nemo_helix_ext.cli.app:cli"
 
-[project.entry-points]
-# Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."data_designer.plugins"]
 fileset-seed-datasets = "data_designer_nemo.plugins:fileset_seed_datasets_plugin"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nat.plugins"]
 nemo_agents_files_telemetry = "nemo_agents_plugin.telemetry.files_service_exporter"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.agents.plugin-managed-agent-types"]
 "compass.analyst" = "nemo_compass_plugin.analyst:CompassAnalyst"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.agents.post_run_actions"]
 "agents.noop" = "nemo_agents_plugin.jobs.post_run_actions:NoopPostRunAction"
 "compass.save-insights" = "nemo_compass_plugin.post_run_actions:SaveInsightsAction"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.cli"]
 agents = "nemo_agents_plugin.cli:AgentsCLI"
 anonymizer = "nemo_anonymizer_plugin.cli:AnonymizerCLI"
@@ -749,20 +747,21 @@ customization = "nemo_customizer.cli:CustomizationCLI"
 guardrail = "nemo_guardrails_plugin.cli:GuardrailCLI"
 intake = "nhx.intake.cli:IntakeCLI"
 experiments = "nhx.intake.cli:ExperimentsCLI"
+insights = "nemo_compass_plugin.insights_cli:InsightsCLI"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.cli.agents"]
 optimize = "nemo_agent_optimization_plugin.cli:AgentOptimizeCLI"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.cli.agents.optimize"]
 prepare-fileset = "nemo_optimization.optimize_cli:register_prepare_fileset_command"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.client_provider"]
 platform = "nhx.common.client_factory:HelixNemoClientProvider"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.controllers"]
 agents-deployment = "nemo_agents_plugin.runner.controller:AgentDeploymentController"
 compass-analysis = "nemo_compass_plugin.controller:CompassAnalysisController"
@@ -771,23 +770,23 @@ evals-taskset-runs = "nemo_evals.taskset_runs.controller:EvaluatorRunController"
 builder-settle = "nemo_builder_plugin.controller:SettleController"
 builder-queue = "nemo_builder_plugin.controller:BuildQueueController"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.customization.contributors"]
 automodel = "nemo_automodel_plugin.contributor:AutomodelContributor"
 rl = "nemo_rl_plugin.contributor:RlContributor"
 unsloth = "nemo_unsloth_plugin.contributor:UnslothContributor"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.docs"]
 garak = "nemo_garak.docs:get_docs_path"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.functions"]
 "anonymizer.preview" = "nemo_anonymizer_plugin.functions.preview:PreviewFunction"
 "data-designer.preview" = "nemo_data_designer_plugin.functions.preview:PreviewFunction"
 "data-designer.retrieval-preview" = "nemo_data_designer_plugin.functions.retrieval_preview:RetrievalPreviewFunction"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.inference_middleware"]
 nemo-guardrails = "nemo_guardrails_plugin.middleware:GuardrailsMiddleware"
 nemo-switchyard = "nemo_switchyard.middleware:SwitchyardMiddleware"
@@ -795,7 +794,7 @@ nemo-evals-closed-book = "nemo_evals.gateway.middleware.closed_book:ClosedBookMi
 nemo-evals-access = "nemo_evals.gateway.middleware.evals_access:EvalsAccessMiddleware"
 nemo-evals-trial-recording = "nemo_evals.gateway.middleware.trial_recording:TrialRecordingMiddleware"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.jobs"]
 "agents.evaluate" = "nemo_agents_plugin.jobs.evaluate_agent:EvaluateAgentJob"
 "anonymizer.run" = "nemo_anonymizer_plugin.jobs.run:RunJob"
@@ -818,25 +817,25 @@ nemo-evals-trial-recording = "nemo_evals.gateway.middleware.trial_recording:Tria
 "agent-optimization.optimize" = "nemo_optimization.jobs.optimize:OptimizeJob"
 "agent-optimization.switchyard" = "nemo_switchyard.jobs.optimize:SwitchyardOptimizeJob"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.logging_provider"]
 platform = "nhx.common.observability.task_logging:HelixTaskLoggingProvider"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.models.metadata_sources"]
 bedrock = "nemo_bedrock_plugin.metadata:BedrockMetadataSource"
 ngc = "nemo_ngc_plugin.metadata:NgcMetadataSource"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.optimization.backends"]
 optuna = "nemo_optimization.backends.optuna.backend:OptunaBackend"
 ga = "nemo_optimization.backends.ga.backend:GaBackend"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.sandbox_profiles"]
 openshell = "nemo_deployments_plugin.backends.openshell.sandbox_profile:PROFILE"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.sdk"]
 agents = "nemo_agents_plugin.sdk:agents_sdk_resources"
 anonymizer = "nemo_anonymizer_plugin.sdk.resources:anonymizer_sdk_resources"
@@ -847,11 +846,11 @@ safe_synthesizer = "nemo_safe_synthesizer_plugin.sdk.resources:safe_synthesizer_
 compass = "nemo_compass_plugin.sdk:compass_sdk_resources"
 customization = "nemo_customizer.sdk.resources:customization_sdk_resources"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.seed"]
 garak = "nemo_garak.seed_job:GarakSeedJob"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.services"]
 safe-synthesizer = "nemo_safe_synthesizer_plugin.service:SafeSynthesizerService"
 agents = "nemo_agents_plugin.service:AgentsService"
@@ -865,7 +864,7 @@ deployments = "nemo_deployments_plugin.service:DeploymentsService"
 customization = "nemo_customizer.router:CustomizationRouterService"
 builder = "nemo_builder_plugin.service:BuilderService"
 
-# Generated from [tool.bundle-package]; do not edit this table by hand.
+
 [project.entry-points."nemo.skills"]
 agents = "nemo_agents_plugin.skills:skills_dir"
 garak = "nemo_garak.skills:get_skills_path"

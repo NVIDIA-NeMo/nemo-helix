@@ -159,6 +159,59 @@ that does not yet meet them. The report lists these near misses so you can tell
 "nothing is wrong" apart from "not enough evidence yet". See
 [Read the Analysis Report](#read-the-analysis-report).
 
+## Import Standalone Compass Findings
+
+If you ran Compass outside Helix, publish its local findings without running
+another analysis:
+
+```bash
+nemo insights import insights.yml --agent my-agent
+# Choose a workspace explicitly, or use the active CLI context:
+nemo insights import insights.yml --agent my-agent --workspace default -f json
+```
+
+The file can be a standalone Compass list or a mapping with an `insights` list:
+
+```yaml
+- id: compass-finding-123
+  name: Retrieval truncates long documents
+  description: Relevant passages are missing from long-document answers.
+  severity: high
+  evidence:
+    - trace_id: trace-123
+```
+
+For the mapping form, put that list under `insights:`. `name` becomes `title`;
+if a record already has `title`, it takes precedence. `description` is required.
+Optional `severity` and `confidence` accept `low`, `med`, `high`, or null.
+Evidence retains trace IDs, URLs, and spans; legacy `trace_refs` are accepted
+when `evidence` is absent. Extra Compass metadata is ignored. The command's
+`--agent` and workspace override any agent/workspace values in the file.
+
+Imports match an existing Insight by the original Compass `id`, scoped to the
+selected workspace and agent. Newly imported IDs are stored as `compass_id`,
+separate from Helix's generated platform ID, so renaming a finding with the same
+ID updates it rather than creating a duplicate. A file using an existing Helix
+platform ID can update that Insight only in the same workspace and agent.
+Records without an ID match by the exact agent and title; a changed title then
+creates a new Insight. Records with an ID do not fall back to title matching.
+Ambiguous matches are rejected rather than choosing an arbitrary Insight.
+
+Reimporting updates the title and description and any supplied ratings/date,
+while retaining the existing lifecycle status and the union of trace/span
+evidence. New Insights default to `open`, or use the file's `status`.
+The whole input is validated before API calls. An empty list is a no-op.
+The command prints the saved Insights; `-f code` is not supported.
+
+<Warning>
+
+Import is a sequence of client-side reads and writes, not an atomic server
+upsert. Avoid concurrent imports or analysis writes for the same agent: racing
+writers can create duplicates or overwrite newly added evidence. An API failure
+can leave earlier records saved; fix the failure and reimport the file.
+
+</Warning>
+
 ## Run an Analysis On Demand
 
 Run the workspace's Compass agent on the agent to analyze:

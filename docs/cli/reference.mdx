@@ -11536,6 +11536,51 @@ nemo experiments update [OPTIONS] PATH_NAME
 
 * `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
 
+### nemo insights
+
+Plugin commands for insights.
+
+**Usage:**
+
+```shell
+nemo insights [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `import`: Upsert local findings, preserving lifecycle state and...
+
+#### nemo insights import
+
+Upsert local findings, preserving lifecycle state and existing trace evidence.
+
+**Usage:**
+
+```shell
+nemo insights import [OPTIONS] PATH
+```
+
+**Arguments:**
+
+* `<PATH>`: Compass YAML file (list root or insights mapping).
+
+**Options:**
+
+* `--agent`: Name of the agent these insights describe.
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
+
 ### nemo intake
 
 Plugin commands for intake.

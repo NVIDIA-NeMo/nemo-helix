@@ -26,6 +26,7 @@ dependencies = [
 
 [project.entry-points."nemo.cli"]
 compass = "nemo_compass_plugin.cli:CompassCLI"
+insights = "nemo_compass_plugin.insights_cli:InsightsCLI"
 
 [project.entry-points."nemo.services"]
 compass = "nemo_compass_plugin.service:CompassService"
