@@ -107,7 +107,8 @@ RUN --mount=from=golang:1.27.4,source=/usr/local/go,target=/usr/local/go,readonl
     --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=bind,source=docker/scripts/update-python-trust.py,target=/tmp/update-python-trust.py,readonly \
     --mount=type=bind,source=docker/scripts/collect-go-module-sources.py,target=/tmp/collect-go-module-sources.py,readonly \
-    GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py
+    GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py \
+        --refresh-ray-aiohttp-from /opt/gym-host-venv
 
 FROM ${NHX_PYTHON_IMAGE} AS runtime-base
 

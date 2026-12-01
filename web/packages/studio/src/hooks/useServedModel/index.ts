@@ -17,15 +17,19 @@ import { useMemo } from 'react';
 
 const NOT_READY_REFETCH_MS = 15_000;
 
-const isBlockingChatFor = (
-  provider: ModelProvider | undefined,
-  modelEntityIds: readonly string[]
-) =>
-  provider !== undefined &&
-  getProviderChatStatus(provider).status !== 'enabled' &&
-  Boolean(
-    provider.served_models?.some(({ model_entity_id }) => modelEntityIds.includes(model_entity_id))
+const shouldPoll = (provider: ModelProvider | undefined, modelEntityIds: readonly string[]) => {
+  if (!provider) return false;
+  const { status } = getProviderChatStatus(provider);
+  if (status === 'pending') return true;
+  return (
+    status !== 'enabled' &&
+    Boolean(
+      provider.served_models?.some(({ model_entity_id }) =>
+        modelEntityIds.includes(model_entity_id)
+      )
+    )
   );
+};
 
 export const providerQueryOptions = (ref: string, modelEntityIds: readonly string[]) => {
   const { workspace, name } = getPartsFromReference(ref);
@@ -35,7 +39,7 @@ export const providerQueryOptions = (ref: string, modelEntityIds: readonly strin
     retry: false,
     staleTime: 5 * 60 * 1000,
     refetchInterval: ({ state }: { state: { data?: ModelProvider } }) =>
-      isBlockingChatFor(state.data, modelEntityIds) ? NOT_READY_REFETCH_MS : false,
+      shouldPoll(state.data, modelEntityIds) ? NOT_READY_REFETCH_MS : false,
   };
 };
 
@@ -49,9 +53,10 @@ export interface UseServedModelResult {
   /** `<workspace>/<name>` ref of the provider that serves it. */
   providerRef?: string;
   /**
-   * The provider that serves it. Callers need `model_deployment_id` to reach the
-   * backing deployment; it is already fetched here, so hand it back rather than
-   * making the caller re-resolve the ref.
+   * The first provider that serves it, which is the one the gateway routes to. Its
+   * status decides chat even when a later provider is healthy. Callers need
+   * `model_deployment_id` to reach the backing deployment; it is already fetched
+   * here, so hand it back rather than making the caller re-resolve the ref.
    */
   provider?: ModelProvider;
   isLoading: boolean;
@@ -97,13 +102,12 @@ export function useServedModel(
 
     const isLoading = queries.some((q) => q.isLoading);
 
-    for (const [index, query] of queries.entries()) {
-      const provider: ModelProvider | undefined = query.data;
-      const match = (provider?.served_models ?? []).find(
+    for (const [index, { data: provider }] of queries.entries()) {
+      const servedModel = provider?.served_models?.find(
         (sm) => sm.model_entity_id === modelEntityId
       );
-      if (match) {
-        return { servedModel: match, providerRef: providerRefs[index], provider, isLoading };
+      if (servedModel) {
+        return { servedModel, providerRef: providerRefs[index], provider, isLoading };
       }
     }
 

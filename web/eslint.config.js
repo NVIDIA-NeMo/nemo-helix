@@ -38,6 +38,38 @@ const basePlugins = {
   'react-hooks': hooksPlugin,
 };
 
+const baseRestrictedSyntax = [
+  {
+    selector:
+      "JSXAttribute[value.type='JSXExpressionContainer'][value.expression.type='Literal'][value.expression.value=true]",
+    message: "Omit the explicit '={true}'; use shorthand boolean JSX attribute instead.",
+  },
+  {
+    selector: "JSXAttribute[name.name='style']",
+    message: "Avoid inline 'style'; use Tailwind utility classes or KUI component props.",
+  },
+];
+
+const dangerMenuItemMessage =
+  'Red menu items are reserved for delete and remove. Pass the action as `deleteAction` on ActionsMenu or QuickActionsMenuRoot instead of setting `danger`.';
+
+const deleteActionRestrictedSyntax = [
+  {
+    selector: "ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name='danger']",
+    message: dangerMenuItemMessage,
+  },
+  {
+    selector: "JSXOpeningElement[name.name=/^(Dropdown|Menu)/] > JSXAttribute[name.name='danger']",
+    message: dangerMenuItemMessage,
+  },
+  {
+    selector:
+      "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
+    message:
+      'Delete and Remove menu items go in the `deleteAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them last, in red, below a divider. For DataView rows, render QuickActionsMenuRoot from the rowActionsColumn `cell` (see SafeSynthesizerJobsDataView) and confirm with DeleteConfirmationModal.',
+  },
+];
+
 const baseRules = {
   ...hooksPlugin.configs.recommended.rules,
   '@stylistic/padding-line-between-statements': [
@@ -72,7 +104,7 @@ const baseRules = {
   'import/order': [
     'error',
     {
-      'newlines-between': 'always', // or "never" or "always-and-inside-groups"
+      'newlines-between': 'always',
       groups: [['builtin', 'external'], 'internal', ['parent', 'sibling', 'index']],
       pathGroups: [
         {
@@ -92,25 +124,9 @@ const baseRules = {
   'unused-imports/no-unused-imports': 'error',
   'unused-imports/no-unused-vars': 'error',
   '@stylistic/jsx-curly-brace-presence': ['error', { props: 'never', children: 'never' }],
-  'no-restricted-syntax': [
-    'error',
-    {
-      selector:
-        "JSXAttribute[value.type='JSXExpressionContainer'][value.expression.type='Literal'][value.expression.value=true]",
-      message: "Omit the explicit '={true}'; use shorthand boolean JSX attribute instead.",
-    },
-    {
-      selector: "JSXAttribute[name.name='css']",
-      message: "Avoid the 'css' prop; use styled components or CSS modules.",
-    },
-    {
-      selector: "JSXAttribute[name.name='style']",
-      message: "Avoid inline 'style'; use styled components or CSS modules.",
-    },
-  ],
+  'no-restricted-syntax': ['error', ...baseRestrictedSyntax, ...deleteActionRestrictedSyntax],
 };
 
-// Path aliases only (`@studio/*`, `@nemo/common/src/*`); relative imports, including siblings, are banned
 const relativeImportPattern = {
   regex: '^\\.{1,2}(?:/|$)',
   message: 'Use the @studio/* or @nemo/common/src/* alias instead of a relative import.',
@@ -136,7 +152,6 @@ const ignores = [
 ];
 
 export default [
-  // Top level ignores defines files that are never parsed across all configs. A config can define its own ignores.
   {
     ignores,
   },
@@ -153,12 +168,10 @@ export default [
     files: ['packages/studio/**/*.{jsx,tsx}'],
   },
   ...tseslint.configs.recommended,
-  // Handles root directory
   {
     files: ['*'],
     languageOptions: baseLanguageOptions,
   },
-  // Handles common
   {
     files: [`${pathPrefix}packages/common/**/*.ts`, `${pathPrefix}packages/common/**/*.tsx`],
     plugins: {
@@ -172,7 +185,6 @@ export default [
     },
     languageOptions: baseLanguageOptions,
   },
-  // Handles UI
   {
     files: [`${pathPrefix}packages/studio/**/*.ts`, `${pathPrefix}packages/studio/**/*.tsx`],
     plugins: {
@@ -190,7 +202,6 @@ export default [
     },
     languageOptions: baseLanguageOptions,
   },
-  // Enforce *.test.* filename convention across all test trees (src/, e2e-tests/, orval/, etc.)
   {
     files: [`${pathPrefix}**/*.{test,spec}.{js,jsx,ts,tsx}`],
     plugins: { vitest },
@@ -198,7 +209,7 @@ export default [
       'vitest/consistent-test-filename': ['error', { pattern: '.*\\.test\\.[jt]sx?$' }],
     },
   },
-  // Vitest + Testing Library rules — scoped to src/ only (e2e tests use Playwright's test(), not it())
+  // Scoped to src/ because e2e tests use Playwright's test(), not it()
   {
     files: [`${pathPrefix}**/src/**/*.{test,spec}.{js,jsx,ts,tsx}`],
     plugins: {
@@ -228,6 +239,12 @@ export default [
     rules: {
       ...baseRules,
       'import/no-default-export': 'off',
+    },
+  },
+  {
+    files: [`${pathPrefix}packages/common/src/components/ActionsMenu/index.tsx`],
+    rules: {
+      'no-restricted-syntax': ['error', ...baseRestrictedSyntax],
     },
   },
 ];

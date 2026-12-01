@@ -186,7 +186,11 @@ export const ModelChat: FC<ModelChatProps> = ({
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col">
       {resolvedDisabled && unavailableReason && !isEmpty && (
-        <Banner kind="inline" status="error" className="mb-2 shrink-0 [overflow-wrap:anywhere]">
+        <Banner
+          kind="inline"
+          status="error"
+          className="mb-2 max-h-32 shrink-0 overflow-y-auto [overflow-wrap:anywhere]"
+        >
           {unavailableReason}
         </Banner>
       )}

@@ -32,6 +32,12 @@ describe('providerQueryOptions', () => {
     }
   );
 
+  it('polls a starting provider that does not list the model yet', () => {
+    expect(refetchInterval({ ...serving(ModelProviderStatus.PENDING), served_models: [] })).toBe(
+      15_000
+    );
+  });
+
   it('does not poll a failing provider that does not serve the model', () => {
     expect(refetchInterval(serving(ModelProviderStatus.ERROR, 'default/other'))).toBe(false);
   });
