@@ -18,7 +18,7 @@ virtual environment, the garak virtual environment and the inference credential.
 runs `agent-hardener preflight`, the same host check a war-game runs before it starts: the
 OpenShell CLI and gateway versions, the Docker daemon when the gateway runs sandboxes on
 it, and garak. On a deployment that runs war-games in the cluster, it says so and skips
-these host checks: each war-game job runs them in the cluster before it starts.
+all of these checks: nothing on this host is used, and each war-game job runs its preflight in the cluster.
 
 ## Setup
 
