@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useAgentsForSelect } from '@agent-hardener/api/agents';
-import { toastApiError } from '@agent-hardener/api/apiError';
+import { apiErrorMessage, toastApiError } from '@agent-hardener/api/apiError';
 import {
   useInspectAgent,
   useInspectProject,
@@ -32,9 +32,7 @@ import {
   ControlledSelect,
   ControlledTextInput,
   FileUpload,
-  getApiErrorMessage,
   RadioCard,
-  toError,
 } from '@nemo/common';
 import {
   AccordionRoot,
@@ -113,7 +111,7 @@ export const NewAgentHardenerManifestRoute: FC = () => {
           if (!selectionGuard.isCurrent(generation)) {
             return;
           }
-          setError('agent', { message: getApiErrorMessage(toError(error), 'Could not read this agent.') });
+          setError('agent', { message: apiErrorMessage(error, 'Could not read this agent.') });
         },
       }
     );
