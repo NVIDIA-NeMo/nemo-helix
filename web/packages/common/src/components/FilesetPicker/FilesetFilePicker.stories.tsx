@@ -8,8 +8,10 @@ import {
 import {
   listFilesetFilesHandler,
   listFilesetsHandler,
+  retrieveFilesetHandler,
   STORY_FILES,
   STORY_FILESETS,
+  uploadFileHandler,
 } from '@nemo/common/src/components/FilesetPicker/storyData';
 import type { FilesetFileValue } from '@nemo/common/src/components/FilesetPicker/types';
 import { Panel, Text } from '@nvidia/foundations-react-core';
@@ -52,6 +54,22 @@ type Story = StoryObj<typeof meta>;
 
 /** `sft-chat-v3` has eligible and ineligible files; `sft-chat-v2` has none eligible; `support-transcripts-raw` is empty. */
 export const PickAFile: Story = {};
+
+const uploadedFiles = { ...STORY_FILES };
+
+export const WithUpload: Story = {
+  args: { allowUpload: true },
+  parameters: {
+    msw: {
+      handlers: [
+        listFilesetsHandler(STORY_FILESETS),
+        listFilesetFilesHandler(uploadedFiles),
+        retrieveFilesetHandler(STORY_FILESETS),
+        uploadFileHandler(uploadedFiles),
+      ],
+    },
+  },
+};
 
 export const PickAnyFile: Story = {
   args: {

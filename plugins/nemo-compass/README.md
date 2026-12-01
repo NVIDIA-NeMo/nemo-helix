@@ -43,20 +43,23 @@ analysis code and `trace_ingest` loaders. Compass execution requires Python
 
 Compass is a plugin-managed agent type, `compass.analyst`. Each workspace has
 one Compass agent, and each analysis is an `agents.execute` job of it whose
-context names the agent to analyze. Replace `<job-name>` with the name
-`execute` prints:
+context names the agent to analyze. `nemo compass analyze` submits that job.
+Replace `<job-name>` with the name it prints:
 
 ```bash
 uv run nemo agents create compass.analyst                    # once per workspace
-uv run nemo agents execute --agent compass-analyst \
-  --spec '{"context": {"agent": "research-agent"}}'
+uv run nemo compass analyze research-agent
 uv run nemo jobs watch "<job-name>"
 uv run nemo agents list-jobs --agent compass-analyst --filter '{"spec.subject": "research-agent"}'
 ```
 
-The CLI fills the context's `default_model` and `fast_model` from `nemo setup`
-when you leave them out. Add `since` (an ISO-8601 timestamp) to set a lower
-time bound, or `evaluation_id` to select one evaluation. The job's
+The CLI fills the default and fast models from `nemo setup` when you leave
+them out. Add `--since` (an ISO-8601 timestamp) to set a lower time bound, or
+`--evaluation-id` to select one evaluation. The generic form,
+`nemo agents execute --agent compass-analyst --spec '{"context": {"agent": "research-agent"}}'`,
+submits the same job. From Python, use
+`client.compass.analyze(target_agent="research-agent", default_model=...)`;
+the SDK takes the models explicitly and does not read them from `nemo setup`. The job's
 `compass.save-insights` post-run action stores the resulting insights in
 NeMo Helix and saves an `analysis-report` result. `nemo jobs watch` exits
 non-zero unless the job completes successfully.

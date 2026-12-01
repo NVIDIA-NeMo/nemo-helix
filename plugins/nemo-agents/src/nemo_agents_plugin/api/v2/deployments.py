@@ -211,6 +211,7 @@ async def create_deployment(
         name=deployment_name,
         workspace=workspace,
         agent=body.agent,
+        gateway_read_timeout_seconds=body.gateway_read_timeout_seconds,
         config=merged.config,
         environment=body.environment,
         compute=resolved_environment.compute_spec,

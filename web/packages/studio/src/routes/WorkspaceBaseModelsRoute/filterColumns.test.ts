@@ -42,6 +42,33 @@ describe('toModelEntityFilter', () => {
     });
   });
 
+  it('maps metadata filters to any-of matches, a size range, and a minimum context length', () => {
+    expect(
+      toModelEntityFilter({
+        capabilities: { tool_calling: true, reasoning: true },
+        input_modalities: { image: true },
+        size: { small: true },
+        context_length: '131072',
+      })
+    ).toEqual({
+      capabilities: { $in: ['tool_calling', 'reasoning'] },
+      input_modalities: { $in: ['image'] },
+      parameter_count: { $gte: 0, $lt: 3_000_000_000 },
+      context_length: { $gte: 131072 },
+    });
+  });
+
+  it('ignores empty, unknown, or invalid metadata filters', () => {
+    expect(
+      toModelEntityFilter({
+        capabilities: {},
+        input_modalities: 'image',
+        size: { huge: true },
+        context_length: 'abc',
+      })
+    ).toBeUndefined();
+  });
+
   it('maps Serving enabled to lora_enabled', () => {
     expect(toModelEntityFilter({ lora: 'lora_enabled' })).toEqual({ lora_enabled: true });
   });
@@ -98,6 +125,10 @@ describe('makeFilterColumns', () => {
       'lora',
       'family',
       'model_providers',
+      'capabilities',
+      'input_modalities',
+      'context_length',
+      'size',
       'created_at',
       'updated_at',
     ]);

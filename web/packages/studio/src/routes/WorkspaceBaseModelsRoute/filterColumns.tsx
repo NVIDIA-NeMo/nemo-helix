@@ -2,10 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ModelEntityFilterInput } from '@nemo/common/src/api/entity-store/useBaseModels';
+import {
+  MODEL_CAPABILITY_OPTIONS,
+  MODEL_INPUT_MODALITY_OPTIONS,
+  MODEL_SIZE_OPTIONS,
+  modelMetadataFilter,
+  toModelCapabilities,
+  toModelModalities,
+  toModelSizeBuckets,
+  type ModelFilterOption,
+} from '@nemo/common/src/api/models/modelFilters';
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
+import type { FilterValue } from '@nemo/common/src/components/DataView/internal';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
+import { MetadataFilterField } from '@studio/routes/WorkspaceBaseModelsRoute/MetadataFilterField';
 import { ModelProviderFilterField } from '@studio/routes/WorkspaceBaseModelsRoute/ModelProviderFilterField';
 import type { ComponentProps } from 'react';
 
@@ -36,6 +48,44 @@ export const isSupportedFilter = ({ id, value }: { id: string; value: unknown })
   return true;
 };
 
+const CONTEXT_LENGTH_OPTIONS = [8_192, 32_768, 131_072, 1_048_576].map((tokens) => ({
+  value: String(tokens),
+  label: `≥ ${tokens >= 1_048_576 ? `${tokens / 1_048_576}M` : `${tokens / 1024}K`} tokens`,
+}));
+
+const metadataFilter = (
+  id: string,
+  label: string,
+  options: ModelFilterOption[],
+  multiple?: boolean
+) => ({
+  type: 'custom' as const,
+  label,
+  options,
+  renderFilter: ({
+    setValue,
+    value,
+  }: {
+    setValue: (value: FilterValue) => void;
+    value: FilterValue;
+  }) => (
+    <MetadataFilterField
+      id={id}
+      label={label}
+      options={options}
+      multiple={multiple}
+      value={value}
+      onValueChange={setValue}
+    />
+  ),
+});
+
+const SIZE_FILTER_ID = 'size';
+
+/** Selected keys of a multi-select `{ [value]: true }` filter state. */
+const toSelectedKeys = (value: unknown) =>
+  typeof value === 'object' && value !== null ? Object.keys(value) : [];
+
 const toOptionalString = (value: unknown) =>
   typeof value === 'string' && value ? value : undefined;
 
@@ -44,7 +94,8 @@ const toOptionalString = (value: unknown) =>
  * they only provide `meta.filter` config so that DataView's ColumnFilterPanel and
  * StudioAppliedFilters components can render and manage the filter UI.
  *
- * The filter panel renders them in this order: LoRA (adapters, serving), family, provider, dates.
+ * The filter panel renders them in this order: LoRA (adapters, serving), family, provider,
+ * capabilities, input modality, context length, size, dates.
  */
 export const makeFilterColumns =
   (workspace: string): ComponentProps<typeof DataView.Root<ModelEntity>>['makeColumns'] =>
@@ -100,6 +151,21 @@ export const makeFilterColumns =
         },
       },
     }),
+    ...(
+      [
+        ['capabilities', 'Capabilities', MODEL_CAPABILITY_OPTIONS, true],
+        ['input_modalities', 'Input modality', MODEL_INPUT_MODALITY_OPTIONS, true],
+        ['context_length', 'Min context length', CONTEXT_LENGTH_OPTIONS, false],
+        [SIZE_FILTER_ID, 'Size', MODEL_SIZE_OPTIONS, true],
+      ] as const
+    ).map(([id, label, options, multiple]) =>
+      accessor(() => '', {
+        id,
+        header: label,
+        enableSorting: false,
+        meta: { filter: metadataFilter(id, label, [...options], multiple) },
+      })
+    ),
     accessor('created_at', {
       id: 'created_at',
       header: 'Created',
@@ -116,8 +182,9 @@ export const makeFilterColumns =
 
 /**
  * Builds the Models API filter from DataView column filter state and the name search:
- * Fine-tunable becomes `fileset: true`, the LoRA option becomes a boolean, and `family` / name become
- * substring matches.
+ * Fine-tunable becomes `fileset: true`, the LoRA option becomes a boolean, `family` / name become
+ * substring matches, capabilities / modalities / sizes match any checked value (shared with the model
+ * selectors), and context length is a minimum.
  */
 export const toModelEntityFilter = (
   columnFilters: Record<string, unknown> | undefined,
@@ -127,6 +194,10 @@ export const toModelEntityFilter = (
     [CUSTOMIZABLE_FILTER_ID]: customizable,
     family,
     [LORA_FILTER_ID]: lora,
+    capabilities,
+    input_modalities: inputModalities,
+    context_length: contextLength,
+    [SIZE_FILTER_ID]: size,
     ...filter
   } = columnFilters ?? {};
   // Fine-tunable means "has a checkpoint fileset"; ignored while Customizer is disabled.
@@ -137,6 +208,16 @@ export const toModelEntityFilter = (
   if (lora === LORA_ENABLED) filter.lora_enabled = true;
   const familyText = toOptionalString(family)?.trim();
   if (familyText) filter.family = { $like: familyText };
+  Object.assign(
+    filter,
+    modelMetadataFilter({
+      capabilities: toModelCapabilities(toSelectedKeys(capabilities)),
+      inputModalities: toModelModalities(toSelectedKeys(inputModalities)),
+      sizes: toModelSizeBuckets(toSelectedKeys(size)),
+    })
+  );
+  const minContext = Number(toOptionalString(contextLength));
+  if (minContext > 0) filter.context_length = { $gte: minContext };
   const name = searchText?.trim();
   if (name) filter.name = { $like: name };
 

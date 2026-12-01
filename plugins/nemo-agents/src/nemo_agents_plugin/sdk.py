@@ -375,6 +375,7 @@ class _DeploymentResource:
         image: str | None = None,
         use_image_entrypoint: bool = False,
         environment: str | Mapping[str, object] | AgentEnvironmentInline | None = None,
+        gateway_read_timeout_seconds: int | None = None,
         workspace: str | None = None,
     ) -> JsonMap:
         """Create a deployment for *agent*.
@@ -397,6 +398,7 @@ class _DeploymentResource:
                 inline environment dict. Its EnvironmentSpec is merged into the
                 agent config and its ComputeSpec/secret refs are snapshotted onto
                 the deployment at creation time.
+            gateway_read_timeout_seconds: Maximum seconds the gateway waits between reads from the agent.
             workspace: Target workspace.
 
         Returns:
@@ -419,6 +421,8 @@ class _DeploymentResource:
             payload["use_image_entrypoint"] = True
         if environment_body is not None:
             payload["environment"] = environment_body
+        if gateway_read_timeout_seconds is not None:
+            payload["gateway_read_timeout_seconds"] = gateway_read_timeout_seconds
         response = self._client.create_deployment(
             workspace=workspace,
             body=CreateDeploymentRequest.model_validate(payload),

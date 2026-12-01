@@ -6,6 +6,9 @@
 Mounted on :class:`~nemo_helix_plugin.client.client.NemoClient` as ``client.compass`` via
 the ``nemo.sdk`` entry-point in :file:`pyproject.toml`. Exposes:
 
+- ``client.compass.analyze(target_agent=..., default_model=...)`` — run the workspace's Compass
+  analyst on an agent's telemetry; returns the created job without waiting.
+  The SDK form of ``nemo compass analyze``.
 - ``client.compass.analysis_configs.{enable,disable,list_configs,get,update}``
   — :class:`~nemo_compass_plugin.entities.AnalysisConfig` CRUD/control for
   periodic analysis opt-in state.
@@ -20,6 +23,8 @@ Modeled on ``nemo_garak.sdk`` — same shape, same hand-written CRUD-only
 resource pattern.
 """
 
+from datetime import datetime
+
 from nemo_compass_plugin.client import AsyncCompassClient, CompassClient
 from nemo_compass_plugin.sdk_resources.analysis_configs import (
     _AnalysisConfigResource,
@@ -31,6 +36,7 @@ from nemo_compass_plugin.sdk_resources.insights import (
     _AsyncInsightResource,
     _InsightResource,
 )
+from nemo_helix_plugin.agents.types import JsonObject
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.sdk import NemoPluginSDKResources
 
@@ -44,6 +50,26 @@ class CompassPluginResource:
         self._insights: _InsightResource | None = None
         self._analysis_configs: _AnalysisConfigResource | None = None
         self._analysis_run_statuses: _AnalysisRunStatusResource | None = None
+
+    def analyze(
+        self,
+        *,
+        target_agent: str,
+        default_model: str,
+        workspace: str | None = None,
+        since: datetime | str | None = None,
+        evaluation_id: str | None = None,
+        fast_model: str | None = None,
+    ) -> JsonObject:
+        """Run the Compass analyst on *target_agent*; see :meth:`CompassClient.analyze`. Returns the created job."""
+        return self._client.analyze(
+            target_agent=target_agent,
+            workspace=workspace,
+            since=since,
+            evaluation_id=evaluation_id,
+            default_model=default_model,
+            fast_model=fast_model,
+        ).data()
 
     @property
     def insights(self) -> _InsightResource:
@@ -73,6 +99,27 @@ class AsyncCompassPluginResource:
         self._insights: _AsyncInsightResource | None = None
         self._analysis_configs: _AsyncAnalysisConfigResource | None = None
         self._analysis_run_statuses: _AsyncAnalysisRunStatusResource | None = None
+
+    async def analyze(
+        self,
+        *,
+        target_agent: str,
+        default_model: str,
+        workspace: str | None = None,
+        since: datetime | str | None = None,
+        evaluation_id: str | None = None,
+        fast_model: str | None = None,
+    ) -> JsonObject:
+        """Run the Compass analyst on *target_agent*; see :meth:`CompassClient.analyze`. Returns the created job."""
+        response = await self._client.analyze(
+            target_agent=target_agent,
+            workspace=workspace,
+            since=since,
+            evaluation_id=evaluation_id,
+            default_model=default_model,
+            fast_model=fast_model,
+        )
+        return response.data()
 
     @property
     def insights(self) -> _AsyncInsightResource:
