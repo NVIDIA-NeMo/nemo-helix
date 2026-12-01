@@ -18,22 +18,25 @@ from nhx_sandbox.core.backend import ExecRequest, SandboxSpec
 async def test_cancelling_exec_while_the_process_starts_kills_what_it_forked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cancel, or two, that lands while the process starts must still stop the command's children.
+    """A cancel, or two, that lands while the process starts must stop the command's children first.
 
     asyncio kills only the shell when its startup is cancelled, so a background child would survive
-    and change the sandbox after the caller gave up on the command.
+    and change the sandbox after the caller gave up on the command. And the cancel must not reach the
+    caller before then, or its next command could see the old one still at work.
     """
-    real_start = asyncio.create_subprocess_exec
+    real_start = local.create_subprocess_exec
     started = asyncio.Event()
+    finished_starting = asyncio.Event()
 
     async def slow_start(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
         process = await real_start(*args, **kwargs)
         started.set()
         # The shell is running and has forked its child, but the caller hasn't got the process yet.
         await asyncio.sleep(0.5)
+        finished_starting.set()
         return process
 
-    monkeypatch.setattr(local.asyncio, "create_subprocess_exec", slow_start)
+    monkeypatch.setattr(local, "create_subprocess_exec", slow_start)
     backend = LocalProcessBackend(base_dir=tmp_path / "sandboxes")
     (tmp_path / "sandboxes").mkdir()
     ref = await backend.create(SandboxSpec(image="local"))
@@ -47,6 +50,8 @@ async def test_cancelling_exec_while_the_process_starts_kills_what_it_forked(
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
             await call
+        # The cancel must not reach the caller while the command could still be running.
+        assert finished_starting.is_set(), "the cancel reached the caller before the process had started"
         await asyncio.sleep(1.5)
     finally:
         await backend.aclose()

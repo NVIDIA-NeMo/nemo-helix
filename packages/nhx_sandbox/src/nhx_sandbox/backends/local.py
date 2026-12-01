@@ -21,6 +21,7 @@ import shutil
 import signal
 import tempfile
 import uuid
+from asyncio import create_subprocess_exec
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,8 +75,8 @@ def _kill_group(pgid: int) -> None:
         os.killpg(pgid, signal.SIGKILL)
 
 
-def _kill_when_started(starting: asyncio.Future[asyncio.subprocess.Process]) -> None:
-    """Kill the group of a process whose start the caller cancelled, once it has started."""
+def _kill_started(starting: asyncio.Future[asyncio.subprocess.Process]) -> None:
+    """Kill the group of a process whose start the caller cancelled. Startup must have finished."""
     if not starting.cancelled() and starting.exception() is None:
         _kill_group(starting.result().pid)
 
@@ -154,7 +155,7 @@ class LocalProcessBackend:
         )
         cwd = request.cwd or sandbox.spec.workdir or str(sandbox.root)
         starting = asyncio.ensure_future(
-            asyncio.create_subprocess_exec(
+            create_subprocess_exec(
                 "sh",
                 "-c",
                 request.command,
@@ -172,9 +173,12 @@ class LocalProcessBackend:
             # already have forked children, and asyncio would kill only the shell.
             process = await asyncio.shield(starting)
         except asyncio.CancelledError:
-            # A callback rather than an await, so a further cancel can't interrupt it. Nothing else
-            # cancels ``starting``, so the callback always runs.
-            starting.add_done_callback(_kill_when_started)
+            # Hold the cancel until the command is dead, so it can't outlive the call. asyncio.wait never
+            # cancels what it waits on, so further cancels only repeat the wait.
+            while not starting.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait({starting})
+            _kill_started(starting)
             raise
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(request.stdin), timeout=request.timeout_s)
