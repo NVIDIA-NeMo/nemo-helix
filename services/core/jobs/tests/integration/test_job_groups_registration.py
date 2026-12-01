@@ -20,6 +20,7 @@ def test_job_groups_routes_use_workspace_permissions() -> None:
     ).get_headers()
     outsider = unique_email("job-group-outsider")
     denied = Principal(id=outsider, email=outsider).get_headers()
+    delegated_denied = Principal(id="service:evals", on_behalf_of=outsider, on_behalf_of_email=outsider).get_headers()
     submission = {
         "name": "group-registration",
         "source": "registration",
@@ -61,6 +62,14 @@ def test_job_groups_routes_use_workspace_permissions() -> None:
         assert updated.status_code == 200, updated.text
         assert updated.json()["description"] == "checked"
         assert clients.test_client.post(path, headers=denied, json=submission).status_code == 403
+        assert clients.test_client.post(path, headers=delegated_denied, json=submission).status_code == 403
+
+        wildcard_path = "/apis/jobs/v2/workspaces/-/job-groups"
+        assert clients.test_client.get(wildcard_path, headers=denied).status_code == 403
+        assert clients.test_client.get(wildcard_path, headers=delegated_denied).status_code == 403
+        wildcard_list = clients.test_client.get(wildcard_path, headers=admin)
+        assert wildcard_list.status_code == 200, wildcard_list.text
+        assert group_id in {group["id"] for group in wildcard_list.json()["data"]}
 
         assert clients.access_log is not None
         entity_path = f"/apis/entities/v2/workspaces/{workspace}/entities/platform_job_group"

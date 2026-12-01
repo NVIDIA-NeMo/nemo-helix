@@ -48,9 +48,7 @@ SUBMISSION = {
 @pytest.fixture
 def auth() -> AsyncMock:
     client = AsyncMock(spec=AuthClient)
-    client.auth_enabled = True
     client.principal = Principal(id="submitter")
-    client.check_permissions.return_value = True
     return client
 
 
@@ -97,9 +95,7 @@ async def test_submission_saves_only_the_group(groups_client: AsyncClient, mock_
     assert page.json()["pagination"]["total_results"] == 2
 
 
-async def test_submission_rejects_invalid_workspace(groups_client: AsyncClient, auth: AsyncMock) -> None:
-    auth.auth_enabled = False
-
+async def test_submission_rejects_invalid_workspace(groups_client: AsyncClient) -> None:
     response = await groups_client.post(GROUPS.replace("/default/", "/bad!/"), json=SUBMISSION)
 
     assert response.status_code == 422, response.text
@@ -300,14 +296,6 @@ async def test_delete_records_intent_and_closes_the_group(groups_client: AsyncCl
     assert (await mock_store.get_by_id(HelixJobGroup, group.id)).controller_state.status == (
         JobGroupStatus.DELETION_PENDING
     )
-
-
-async def test_delegated_submission_requires_subject_permission(groups_client: AsyncClient, auth: AsyncMock) -> None:
-    auth.principal = Principal(id="service:training", on_behalf_of="submitter")
-    auth.check_permissions.return_value = False
-
-    assert (await groups_client.post(GROUPS, json=SUBMISSION)).status_code == 403
-    auth.check_permissions.assert_awaited_once_with("default", subject=["jobs.create"])
 
 
 @pytest.mark.parametrize("winner", [JobGroupStatus.DELETION_PENDING, JobGroupStatus.PENDING])

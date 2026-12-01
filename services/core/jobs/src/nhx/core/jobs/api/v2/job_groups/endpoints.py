@@ -14,6 +14,7 @@ from nemo_helix_plugin.jobs.types import HelixJobListSortField
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.auth import AuthClient, AuthContext, get_auth_client
 from nhx.common.client_factory import get_async_nemo_client
+from nhx.common.entities import ALL_WORKSPACES
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.common.service.dependencies import get_nemo_client
@@ -62,9 +63,10 @@ def get_job_group_store(
 Store = Annotated[EntityClient, Depends(get_job_group_store)]
 
 
-def require_permission(permission: str) -> Callable[[str, AuthClient], Awaitable[None]]:
+def require_wildcard_permission(permission: str) -> Callable[[str, AuthClient], Awaitable[None]]:
     async def check(workspace: str, auth: Annotated[AuthClient, Depends(get_auth_client)]) -> None:
-        if not auth.auth_enabled:
+        # The middleware authorizes named workspaces and leaves wildcard reads to the handler.
+        if workspace != ALL_WORKSPACES or not auth.auth_enabled:
             return
         if auth.principal.on_behalf_of:
             allowed = await auth.check_permissions(workspace, subject=[permission])
@@ -124,7 +126,7 @@ async def mutate_group(
     raise conflict("JobGroup changed concurrently")
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_permission("jobs.create"))])
+@router.post("", status_code=status.HTTP_201_CREATED)
 async def create_job_group(
     workspace: Annotated[str, Path(pattern=ID_PATTERN)],
     request: CreateJobGroupRequest,
@@ -166,7 +168,7 @@ async def create_job_group(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
-@router.get("", dependencies=[Depends(require_permission("jobs.list"))])
+@router.get("", dependencies=[Depends(require_wildcard_permission("jobs.list"))])
 async def list_job_groups(
     workspace: str,
     store: Store,
@@ -197,7 +199,7 @@ async def list_job_groups(
     )
 
 
-@router.get("/{identifier}", dependencies=[Depends(require_permission("jobs.read"))])
+@router.get("/{identifier}", dependencies=[Depends(require_wildcard_permission("jobs.read"))])
 async def get_job_group(workspace: str, identifier: str, store: Store) -> JobGroupResponse:
     """Get a JobGroup by name or ID."""
     group = await find_group(store, workspace, identifier)
@@ -215,7 +217,7 @@ def member_response(index: int, member: JobGroupMemberState) -> JobGroupMemberRe
     )
 
 
-@router.get("/{identifier}/members", dependencies=[Depends(require_permission("jobs.read"))])
+@router.get("/{identifier}/members", dependencies=[Depends(require_wildcard_permission("jobs.read"))])
 async def list_job_group_members(
     workspace: str,
     identifier: str,
@@ -247,7 +249,7 @@ async def list_job_group_members(
     )
 
 
-@router.patch("/{identifier}", dependencies=[Depends(require_permission("jobs.update"))])
+@router.patch("/{identifier}")
 async def update_job_group(
     workspace: str, identifier: str, request: UpdateJobGroupRequest, store: Store
 ) -> JobGroupResponse:
@@ -267,7 +269,6 @@ async def update_job_group(
 @router.post(
     "/{identifier}/cancel",
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(require_permission("jobs.cancel"))],
 )
 async def cancel_job_group(workspace: str, identifier: str, store: Store) -> JobGroupResponse:
     """Request cancellation of outstanding JobGroup work."""
@@ -285,7 +286,6 @@ async def cancel_job_group(workspace: str, identifier: str, store: Store) -> Job
 @router.post(
     "/{identifier}/retry",
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(require_permission("jobs.update"))],
 )
 async def retry_job_group(workspace: str, identifier: str, store: Store) -> JobGroupResponse:
     """Request new work for unsuccessful members of a settled JobGroup."""
@@ -302,7 +302,6 @@ async def retry_job_group(workspace: str, identifier: str, store: Store) -> JobG
 @router.delete(
     "/{identifier}",
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(require_permission("jobs.delete"))],
 )
 async def delete_job_group(workspace: str, identifier: str, store: Store) -> JobGroupResponse:
     """Request deletion of a settled JobGroup and its owned Jobs."""
