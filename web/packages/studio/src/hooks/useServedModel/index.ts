@@ -53,9 +53,10 @@ export interface UseServedModelResult {
   /** `<workspace>/<name>` ref of the provider that serves it. */
   providerRef?: string;
   /**
-   * The provider that serves it. Callers need `model_deployment_id` to reach the
-   * backing deployment; it is already fetched here, so hand it back rather than
-   * making the caller re-resolve the ref.
+   * The first provider that serves it, which is the one the gateway routes to. Its
+   * status decides chat even when a later provider is healthy. Callers need
+   * `model_deployment_id` to reach the backing deployment; it is already fetched
+   * here, so hand it back rather than making the caller re-resolve the ref.
    */
   provider?: ModelProvider;
   isLoading: boolean;
@@ -101,19 +102,13 @@ export function useServedModel(
 
     const isLoading = queries.some((q) => q.isLoading);
 
-    const matches = queries.flatMap(({ data: provider }, index) => {
+    for (const [index, { data: provider }] of queries.entries()) {
       const servedModel = provider?.served_models?.find(
         (sm) => sm.model_entity_id === modelEntityId
       );
-      return provider && servedModel
-        ? [{ servedModel, providerRef: providerRefs[index], provider }]
-        : [];
-    });
-    const match =
-      matches.find(({ provider }) => getProviderChatStatus(provider).status === 'enabled') ??
-      matches[0];
-    if (match) {
-      return { ...match, isLoading };
+      if (servedModel) {
+        return { servedModel, providerRef: providerRefs[index], provider, isLoading };
+      }
     }
 
     return { isLoading, isError: queries.some((q) => q.isError) };

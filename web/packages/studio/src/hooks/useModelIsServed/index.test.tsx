@@ -125,7 +125,7 @@ describe('useModelIsServed', () => {
     expect(result.current.isError).toBe(false);
   });
 
-  it('prefers a ready provider over a failing one that also serves the model', async () => {
+  it('reports the first serving provider, which the gateway routes to, even when a later one is ready', async () => {
     mockedGetProvider.mockImplementation(async (_workspace, name) => ({
       ...buildProvider(['ws/my-model']),
       name,
@@ -136,6 +136,6 @@ describe('useModelIsServed', () => {
       { wrapper: createWrapper() }
     );
     await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.provider?.name).toBe('provider-b');
+    expect(result.current.provider?.name).toBe('provider-a');
   });
 });
