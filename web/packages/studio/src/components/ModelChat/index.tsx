@@ -10,6 +10,7 @@ import type { AssistantMessageCompletion } from '@nemo/common/src/components/Ass
 import type { ResourceRef } from '@nemo/common/src/types';
 import { handleGenericError } from '@nemo/common/src/utils/logger';
 import type { ModelChatStatus } from '@nemo/common/src/utils/models';
+import { Banner } from '@nvidia/foundations-react-core';
 import { DEFAULT_SEED_QUESTIONS } from '@studio/components/chat/defaultSeedQuestions';
 import { SeedQuestions } from '@studio/components/chat/SeedQuestions';
 import { StatsBadge, type ChatMetrics } from '@studio/components/chat/StatsBadge';
@@ -184,6 +185,11 @@ export const ModelChat: FC<ModelChatProps> = ({
 
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col">
+      {resolvedDisabled && unavailableReason && !isEmpty && (
+        <Banner kind="inline" status="error" className="mb-2 shrink-0 [overflow-wrap:anywhere]">
+          {unavailableReason}
+        </Banner>
+      )}
       <div className="min-h-0 flex-1">
         <AssistantChat
           model={model}

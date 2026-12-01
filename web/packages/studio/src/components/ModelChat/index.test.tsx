@@ -107,6 +107,26 @@ describe('ModelChat', () => {
     expect(screen.queryByRole('button', { name: /^Deploy/ })).not.toBeInTheDocument();
   });
 
+  it('keeps showing the unavailable reason once the thread has messages', async () => {
+    render(
+      <ModelChat
+        model={modelName}
+        modelChatStatus="disabled"
+        unavailableReason="Provider default/build is ERROR: 401 Unauthorized"
+        initialMessages={[
+          { role: 'user', content: 'Tell me a story' },
+          { role: 'assistant', content: 'Once upon a time...' },
+        ]}
+      />
+    );
+
+    expect(await screen.findByText('Once upon a time...')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Provider default/build is ERROR: 401 Unauthorized')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /Task prompt/i })).toBeDisabled();
+  });
+
   it('omits the deploy CTA when no model ref is given', async () => {
     renderRoute(<ModelChat model={modelName} modelChatStatus="disabled" />);
 
