@@ -67,6 +67,20 @@ describe('ChatTab', () => {
     expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
   });
 
+  it('keeps the chat shell, disabled, with the reason when the provider is failing', async () => {
+    mockAvailability({
+      modelChatStatus: 'disabled',
+      unavailableReason: 'Provider default/build is ERROR: 401 Unauthorized',
+    });
+    render(<ChatTab model={model} adapter={null} />);
+
+    expect(
+      await screen.findByText('Provider default/build is ERROR: 401 Unauthorized')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /Task prompt/i })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Deploy this model' })).not.toBeInTheDocument();
+  });
+
   it('says a deployment is on its way while it starts', () => {
     mockAvailability({ modelChatStatus: 'pending' });
     render(<ChatTab model={model} adapter={null} />);
