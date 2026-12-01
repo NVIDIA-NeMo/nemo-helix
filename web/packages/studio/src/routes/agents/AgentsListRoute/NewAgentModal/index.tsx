@@ -9,10 +9,7 @@ import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import { hasModelProvider } from '@nemo/common/src/utils/models';
-import {
-  getAgentsListAgentsQueryKey,
-  useAgentsRegisterAgent,
-} from '@nemo/sdk/generated/agents/agents';
+import { getAgentsListAgentsQueryKey } from '@nemo/sdk/generated/agents/agents';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import {
   Anchor,
@@ -20,8 +17,6 @@ import {
   Button,
   Flex,
   FormField,
-  Label,
-  Select,
   Stack,
   TabsContent,
   TabsList,
@@ -61,7 +56,6 @@ import type {
   UploadAgentEntry,
   UploadAgentFormData,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
-import { useTraceAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useTraceAgentNames';
 import {
   agentNameFromConfig,
   collectAgentEntries,
@@ -121,11 +115,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }
   const [isSecretModalOpen, setSecretModalOpen] = useState(false);
   const [repoBlurred, setRepoBlurred] = useState(false);
-  const [tracedAgent, setTracedAgent] = useState('');
   const [uploadNeedsModel, setUploadNeedsModel] = useState(false);
   // GitHub's agent.yaml is only read during registration, so the need surfaces as that attempt's error.
   const [modelRequiredForRepo, setModelRequiredForRepo] = useState<string | null>(null);
-  // Set on submit, so an agent created from traces, which has no config to run, is never deployed.
   const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
   const deployOnCreate = useDeployOnCreate(workspace, { enabled: open });
 
@@ -156,8 +148,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const isPending = isUploading || isImporting;
   const onUploadTab = tab === 'upload';
   const onGitHubTab = tab === 'github';
-  const onTracesTab = tab === 'imported-traces';
-  const onCreateTab = onUploadTab || onGitHubTab || onTracesTab;
+  const onCreateTab = onUploadTab || onGitHubTab;
 
   const formDefaults = {
     ...UPLOAD_AGENT_FORM_DEFAULTS,
@@ -176,15 +167,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     disabled: isPending || deployOnCreate.isDeploying,
     mode: 'onTouched',
   });
-
-  const tracedAgents = useTraceAgentNames(workspace, open && tab === 'imported-traces');
-
-  const {
-    mutateAsync: createTracedAgent,
-    error: tracedCreateError,
-    isPending: isCreatingTraced,
-    reset: resetTracedMutation,
-  } = useAgentsRegisterAgent({ mutation: { onSuccess: onAgentCreated } });
 
   // useWatch re-renders this modal on every keystroke; the summary depends only on entries.
   const entriesSummary = useMemo(() => {
@@ -225,7 +207,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const resetAndClose = () => {
     resetMutation();
     resetRepoMutation();
-    resetTracedMutation();
     resetForm(formDefaults);
     deployAfterCreate.current = null;
     setEntries([]);
@@ -233,7 +214,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setSelectionError(undefined);
     setReplaceArmedFor(null);
     setRepoBlurred(false);
-    setTracedAgent('');
     setUploadNeedsModel(false);
     setModelRequiredForRepo(null);
     onClose();
@@ -388,23 +368,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     }
   };
 
-  // An agent seen only in telemetry has no config to register, and the platform defaults an
-  // empty one to nat-workflow-v1. It exists so its traces, evaluations and insights attach to a
-  // real agent; deploying or chatting with it still needs a config.
-  const createFromTraces = async () => {
-    if (!tracedAgent) return;
-    deployAfterCreate.current = null;
-    await createTracedAgent({ workspace, data: { name: tracedAgent, config: {} } }).catch(() => {
-      // Rendered in the error banner.
-    });
-  };
-
   // No fallback argument: getErrorMessage prefers one over a plain Error's own message.
-  const failure = onGitHubTab
-    ? repoError
-    : onTracesTab
-      ? tracedCreateError
-      : (selectionError ?? createError);
+  const failure = onGitHubTab ? repoError : (selectionError ?? createError);
   const errorMessage =
     typeof failure === 'string'
       ? failure
@@ -419,7 +384,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     }
   }, [errorMessage]);
 
-  const busy = isPending || isCreatingTraced || deployOnCreate.isDeploying;
+  const busy = isPending || deployOnCreate.isDeploying;
   const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
   const awaitingModel = needsModel && !watchedDefaultModel;
 
@@ -468,24 +433,13 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         className="w-[800px] max-w-[90vw]"
         title="Register an agent with NeMo Helix"
         submitButtonText={replaceOrphan ? 'Replace and register' : 'Register'}
-        onSubmit={(event) => {
-          // The traced-agent choice is not part of the upload form, so it submits on its own
-          // rather than through a resolver that would reject the empty name field.
-          if (onTracesTab) {
-            event.preventDefault();
-            void createFromTraces();
-            return;
-          }
-          handleSubmit(onSubmit)(event);
-        }}
+        onSubmit={handleSubmit(onSubmit)}
         disabled={busy}
         loading={busy}
         submitDisabled={
           onGitHubTab
             ? !repoSource || awaitingDeployModes || awaitingModel
-            : onTracesTab
-              ? !tracedAgent
-              : entries.length === 0 || awaitingDeployModes || awaitingModel
+            : entries.length === 0 || awaitingDeployModes || awaitingModel
         }
         slotFooterRight={
           onCreateTab ? undefined : (
@@ -506,7 +460,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           <TabsList aria-label="Ways to register an agent">
             <TabsTrigger value="upload">Register with code upload</TabsTrigger>
             <TabsTrigger value="github">Register from GitHub</TabsTrigger>
-            <TabsTrigger value="imported-traces">Register from traces</TabsTrigger>
             <TabsTrigger value="coding-agent-prompt">Coding agent prompt</TabsTrigger>
           </TabsList>
 
@@ -616,40 +569,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
               {defaultModelField}
               {deployFields}
             </Stack>
-          </TabsContent>
-
-          <TabsContent value="imported-traces" className="items-stretch p-0 pt-density-lg">
-            {!tracedAgents.isLoading && tracedAgents.names.length === 0 ? (
-              // The min-height gives the panel something to center within; the tab's content
-              // is otherwise only as tall as this sentence.
-              <Flex
-                direction="col"
-                align="center"
-                justify="center"
-                className="min-h-[220px] w-full text-center"
-                data-testid="no-traced-agents"
-              >
-                <Text kind="body/regular/md" color="subtle" className="max-w-[64ch]">
-                  No traces with agent.name parameter found. You can import traces with the intake
-                  trace import skill to get started.
-                </Text>
-              </Flex>
-            ) : (
-              <Stack gap="density-sm">
-                <Label>Unregistered agents that appear in ingested traces</Label>
-                <Select
-                  aria-label="Agent from imported traces"
-                  value={tracedAgent}
-                  onValueChange={(value) => {
-                    resetTracedMutation();
-                    setTracedAgent(value);
-                  }}
-                  disabled={isCreatingTraced || tracedAgents.isLoading}
-                  placeholder={tracedAgents.isLoading ? 'Loading...' : 'Select an agent'}
-                  items={tracedAgents.names.map((name) => ({ value: name, children: name }))}
-                />
-              </Stack>
-            )}
           </TabsContent>
 
           <TabsContent value="coding-agent-prompt" className="items-stretch p-0 pt-density-lg">

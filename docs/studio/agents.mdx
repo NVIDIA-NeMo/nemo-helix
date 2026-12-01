@@ -29,13 +29,12 @@ The Agents table shows the agents in the selected workspace, including their dep
 
 ## Register an Agent
 
-Select **Register Agent** to open **Register an agent with NeMo Helix**. The dialog offers four ways to register an agent:
+Select **Register Agent** to open **Register an agent with NeMo Helix**. The dialog offers three ways to register an agent:
 
 | Tab | What it does |
 | --- | ------------ |
 | Register with code upload | Choose or drop a folder containing `agent.yaml`, or select **Choose files instead** to pick individual files, then enter a **Name**. |
 | Register from GitHub | Enter a **Repository** (`github.com/owner/repo`, optionally with `@branch` and `#sub/directory`) and a **Name**. Select an **Access token secret** for a private repository. Studio reads the files from GitHub on demand rather than copying them. |
-| Register from traces | Select an unregistered agent that appears in ingested traces, identified by the `agent.name` attribute. The agent is registered without a configuration, so it needs one before you can deploy or chat with it. |
 | Coding agent prompt | Shows a prompt to give a coding agent so it can connect your agent to NeMo Helix. |
 
 You can also start from the workspace **Dashboard**: in the **Quickstart** section's **Connect an Agent** panel, **Upload an Agent** opens this dialog on the code-upload tab and **Import from GitHub** opens it on the **Register from GitHub** tab.

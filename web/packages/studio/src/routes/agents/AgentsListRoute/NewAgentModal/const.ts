@@ -8,12 +8,7 @@ import { z } from 'zod';
 
 export const AGENT_CONFIG_FILENAME = 'agent.yaml';
 
-export const NEW_AGENT_TABS = [
-  'upload',
-  'github',
-  'imported-traces',
-  'coding-agent-prompt',
-] as const;
+export const NEW_AGENT_TABS = ['upload', 'github', 'coding-agent-prompt'] as const;
 
 export const isNewAgentTab = (value: string | null): value is NewAgentTab =>
   NEW_AGENT_TABS.some((tab) => tab === value);
