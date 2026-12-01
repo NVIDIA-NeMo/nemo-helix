@@ -62,7 +62,9 @@ describe('AgentDetailRoute insights tab insights list (flag on)', () => {
   it("lists only the agent's insights, requesting them with the agent param", async () => {
     renderTab();
 
-    expect(await screen.findByText('Own agent finding')).toBeInTheDocument();
+    await screen.findByText('Own agent finding');
+    // Fresh queries: the table re-renders its rows, detaching the element findBy returned.
+    expect(screen.getByText('Own agent finding')).toBeInTheDocument();
     expect(screen.queryByText('Other agent finding')).not.toBeInTheDocument();
     expect(agentParams).toContain('react-agent');
     expect(agentParams).not.toContain(null);
@@ -71,15 +73,18 @@ describe('AgentDetailRoute insights tab insights list (flag on)', () => {
   it('keeps the analysis config panel available above the list', async () => {
     renderTab();
 
-    const run = await screen.findByRole('button', { name: 'Run analysis now' });
-    await waitFor(() => expect(run).toBeEnabled());
+    await screen.findByRole('button', { name: 'Run analysis now' });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Run analysis now' })).toBeEnabled()
+    );
   });
 
   it('opens the insight detail route when a row is clicked', async () => {
     const user = userEvent.setup();
     renderTab();
 
-    await user.click(await screen.findByRole('row', { name: /Own agent finding/ }));
+    await screen.findByText('Own agent finding');
+    await user.click(screen.getByRole('row', { name: /Own agent finding/ }));
 
     expect(await screen.findByText('Insight detail page')).toBeInTheDocument();
   });
