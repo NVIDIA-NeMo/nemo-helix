@@ -714,6 +714,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AgentHardenerManifest'
+        '200':
+          description: Project manifest updated in place (`update_existing`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerManifest'
         '422':
           description: Validation Error
           content:

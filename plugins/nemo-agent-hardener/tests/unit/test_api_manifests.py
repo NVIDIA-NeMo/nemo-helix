@@ -1016,8 +1016,9 @@ def test_init_twice_updates_the_project_manifest_and_keeps_operator_settings(
     # Re-derived from the new upload.
     assert body["project_fileset"] == "default/proj-v2"
     agent = yaml.safe_load(body["manifest_yaml"])["agent"]
-    assert agent["start_command"] == "/app/run-v2"
-    # Kept from the saved manifest; egress also takes the host the project now names.
+    # Kept from the saved manifest, even where the project now states another start command: the saved one
+    # may be the operator's correction. Egress also takes the host the project now names.
+    assert agent["start_command"] == "/app/run-v1"
     assert body["egress"] == ["kept.example.com", "new.example.com"]
     assert body["secrets"] == ["MODEL_KEY", "EXTRA_KEY"]
     assert body["secret_refs"] == {"EXTRA_KEY": "default/extra"}
@@ -1029,6 +1030,36 @@ def test_init_twice_updates_the_project_manifest_and_keeps_operator_settings(
     assert yaml.safe_load(body["manifest_yaml"])["backends"] == [REMOTE_MCP]
     # Built from the previous upload, so it no longer describes this one.
     assert body["victim_image"] == ""
+
+
+def test_a_reinit_keeps_saved_binaries_and_start_command_unless_flags_replace_them(
+    client, mock_entity_client, monkeypatch
+) -> None:
+    """A `--binary` or `--start-command` given at the first init survives a re-init that does not repeat it."""
+    saved = _saved_project_manifest().model_copy(update={"binaries": ["/opt/conda/bin/python*"]})
+    mock_entity_client.get = AsyncMock(return_value=saved)
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+
+    kept = _reinit(client, monkeypatch).json()
+    assert kept["binaries"] == ["/opt/conda/bin/python*"]
+    assert yaml.safe_load(kept["manifest_yaml"])["agent"]["start_command"] == "/app/run-v1"
+
+    replaced = _reinit(client, monkeypatch, binaries=["/usr/bin/python*"], start_command="/app/run-v3").json()
+    assert replaced["binaries"] == ["/usr/bin/python*"]
+    assert yaml.safe_load(replaced["manifest_yaml"])["agent"]["start_command"] == "/app/run-v3"
+
+
+@pytest.mark.parametrize(("sent", "expected"), [({}, True), ({"relay_integration_confirmed": False}, False)])
+def test_a_reinit_keeps_the_relay_confirmation_unless_it_is_withdrawn(
+    client, mock_entity_client, monkeypatch, sent: dict[str, bool], expected: bool
+) -> None:
+    """Omitted keeps the saved confirmation; an explicit false withdraws it."""
+    mock_entity_client.get = AsyncMock(return_value=_saved_project_manifest())
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+
+    body = _reinit(client, monkeypatch, **sent).json()
+
+    assert yaml.safe_load(body["manifest_yaml"])["agent"]["relay_integration_confirmed"] is expected
 
 
 def test_init_twice_lets_a_flag_replace_a_kept_setting(client, mock_entity_client, monkeypatch) -> None:

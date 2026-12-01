@@ -316,6 +316,11 @@ def test_init_project_dir_twice_updates_without_asking_again(tmp_path: Path, mon
     assert created["name"] == project.name
     assert created["update_existing"] is True
     assert "harness" not in created  # the server carries the saved answer over
+    assert "relay_integration_confirmed" not in created  # left out, so the saved confirmation is kept
+    # The saved interpreter glob is kept, and the CLI says the project now derives others.
+    assert "binaries" not in created
+    assert "keeping the saved binaries '/usr/local/bin/python3*'" in result.output
+    assert "Pass --binary to change it." in result.output
     assert f"Updated manifest '{project.name}'" in result.output
     assert "egress    +new.example.com" in result.output
     assert "! (new) No credential-shaped env names" in result.output

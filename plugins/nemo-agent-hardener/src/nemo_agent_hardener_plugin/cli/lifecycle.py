@@ -151,12 +151,34 @@ def _project_init_body(
         if not supplied.get(field) and value:
             typer.echo(f"  derived   {field}: {value}")
 
+    # A re-init keeps the saved start command and binaries (the server does too), so say when the project
+    # now states something else rather than leave the operator to find out from a failed run.
+    for label, flag, saved, now in (
+        (
+            "start command",
+            "--start-command",
+            None if start_command else kept.get("start_command"),
+            derived.get("start_command"),
+        ),
+        ("binaries", "--binary", None if binaries else kept.get("binaries"), derived.get("binaries")),
+    ):
+        if saved and now and saved != now:
+            shown = ", ".join(saved) if isinstance(saved, list) else saved
+            derived_now = ", ".join(now) if isinstance(now, list) else now
+            typer.secho(
+                f"  ! keeping the saved {label} '{shown}'; the project now derives '{derived_now}'. "
+                f"Pass {flag} to change it.",
+                fg="yellow",
+            )
+
     body: dict[str, Any] = {
         "name": name or root.name,
         "source_type": "project",
         "project_fileset": fileset,
-        "relay_integration_confirmed": relay_confirmed,
     }
+    if relay_confirmed:
+        # Only when the flag is given: left out, a re-init keeps the saved confirmation.
+        body["relay_integration_confirmed"] = True
     for key, value in (
         ("dockerfile", dockerfile),
         ("start_command", start_command),

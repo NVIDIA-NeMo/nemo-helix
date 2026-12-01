@@ -3502,7 +3502,7 @@ export function useAgentHardenerGetRunSuspense<TData = Awaited<ReturnType<typeof
 
 
 /**
- * Delete a war-game run record. The underlying platform job is cancelled/deleted separately.
+ * Delete a war-game run record and, by cascade, its events. The platform job is cancelled/deleted separately.
  * @summary Delete Run
  */
 export const agentHardenerDeleteRun = (
@@ -3722,7 +3722,7 @@ export const useAgentHardenerComposeDefenseRoute = <TError = ErrorType<HTTPValid
     }
 
 /**
- * Ingest one run event (the run's EventBus POSTs here).
+ * Ingest one run event (the run's EventBus POSTs here); a resent event is stored once.
  * @summary Ingest Event
  */
 export const agentHardenerIngestEvent = (

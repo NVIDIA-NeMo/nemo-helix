@@ -343,7 +343,15 @@ def _stored_user_backends(manifest_yaml: str) -> list[dict[str, Any]]:
     return [b for b in entries if isinstance(b, dict) and b.get("name") != GATEWAY_BACKEND_NAME]
 
 
-@router.post("/manifests", response_model=AgentHardenerManifest, status_code=201, tags=["Agent Hardener Manifests"])
+@router.post(
+    "/manifests",
+    response_model=AgentHardenerManifest,
+    status_code=201,
+    responses={
+        200: {"model": AgentHardenerManifest, "description": "Project manifest updated in place (`update_existing`)."}
+    },
+    tags=["Agent Hardener Manifests"],
+)
 @scope.write
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerManifestPerms.WRITE])
 async def create_manifest(
@@ -576,11 +584,12 @@ async def _build_project_manifest(
     nothing to freeze — the upload *is* the frozen target. Caller-supplied values win over derived
     ones: they were asked for precisely because the project could not state them.
 
-    *stored* is the manifest a re-init replaces. What the project states (Dockerfile, start command,
-    binaries, port) is derived again, falling back to the stored value only where the project is
-    silent. What the operator chose (egress, secrets, env, backends, models, harness, the Relay
-    confirmation) is kept unless *body* sets it; egress and secrets also take any new entries the
-    project now declares, so a requirement it added is not dropped.
+    *stored* is the manifest a re-init replaces. The Dockerfile and port are derived again, falling back
+    to the stored value only where the project is silent. The start command and binaries keep the stored
+    value unless *body* sets them, since they may be the operator's correction of what the project states.
+    What the operator chose (egress, secrets, env, backends, models, harness, the Relay confirmation) is
+    kept unless *body* sets it; egress and secrets also take any new entries the project now declares, so
+    a requirement it added is not dropped.
     """
     stored_agent = _stored_agent_block(stored) if stored else {}
     if stored is None or body.backends is not None:
@@ -606,8 +615,11 @@ async def _build_project_manifest(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Could not read the project bundle: {exc}") from exc
 
-    start_command = body.start_command or derived.get("start_command") or stored_agent.get("start_command") or ""
-    binaries = body.binaries or derived.get("binaries") or (stored.binaries if stored else [])
+    # On a re-init the saved value wins over the project's: it may be the operator's correction of what the
+    # project states (an absolute start command, an interpreter installed elsewhere), and a re-init without
+    # the flag must not silently undo it. The CLI says when the project now states something different.
+    start_command = body.start_command or stored_agent.get("start_command") or derived.get("start_command") or ""
+    binaries = body.binaries or (stored.binaries if stored else []) or derived.get("binaries") or []
     if secret_names is not None:
         secrets = secret_names
     elif stored is not None:
@@ -656,8 +668,10 @@ async def _build_project_manifest(
         egress=egress,
         backends=backends,
         harness=body.harness or stored_agent.get("harness"),
+        # Omitted keeps the saved answer; an explicit false withdraws it.
         relay_integration_confirmed=body.relay_integration_confirmed
-        or bool(stored_agent.get("relay_integration_confirmed")),
+        if "relay_integration_confirmed" in body.model_fields_set
+        else bool(stored_agent.get("relay_integration_confirmed")),
         env=runtime_env,
     )
     manifest = AgentHardenerManifest.from_project_upload(
