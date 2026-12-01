@@ -1379,7 +1379,7 @@ provides-extras = ["test"]
 [[package]]
 name = "data-designer-retrieval-sdg"
 version = "0.2.1"
-source = { registry = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/" }
+source = { path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" }
 dependencies = [
     { name = "data-designer" },
     { name = "mcp" },
@@ -1389,9 +1389,19 @@ dependencies = [
     { name = "pyyaml" },
     { name = "starlette" },
 ]
-sdist = { url = "https://github.com/NVIDIA-NeMo/DataDesignerPlugins/releases/download/ddp-package-assets/data_designer_retrieval_sdg-0.2.1.tar.gz", hash = "sha256:cde3f8143b862eb38a01899ab2b6f7181a5ebac79c2db4f4e5c5495e5f6b076e" }
 wheels = [
-    { url = "https://github.com/NVIDIA-NeMo/DataDesignerPlugins/releases/download/ddp-package-assets/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl", hash = "sha256:5c2b5d7da3340ed730d03bc0163318fae96656e4e414e8907b295ab72ea6fffd" },
+    { filename = "data_designer_retrieval_sdg-0.2.1-py3-none-any.whl", hash = "sha256:5c2b5d7da3340ed730d03bc0163318fae96656e4e414e8907b295ab72ea6fffd" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "data-designer", specifier = ">=0.9.1" },
+    { name = "mcp", specifier = ">=1.29.0,<2" },
+    { name = "nltk", specifier = ">=3.10.2,<3.11" },
+    { name = "pyarrow", specifier = ">=24.0.0,<25" },
+    { name = "pydantic-settings", specifier = ">=2.14,<3" },
+    { name = "pyyaml", specifier = ">=6.0" },
+    { name = "starlette", specifier = ">=1.4.1,<2" },
 ]
 
 [[package]]
@@ -4634,7 +4644,7 @@ requires-dist = [
     { name = "data-designer", specifier = "==0.9.7" },
     { name = "data-designer", marker = "extra == 'data-designer-nemo'", specifier = "==0.9.7" },
     { name = "data-designer-nemo", editable = "packages/data_designer_nemo" },
-    { name = "data-designer-retrieval-sdg", marker = "extra == 'retrieval-sdg'", specifier = "==0.2.1", index = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/" },
+    { name = "data-designer-retrieval-sdg", marker = "extra == 'retrieval-sdg'", path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" },
     { name = "duckdb", marker = "extra == 'data-designer-nemo'" },
     { name = "duckdb", marker = "extra == 'test'" },
     { name = "fastapi" },
@@ -4707,7 +4717,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "kubernetes", marker = "extra == 'k8s'", specifier = ">=30.1.0" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
-    { name = "openshell", marker = "extra == 'openshell'", url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" },
+    { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.6" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pyyaml", specifier = ">=6.0" },
@@ -9169,7 +9179,7 @@ requires-dist = [
     { name = "kubernetes", specifier = ">=30.1.0,<37" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nhx-common", editable = "packages/nhx_common" },
-    { name = "openshell", marker = "extra == 'openshell'", url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" },
+    { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.6" },
     { name = "pandas", specifier = ">=1.5.3" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
     { name = "pydantic", specifier = ">=2.10.6" },
@@ -10167,7 +10177,7 @@ wheels = [
 [[package]]
 name = "openshell"
 version = "0.1.6"
-source = { url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cloudpickle" },
     { name = "googleapis-common-protos" },
@@ -10176,16 +10186,7 @@ dependencies = [
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl", hash = "sha256:a0c5b0e9954ffdbdb4d34110d4a9d0d2dc57579a53e4a67372e0f8dd3b75cd81" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "cloudpickle", specifier = ">=3.0" },
-    { name = "googleapis-common-protos", specifier = ">=1.63" },
-    { name = "grpcio", specifier = ">=1.60" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "protobuf", specifier = ">=4.25" },
+    { url = "https://files.pythonhosted.org/packages/f5/04/d563f51ae4cb5c2439340b8af7e64674bdcc335f55e945b36f57221bb841/openshell-0.1.6-py3-none-any.whl", hash = "sha256:a0c5b0e9954ffdbdb4d34110d4a9d0d2dc57579a53e4a67372e0f8dd3b75cd81", size = 150773, upload-time = "2026-10-28T00:21:48.415Z" },
 ]
 
 [[package]]

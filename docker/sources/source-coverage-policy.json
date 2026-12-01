@@ -8,6 +8,7 @@
       {"name": "ngcsdk", "reason": "NVIDIA NGC SDK"},
       {"name": "openshell", "reason": "NVIDIA OpenShell"},
       {"name": "data-designer-nemo", "reason": "NeMo Helix workspace package"},
+      {"name": "data-designer-retrieval-sdg", "reason": "NVIDIA NeMo Data Designer plugin, vendored as a wheel in third_party/wheels"},
       {"name": "sandboxed-gym", "reason": "NeMo Helix workspace package"}
     ],
     "npm": [

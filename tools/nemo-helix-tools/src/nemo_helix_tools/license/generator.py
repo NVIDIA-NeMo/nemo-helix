@@ -16,7 +16,7 @@ import shlex
 import shutil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from subprocess import run
 from typing import Any, Iterator, Optional
 from urllib.parse import urlparse
@@ -31,6 +31,7 @@ from nemo_helix_tools.license.license_utils import (
     resolve_license,
 )
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from requests import RequestException
 from requests import get as http_get
 
@@ -371,12 +372,26 @@ def _iter_exported_requirements(requirements_file: Path) -> Iterator[Requirement
 
             requirement_text = stripped.removesuffix("\\").strip()
             try:
-                requirement = Requirement(requirement_text)
-            except InvalidRequirement:
+                requirement = Requirement(_local_wheel_requirement_text(requirement_text))
+            except (InvalidRequirement, InvalidWheelFilename):
                 logger.warning("Could not parse exported requirement: %s", requirement_text)
                 continue
 
             yield requirement
+
+
+def _local_wheel_requirement_text(requirement_text: str) -> str:
+    """Rewrite an exported local wheel path as `name==version`, keeping its markers.
+
+    uv exports a package installed from a vendored wheel as the wheel's path, which
+    is not a PEP 508 requirement. Other entries are returned unchanged.
+    """
+    path_text, separator, markers = requirement_text.partition(";")
+    path_text = path_text.strip()
+    if not path_text.endswith(".whl") or not path_text.startswith(("./", "../", "/")):
+        return requirement_text
+    name, version, _, _ = parse_wheel_filename(PurePosixPath(path_text).name)
+    return f"{name}=={version}" + (f" ;{markers}" if separator else "")
 
 
 def _get_exported_requirement_names(requirements_file: Path) -> set[str]:
