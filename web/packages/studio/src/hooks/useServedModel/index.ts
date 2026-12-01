@@ -17,15 +17,19 @@ import { useMemo } from 'react';
 
 const NOT_READY_REFETCH_MS = 15_000;
 
-const isBlockingChatFor = (
-  provider: ModelProvider | undefined,
-  modelEntityIds: readonly string[]
-) =>
-  provider !== undefined &&
-  getProviderChatStatus(provider).status !== 'enabled' &&
-  Boolean(
-    provider.served_models?.some(({ model_entity_id }) => modelEntityIds.includes(model_entity_id))
+const shouldPoll = (provider: ModelProvider | undefined, modelEntityIds: readonly string[]) => {
+  if (!provider) return false;
+  const { status } = getProviderChatStatus(provider);
+  if (status === 'pending') return true;
+  return (
+    status !== 'enabled' &&
+    Boolean(
+      provider.served_models?.some(({ model_entity_id }) =>
+        modelEntityIds.includes(model_entity_id)
+      )
+    )
   );
+};
 
 export const providerQueryOptions = (ref: string, modelEntityIds: readonly string[]) => {
   const { workspace, name } = getPartsFromReference(ref);
@@ -35,7 +39,7 @@ export const providerQueryOptions = (ref: string, modelEntityIds: readonly strin
     retry: false,
     staleTime: 5 * 60 * 1000,
     refetchInterval: ({ state }: { state: { data?: ModelProvider } }) =>
-      isBlockingChatFor(state.data, modelEntityIds) ? NOT_READY_REFETCH_MS : false,
+      shouldPoll(state.data, modelEntityIds) ? NOT_READY_REFETCH_MS : false,
   };
 };
 
@@ -97,14 +101,19 @@ export function useServedModel(
 
     const isLoading = queries.some((q) => q.isLoading);
 
-    for (const [index, query] of queries.entries()) {
-      const provider: ModelProvider | undefined = query.data;
-      const match = (provider?.served_models ?? []).find(
+    const matches = queries.flatMap(({ data: provider }, index) => {
+      const servedModel = provider?.served_models?.find(
         (sm) => sm.model_entity_id === modelEntityId
       );
-      if (match) {
-        return { servedModel: match, providerRef: providerRefs[index], provider, isLoading };
-      }
+      return provider && servedModel
+        ? [{ servedModel, providerRef: providerRefs[index], provider }]
+        : [];
+    });
+    const match =
+      matches.find(({ provider }) => getProviderChatStatus(provider).status === 'enabled') ??
+      matches[0];
+    if (match) {
+      return { ...match, isLoading };
     }
 
     return { isLoading, isError: queries.some((q) => q.isError) };
