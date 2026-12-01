@@ -38,11 +38,11 @@ const useScopedTraces = (requests: URL[] = [], matching = true) =>
       const scoped = url.searchParams.get('filter[agent_name]') === AGENT;
       const data = scoped
         ? matching
-          ? [{ ...mockTracesPage.data[0], agent_name: AGENT }]
+          ? [{ ...mockTracesPage.data[1], agent_name: AGENT }]
           : []
         : [
-            { ...mockTracesPage.data[0], agent_name: AGENT },
-            { ...mockTracesPage.data[1], name: OTHER_AGENT_TRACE, agent_name: 'other-agent' },
+            { ...mockTracesPage.data[1], agent_name: AGENT },
+            { ...mockTracesPage.data[0], name: OTHER_AGENT_TRACE, agent_name: 'other-agent' },
           ];
       return HttpResponse.json({
         ...mockTracesPage,
@@ -58,9 +58,11 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
     useScopedTraces(requests);
     renderDetail('?tab=traces');
 
-    expect(
-      await screen.findByText('Answer customer policy question', {}, { timeout: LG_SELECTOR_TIMEOUT })
-    ).toBeInTheDocument();
+    await screen.findByText(
+      'Answer customer policy question',
+      {},
+      { timeout: LG_SELECTOR_TIMEOUT }
+    );
     expect(requests.length).toBeGreaterThan(0);
     for (const url of requests) {
       expect(url.searchParams.get('filter[agent_name]')).toBe(AGENT);
@@ -73,7 +75,11 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
     useScopedTraces();
     renderDetail('?tab=traces');
 
-    await screen.findByText('Answer customer policy question', {}, { timeout: LG_SELECTOR_TIMEOUT });
+    await screen.findByText(
+      'Answer customer policy question',
+      {},
+      { timeout: LG_SELECTOR_TIMEOUT }
+    );
     await user.click(await screen.findByTestId('open-filters-button'));
 
     expect(await screen.findByTestId('column-filter-session_id')).toBeInTheDocument();
@@ -107,10 +113,14 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
       })
     );
     renderDetail('?tab=traces');
-    await screen.findByText('Answer customer policy question', {}, { timeout: LG_SELECTOR_TIMEOUT });
+    await screen.findByText(
+      'Answer customer policy question',
+      {},
+      { timeout: LG_SELECTOR_TIMEOUT }
+    );
     expect(spanFilters).toHaveLength(0);
 
-    await user.click(screen.getByText('Spans', { exact: true }));
+    await user.click(screen.getByRole('radio', { name: 'Spans' }));
 
     await waitFor(() => expect(spanFilters).toContain(AGENT), { timeout: LG_SELECTOR_TIMEOUT });
     expect(spanFilters.every((f) => f === AGENT)).toBe(true);
@@ -124,9 +134,9 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
     await user.click(await screen.findByRole('button', { name: 'Import traces' }));
     await user.click(await screen.findByRole('tab', { name: 'Select files' }));
 
-    expect(await screen.findByText(/Records that carry an agent are attributed to/)).toHaveTextContent(
-      AGENT
-    );
+    expect(
+      await screen.findByText(/Records that carry an agent are attributed to/)
+    ).toHaveTextContent(AGENT);
   });
 
   it('names the agent as the match key when it has no traces', async () => {
@@ -134,9 +144,13 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
     renderDetail('?tab=traces');
 
     expect(
-      await screen.findByText(new RegExp(`match on agent name.*${AGENT}`, 'i'), {}, {
-        timeout: LG_SELECTOR_TIMEOUT,
-      })
+      await screen.findByText(
+        new RegExp(`match on agent name.*${AGENT}`, 'i'),
+        {},
+        {
+          timeout: LG_SELECTOR_TIMEOUT,
+        }
+      )
     ).toBeInTheDocument();
   });
 });
