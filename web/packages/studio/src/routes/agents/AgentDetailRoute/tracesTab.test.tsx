@@ -20,17 +20,6 @@ const renderDetail = (search = '') =>
   });
 
 describe('AgentDetailRoute traces tab', () => {
-  // Tab-order scaffolding; prune once the tab is covered by behaviour tests.
-  it('places Traces after Chat', async () => {
-    renderDetail();
-
-    await screen.findByRole('tab', { name: 'Overview' });
-    const order = ['Overview', 'Chat', 'Traces', 'Evaluations', 'Insights'];
-    const tabs = screen.getAllByRole('tab');
-    const positions = order.map((name) => tabs.indexOf(screen.getByRole('tab', { name })));
-    expect(positions).toEqual([...positions].sort((x, y) => x - y));
-  });
-
   it('opens on the traces tab from a ?tab=traces link', async () => {
     renderDetail('?tab=traces');
 
