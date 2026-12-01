@@ -34,7 +34,7 @@ name = "nemo-my-plugin"
 version = "0.1.0"
 description = "My NeMo Helix plugin."
 requires-python = ">=3.12"
-dependencies = ["nemo-helix-plugin", "nemo-helix"]
+dependencies = ["nemo-helix-plugin"]
 
 [project.entry-points."nemo.services"]
 "my-plugin" = "nemo_my_plugin.service:MyService"
@@ -55,6 +55,8 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/nemo_my_plugin"]
 ```
+
+Depend on `nemo-helix-plugin` only. It carries everything a plugin imports at runtime. To get the `nemo` CLI and platform while developing in the plugin's own repository, add `nemo-helix` to a `dev` dependency group instead of `dependencies`.
 
 Normal third-party plugins only need `hatchling` in `build-system.requires`. `nhx-build-tools` is a first-party build helper for NeMo Helix packages that use `[tool.bundle-package]` to bundle workspace sources into their published wheels.
 

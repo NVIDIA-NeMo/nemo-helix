@@ -4174,7 +4174,6 @@ source = { editable = "plugins/nemo-agent-hardener" }
 dependencies = [
     { name = "httpx" },
     { name = "nemo-agents-plugin" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -4192,7 +4191,6 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "nemo-agents-plugin", editable = "plugins/nemo-agents" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pyyaml", specifier = ">=6.0.2" },
@@ -4212,7 +4210,6 @@ version = "0.1.0"
 source = { editable = "plugins/nemo-agent-optimization" }
 dependencies = [
     { name = "fastapi" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pydantic" },
     { name = "typer" },
@@ -4221,7 +4218,6 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.12.0" },
     { name = "typer", specifier = ">=0.20.0" },
@@ -4367,7 +4363,6 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "nemo-anonymizer" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pandas" },
     { name = "pyyaml" },
@@ -4390,7 +4385,6 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
     { name = "nemo-anonymizer", specifier = "==0.4.0" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pandas" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
@@ -4471,21 +4465,14 @@ dependencies = [
     { name = "pydantic" },
 ]
 
-[package.optional-dependencies]
-service = [
-    { name = "nemo-helix" },
-]
-
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=42.0.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "kubernetes", specifier = ">=29.0.0" },
-    { name = "nemo-helix", marker = "extra == 'service'", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.0.0" },
 ]
-provides-extras = ["service"]
 
 [[package]]
 name = "nemo-compass"
@@ -5024,7 +5011,6 @@ source = { editable = "plugins/nemo-garak" }
 dependencies = [
     { name = "garak-api" },
     { name = "httpx" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -5042,7 +5028,6 @@ dev = [
 requires-dist = [
     { name = "garak-api", editable = "packages/garak_api" },
     { name = "httpx", specifier = ">=0.27" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pyyaml", specifier = ">=6.0.2" },
@@ -5065,7 +5050,6 @@ dependencies = [
     { name = "langchain-community" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nemoguardrails", extra = ["tracing"] },
 ]
@@ -5078,6 +5062,7 @@ bench = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "nemo-helix-ext" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-mock" },
@@ -5091,7 +5076,6 @@ requires-dist = [
     { name = "langchain-community", specifier = ">=0.3.31,<0.4" },
     { name = "langchain-core", specifier = ">=1.4.9" },
     { name = "langchain-openai", specifier = ">=1.3.5" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nemoguardrails", extras = ["tracing"], specifier = "==0.24.1" },
     { name = "pyyaml", marker = "extra == 'bench'", specifier = ">=6.0" },
@@ -5100,6 +5084,7 @@ provides-extras = ["bench"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "nemo-helix-ext", editable = "packages/nemo_helix_ext" },
     { name = "pytest", specifier = ">=8.3.4" },
     { name = "pytest-asyncio", specifier = ">=0.25.3" },
     { name = "pytest-mock", specifier = ">=3.14.1" },
@@ -7407,7 +7392,6 @@ dependencies = [
     { name = "matplotlib" },
     { name = "nemo-agent-optimization-plugin" },
     { name = "nemo-agents-plugin" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nhx-evals-sdk" },
     { name = "numpy" },
@@ -7430,7 +7414,6 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.8.0" },
     { name = "nemo-agent-optimization-plugin", editable = "plugins/nemo-agent-optimization" },
     { name = "nemo-agents-plugin", editable = "plugins/nemo-agents" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nhx-evals-sdk", editable = "packages/nhx_evals_sdk" },
     { name = "numpy", specifier = ">=1.26.0" },
@@ -7550,7 +7533,6 @@ dependencies = [
     { name = "fsspec" },
     { name = "gunicorn" },
     { name = "httpx" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-safe-synthesizer" },
     { name = "pydantic", extra = ["email"] },
@@ -7599,7 +7581,6 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
     { name = "jsonschema", marker = "extra == 'nemo-helix-plugin'", specifier = ">=4.0.0" },
     { name = "lark", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.1.0" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nemo-safe-synthesizer", specifier = "==0.1.17" },
     { name = "openai", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.109.1" },
@@ -7705,7 +7686,6 @@ name = "nemo-unsloth-plugin"
 version = "0.0.0"
 source = { editable = "plugins/nemo-unsloth" }
 dependencies = [
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nhx-customization-common" },
     { name = "nhx-unsloth" },
@@ -7726,7 +7706,6 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nhx-customization-common", editable = "packages/nhx_customization_common" },
     { name = "nhx-unsloth", editable = "services/unsloth" },
@@ -7828,7 +7807,7 @@ agents-deepagents-e2e-services = [
     { name = "nemo-anonymizer-plugin" },
     { name = "nemo-automodel-plugin" },
     { name = "nemo-bedrock-plugin" },
-    { name = "nemo-builder-plugin", extra = ["service"] },
+    { name = "nemo-builder-plugin" },
     { name = "nemo-compass-plugin" },
     { name = "nemo-customizer-plugin" },
     { name = "nemo-data-designer-plugin", extra = ["retrieval-sdg"] },
@@ -7882,7 +7861,7 @@ core-services = [
     { name = "nemo-anonymizer-plugin" },
     { name = "nemo-automodel-plugin" },
     { name = "nemo-bedrock-plugin" },
-    { name = "nemo-builder-plugin", extra = ["service"] },
+    { name = "nemo-builder-plugin" },
     { name = "nemo-compass-plugin" },
     { name = "nemo-customizer-plugin" },
     { name = "nemo-data-designer-plugin", extra = ["retrieval-sdg"] },
@@ -7997,7 +7976,7 @@ enabled-plugins = [
     { name = "nemo-anonymizer-plugin" },
     { name = "nemo-automodel-plugin" },
     { name = "nemo-bedrock-plugin" },
-    { name = "nemo-builder-plugin", extra = ["service"] },
+    { name = "nemo-builder-plugin" },
     { name = "nemo-compass-plugin" },
     { name = "nemo-customizer-plugin" },
     { name = "nemo-data-designer-plugin", extra = ["retrieval-sdg"] },
@@ -8020,7 +7999,7 @@ functional-services = [
     { name = "nemo-anonymizer-plugin" },
     { name = "nemo-automodel-plugin" },
     { name = "nemo-bedrock-plugin" },
-    { name = "nemo-builder-plugin", extra = ["service"] },
+    { name = "nemo-builder-plugin" },
     { name = "nemo-compass-plugin" },
     { name = "nemo-customizer-plugin" },
     { name = "nemo-data-designer-plugin", extra = ["retrieval-sdg"] },
@@ -8127,7 +8106,7 @@ agents-deepagents-e2e-services = [
     { name = "nemo-anonymizer-plugin", editable = "plugins/nemo-anonymizer" },
     { name = "nemo-automodel-plugin", editable = "plugins/nemo-automodel" },
     { name = "nemo-bedrock-plugin", editable = "plugins/nemo-bedrock" },
-    { name = "nemo-builder-plugin", extras = ["service"], editable = "plugins/nemo-builder" },
+    { name = "nemo-builder-plugin", editable = "plugins/nemo-builder" },
     { name = "nemo-compass-plugin", editable = "plugins/nemo-compass" },
     { name = "nemo-customizer-plugin", editable = "plugins/nemo-customizer" },
     { name = "nemo-data-designer-plugin", extras = ["retrieval-sdg"], editable = "plugins/nemo-data-designer" },
@@ -8177,7 +8156,7 @@ core-services = [
     { name = "nemo-anonymizer-plugin", editable = "plugins/nemo-anonymizer" },
     { name = "nemo-automodel-plugin", editable = "plugins/nemo-automodel" },
     { name = "nemo-bedrock-plugin", editable = "plugins/nemo-bedrock" },
-    { name = "nemo-builder-plugin", extras = ["service"], editable = "plugins/nemo-builder" },
+    { name = "nemo-builder-plugin", editable = "plugins/nemo-builder" },
     { name = "nemo-compass-plugin", editable = "plugins/nemo-compass" },
     { name = "nemo-customizer-plugin", editable = "plugins/nemo-customizer" },
     { name = "nemo-data-designer-plugin", extras = ["retrieval-sdg"], editable = "plugins/nemo-data-designer" },
@@ -8296,7 +8275,7 @@ enabled-plugins = [
     { name = "nemo-anonymizer-plugin", editable = "plugins/nemo-anonymizer" },
     { name = "nemo-automodel-plugin", editable = "plugins/nemo-automodel" },
     { name = "nemo-bedrock-plugin", editable = "plugins/nemo-bedrock" },
-    { name = "nemo-builder-plugin", extras = ["service"], editable = "plugins/nemo-builder" },
+    { name = "nemo-builder-plugin", editable = "plugins/nemo-builder" },
     { name = "nemo-compass-plugin", editable = "plugins/nemo-compass" },
     { name = "nemo-customizer-plugin", editable = "plugins/nemo-customizer" },
     { name = "nemo-data-designer-plugin", extras = ["retrieval-sdg"], editable = "plugins/nemo-data-designer" },
@@ -8319,7 +8298,7 @@ functional-services = [
     { name = "nemo-anonymizer-plugin", editable = "plugins/nemo-anonymizer" },
     { name = "nemo-automodel-plugin", editable = "plugins/nemo-automodel" },
     { name = "nemo-bedrock-plugin", editable = "plugins/nemo-bedrock" },
-    { name = "nemo-builder-plugin", extras = ["service"], editable = "plugins/nemo-builder" },
+    { name = "nemo-builder-plugin", editable = "plugins/nemo-builder" },
     { name = "nemo-compass-plugin", editable = "plugins/nemo-compass" },
     { name = "nemo-customizer-plugin", editable = "plugins/nemo-customizer" },
     { name = "nemo-data-designer-plugin", extras = ["retrieval-sdg"], editable = "plugins/nemo-data-designer" },
@@ -12740,7 +12719,6 @@ source = { editable = "plugins/strands-harness-optimizer" }
 dependencies = [
     { name = "nemo-agent-optimization-plugin" },
     { name = "nemo-agents-plugin" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -12752,7 +12730,6 @@ dependencies = [
 requires-dist = [
     { name = "nemo-agent-optimization-plugin", editable = "plugins/nemo-agent-optimization" },
     { name = "nemo-agents-plugin", editable = "plugins/nemo-agents" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.12.0" },
     { name = "pyyaml", specifier = ">=6.0.2" },

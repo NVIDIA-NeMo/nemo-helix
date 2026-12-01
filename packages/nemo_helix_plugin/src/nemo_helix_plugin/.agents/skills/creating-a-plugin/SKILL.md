@@ -28,7 +28,7 @@ my-plugin/
 [project]
 name = "nemo-my-plugin"
 version = "0.1.0"
-dependencies = ["nemo-helix-plugin", "nemo-helix"]
+dependencies = ["nemo-helix-plugin"]
 
 [project.entry-points."nemo.services"]
 my-plugin = "nemo_my_plugin.service:MyService"
@@ -91,7 +91,12 @@ name = "nemo-my-plugin"
 version = "0.1.0"
 description = "My NeMo Helix plugin."
 requires-python = ">=3.11"
-dependencies = ["nemo-helix-plugin", "nemo-helix", "pydantic>=2.0.0"]
+dependencies = ["nemo-helix-plugin", "pydantic>=2.0.0"]
+
+# Optional: install the `nemo` CLI and platform for local development.
+# A plugin must not depend on `nemo-helix` at runtime.
+[dependency-groups]
+dev = ["nemo-helix"]
 
 [project.entry-points."nemo.services"]
 my-plugin = "nemo_my_plugin.service:MyService"
