@@ -22,7 +22,7 @@ import shlex
 import tarfile
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -266,6 +266,15 @@ async def _dir_round_trip(ctx: _Context) -> None:
     sent, got = _members(archive), _members(await ctx.backend.download_archive(ctx.ref, target))
     _expect(sent == got, f"tree changed in the round trip: sent {sorted(sent)} got {sorted(got)}")
 
+    async def chunks(size: int = 64) -> AsyncIterator[bytes]:
+        for start in range(0, len(archive), size):
+            yield archive[start : start + size]
+
+    chunked = ctx.path("tree-chunked")
+    await ctx.backend.upload_archive(ctx.ref, chunked, chunks())
+    got = _members(await ctx.backend.download_archive(ctx.ref, chunked))
+    _expect(sent == got, f"tree changed when uploaded in chunks: sent {sorted(sent)} got {sorted(got)}")
+
 
 async def _refuses_unknown_users(ctx: _Context) -> None:
     caps = ctx.backend.capabilities
@@ -329,8 +338,8 @@ async def _egress_denied_by_default(ctx: _Context) -> None:
         raise _Skip("no egress probe was given")
     if not isinstance(ctx.spec.egress, EgressPolicy):
         raise _Skip("the sandbox runs under the platform's network rules, which the suite can't know")
-    listed = {rule.target for rule in ctx.spec.egress.rules}
-    if ctx.egress.denied_host in listed:
+    allowed = {rule.target for rule in ctx.spec.egress.rules if rule.action == "allow"}
+    if ctx.egress.denied_host in allowed:
         raise _Skip(f"the spec's egress policy allows {ctx.egress.denied_host}")
     denied = await ctx.sh(ctx.egress.fetch.format(url=f"https://{ctx.egress.denied_host}/"), timeout_s=60)
     _expect(denied.exit_code != 0, f"{ctx.egress.denied_host} was reachable though the policy doesn't list it")

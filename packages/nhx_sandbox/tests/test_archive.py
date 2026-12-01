@@ -61,3 +61,14 @@ async def test_directories_round_trip_through_a_backend(tmp_path: Path) -> None:
         await backend.aclose()
 
     assert _modes(tmp_path / "back") == _modes(tmp_path / "src")
+
+
+def test_packing_refuses_a_path_that_is_not_a_directory(tmp_path: Path) -> None:
+    """Packing a missing path or a file would give an empty archive and a copy that looks like it worked."""
+    (tmp_path / "file.txt").write_text("x")
+    for source in (tmp_path / "missing", tmp_path / "file.txt"):
+        with pytest.raises(NotADirectoryError):
+            pack_dir(source)
+    (tmp_path / "empty").mkdir()
+    with tarfile.open(fileobj=io.BytesIO(pack_dir(tmp_path / "empty")), mode="r:gz") as tar:
+        assert tar.getmembers() == []

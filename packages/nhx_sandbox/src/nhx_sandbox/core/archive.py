@@ -20,13 +20,21 @@ from __future__ import annotations
 import asyncio
 import io
 import tarfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 from nhx_sandbox.core.backend import SandboxBackend, SandboxRef
 
 
 def pack_dir(source: Path) -> bytes:
-    """Return the contents of ``source`` as a gzipped tar, with members relative to ``source``."""
+    """Return the contents of ``source`` as a gzipped tar, with members relative to ``source``.
+
+    Raises:
+        NotADirectoryError: ``source`` is missing or isn't a directory. Packing it anyway would give an
+            empty archive, and the copy would look like it succeeded.
+    """
+    if not source.is_dir():
+        raise NotADirectoryError(f"{source} is not a directory")
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path in sorted(source.rglob("*")):
@@ -52,6 +60,13 @@ def unpack_into(archive: bytes, target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:*") as tar:
         tar.extractall(target, filter=_safe_keeping_modes)
+
+
+async def archive_bytes(archive: bytes | AsyncIterator[bytes]) -> bytes:
+    """Return an archive passed to ``upload_archive`` as one buffer, for backends whose API takes one body."""
+    if isinstance(archive, bytes):
+        return archive
+    return b"".join([chunk async for chunk in archive])
 
 
 async def upload_dir(backend: SandboxBackend, ref: SandboxRef, source: Path, target: str) -> None:

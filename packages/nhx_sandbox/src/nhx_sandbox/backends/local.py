@@ -21,11 +21,11 @@ import shutil
 import signal
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from nhx_sandbox.core.archive import pack_dir, unpack_into
+from nhx_sandbox.core.archive import archive_bytes, pack_dir, unpack_into
 from nhx_sandbox.core.backend import (
     AppliedEgress,
     Capabilities,
@@ -147,18 +147,28 @@ class LocalProcessBackend:
             request.env,
         )
         cwd = request.cwd or sandbox.spec.workdir or str(sandbox.root)
-        process = await asyncio.create_subprocess_exec(
-            "sh",
-            "-c",
-            request.command,
-            cwd=cwd,
-            env=env,
-            stdin=asyncio.subprocess.PIPE if request.stdin is not None else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            # A process group of its own, so a timeout kills everything the command started.
-            start_new_session=True,
+        starting = asyncio.ensure_future(
+            asyncio.create_subprocess_exec(
+                "sh",
+                "-c",
+                request.command,
+                cwd=cwd,
+                env=env,
+                stdin=asyncio.subprocess.PIPE if request.stdin is not None else asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                # A process group of its own, so a timeout kills everything the command started.
+                start_new_session=True,
+            )
         )
+        try:
+            # Shielded, so a cancel that lands while the process starts can't abandon it: the shell may
+            # already have forked children, and asyncio would kill only the shell.
+            process = await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                _kill_group((await starting).pid)
+            raise
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(request.stdin), timeout=request.timeout_s)
         except asyncio.CancelledError:
@@ -196,15 +206,18 @@ class LocalProcessBackend:
         except OSError as exc:
             raise SandboxBackendError(f"could not read {path}: {exc}") from exc
 
-    async def upload_archive(self, ref: SandboxRef, path: str, archive: bytes) -> None:
+    async def upload_archive(self, ref: SandboxRef, path: str, archive: bytes | AsyncIterator[bytes]) -> None:
         self._require(ref)
         require_absolute_path(path)
-        await asyncio.to_thread(unpack_into, archive, Path(path))
+        await asyncio.to_thread(unpack_into, await archive_bytes(archive), Path(path))
 
     async def download_archive(self, ref: SandboxRef, path: str) -> bytes:
         self._require(ref)
         require_absolute_path(path)
-        return await asyncio.to_thread(pack_dir, Path(path))
+        try:
+            return await asyncio.to_thread(pack_dir, Path(path))
+        except OSError as exc:
+            raise SandboxBackendError(f"could not archive {path}: {exc}") from exc
 
     async def get_egress(self, ref: SandboxRef) -> AppliedEgress:
         sandbox = self._require(ref)

@@ -14,6 +14,7 @@ from pathlib import Path
 from nhx_sandbox.backends.local import LocalProcessBackend
 from nhx_sandbox.conformance import EgressProbe, run_suite
 from nhx_sandbox.core.backend import SandboxSpec
+from nhx_sandbox.egress import EgressPolicy, EgressRule
 
 # The image's USER decides who the local backend runs as, so there's no backend-wide uid to check, and
 # no egress probe is given because the local backend doesn't enforce egress.
@@ -44,6 +45,32 @@ async def test_the_default_egress_case_fails_a_backend_that_lets_connections_out
         fetch="false {url}",
     )
     spec = SandboxSpec(image="local", name_hint="conf", labels={"nhx-conformance-run": uuid.uuid4().hex})
+
+    async with server:
+        (result,) = await run_suite(
+            LocalProcessBackend(base_dir=tmp_path), spec, egress=probe, only=frozenset({"egress_denied_by_default"})
+        )
+
+    assert result.outcome == "failed"
+    assert f"127.0.0.1:{port}" in result.detail
+
+
+async def test_the_default_egress_case_still_runs_when_the_policy_denies_the_host_explicitly(tmp_path: Path) -> None:
+    """A deny rule for the probe's host doesn't let it through, so the case must not skip on it."""
+    server = await asyncio.start_server(lambda reader, writer: writer.close(), "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    probe = EgressProbe(
+        allowed_host="allowed.invalid",
+        denied_host="denied.invalid",
+        internal_targets=(f"127.0.0.1:{port}",),
+        fetch="false {url}",
+    )
+    spec = SandboxSpec(
+        image="local",
+        name_hint="conf",
+        labels={"nhx-conformance-run": uuid.uuid4().hex},
+        egress=EgressPolicy(rules=(EgressRule(target="denied.invalid", action="deny"),)),
+    )
 
     async with server:
         (result,) = await run_suite(
