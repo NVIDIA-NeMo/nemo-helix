@@ -119,10 +119,13 @@ class CompassRuntime:
                         exc_info=True,
                     )
                     return result
-                if body_error is not None and error is not body_error:
-                    logger.warning("Relay teardown also failed after the run failed.", exc_info=True)
-                    raise body_error
-                raise
+                if body_error is None or error is body_error:
+                    raise
+                logger.warning("Relay teardown also failed after the run failed.", exc_info=True)
+            # Raising inside the handler would replace the analysis exception's
+            # implicit context with the teardown error.
+            if body_error is not None:
+                raise body_error
             return result
 
     async def _run_analysis(self, request: contract.AgentRunRequest, *, relay_scope_name: str | None = None):

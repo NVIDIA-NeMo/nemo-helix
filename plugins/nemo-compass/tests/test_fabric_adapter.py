@@ -516,14 +516,24 @@ async def test_a_finished_run_survives_a_telemetry_delivery_failure(
     assert os.environ["COMPASS_TEST_ENV"] == "original"
 
 
+@pytest.mark.parametrize("explicit_cause", [False, True])
 async def test_a_failed_run_reports_its_own_error_when_teardown_also_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_relay_config: Path, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    isolated_relay_config: Path,
+    caplog: pytest.LogCaptureFixture,
+    explicit_cause: bool,
 ) -> None:
+    original_cause = ValueError("original cause")
+    analysis_error = RuntimeError("analysis broke")
+
     async def fake_run_compass_change_set(**kwargs: Any) -> tuple[CompassResult, object]:
         try:
-            raise ValueError("original cause")
+            raise original_cause
         except ValueError as cause:
-            raise RuntimeError("analysis broke") from cause
+            if explicit_cause:
+                raise analysis_error from cause
+            raise analysis_error
 
     monkeypatch.setattr(fabric_adapter, "run_compass_change_set", fake_run_compass_change_set)
     monkeypatch.setattr(fabric_adapter, "activate_relay_plugin", _activation_whose_teardown_fails())
@@ -535,6 +545,10 @@ async def test_a_failed_run_reports_its_own_error_when_teardown_also_fails(
 
     assert result.status is contract.AgentRunStatus.FAILED
     assert result.output["response"] == "analysis broke"
+    # Re-raising inside the teardown handler would replace the implicit cause
+    # even though the earlier teardown warning still prints the original chain.
+    assert analysis_error.__context__ is original_cause
+    assert analysis_error.__cause__ is (original_cause if explicit_cause else None)
     assert "original cause" in caplog.text
     assert "atif.remote_delivery_failed" in caplog.text
 
@@ -749,6 +763,8 @@ async def test_current_relay_atif_delivery_and_callback_errors(
         assert not any(manager._middleware.values())
         if delivery_fails:
             assert "atif.remote_delivery_failed" in caplog.text
+        else:
+            assert "atif.remote_delivery_failed" not in caplog.text
     finally:
         await runner.cleanup()
 
