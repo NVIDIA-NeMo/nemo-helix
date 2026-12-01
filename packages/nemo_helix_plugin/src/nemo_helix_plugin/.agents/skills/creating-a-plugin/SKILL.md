@@ -288,7 +288,7 @@ discover_entry_points.cache_clear()
 
 - **No `__init__.py`**: The package directory does not need one. Do not add it.
 - **`name` must match entry-point key**: For jobs, `NemoJob.name` is the suffix after the dot, not the full key.
-- **Both `nemo-helix-plugin` AND `nemo-helix` required**: `nemo-helix-plugin` provides the ABCs; `nemo-helix` provides the platform runtime (`get_entity_client`, typed-client providers, services).
+- **`nemo-helix-plugin` at runtime, `nemo-helix[all]` to run it**: the plugin declares only `nemo-helix-plugin` (the ABCs, typed clients, and `get_entity_client`). Running it needs the platform runtime from `nemo-helix[all]` (services, entity-client injection), installed next to the plugin as in Step 4, never in its `dependencies`.
 - **Install with `-e` (editable)**: `uv pip install -e .` — non-editable installs require reinstall on every change.
 - **`discover.cache_clear()` in tests**: Any test that mocks entry-points must call both `discover.cache_clear()` and `discover_entry_points.cache_clear()` to avoid stale caches between tests.
 - **`packages = ["src/nemo_my_plugin"]` in hatchling config**: Without this, the wheel will not include the `nhx` namespace package correctly.
