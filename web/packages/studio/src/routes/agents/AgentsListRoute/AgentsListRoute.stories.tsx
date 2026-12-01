@@ -70,8 +70,15 @@ const agentsApi = (tracedNames: readonly string[]) => {
       return found ? HttpResponse.json(found) : new HttpResponse(null, { status: 404 });
     }),
     http.post('*/apis/agents/v2/workspaces/:workspace/agents', async ({ request }) => {
-      const body = (await request.json()) as { name: string };
-      const created = agent(body.name, '', new Date().toISOString(), {});
+      const body = (await request.json()) as {
+        name: string;
+        description?: string;
+        labels?: Record<string, string>;
+      };
+      const created = {
+        ...agent(body.name, body.description ?? '', new Date().toISOString(), {}),
+        labels: body.labels,
+      };
       agents.push(created);
       return HttpResponse.json(created);
     }),
