@@ -69,8 +69,10 @@ export const flagDefinitions = {
     'VITE_FF_AGENT_CONTAINER_DEPLOYMENTS_ENABLED',
     true
   ),
+  agentInsightsTabEnabled: booleanFlag('VITE_FF_AGENT_INSIGHTS_TAB_ENABLED', false),
   agentOptimizationsEnabled: booleanFlag('VITE_FF_AGENT_OPTIMIZATIONS_ENABLED', true),
   agentOptimizationFormEnabled: booleanFlag('VITE_FF_AGENT_OPTIMIZATION_FORM_ENABLED', true),
+  agentTracesTabEnabled: booleanFlag('VITE_FF_AGENT_TRACES_TAB_ENABLED', false),
   anonymizerEnabled: booleanFlag('VITE_FF_ANONYMIZER_ENABLED', true),
   assistantStudioEnabled: previewFlag('VITE_FF_ASSISTANT_STUDIO_ENABLED', false),
   customizerEnabled: previewFlag('VITE_FF_CUSTOMIZER_ENABLED', true),

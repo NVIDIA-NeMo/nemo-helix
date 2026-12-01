@@ -30,8 +30,10 @@ export const PLATFORM_BASE_URL = resolveBrowserBaseUrl(getEnvVar('VITE_PLATFORM_
 // distinguish that logic from code that calls the URL itself
 export const AGENT_CONTAINER_DEPLOYMENTS_ENABLED =
   featureFlags.agentContainerDeploymentsEnabled !== false;
+export const AGENT_INSIGHTS_TAB_ENABLED = !!featureFlags.agentInsightsTabEnabled;
 export const AGENT_OPTIMIZATIONS_ENABLED = featureFlags.agentOptimizationsEnabled !== false;
 export const AGENT_OPTIMIZATION_FORM_ENABLED = featureFlags.agentOptimizationFormEnabled !== false;
+export const AGENT_TRACES_TAB_ENABLED = !!featureFlags.agentTracesTabEnabled;
 export const ANONYMIZER_ENABLED = featureFlags.anonymizerEnabled !== false;
 export const ASSISTANT_STUDIO_ENABLED = featureFlags.assistantStudioEnabled !== false;
 export const CUSTOMIZER_ENABLED = featureFlags.customizerEnabled !== false;
