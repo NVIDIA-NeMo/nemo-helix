@@ -9726,7 +9726,7 @@ nemo evals runs submit [OPTIONS]
 * `--harbor-dir <PATH>`: Local Harbor dataset directory.
 * `--harbor-hub`: Harbor Hub dataset, org/name@ref.
 * `--harbor-git`: Public git repo of Harbor tasks, pinned to a tag or commit: `<url>@<ref>` reads `tasks/` at that ref. For another directory, use a GitHub tree URL: `https://github.com/<org>/<repo>/tree/<ref>/<dir>`.
-* `--taskset`: Stored taskset, workspace/name#digest (from `nemo evals tasksets create`): uploads no tasks and requests no image builds; the run builds any image that isn't built yet.
+* `--taskset`: Stored taskset, workspace/name#digest (from `nemo evals tasksets create`): uploads no tasks and requests no image builds; the run builds any image that isn't built yet, unless `--require-built-images`.
 * `--spec-file <PATH>`: TasksetRunInput JSON: its target and execution, and its taskset unless `--taskset`, `--harbor-dir`, `--harbor-hub` or `--harbor-git` supplies the tasks.
 * `--intake-dataset`: Intake label, NAME[@VERSION], shown as the dataset of the run's Evaluation; doesn't select tasks. With `--taskset` and `--experiment` only; `tasksets create` prints it. `--harbor-hub` and `--harbor-git` set it themselves.
 * `--tasks`: Zero-based indexes, inclusive ranges, or names, comma-separated (e.g. 0-4,7,anko-example); default all.
@@ -9737,6 +9737,7 @@ nemo evals runs submit [OPTIONS]
 * `--memory-mb <INTEGER RANGE>`: Memory in MB for every task's agent sandbox (without `--spec-file`).
 * `--storage-mb <INTEGER RANGE>`: Disk in MB for every task's agent sandbox (without `--spec-file`).
 * `--no-build-images`: Don't request or wait for image builds here; the run builds any image that isn't built yet.
+* `--require-built-images`: Refuse the run if any task's images aren't built, instead of the run building them (sets build_missing_images false).
 * `--idempotency-key`: Key that makes a resubmit return the same run; default: a new one. A failed submit prints its key.
 * `--list-tasks`: Print the selectable tasks and exit.
 * `--workspace`: Workspace for tasks, taskset and run; default: the configured workspace.

@@ -231,9 +231,16 @@ def test_shared_scoring_schema_has_correct_scope(spec_type):
     )
 
 
-def test_run_schema_has_only_the_five_request_fields():
+def test_run_schema_has_only_the_six_request_fields():
     schema = TasksetRunInput.model_json_schema()
-    assert set(schema["properties"]) == {"spec", "execution", "publication", "idempotency_key", "timeout_seconds"}
+    assert set(schema["properties"]) == {
+        "spec",
+        "execution",
+        "publication",
+        "idempotency_key",
+        "timeout_seconds",
+        "build_missing_images",
+    }
     assert set(schema["required"]) == {"spec", "execution"}
     assert schema["additionalProperties"] is False
 
@@ -323,6 +330,13 @@ def test_publication_is_part_of_the_request_identity(run_body):
         for experiment in ("swe", "other")
     }
     assert len({plain, *digests.values()}) == 3
+
+
+def test_not_building_missing_images_is_part_of_the_request_identity(run_body):
+    """Leaving it out or setting it true keeps the pre-upgrade digest; false is another request."""
+    default = request_digest(TasksetRunInput.model_validate(run_body))
+    assert request_digest(TasksetRunInput.model_validate(run_body | {"build_missing_images": True})) == default
+    assert request_digest(TasksetRunInput.model_validate(run_body | {"build_missing_images": False})) != default
 
 
 @pytest.mark.parametrize(

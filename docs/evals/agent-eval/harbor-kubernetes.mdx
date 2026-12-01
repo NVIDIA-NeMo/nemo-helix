@@ -199,8 +199,9 @@ A run accepts tasks whose images aren't built yet, and builds them:
 - To accept such tasks, you must be allowed to submit Builder builds in each task's workspace. Without that permission, submit returns a 422 that names the tasks. Images that are already built need no Builder permission.
 - Each task waits in `image_preparing` while its build runs, then starts as soon as its images are ready. Other tasks don't wait for it.
 - `runs status` shows the builds by status (`image builds: 3 running, 7 ready`). `runs tasks` shows each task's build (`image_preparing (build running)`), and `--json` has its `image_build.id` and `image_build.status`.
-- A build that fails, or whose Job ends without a result, is started once more. A second failure fails only its task, with the build's error.
+- A build that fails, or whose Job ends or never starts without a result, is started once more. A second failure fails only its task, with the build's error.
 - Cancelling the run doesn't stop its builds. Other runs of the same tasks reuse them.
+- To refuse a run with unbuilt tasks instead, pass `--require-built-images` to `runs submit`, or set `build_missing_images` to `false` in the request. Submit then returns a 422 that names the tasks.
 
 ### Submit and track with the Python SDK
 

@@ -155,6 +155,12 @@ class TasksetRunInput(BaseModel):
         default=None,
         description="Publish the run's trials to an Intake Experiment. Omit to publish nowhere.",
     )
+    build_missing_images: bool = Field(
+        default=True,
+        description="Build the images of tasks whose images aren't built yet: the run is accepted, and each such "
+        "task starts once its images are ready. Needs permission to build images in the tasks' workspaces. When "
+        "false, submit refuses a run with any unbuilt task instead.",
+    )
     timeout_seconds: int | None = Field(
         default=None,
         gt=0,
@@ -252,10 +258,12 @@ def request_digest(req: TasksetRunInput) -> str:
 
     Returns:
         SHA-256 of compact JSON with sorted keys, excluding idempotency_key. An omitted
-        ``publication``, a Harbor target's unset ``closed_book``, and empty result-retention
-        settings are left out too, so requests from before those fields existed keep their digest.
+        ``publication``, a Harbor target's unset ``closed_book``, empty result-retention
+        settings and a true ``build_missing_images`` are left out too, so requests from before those fields existed keep their digest.
     """
     exclude = {"idempotency_key"} if req.publication is not None else {"idempotency_key", "publication"}
+    if req.build_missing_images:
+        exclude.add("build_missing_images")
     body = req.model_dump(mode="json", exclude=exclude)
     spec = body["spec"]
     if not req.spec.result_ignore_patterns:

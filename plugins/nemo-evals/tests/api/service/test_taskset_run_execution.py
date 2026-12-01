@@ -228,6 +228,27 @@ async def test_a_caller_who_may_not_build_is_refused_an_unbuilt_task(
     assert not await runs(entity_store)
 
 
+async def test_a_run_that_doesnt_build_missing_images_is_refused_an_unbuilt_task(
+    real_preparer, two_task_body, entity_store, authorizer, fake_task_jobs
+):
+    await build(entity_store, "task-1", "ready")
+    with pytest.raises(
+        TasksetRunResolutionError,
+        match=r"tasks without images: task-2: their images aren't built, and build_missing_images is false",
+    ):
+        await submit(real_preparer, {**two_task_body, "build_missing_images": False})
+    assert not await runs(entity_store) and not builder_calls(authorizer)
+
+
+async def test_a_built_run_that_doesnt_build_missing_images_is_accepted(
+    real_preparer, two_task_body, entity_store, authorizer, fake_task_jobs
+):
+    await build(entity_store, "task-1", "ready")
+    await build(entity_store, "task-2", "ready")
+    outcome = await submit(real_preparer, {**two_task_body, "build_missing_images": False})
+    assert outcome.created and not builder_calls(authorizer)
+
+
 async def test_a_dry_run_warns_of_unbuilt_tasks_and_starts_nothing(
     real_preparer, two_task_body, entity_store, fake_task_jobs
 ):
@@ -388,7 +409,7 @@ class SlowPreparer:
 async def prepare(service, preparer, count):
     service._preparer = preparer
     tasks = [SimpleNamespace(id=f"task-{i}") for i in range(count)]
-    environments, _notices = await service._prepare_images(tasks, None, caller="user:alice")
+    environments, _notices = await service._prepare_images(tasks, None, caller="user:alice", build_missing=True)
     return environments
 
 

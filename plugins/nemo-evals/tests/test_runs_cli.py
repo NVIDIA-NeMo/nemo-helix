@@ -495,6 +495,7 @@ def test_ctrl_c_during_the_build_wait_says_how_to_submit_later(submitting, monke
             " --agent openhands --sandbox-profile harbor-web --cpus 4 --experiment 'my exp'",
         ),
         (["--agent", "oracle", "--dispatcher-profile", "gpu"], " --dispatcher-profile gpu"),  # oracle: the default
+        (["--require-built-images"], " --require-built-images"),
     ],
 )
 def test_the_rerun_command_keeps_the_run_settings(submitting, monkeypatch, options, kept):
@@ -763,6 +764,18 @@ def test_spec_file_keeps_its_settings_and_takes_the_selected_taskset(tmp_path):
     assert request.execution.sandbox == SandboxSelection(profile="harbor-open")
     assert request.execution.max_concurrent_task_jobs == 3
     assert request.idempotency_key
+
+
+def test_require_built_images_stops_the_run_building_missing_images(tmp_path):
+    ref = "default/t#" + "a" * 64
+    assert run_request(ref, spec_file=None, agent="codex", dispatcher_profile=None).build_missing_images
+    required = run_request(ref, spec_file=None, agent="codex", dispatcher_profile=None, require_built_images=True)
+    assert not required.build_missing_images
+    spec = tmp_path / "run.json"
+    spec.write_text(json.dumps({"spec": {"target": {"kind": "harbor"}}, "execution": {}, "build_missing_images": True}))
+    from_file = run_request(ref, spec_file=spec, agent="", dispatcher_profile=None, require_built_images=True)
+    assert not from_file.build_missing_images
+    assert run_request(ref, spec_file=spec, agent="", dispatcher_profile=None).build_missing_images
 
 
 def test_experiment_publishes_the_run_to_intake(tmp_path):

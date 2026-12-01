@@ -587,7 +587,9 @@ class TasksetRunService:
             except ValueError as exc:
                 raise TasksetRunResolutionError(str(exc)) from exc
             intake = await self._resolve_publication(req, workspace, spec, taskset_ref=pinned.root)
-            prepared, task_notices = await self._prepare_images(spec.tasks, policy, caller=caller)
+            prepared, task_notices = await self._prepare_images(
+                spec.tasks, policy, caller=caller, build_missing=req.build_missing_images
+            )
             if dry_run:
                 # Below, only the Evaluation's create-or-adopt checks more than a write would, so a dry run reads
                 # what it would find and stops here. A replay returns the accepted run before any of it.
@@ -697,17 +699,18 @@ class TasksetRunService:
         policy: ResolvedHarborSandboxPolicy,
         *,
         caller: str,
+        build_missing: bool,
     ) -> tuple[list[PreparedHarborEnvironment | None], list[str]]:
         """Each task's built images in task order (None where they aren't built yet), and the notices for submit.
 
         Every task is checked before any task's builds are read. Up to ``MAX_CONCURRENT_IMAGE_PREPARATIONS`` run
         at once, so submit time doesn't grow task by task. All or nothing: an exception from any task cancels the
-        others and fails the submit. Tasks whose images aren't built are accepted only when the caller may build in
-        their workspaces, since the controller builds them on the caller's behalf.
+        others and fails the submit. Tasks whose images aren't built are accepted only with ``build_missing`` and when
+        the caller may build in their workspaces, since the controller builds them on the caller's behalf.
 
         Raises:
-            TasksetRunResolutionError: Some task can't be run, or its images aren't built and the caller may not
-                build them; the message names each one and why.
+            TasksetRunResolutionError: Some task can't be run, or its images aren't built and ``build_missing`` is
+                false or the caller may not build them; the message names each one and why.
         """
         clients = PreparationClients(
             client=self._async_client,
@@ -742,6 +745,11 @@ class TasksetRunService:
         if rejected:
             raise TasksetRunResolutionError(f"tasks without images: {'; '.join(rejected)}")
         unbuilt = [task for task, p in zip(tasks, preparations, strict=True) if p.status == "pending"]
+        if unbuilt and not build_missing:
+            raise TasksetRunResolutionError(
+                f"tasks without images: {', '.join(task.id for task in unbuilt)}: their images aren't built, and "
+                "build_missing_images is false; build them first (`nemo evals tasksets build-images`)"
+            )
         if unbuilt:
             await self._authorize_builds(unbuilt)
             notices.append(_unbuilt_notice(len(unbuilt)))

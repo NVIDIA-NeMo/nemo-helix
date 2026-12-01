@@ -511,6 +511,7 @@ def run_request(
     dataset: tuple[str, str | None] | None = None,
     idempotency_key: str | None = None,
     spec: dict[str, Any] | None = None,
+    require_built_images: bool = False,
 ) -> TasksetRunInput:
     """The run request: ``--spec-file``'s with its tasks replaced, or ``--agent`` with default execution.
 
@@ -520,7 +521,8 @@ def run_request(
     ``dataset`` is the Harbor Hub dataset or git repo the tasks came from, as ``(name, version or commit)``:
     the Evaluation's dataset instead of the taskset. ``dispatcher_profile`` and ``sandbox`` apply
     to ``--agent`` only; a spec file carries its own ``execution``. The idempotency key is
-    ``idempotency_key``, else the spec file's, else a new one.
+    ``idempotency_key``, else the spec file's, else a new one. ``require_built_images`` sets
+    ``build_missing_images`` false, replacing the spec file's.
     """
     publication: dict[str, Any] | None = None
     if experiment is not None:
@@ -535,6 +537,8 @@ def run_request(
         if publication is not None:
             raw["publication"] = publication  # --experiment replaces the file's, before it's validated
         raw["idempotency_key"] = idempotency_key or raw.get("idempotency_key") or str(uuid.uuid4())
+        if require_built_images:
+            raw["build_missing_images"] = False
         return TasksetRunInput.model_validate(raw)
     execution: dict[str, Any] = {}
     if dispatcher_profile is not None:
@@ -549,6 +553,7 @@ def run_request(
             "execution": execution,
             "publication": publication,
             "idempotency_key": idempotency_key or str(uuid.uuid4()),
+            "build_missing_images": not require_built_images,
         }
     )
 
@@ -573,7 +578,7 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
             None,
             "--taskset",
             help="Stored taskset, workspace/name#digest (from `nemo evals tasksets create`): uploads no tasks and "
-            "requests no image builds; the run builds any image that isn't built yet.",
+            "requests no image builds; the run builds any image that isn't built yet, unless --require-built-images.",
         ),
         spec_file: Path | None = typer.Option(
             None,
@@ -611,6 +616,12 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
             False,
             "--no-build-images",
             help="Don't request or wait for image builds here; the run builds any image that isn't built yet.",
+        ),
+        require_built_images: bool = typer.Option(
+            False,
+            "--require-built-images",
+            help="Refuse the run if any task's images aren't built, instead of the run building them "
+            "(sets build_missing_images false).",
         ),
         idempotency_key: str | None = typer.Option(
             None,
@@ -687,7 +698,8 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
                 ("--idempotency-key", idempotency_key),
             ]
             options = "".join(f" {name} {shlex.quote(str(value))}" for name, value in kept if value is not None)
-            return f"nemo evals runs submit --taskset {shlex.quote(ref)}{options}{flag}"
+            required = " --require-built-images" if require_built_images else ""
+            return f"nemo evals runs submit --taskset {shlex.quote(ref)}{options}{required}{flag}"
 
         try:
             if list_tasks:
@@ -739,6 +751,7 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
                 experiment=experiment,
                 dataset=source,
                 idempotency_key=idempotency_key,
+                require_built_images=require_built_images,
             )
             submitting_key = request.idempotency_key
             status = evaluator.taskset_runs.submit(request, workspace=workspace)
@@ -751,7 +764,7 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
                     f"a second run, submit with the same key: {rerun(taskset_ref, idempotency_key=submitting_key)}"
                 )
                 raise typer.Exit(code=130) from None
-            if waiting_for_builds and taskset_ref:  # --taskset doesn't wait: it rejects tasks still building
+            if waiting_for_builds and taskset_ref:
                 echo(
                     "Stopped waiting; the image builds keep going. Check them with: "
                     f"nemo evals tasksets build-images {shlex.quote(taskset_ref)} --status"  # the ref names the workspace
