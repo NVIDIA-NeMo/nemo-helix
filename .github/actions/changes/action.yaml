@@ -142,6 +142,7 @@ runs:
           deps:
             - 'pyproject.toml'
             - 'uv.lock'
+            - 'third_party/wheels/**'  # vendored wheels that uv.lock installs by path
             - '.pre-commit-config.yaml'
             - '.flox/**'
             - 'tools/common/**'

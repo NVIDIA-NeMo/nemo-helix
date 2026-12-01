@@ -434,15 +434,11 @@ override-dependencies = [
 
 ]
 
-[[tool.uv.index]]
-name = "data-designer-plugins"
-url = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/"
-explicit = true
-
 [tool.uv.sources]
-# Pin the official OpenShell release artifact.
-openshell = { url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" }
-data-designer-retrieval-sdg = { index = "data-designer-plugins" }
+# Vendored: its only other host is a GitHub Release asset, which intermittently
+# serves an error page to CI. To bump it, replace the wheel, update both path sources
+# and the `==` pin in the nemo-data-designer-plugin `retrieval-sdg` extra, then relock.
+data-designer-retrieval-sdg = { path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" }
 nhx-auth = { workspace = true }
 nemo-anonymizer-plugin = { workspace = true }
 nemo-agent-hardener-plugin = { workspace = true }

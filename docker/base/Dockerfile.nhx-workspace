@@ -6,6 +6,7 @@
 
 FROM scratch AS nhx-workspace
 COPY pyproject.toml uv.lock README.md ./
+COPY third_party/wheels/ third_party/wheels/
 COPY docs/ docs/
 COPY openapi/ openapi/
 COPY skills/ skills/
