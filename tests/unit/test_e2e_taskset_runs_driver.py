@@ -44,13 +44,14 @@ from e2e.taskset_runs_driver import (
     REWARD,
     WORKLOAD_SERVICE_ACCOUNT,
     BuildView,
+    BundleJob,
     CliFailed,
     Evidence,
     JobPod,
     JobView,
     RunDriver,
     Snapshot,
-    builds_since,
+    build_jobs,
     check_bundle,
     check_cancelled_while_queued,
     check_foreign_job_cancel,
@@ -1237,16 +1238,80 @@ def test_snapshot_follows_the_default_platform_build_the_cli_follows(
     assert {task: view.job for task, view in driver.snapshot("ws/ts#abc").items()} == {"t1": "default-build"}
 
 
-def test_builds_since_keeps_the_builds_a_submit_started_and_exempts_cache_hits() -> None:
-    snapshot = {
-        "new": build_view("build-new", SINCE),
-        "skewed": build_view("build-skewed", SINCE - timedelta(seconds=5)),
-        "cached": build_view("build-old", SINCE - timedelta(hours=1)),
-        "undated": build_view("build-undated", None),
-        "jobless": build_view(None, SINCE),
+def test_build_jobs_keeps_every_attempt_a_submit_started_and_exempts_cache_hits() -> None:
+    attempts = {
+        "retried": [build_view("build-2", SINCE), build_view("build-1", SINCE)],
+        "skewed": [build_view("build-skewed", SINCE - timedelta(seconds=5))],
+        "cached": [build_view("build-old", SINCE - timedelta(hours=1))],
+        "undated": [build_view("build-undated", None)],
+        "jobless": [build_view(None, SINCE)],
     }
 
-    assert builds_since(snapshot, SINCE) == {"build-new", "build-skewed"}
+    assert build_jobs(attempts, SINCE) == {"build-2", "build-1", "build-skewed"}
+    # A workspace made for the test: every attempt is the submit's.
+    assert build_jobs(attempts) == {"build-2", "build-1", "build-skewed", "build-old", "build-undated"}
+
+
+def image_build(job: str, status: str, platform: str | None = None) -> SimpleNamespace:
+    """An ``ImageBuild`` as ``list_image_builds`` returns it."""
+    return SimpleNamespace(id=job, job=job, status=status, error=None, images=[], created_at=SINCE, platform=platform)
+
+
+def fake_builds(monkeypatch: pytest.MonkeyPatch, newest_first: Mapping[str, list[SimpleNamespace]]) -> None:
+    """An Evaluator whose taskset has one task per key of ``newest_first`` (``ws/<task>#r``), each listing those
+    builds."""
+    evaluator = SimpleNamespace(
+        tasksets=SimpleNamespace(
+            retrieve=lambda *a, **k: SimpleNamespace(tasks=[SimpleNamespace(root=f"ws/{t}#r") for t in newest_first])
+        ),
+        tasks=SimpleNamespace(list_image_builds=lambda name, **k: SimpleNamespace(data=newest_first[name])),
+    )
+    monkeypatch.setattr(driver_module, "Evaluator", SimpleNamespace(from_client=lambda client: evaluator))
+
+
+def test_taskset_builds_blames_only_the_default_platform_attempts_of_builds_not_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry that's ready clears its task's failed attempts, and another platform's attempt shares the numbering."""
+    fake_builds(
+        monkeypatch,
+        {
+            "recovered": [image_build("rec-2", "ready"), image_build("rec-1", "failed")],
+            "retrying": [
+                image_build("ret-3", "building"),
+                image_build("ret-2", "failed", platform="linux/arm64"),
+                image_build("ret-1", "failed"),
+            ],
+        },
+    )
+    driver, _ = make_driver(tmp_path, lambda *args: done(""), Clock())
+
+    assert driver.taskset_builds("ws/ts#abc") == {"ret-3", "ret-1"}
+    assert {task: [b.job for b in builds] for task, builds in driver.build_attempts("ws/ts#abc").items()} == {
+        "recovered": ["rec-2", "rec-1"],
+        "retrying": ["ret-3", "ret-1"],
+    }
+
+
+def test_submit_keeps_its_own_error_once_a_failed_build_recovered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed first build, a ready retry, then a failed submit: the submit's error stands."""
+
+    def respond(args: tuple[str, ...], timeout: int | None) -> subprocess.CompletedProcess[str]:
+        return done(PUBLISHED, returncode=1, stderr="HTTP 503: Service Unavailable")
+
+    driver, _ = make_driver(
+        tmp_path, respond, Clock(), client=jobs_api(job_body("task-image-build-abc-1", "error", "job-1"))
+    )
+    fake_builds(
+        monkeypatch,
+        {"t1": [image_build("task-image-build-abc-2", "ready"), image_build("task-image-build-abc-1", "failed")]},
+    )
+
+    with pytest.raises(AssertionError, match=r"^\[submit\] `runs submit` exited 1 without a run ID: HTTP 503"):
+        driver.submit("test_1", "--harbor-dir", "d", cap=240)
+    assert "image_build_failures" not in evidence_file(driver)["test_1"]
 
 
 def test_submit_timeout_without_a_failed_build_raises_the_timeout(tmp_path: Path) -> None:
@@ -1285,11 +1350,13 @@ def test_build_failure_without_a_kube_context_uses_the_jobs_error_details(tmp_pa
 
 
 def test_build_failure_names_an_earlier_failed_attempt_of_a_retrying_build(tmp_path: Path) -> None:
-    """The taskset's newest build can be a later attempt still running; its failed attempts share the key."""
+    """The taskset's newest build can be a later attempt still running; its failed attempts are named, but not
+    another platform's attempt of the same revision or another task's build."""
     jobs = jobs_api(
         job_body("task-image-build-0123456789abcdef-1", "error", "j1"),
         job_body("task-image-build-0123456789abcdef-2", "error", "j2"),
         job_body("task-image-build-0123456789abcdef-3", "active", "j3"),
+        job_body("task-image-build-0123456789abcdef-4", "error", "j4"),  # another platform's attempt
         job_body("task-image-build-fedcba9876543210-1", "error", "j9"),  # another task's build: not this call's
     )
     driver, _ = make_driver(
@@ -1301,7 +1368,8 @@ def test_build_failure_names_an_earlier_failed_attempt_of_a_retrying_build(tmp_p
         kubectl=job_kubectl(pod_body("p1", "task-image-build-0123456789abcdef-1"), log=DENIED_LOG),
     )
 
-    failure = driver.build_failure("build", SINCE, {"task-image-build-0123456789abcdef-3"})
+    attempts = {f"task-image-build-0123456789abcdef-{n}" for n in (1, 2, 3)}
+    failure = driver.build_failure("build", SINCE, attempts)
 
     assert failure is not None and failure.startswith("[image-build] task-image-build-0123456789abcdef-")
     jobs_named = [f["job"] for f in evidence_file(driver)["build"]["image_build_failures"]]
@@ -1460,6 +1528,32 @@ def test_check_workload_identity_without_exchange_fails_on_a_pod_not_acting_for_
 ) -> None:
     with pytest.raises(AssertionError, match=message):
         check_workload_identity(parse_job_pods({"items": [pod]}), exchange=False, jobs={"j1"}, submitter=SUBMITTER)
+
+
+def test_bundle_jobs_names_every_bundle_attempt_that_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    driver, _ = make_driver(tmp_path, lambda *args: done(""), Clock())
+    # The controller skipped bundle-2: its create left the name unreadable.
+    monkeypatch.setattr(driver, "job_status", lambda name: "error" if name == "run-1-bundle-1" else None)
+
+    bundle = BundleJob(job="run-1-bundle-3", attempt=3, status="completed")
+    assert driver.bundle_jobs("run-1", bundle) == {"run-1-bundle-1", "run-1-bundle-3"}
+    assert driver.bundle_jobs("run-1", None) == set()
+
+
+def test_check_workload_identity_requires_every_earlier_attempt() -> None:
+    """A retry that succeeded must not hide an earlier attempt: one that ran as someone else, or one never seen."""
+    attempts = {"t1": [build_view("build-2", SINCE), build_view("build-1", SINCE)]}
+    jobs = build_jobs(attempts) | {"run-1-bundle-1", "run-1-bundle-2"}
+    good = [as_principal("b2", "build-2"), for_submitter("bundle", "run-1-bundle-2")]
+
+    wrong_build = [*good, as_principal("b1", "build-1", "admin"), for_submitter("bundle-1", "run-1-bundle-1")]
+    with pytest.raises(AssertionError, match=r"b1 \(Job build-1, .*principal 'admin'"):
+        check_workload_identity(parse_job_pods({"items": wrong_build}), exchange=False, jobs=jobs, submitter=SUBMITTER)
+    unseen_bundle = [*good, as_principal("b1", "build-1")]
+    with pytest.raises(AssertionError, match=r"no pod seen for Jobs \['run-1-bundle-1'\]"):
+        check_workload_identity(
+            parse_job_pods({"items": unseen_bundle}), exchange=False, jobs=jobs, submitter=SUBMITTER
+        )
 
 
 def test_check_workload_identity_without_exchange_needs_the_submitter() -> None:

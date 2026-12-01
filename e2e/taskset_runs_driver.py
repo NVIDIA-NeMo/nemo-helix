@@ -31,11 +31,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
-from nemo_evals.api.schemas import AgentEvalResult
+from nemo_evals.api.schemas import AgentEvalResult, Taskset
 from nemo_evals.api.taskset_run_schemas import TasksetRunStatus
+from nemo_evals.image_builds.models import ImageBuild
 from nemo_evals.runs_cli import read_builds
 from nemo_evals.sdk.resources import Evaluator
 from nemo_evals.sdk.taskset_run_resources import NamedTask, TasksetRunResults
+from nemo_evals.taskset_runs.identifiers import bundle_job_name
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.client.errors import NotFoundError
@@ -105,16 +107,13 @@ def _kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess
     return subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=timeout, check=False)
 
 
-#: An image-build Job's name (``nemo_evals.image_builds.models``): the task revision's key, then the attempt.
-_BUILD_JOB = re.compile(r"^task-image-build-([0-9a-f]+)-[0-9]+$")
 #: How far the cluster's clock may run behind the test's when ``build_failure`` compares Job creation times.
 _CLOCK_SKEW = timedelta(seconds=5)
 
 
-def _build_key(job_name: str) -> str | None:
-    """``task-image-build-<key>-<attempt>``'s key: one per task revision, shared by every attempt."""
-    match = _BUILD_JOB.match(job_name)
-    return match.group(1) if match else None
+def _task_name(ref: str) -> str:
+    """``<workspace>/<name>#<digest>``'s name."""
+    return ref.partition("#")[0].partition("/")[2]
 
 
 def _aware(moment: datetime) -> datetime:
@@ -180,6 +179,23 @@ class BuildView:
     error: str | None
     images: tuple[str, ...]
     created_at: datetime | None = None
+
+
+def _build_view(build: ImageBuild) -> BuildView:
+    return BuildView(
+        id=build.id,
+        job=build.job,
+        status=_value(build.status),
+        error=build.error,
+        images=tuple(sorted(image.image_ref or "" for image in build.images)),
+        created_at=build.created_at,
+    )
+
+
+def _retrieve_taskset(evaluator: Evaluator, taskset_ref: str) -> Taskset:
+    head, _, digest = taskset_ref.partition("#")
+    workspace, _, name = head.partition("/")
+    return evaluator.tasksets.retrieve(name, revision=digest, workspace=workspace)
 
 
 @dataclass(frozen=True)
@@ -593,22 +609,25 @@ class RunDriver:
         ``build-images --status`` can't do this: it prints counts and skips ready builds.
         """
         evaluator = Evaluator.from_client(self.sdk())
-        head, _, digest = taskset_ref.partition("#")
-        workspace, _, name = head.partition("/")
-        taskset = evaluator.tasksets.retrieve(name, revision=digest, workspace=workspace)
-        snapshot: Snapshot = {}
-        for ref, build in read_builds(evaluator, [member.root for member in taskset.tasks]).items():
-            if build is not None:
-                task = ref.partition("#")[0].partition("/")[2]
-                snapshot[task] = BuildView(
-                    id=build.id,
-                    job=build.job,
-                    status=_value(build.status),
-                    error=build.error,
-                    images=tuple(sorted(image.image_ref or "" for image in build.images)),
-                    created_at=build.created_at,
-                )
-        return snapshot
+        taskset = _retrieve_taskset(evaluator, taskset_ref)
+        return {
+            _task_name(ref): _build_view(build)
+            for ref, build in read_builds(evaluator, [member.root for member in taskset.tasks]).items()
+            if build is not None
+        }
+
+    def build_attempts(self, taskset_ref: str) -> dict[str, list[BuildView]]:
+        """Each task's default-platform image builds, newest first: the build ``runs submit`` follows, as
+        ``read_builds`` picks it, and its earlier attempts. Attempt numbers are shared by every platform of a task
+        revision, so only these records, not Job names, tell which attempts are the default platform's."""
+        evaluator = Evaluator.from_client(self.sdk())
+        attempts: dict[str, list[BuildView]] = {}
+        for member in _retrieve_taskset(evaluator, taskset_ref).tasks:
+            head, _, digest = member.root.partition("#")
+            workspace, _, name = head.partition("/")
+            page = evaluator.tasks.list_image_builds(name, revision=digest, workspace=workspace)
+            attempts[name] = [_build_view(build) for build in page.data if build.platform is None]
+        return attempts
 
     def job_pods(self, cap: float = 30) -> list[JobPod]:
         """The pods of this workspace's Jobs, without storage cleanup, that exist now or were seen by an earlier call;
@@ -658,21 +677,38 @@ class RunDriver:
             self._sample_job_pods()
 
     def taskset_builds(self, taskset_ref: str | None) -> set[str]:
-        """The image-build Jobs of a taskset's tasks: each task's newest build. Empty without a ref, or on error."""
+        """The image-build Jobs a failed call can blame: every default-platform attempt of each task whose newest
+        build isn't ready. Once a task's build is ready, its earlier failed attempts didn't fail the call. Empty
+        without a ref, or on error."""
         if not taskset_ref:
             return set()
         try:
-            return {build.job for build in self.snapshot(taskset_ref).values() if build.job}
+            attempts = self.build_attempts(taskset_ref)
         except Exception:  # noqa: BLE001 - only narrows a diagnostic
             return set()
+        return {
+            build.job
+            for builds in attempts.values()
+            if builds and builds[0].status != "ready"
+            for build in builds
+            if build.job
+        }
+
+    def bundle_jobs(self, run_id: str, bundle: BundleJob | None) -> set[str]:
+        """The run's bundle Jobs: each attempt up to ``bundle``'s that exists. The controller skips a name whose
+        create left it unreadable, so a missing attempt is no Job of the run."""
+        if bundle is None:
+            return set()
+        names = (bundle_job_name(run_id, attempt) for attempt in range(1, bundle.attempt))
+        return {name for name in names if self.job_status(name) is not None} | {bundle.job}
 
     def build_failure(self, step: str, since: datetime, builds: Collection[str]) -> str | None:
         """Why one of ``builds``, the image-build Jobs the failed call started, failed at or after ``since``, when
         one did: ``[image-build] <job>: <error>``.
 
-        Only the call's own builds count: another submission's failed build, or an older one in a reused workspace
-        (``NHX_E2E_WORKSPACE``), must not stand in for an unrelated failure; with no builds known, the call's own
-        error stands. Each failure records the pods matched to its own Job.
+        Only the call's own builds count: another submission's failed build, another platform's, or an older one in a
+        reused workspace (``NHX_E2E_WORKSPACE``), must not stand in for an unrelated failure; with no builds known,
+        the call's own error stands. Each failure records the pods matched to its own Job.
 
         A failed image-build Job leaves its build "building" until ``JOB_GRACE`` ends, so ``runs submit`` and
         ``build-images --wait`` fail late, by timeout or exit code, without the cause. This reads it from the
@@ -687,15 +723,12 @@ class RunDriver:
                 query_params={"filter": {"name": {"$like": "task-image-build-%"}}, "page_size": 100},
             )
             after = since - _CLOCK_SKEW
-            # A build retries as task-image-build-<key>-<attempt>, and a task's newest build may be a later attempt
-            # still running: its earlier, failed attempts share the key.
-            keys = {_build_key(name) for name in builds if _build_key(name)}
             failed = [
                 job
                 for job in page.page().items
                 if _value(job.status) == "error"
                 and _aware(job.created_at) >= after
-                and (job.name in builds or job.id in builds or _build_key(job.name) in keys)
+                and (job.name in builds or job.id in builds)
             ]
             if not failed:
                 return None
@@ -1028,13 +1061,15 @@ def check_workload_identity(
         )
 
 
-def builds_since(snapshot: Snapshot, since: datetime) -> set[str]:
-    """The image-build Jobs of builds created at or after ``since``: the ones a submit started, not cache hits."""
-    after = since - _CLOCK_SKEW
+def build_jobs(attempts: Mapping[str, Sequence[BuildView]], since: datetime | None = None) -> set[str]:
+    """The image-build Jobs of every attempt, or with ``since`` of the attempts created at or after it: the ones a
+    submit started, not cache hits."""
+    after = since - _CLOCK_SKEW if since is not None else None
     return {
         build.job
-        for build in snapshot.values()
-        if build.job and build.created_at is not None and _aware(build.created_at) >= after
+        for builds in attempts.values()
+        for build in builds
+        if build.job and (after is None or (build.created_at is not None and _aware(build.created_at) >= after))
     }
 
 
