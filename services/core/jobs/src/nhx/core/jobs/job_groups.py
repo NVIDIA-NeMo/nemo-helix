@@ -331,12 +331,13 @@ class JobGroupControllerState(BaseModel):
         )
 
     def admit_attempt(self, job_id: str, attempt_id: str, limit: int | None) -> bool:
+        """Reserve a group slot. Return False only when the exact Attempt already holds it."""
         entry = self._find_member_by_job_id(job_id)
         if entry is None:
-            return False
+            raise JobGroupTransitionError("The Job is not recorded as a JobGroup member")
         member_key, member = entry
         if member.attempt_id != attempt_id:
-            return False
+            raise JobGroupTransitionError("The Attempt is not recorded for the JobGroup member")
         if self.status not in {JobGroupStatus.PENDING, JobGroupStatus.ACTIVE}:
             raise JobGroupTransitionError("The JobGroup is no longer accepting dispatch")
         if not isinstance(member.progress, (_Tracking, _Admitted)):
