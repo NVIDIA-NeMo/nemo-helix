@@ -151,7 +151,11 @@ def param_count(
             mamba_params = num_mamba_layers * (mamba_layer + d_model)  # +norm
             attn_params = num_attn_layers * (attn_per_layer + d_model)  # +norm
             mlp_params = num_mlp_layers * (ffn_multiplier * d_model * d_ff + d_model)  # +norm
-            moe_params = num_moe_layers * (_moe_block_params(d_model, d_ff, ffn_multiplier, moe_config) + d_model)
+            moe_params = (
+                num_moe_layers * (_moe_block_params(d_model, d_ff, ffn_multiplier, moe_config) + d_model)
+                if num_moe_layers
+                else 0
+            )
             total_layers = mamba_params + attn_params + mlp_params + moe_params
         else:
             # Combined architecture: Mamba/Attention + FFN in each layer

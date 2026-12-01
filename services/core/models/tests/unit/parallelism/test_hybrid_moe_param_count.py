@@ -110,3 +110,11 @@ def test_experts_that_do_not_fill_the_stack_leave_the_hybrid_count_unchanged() -
     without_experts = param_count(16, 1024, 4096, 32_000, True, None, mamba.model_dump(), 8, 8, True)
 
     assert with_experts == without_experts
+
+
+def test_a_dense_interleaved_stack_with_mlp_blocks_needs_no_moe_config() -> None:
+    mamba = {"is_hybrid": True, "num_mamba_layers": 8, "num_attention_layers": 2, "num_mlp_layers": 6}
+
+    total = param_count(16, 1024, 4096, 32_000, True, None, mamba, 8, 8, True)
+
+    assert total > 32_000 * 1024
