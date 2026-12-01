@@ -110,6 +110,8 @@ export interface IntakeSpansTableProps {
   defaultPageSize?: number;
   showTraceColumn?: boolean;
   showHierarchy?: boolean;
+  /** Pins every request to this agent. */
+  agentName?: string;
   /** Override span row click. `null` disables interaction entirely (no cursor-pointer). */
   onRowClick?: ((span: SpanTableRow) => void) | null;
 }
@@ -139,6 +141,7 @@ const SeededIntakeSpansTable: FC<
   defaultPageSize,
   showTraceColumn = true,
   showHierarchy = false,
+  agentName,
   onRowClick,
   defaultStartedAtFilter,
 }) => {
@@ -185,6 +188,7 @@ const SeededIntakeSpansTable: FC<
       filter: {
         ...((dataViewState.apiFilter.filter ?? {}) as SpanFilter),
         ...(fixedFilter ?? {}),
+        ...(agentName ? { agent_name: agentName } : {}),
       },
       mode,
       page: dataViewState.pagination.state.pageIndex + 1,
@@ -381,7 +385,18 @@ const SeededIntakeSpansTable: FC<
                 onClearFilters={dataViewState.resetFilters}
               />
             ) : (
-              <EntityEmptyState entity="telemetrySpans" variant="first-use" workspace={workspace} />
+              <>
+                <EntityEmptyState
+                  entity="telemetrySpans"
+                  variant="first-use"
+                  workspace={workspace}
+                />
+                {agentName && (
+                  <Text kind="body/regular/sm" className="mt-4 text-center text-secondary">
+                    {`Spans match on agent name ${agentName}.`}
+                  </Text>
+                )}
+              </>
             ),
         },
       }}

@@ -12,6 +12,7 @@ import { getSortParamWithWhitelist } from '@nemo/common/src/utils/query';
 import { LayoutColumns } from '@nemo/icons/icons';
 import type { Trace, TraceFilter, TraceSortField } from '@nemo/sdk/generated/platform/schema';
 import { useListTraces } from '@nemo/sdk/generated/platform/traces';
+import { Text } from '@nvidia/foundations-react-core';
 import {
   isDefaultStartedAtFilter,
   makeDefaultStartedAtFilter,
@@ -28,18 +29,21 @@ import { type FC, useState } from 'react';
 
 // Module-level so its identity is stable: DataView rebuilds columns, and remounts every cell,
 // whenever makeColumns changes.
-const makeTraceColumns = makeIntakeTraceColumns({
+const traceColumnOptions = {
   traceIdFilter: true,
   sessionIdFilter: true,
   statusFilter: true,
-  agentNameFilter: true,
   startedAtSort: true,
   startedAtFilter: true,
-});
+};
+const makeTraceColumns = makeIntakeTraceColumns({ ...traceColumnOptions, agentNameFilter: true });
+const makePinnedTraceColumns = makeIntakeTraceColumns(traceColumnOptions);
 
 export interface IntakeTracesTableProps {
   workspace?: string;
   slotEndPortalTargetId?: string;
+  /** Pins every request to this agent and drops the agent-name column filter. */
+  agentName?: string;
 }
 
 export const IntakeTracesTable: FC<IntakeTracesTableProps> = (props) => {
@@ -55,7 +59,7 @@ export const IntakeTracesTable: FC<IntakeTracesTableProps> = (props) => {
 
 const SeededIntakeTracesTable: FC<
   IntakeTracesTableProps & { defaultStartedAtFilter: StartedAtFilterEntry }
-> = ({ workspace: workspaceProp, slotEndPortalTargetId, defaultStartedAtFilter }) => {
+> = ({ workspace: workspaceProp, slotEndPortalTargetId, agentName, defaultStartedAtFilter }) => {
   const openRow = useRowNavigation();
   const routeWorkspace = useWorkspaceFromPathIfExists();
   const workspace = workspaceProp ?? routeWorkspace;
@@ -80,7 +84,10 @@ const SeededIntakeTracesTable: FC<
   } = useListTraces(
     requestWorkspace,
     {
-      filter: (dataViewState.apiFilter.filter ?? {}) as TraceFilter,
+      filter: {
+        ...((dataViewState.apiFilter.filter ?? {}) as TraceFilter),
+        ...(agentName ? { agent_name: agentName } : {}),
+      },
       mode: 'preview',
       page: dataViewState.pagination.state.pageIndex + 1,
       page_size: dataViewState.pagination.state.pageSize,
@@ -110,7 +117,7 @@ const SeededIntakeTracesTable: FC<
   return (
     <IntakeTelemetryDataView<Trace>
       dataViewState={dataViewState}
-      makeColumns={makeTraceColumns}
+      makeColumns={agentName ? makePinnedTraceColumns : makeTraceColumns}
       slotEndPortalTargetId={slotEndPortalTargetId}
       toolbarSlotEnd={
         <EditColumnsMenu
@@ -143,11 +150,18 @@ const SeededIntakeTracesTable: FC<
                 onClearFilters={dataViewState.resetFilters}
               />
             ) : (
-              <EntityEmptyState
-                entity="telemetryTraces"
-                variant="first-use"
-                workspace={workspace}
-              />
+              <>
+                <EntityEmptyState
+                  entity="telemetryTraces"
+                  variant="first-use"
+                  workspace={workspace}
+                />
+                {agentName && (
+                  <Text kind="body/regular/sm" className="mt-4 text-center text-secondary">
+                    {`Traces match on agent name ${agentName}.`}
+                  </Text>
+                )}
+              </>
             ),
         },
       }}
