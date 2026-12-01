@@ -1261,6 +1261,30 @@ def test_build_failure_without_a_kube_context_uses_the_jobs_error_details(tmp_pa
     )
 
 
+def test_build_failure_names_an_earlier_failed_attempt_of_a_retrying_build(tmp_path: Path) -> None:
+    """The taskset's newest build can be a later attempt still running; its failed attempts share the key."""
+    jobs = jobs_api(
+        job_body("task-image-build-0123456789abcdef-1", "error", "j1"),
+        job_body("task-image-build-0123456789abcdef-2", "error", "j2"),
+        job_body("task-image-build-0123456789abcdef-3", "active", "j3"),
+        job_body("task-image-build-fedcba9876543210-1", "error", "j9"),  # another task's build: not this call's
+    )
+    driver, _ = make_driver(
+        tmp_path,
+        lambda args, timeout: done(),
+        Clock(),
+        client=jobs,
+        kube_context="kind-e2e",
+        kubectl=job_kubectl(pod_body("p1", "task-image-build-0123456789abcdef-1"), log=DENIED_LOG),
+    )
+
+    failure = driver.build_failure("build", SINCE, {"task-image-build-0123456789abcdef-3"})
+
+    assert failure is not None and failure.startswith("[image-build] task-image-build-0123456789abcdef-")
+    jobs_named = [f["job"] for f in evidence_file(driver)["build"]["image_build_failures"]]
+    assert jobs_named == ["task-image-build-0123456789abcdef-1", "task-image-build-0123456789abcdef-2"]
+
+
 def test_build_failure_ignores_a_failed_build_from_before_the_call(tmp_path: Path) -> None:
     """A reused workspace keeps older failed builds; they must not stand in for this call's failure."""
     old = job_body("task-image-build-old-1", "error", "j", created_at="2025-12-31T23:00:00Z")

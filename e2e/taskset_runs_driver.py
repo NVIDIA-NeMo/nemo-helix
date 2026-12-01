@@ -104,8 +104,16 @@ def _kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess
     return subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=timeout, check=False)
 
 
+#: An image-build Job's name (``nemo_evals.image_builds.models``): the task revision's key, then the attempt.
+_BUILD_JOB = re.compile(r"^task-image-build-([0-9a-f]+)-[0-9]+$")
 #: How far the cluster's clock may run behind the test's when ``build_failure`` compares Job creation times.
 _CLOCK_SKEW = timedelta(seconds=5)
+
+
+def _build_key(job_name: str) -> str | None:
+    """``task-image-build-<key>-<attempt>``'s key: one per task revision, shared by every attempt."""
+    match = _BUILD_JOB.match(job_name)
+    return match.group(1) if match else None
 
 
 def _aware(moment: datetime) -> datetime:
@@ -681,12 +689,15 @@ class RunDriver:
                 query_params={"filter": {"name": {"$like": "task-image-build-%"}}, "page_size": 100},
             )
             after = since - _CLOCK_SKEW
+            # A build retries as task-image-build-<key>-<attempt>, and a task's newest build may be a later attempt
+            # still running: its earlier, failed attempts share the key.
+            keys = {_build_key(name) for name in builds if _build_key(name)}
             failed = [
                 job
                 for job in page.page().items
                 if _value(job.status) == "error"
                 and _aware(job.created_at) >= after
-                and (job.name in builds or job.id in builds)
+                and (job.name in builds or job.id in builds or _build_key(job.name) in keys)
             ]
             if not failed:
                 return None
