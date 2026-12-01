@@ -319,6 +319,8 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
 
         {manifest && victimImageRequired ? (
           <VictimImagePanel
+            // A build's state belongs to its manifest: reset it when the route switches manifests.
+            key={`${workspace}/${agentHardenerManifestName}`}
             workspace={workspace}
             manifestName={agentHardenerManifestName}
             victimImage={manifest.victim_image ?? ''}
