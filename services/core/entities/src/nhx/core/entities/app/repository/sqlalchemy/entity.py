@@ -9,6 +9,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 from nhx.common.api.filter import FilterOperation
 from nhx.common.entities import ALL_WORKSPACES
+from nhx.core.entities.app.database import QuerySummary
 from nhx.core.entities.app.repository.entity import EntityRepositoryInterface
 from nhx.core.entities.app.repository.exceptions import (
     EntityNotFoundError,
@@ -175,7 +176,8 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
     ) -> Optional[Entity]:
         """Get an entity by id."""
         async with self._get_session(session) as sess:
-            result = await sess.execute(select(DBEntity).where(DBEntity.id == entity_id))
+            query = select(DBEntity).where(DBEntity.id == entity_id)
+            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.ENTITY_BY_ID))
             db_entity = result.scalar_one_or_none()
             if db_entity is None:
                 return None
@@ -207,7 +209,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             else:
                 query = query.where(DBEntity.parent == parent)
 
-            result = await sess.execute(query)
+            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.ENTITY_BY_NAME))
             db_entity = result.scalar_one_or_none()
 
             if db_entity is None:
@@ -251,7 +253,9 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 query = query.where(filter_op.apply(filter_repo))
 
             count_query = select(func.count()).select_from(query.subquery())
-            total_result = await sess.execute(count_query)
+            total_result = await sess.execute(
+                count_query.execution_options(entities_query_summary=QuerySummary.ENTITY_COUNT)
+            )
             total = total_result.scalar() or 0
 
             if sort is not None:
@@ -264,7 +268,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             query = query.order_by(DBEntity.id.asc())
             query = query.offset((page - 1) * page_size).limit(page_size)
 
-            result = await sess.execute(query)
+            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.ENTITY_PAGE))
             db_entities = result.scalars().all()
 
             entities = [self.field_policy.project(entity.to_pydantic()) for entity in db_entities]

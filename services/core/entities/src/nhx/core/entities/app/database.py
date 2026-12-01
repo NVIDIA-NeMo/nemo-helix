@@ -4,19 +4,43 @@
 """Database engine and session management for Entities service."""
 
 import asyncio
+from collections.abc import Callable
+from enum import StrEnum
 from time import perf_counter
 from weakref import WeakKeyDictionary
 
 import aiosqlite
 from nhx.core.entities.config import EntitiesConfig
 from opentelemetry.metrics import get_meter
+from opentelemetry.trace import Span
 from sqlalchemy import event, exc
-from sqlalchemy.engine import Connection, ExceptionContext, ExecutionContext
+from sqlalchemy.engine import Connection, Dialect, Engine, ExceptionContext, ExecutionContext
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.sql.dml import Delete, Insert, Update
 from sqlalchemy.sql.selectable import SelectBase
 
 _OPERATION_NAMES = ((SelectBase, "SELECT"), (Insert, "INSERT"), (Update, "UPDATE"), (Delete, "DELETE"))
+_entities_error_handlers: WeakKeyDictionary[Dialect, Callable[[ExceptionContext], None]] = WeakKeyDictionary()
+
+
+class QuerySummary(StrEnum):
+    """Bounded summaries for repository queries, independent of SQL or input values."""
+
+    ENTITY_BY_ID = "SELECT entities by ID"
+    ENTITY_BY_NAME = "SELECT entities by name"
+    ENTITY_PAGE = "SELECT entities page"
+    ENTITY_COUNT = "SELECT entities count"
+    WORKSPACE_BY_NAME = "SELECT workspaces by name"
+    WORKSPACE_PAGE = "SELECT workspaces page"
+    WORKSPACE_COUNT = "SELECT workspaces count"
+
+
+@event.listens_for(Engine, "handle_error")
+def _handle_entities_database_error(context: ExceptionContext) -> None:
+    # Class listeners run before the instrumentor's per-engine listener ends the SQL span.
+    handler = _entities_error_handlers.get(context.dialect)
+    if handler is not None:
+        handler(context)
 
 
 def create_async_engine_for_entities(
@@ -107,6 +131,9 @@ def _observe_database_operations(engine: AsyncEngine) -> None:
             if isinstance(context.invoked_statement, statement_class):
                 labels["db.operation.name"] = operation
                 break
+        summary = context.execution_options.get("entities_query_summary")
+        if isinstance(summary, QuerySummary):
+            labels["db.query.summary"] = summary.value
         if error_type is not None:
             labels["error.type"] = error_type
         duration.record(elapsed, attributes=labels)
@@ -133,10 +160,19 @@ def _observe_database_operations(engine: AsyncEngine) -> None:
     ) -> None:
         record(context)
 
-    @event.listens_for(engine.sync_engine, "handle_error")
     def handle_error(context: ExceptionContext) -> None:
-        if context.execution_context is not None:
-            record(context.execution_context, _database_error_type(context))
+        execution = context.execution_context
+        if execution is None:
+            return
+        error_type = _database_error_type(context)
+        record(execution, error_type)
+
+        # OpenTelemetry's SQLAlchemy instrumentor gives each execution its own span.
+        span = getattr(execution, "_otel_span", None)
+        if isinstance(span, Span) and span.is_recording():
+            span.set_attribute("error.type", error_type)
+
+    _entities_error_handlers[engine.dialect] = handle_error
 
 
 def _database_error_type(context: ExceptionContext) -> str:
