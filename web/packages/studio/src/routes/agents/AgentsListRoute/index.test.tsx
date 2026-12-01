@@ -3,6 +3,7 @@
 
 import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
+import { server } from '@studio/mocks/node';
 import { PluginContext } from '@studio/plugins/PluginContext';
 import { AgentsListRoute } from '@studio/routes/agents/AgentsListRoute';
 import { getAgentsListRoute } from '@studio/routes/utils';
@@ -11,6 +12,7 @@ import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { Link } from 'react-router';
 
 const workspace = workspace1.workspace;
@@ -101,5 +103,103 @@ describe('AgentsListRoute register deep link', () => {
 
     expect(await screen.findByRole('button', { name: 'Register Agent' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: /Register an agent/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('AgentsListRoute unregistered traced agents banner', () => {
+  const registered: { name?: string; config?: unknown }[] = [];
+
+  const mockTraces = (
+    agentNames: (string | undefined)[],
+    alreadyRegistered: string[] = [],
+    failedLookups: string[] = []
+  ) => {
+    registered.length = 0;
+    server.use(
+      http.get('*/apis/intake/v2/workspaces/:workspace/traces', () =>
+        HttpResponse.json({
+          data: agentNames.map((agent_name, index) => ({
+            trace_id: `t-${index}`,
+            root_span_id: `s-${index}`,
+            started_at: '2026-01-01T00:00:00Z',
+            ...(agent_name ? { agent_name } : {}),
+          })),
+        })
+      ),
+      http.get('*/apis/agents/v2/workspaces/:workspace/agents/:name', ({ params }) => {
+        const name = String(params['name']);
+        if (failedLookups.includes(name)) {
+          return new HttpResponse(null, { status: 500 });
+        }
+        return alreadyRegistered.includes(name) || registered.some((agent) => agent.name === name)
+          ? HttpResponse.json({ name, workspace })
+          : new HttpResponse(null, { status: 404 });
+      }),
+      http.post('*/apis/agents/v2/workspaces/:workspace/agents', async ({ request }) => {
+        const body = (await request.json()) as { name?: string; config?: unknown };
+        registered.push(body);
+        return HttpResponse.json({ ...body, workspace });
+      })
+    );
+  };
+
+  it('names each distinct unregistered agent seen in traces', async () => {
+    mockTraces(['billing-agent', 'billing-agent', 'research-agent', undefined]);
+    renderAgentsList(getAgentsListRoute(workspace));
+
+    expect(
+      await screen.findByText(
+        "2 agents are sending traces but aren't registered: billing-agent, research-agent."
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('leaves out agents that are registered or could not be checked', async () => {
+    mockTraces(
+      ['billing-agent', 'research-agent', 'support-agent'],
+      ['research-agent'],
+      ['support-agent']
+    );
+    renderAgentsList(getAgentsListRoute(workspace));
+
+    expect(
+      await screen.findByText("billing-agent is sending traces but isn't registered.")
+    ).toBeInTheDocument();
+  });
+
+  it('shows nothing when every traced agent is registered', async () => {
+    mockTraces(['research-agent'], ['research-agent']);
+    renderAgentsList(getAgentsListRoute(workspace));
+
+    expect(await screen.findByRole('button', { name: 'Register Agent' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/sending traces/)).not.toBeInTheDocument());
+  });
+
+  it('registers every listed agent without a config, then hides', async () => {
+    const user = userEvent.setup();
+    mockTraces(['billing-agent', 'research-agent']);
+    renderAgentsList(getAgentsListRoute(workspace));
+
+    await user.click(await screen.findByRole('button', { name: 'Register all' }));
+
+    await waitFor(() => expect(registered).toHaveLength(2));
+    expect(registered).toEqual(
+      expect.arrayContaining([
+        { name: 'billing-agent', config: {} },
+        { name: 'research-agent', config: {} },
+      ])
+    );
+    await waitFor(() => expect(screen.queryByText(/sending traces/)).not.toBeInTheDocument());
+  });
+
+  it('stays hidden once dismissed', async () => {
+    const user = userEvent.setup();
+    mockTraces(['billing-agent']);
+    renderAgentsList(getAgentsListRoute(workspace));
+
+    await screen.findByText(/sending traces/);
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+
+    expect(screen.queryByText(/sending traces/)).not.toBeInTheDocument();
   });
 });

@@ -18,6 +18,7 @@ import { CreateDeploymentModal } from '@studio/routes/agents/AgentsListRoute/Cre
 import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentModal';
 import { isNewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
+import { UnregisteredTracedAgentsBanner } from '@studio/routes/agents/AgentsListRoute/UnregisteredTracedAgentsBanner';
 import { getAgentDetailRoute, REGISTER_AGENT_SEARCH_PARAM } from '@studio/routes/utils';
 import { type FC, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -89,6 +90,7 @@ export const AgentsListRoute: FC = () => {
             </Button>
           }
         />
+        <UnregisteredTracedAgentsBanner workspace={workspace} />
         <AgentsTable
           onAgentRowClick={handleOpenDetails}
           onCreateDeployment={(agentName) => setCreateDeploymentAgent(agentName)}
