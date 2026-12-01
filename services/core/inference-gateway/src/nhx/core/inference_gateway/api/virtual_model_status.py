@@ -14,8 +14,10 @@ from functools import partial
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.models.types import ModelProviderStatus
 from nemo_helix_plugin.virtual_models.types import VirtualModelStatus
+from nhx.common.entities import EntityClient, EntityNotFoundError
 from nhx.common.entities.utils import parse_model_entity_ref
 from nhx.core.inference_gateway.api.authz import can_run_inference_in, model_ref_workspaces
+from nhx.core.inference_gateway.api.errors import raise_virtual_model_not_found
 from nhx.core.inference_gateway.api.model_cache import ModelCache
 
 _FAILED = {
@@ -51,3 +53,13 @@ async def virtual_model_status(virtual_model: VirtualModel, model_cache: ModelCa
     detail = f": {provider.status_message}" if provider.status_message else "."
     status = "unavailable" if provider.status in _FAILED else "unknown"
     return result(status=status, message=f"Provider '{provider_ref}' is {provider.status.value}{detail}")
+
+
+async def uncached_virtual_model_status(workspace: str, name: str, entity_client: EntityClient) -> VirtualModelStatus:
+    try:
+        await entity_client.get(VirtualModel, name=name, workspace=workspace)
+    except EntityNotFoundError:
+        raise_virtual_model_not_found(workspace, name)
+    return VirtualModelStatus(
+        virtual_model=f"{workspace}/{name}", status="unknown", message="The gateway hasn't loaded it yet."
+    )

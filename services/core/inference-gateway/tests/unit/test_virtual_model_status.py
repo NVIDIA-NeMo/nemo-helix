@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from unittest.mock import AsyncMock
+
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nemo_helix_plugin.inference_middleware_models import MiddlewareCall, VirtualModel
 from nemo_helix_plugin.models.types import ModelProviderStatus
+from nhx.common.entities import EntityNotFoundError
+from nhx.common.service.dependencies import get_entity_client
 from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.virtual_model_cache import VirtualModelCache
 
@@ -101,5 +106,23 @@ def test_custom_virtual_model(
     assert _status(client, "custom") == {"virtual_model": "e2e-test/custom", **expected}
 
 
-def test_missing_virtual_model_is_404(client: TestClient) -> None:
+def _entity_store_get(app: FastAPI, side_effect: object) -> None:
+    entity_client = AsyncMock()
+    entity_client.get.side_effect = side_effect
+    app.dependency_overrides[get_entity_client] = lambda: entity_client
+
+
+def test_missing_virtual_model_is_404(app: FastAPI, client: TestClient) -> None:
+    _entity_store_get(app, EntityNotFoundError("nope"))
+
     assert client.get(URL.format(name="nope")).status_code == 404
+
+
+def test_virtual_model_the_gateway_has_not_loaded_is_unknown(app: FastAPI, client: TestClient) -> None:
+    _entity_store_get(app, [VirtualModel(workspace="e2e-test", name="new")])
+
+    assert _status(client, "new") == {
+        "virtual_model": "e2e-test/new",
+        "status": "unknown",
+        "message": "The gateway hasn't loaded it yet.",
+    }

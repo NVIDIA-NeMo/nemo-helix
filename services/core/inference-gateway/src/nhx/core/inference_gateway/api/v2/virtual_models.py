@@ -54,11 +54,10 @@ from nhx.core.inference_gateway.api.dependencies import (
     global_model_cache,
     global_virtual_model_cache,
 )
-from nhx.core.inference_gateway.api.errors import raise_virtual_model_not_found
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
 from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.virtual_model_cache import VirtualModelCache
-from nhx.core.inference_gateway.api.virtual_model_status import virtual_model_status
+from nhx.core.inference_gateway.api.virtual_model_status import uncached_virtual_model_status, virtual_model_status
 from pydantic import Field
 
 logger = logging.getLogger(__name__)
@@ -426,15 +425,17 @@ async def get_virtual_model_status(
     name: str,
     model_cache: ModelCacheDep,
     virtual_model_cache: VirtualModelCacheDep,
+    entity_client: EntityClientDep,
 ) -> VirtualModelStatus:
     """Whether requests to a VirtualModel would reach a working provider.
 
     Answers from the routing data the gateway proxies with, so the provider it reports is the one
-    requests go to. Status is as fresh as the gateway's last cache refresh.
+    requests go to. Status is as fresh as the gateway's last cache refresh; a VirtualModel created
+    since then reports ``unknown``.
     """
     virtual_model = virtual_model_cache.get(workspace, name)
     if virtual_model is None:
-        raise_virtual_model_not_found(workspace, name)
+        return await uncached_virtual_model_status(workspace, name, entity_client)
     return await virtual_model_status(virtual_model, model_cache)
 
 

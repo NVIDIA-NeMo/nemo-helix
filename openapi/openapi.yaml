@@ -5066,7 +5066,10 @@ paths:
         Answers from the routing data the gateway proxies with, so the provider it
         reports is the one
 
-        requests go to. Status is as fresh as the gateway''s last cache refresh.'
+        requests go to. Status is as fresh as the gateway''s last cache refresh; a
+        VirtualModel created
+
+        since then reports ``unknown``.'
       operationId: get_virtual_model_status
       parameters:
       - name: workspace
