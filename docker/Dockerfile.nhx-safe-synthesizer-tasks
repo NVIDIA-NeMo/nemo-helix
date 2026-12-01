@@ -194,9 +194,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --requirements /tmp/safe-synthesizer-runtime.txt
 
 COPY pyproject.toml uv.lock ./
-# The sync below is not --frozen, so uv checks the lock and reads every path source,
-# including vendored wheels this image does not install.
-COPY third_party/wheels/ third_party/wheels/
 COPY packages/ packages/
 COPY plugins/nemo-safe-synthesizer plugins/nemo-safe-synthesizer
 
