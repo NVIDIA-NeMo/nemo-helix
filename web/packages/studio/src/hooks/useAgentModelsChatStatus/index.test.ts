@@ -9,7 +9,7 @@ import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelPr
 import { getVirtualModel } from '@nemo/sdk/generated/platform/virtual-models';
 import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { wrapper } from '@studio/tests/util/TestQueryClient';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 
 vi.mock('@nemo/sdk/generated/platform/virtual-models', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -95,6 +95,25 @@ describe('useAgentModelsChatStatus', () => {
     const { result } = render();
 
     await waitFor(() => expect(result.current.status).toBe('disabled'));
+  });
+
+  it('keeps polling a failing provider that omits the model so it can recover', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(modelsGetProvider).mockResolvedValueOnce({
+      ...provider(ModelProviderStatus.ERROR, 'down'),
+      served_models: [],
+    });
+
+    const { result } = render();
+    await waitFor(() => expect(result.current.status).toBe('disabled'));
+    vi.mocked(modelsGetProvider).mockResolvedValue({
+      ...provider(ModelProviderStatus.READY),
+      served_models: [],
+    });
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+
+    await waitFor(() => expect(result.current).toEqual({ status: 'enabled' }));
+    vi.useRealTimers();
   });
 
   it('disables chat when a model it calls does not exist', async () => {

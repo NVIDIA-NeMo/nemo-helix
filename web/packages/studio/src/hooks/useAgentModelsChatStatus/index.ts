@@ -9,11 +9,12 @@ import {
   type ProviderChatStatus,
 } from '@nemo/common/src/utils/models';
 import { getModelsGetModelQueryKey, modelsGetModel } from '@nemo/sdk/generated/platform/models';
+import type { ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import {
   getGetVirtualModelQueryKey,
   getVirtualModel,
 } from '@nemo/sdk/generated/platform/virtual-models';
-import { providerQueryOptions } from '@studio/hooks/useServedModel';
+import { NOT_READY_REFETCH_MS, providerQueryOptions } from '@studio/hooks/useServedModel';
 import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
@@ -58,7 +59,13 @@ export function useAgentModelsChatStatus(config: AgentConfig | undefined): Provi
 
   const entityIds = entities.flatMap(({ data }) => (data ? [toInferenceModelEntityId(data)] : []));
   const providers = useQueries({
-    queries: providerRefs.map((ref) => providerQueryOptions(ref, entityIds)),
+    queries: providerRefs.map((ref) => ({
+      ...providerQueryOptions(ref, entityIds),
+      refetchInterval: ({ state }: { state: { data?: ModelProvider } }) =>
+        state.data && getProviderChatStatus(state.data).status !== 'enabled'
+          ? NOT_READY_REFETCH_MS
+          : false,
+    })),
   });
 
   const missing = refs.find((_, index) => isNotFound(virtualModels[index]?.error));
