@@ -336,8 +336,10 @@ class TrainingSpec(AutomodelSchema):
             "Keyword arguments passed as-is to AutoProcessor.from_pretrained for a vision-language model. "
             "They set how the processor resizes images, and each processor reads different keys: "
             "min_num_patches and max_num_patches for Nemotron Omni, size for Qwen3-VL. "
-            "Each key must be one the model's processor config sets, or the job is rejected rather than "
-            "ignoring it. Rejected for text checkpoints."
+            "A key the model's processor config does not set is rejected rather than ignored, except "
+            "use_fast, which AutoProcessor itself reads. When the model records no processor config keys, "
+            "nothing is checked and a key the processor does not read is ignored. "
+            "Rejected for text checkpoints."
         ),
     )
     precision: Literal["bf16", "fp16", "fp32", "fp8"] | None = Field(
