@@ -116,9 +116,8 @@ def compute_tensor_parallel_size(
         name = getattr(model_entity, "name", None)
         model_ref = f"{workspace}/{name}" if workspace and name else "the model"
         raise ValueError(
-            f"Cannot choose --tensor-parallel-size for {gpu} GPUs: the spec of {model_ref} has no architecture "
-            "metadata (hidden_size, num_attention_heads). It is filled in shortly after the model is registered; "
-            "retry once it is populated, or set --tensor-parallel-size in executor_config.additional_args."
+            f"Cannot pick --tensor-parallel-size for {gpu} GPUs: {model_ref} has no model spec yet. "
+            "Retry once it is populated, or set --tensor-parallel-size in additional_args."
         )
 
     # num_kv_heads may be absent for non-GQA models; fall back to num_heads.
