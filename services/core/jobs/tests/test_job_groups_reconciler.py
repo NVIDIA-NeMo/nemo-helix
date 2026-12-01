@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from httpx import Response
+from httpx import AsyncClient, Response
 from nemo_helix_plugin.client.errors import InternalServerError, PermissionDeniedError
 from nemo_helix_plugin.entities.types import EntityUpdate
 from nemo_helix_plugin.jobs.spec import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
@@ -346,21 +346,22 @@ async def test_scheduler_reserves_slots_only_for_admitted_attempts(
     )
     sync_store.update.assert_not_called()
 
-    standalone = await store.create(
+    untracked = await store.create(
         HelixJobAttempt(
-            name="att-standalone",
+            name="att-untracked",
             job=job.id,
             workspace=job.workspace,
             seq=1,
             platform_spec=job.platform_spec,
         )
     )
-    standalone_job = job.model_copy(update={"current_attempt_id": standalone.id})
+    untracked_job = job.model_copy(update={"current_attempt_id": untracked.id})
     sync_store.reset_mock()
-    sync_store.get_by_id.side_effect = [standalone_job, group]
-    sync_store.find_one.return_value = standalone
-    standalone_step = step.model_copy(update={"attempt_id": standalone.id})
-    admission.reserve(standalone_step, job_id=first.job_id, current_attempt_id=standalone.id)
+    sync_store.get_by_id.side_effect = [untracked_job, group]
+    sync_store.find_one.return_value = untracked
+    untracked_step = step.model_copy(update={"attempt_id": untracked.id})
+    with pytest.raises(AdmissionDeferred, match="Attempt is not recorded"):
+        admission.reserve(untracked_step, job_id=first.job_id, current_attempt_id=untracked.id)
     sync_store.update.assert_not_called()
 
     attempt.status = HelixJobStatus.COMPLETED
@@ -440,6 +441,35 @@ async def test_retry_of_missing_job_only_recreates_members_without_an_attempt(
         assert (await store.get_by_id(HelixJob, replacement)).parent == group.id
 
 
+async def test_direct_rerun_of_failed_group_member_returns_conflict(
+    test_client: AsyncClient,
+    reconciler: JobGroupReconciler,
+    mock_dispatcher: JobDispatcher,
+    group: HelixJobGroup,
+) -> None:
+    store = mock_dispatcher.store
+    for _ in range(4):
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    member = group.member_state(0)
+    assert member.job_id is not None and member.attempt_id is not None
+    job = await store.get_by_id(HelixJob, member.job_id)
+    assert job.current_attempt_id == member.attempt_id
+    attempt = await store.get_by_id(HelixJobAttempt, member.attempt_id)
+    attempt.status = HelixJobStatus.ERROR
+    await store.update(attempt)
+    job.status = HelixJobStatus.ERROR
+    await store.update(job)
+
+    response = await test_client.post(f"/apis/jobs/v2/workspaces/{job.workspace}/jobs/{job.id}/rerun")
+
+    assert response.status_code == 409
+    assert "Retry its JobGroup" in response.json()["detail"]
+    assert (await store.get_by_id(HelixJob, job.id)).current_attempt_id == attempt.id
+    assert [record.id for record in (await store.list(HelixJobAttempt, filter_obj={"job": job.id})).data] == [
+        attempt.id
+    ]
+
+
 async def test_scheduler_checks_capacity_and_group_version_before_dispatch(
     reconciler: JobGroupReconciler,
     mock_dispatcher: JobDispatcher,
@@ -508,6 +538,14 @@ async def test_scheduler_checks_capacity_and_group_version_before_dispatch(
     sync_store.find_one.return_value = earlier_attempt
     with pytest.raises(SchedulingDeferred, match="has settled"):
         admission.reserve(old_step, job_id=second.job_id, current_attempt_id=earlier_attempt.id)
+    sync_store.update.assert_not_called()
+
+    unrecorded_group = group.model_copy(deep=True)
+    del unrecorded_group.controller_state.members[1]
+    sync_store.get_by_id.side_effect = [job, unrecorded_group]
+    sync_store.find_one.return_value = attempt
+    with pytest.raises(AdmissionDeferred, match="not recorded as a JobGroup member"):
+        admission.reserve(step, job_id=job.id, current_attempt_id=attempt.id)
     sync_store.update.assert_not_called()
 
     sync_store.get_by_id.side_effect = [job, group]
