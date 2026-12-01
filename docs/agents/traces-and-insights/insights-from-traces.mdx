@@ -217,7 +217,11 @@ The command prints the saved Insights; `-f code` is not supported.
 Import is a sequence of client-side reads and writes, not an atomic server
 upsert. Avoid concurrent imports or analysis writes for the same agent: racing
 writers can create duplicates or overwrite newly added evidence. An API failure
-can leave earlier records saved; fix the failure and reimport the file.
+or interruption can leave earlier records saved. Before retrying, inspect the
+partially saved Insights and reconcile them if needed: an interrupted
+multi-record rename plan can make the same file ambiguous on retry, even without
+concurrent writers. Prevalidation of the complete plan does not guarantee that
+every committed prefix can be replayed automatically.
 
 </Warning>
 
