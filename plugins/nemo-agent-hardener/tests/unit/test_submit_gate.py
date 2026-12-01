@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from _doubles import SecretsStore
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
@@ -19,7 +20,7 @@ from nemo_agent_hardener_plugin.model_config import ANALYSIS_DEFAULT_BASE_URL, M
 from nemo_helix_plugin.client.errors import InternalServerError
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from nemo_helix_plugin.jobs import executor as executor_module
-from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
+from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError, HelixJobDependencyUnavailableError
 from nemo_helix_plugin.jobs.execution_profiles import DockerJobExecutionProfile, DockerJobExecutionProfileConfig
 
 _DECLARED = "SUBMIT_GATE_VICTIM_KEY"
@@ -97,9 +98,22 @@ async def test_missing_secret_refs_are_named_without_reading_any_value() -> None
     assert not any(path.endswith("/access") for path in store.paths)
 
 
-async def test_an_unreachable_secrets_store_is_not_reported_as_missing_secrets() -> None:
-    with pytest.raises(InternalServerError):
+async def test_an_unreachable_secrets_store_is_a_dependency_outage_not_missing_secrets() -> None:
+    with pytest.raises(HelixJobDependencyUnavailableError, match="Secrets store could not be read") as exc:
         await _compile(_manifest(secret_refs={"K": "default/k"}), SecretsStore(set(), status=503))
+    assert isinstance(exc.value.__cause__, InternalServerError)
+
+
+async def test_a_store_refusing_the_model_key_read_is_a_dependency_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(*_a: Any, **_k: Any) -> str:
+        raise InternalServerError(httpx.Response(503, request=httpx.Request("GET", "http://secrets")))
+
+    monkeypatch.setattr(run_module, "get_nemo_client", lambda **_k: object())
+    monkeypatch.setattr(_common, "resolve_model_key", refused)
+    models = WarGameModels(analysis=ModelChoice(model="m", base_url=ANALYSIS_DEFAULT_BASE_URL))
+
+    with pytest.raises(HelixJobDependencyUnavailableError):
+        await _compile(_manifest(), models=models)
 
 
 async def test_a_declared_secret_no_source_provides_is_rejected_with_the_fix() -> None:

@@ -77,6 +77,7 @@ from nemo_agent_hardener_plugin.model_config import (
 )
 from nemo_agent_hardener_plugin.model_preflight import Validation, validate_choice
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.client_provider import get_nemo_client
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
@@ -88,7 +89,7 @@ from nemo_helix_plugin.jobs.api_factory import (
     HelixJobStep,
     SubprocessExecutionProviderSpec,
 )
-from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
+from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError, HelixJobDependencyUnavailableError
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -223,7 +224,26 @@ async def _reject_bad_inputs(
 ) -> None:
     """Reject at submit what the job would otherwise fail on after queuing: missing secrets, unusable models.
 
-    Checks, cheapest first: every Secrets-store ref the run reads exists; on a host job, every victim secret
+    A Secrets store that cannot be read is a 503 to retry, not a rejected request.
+    """
+    try:
+        await _check_inputs(war_game, manifest, executor=executor, workspace=workspace, async_sdk=async_sdk)
+    except NemoClientError as exc:
+        logger.warning("could not read the Secrets store while checking a war-game submit", exc_info=True)
+        raise HelixJobDependencyUnavailableError(
+            "The Secrets store could not be read to check this war-game's secrets. Retry shortly."
+        ) from exc
+
+
+async def _check_inputs(
+    war_game: WarGameSpec,
+    manifest: AgentHardenerManifest | None,
+    *,
+    executor: ExecutorSpec,
+    workspace: str,
+    async_sdk: object,
+) -> None:
+    """Checks, cheapest first: every Secrets-store ref the run reads exists; on a host job, every victim secret
     the manifest declares has a source; and every user-chosen model answers with its key.
     """
     models = _merge_models(manifest.models if manifest else WarGameModels(), war_game.models or WarGameModels())
