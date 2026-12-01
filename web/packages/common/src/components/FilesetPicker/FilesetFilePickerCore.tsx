@@ -135,7 +135,6 @@ export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
           )}
         </FormField>
       ) : null}
-      {/* The duplicate-name check needs the listing, or an upload could overwrite a file. */}
       {value.filesetRef && uploadFile && isSuccess && fileset?.storage.type === 'local' ? (
         <FilesetFileUpload
           key={value.filesetRef}
