@@ -194,6 +194,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --requirements /tmp/safe-synthesizer-runtime.txt
 
 COPY pyproject.toml uv.lock ./
+COPY third_party/wheels/ third_party/wheels/
 COPY packages/ packages/
 COPY plugins/nemo-safe-synthesizer plugins/nemo-safe-synthesizer
 

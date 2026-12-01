@@ -429,13 +429,10 @@ override-dependencies = [
 
 ]
 
-[[tool.uv.index]]
-name = "data-designer-plugins"
-url = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/"
-explicit = true
-
 [tool.uv.sources]
-data-designer-retrieval-sdg = { index = "data-designer-plugins" }
+# Vendored: its only other host is a GitHub Release asset, which intermittently
+# serves an error page to CI. Bump by replacing the wheel and relocking.
+data-designer-retrieval-sdg = { path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" }
 nhx-auth = { workspace = true }
 nemo-anonymizer-plugin = { workspace = true }
 nemo-agent-hardener-plugin = { workspace = true }

@@ -1398,7 +1398,7 @@ provides-extras = ["test"]
 [[package]]
 name = "data-designer-retrieval-sdg"
 version = "0.2.1"
-source = { registry = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/" }
+source = { path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" }
 dependencies = [
     { name = "data-designer" },
     { name = "mcp" },
@@ -1408,9 +1408,19 @@ dependencies = [
     { name = "pyyaml" },
     { name = "starlette" },
 ]
-sdist = { url = "https://github.com/NVIDIA-NeMo/DataDesignerPlugins/releases/download/ddp-package-assets/data_designer_retrieval_sdg-0.2.1.tar.gz", hash = "sha256:cde3f8143b862eb38a01899ab2b6f7181a5ebac79c2db4f4e5c5495e5f6b076e" }
 wheels = [
-    { url = "https://github.com/NVIDIA-NeMo/DataDesignerPlugins/releases/download/ddp-package-assets/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl", hash = "sha256:5c2b5d7da3340ed730d03bc0163318fae96656e4e414e8907b295ab72ea6fffd" },
+    { filename = "data_designer_retrieval_sdg-0.2.1-py3-none-any.whl", hash = "sha256:5c2b5d7da3340ed730d03bc0163318fae96656e4e414e8907b295ab72ea6fffd" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "data-designer", specifier = ">=0.9.1" },
+    { name = "mcp", specifier = ">=1.29.0,<2" },
+    { name = "nltk", specifier = ">=3.10.2,<3.11" },
+    { name = "pyarrow", specifier = ">=24.0.0,<25" },
+    { name = "pydantic-settings", specifier = ">=2.14,<3" },
+    { name = "pyyaml", specifier = ">=6.0" },
+    { name = "starlette", specifier = ">=1.4.1,<2" },
 ]
 
 [[package]]
@@ -4661,7 +4671,7 @@ requires-dist = [
     { name = "data-designer", specifier = "==0.9.7" },
     { name = "data-designer", marker = "extra == 'data-designer-nemo'", specifier = "==0.9.7" },
     { name = "data-designer-nemo", editable = "packages/data_designer_nemo" },
-    { name = "data-designer-retrieval-sdg", marker = "extra == 'retrieval-sdg'", specifier = "==0.2.1", index = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/" },
+    { name = "data-designer-retrieval-sdg", marker = "extra == 'retrieval-sdg'", path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" },
     { name = "duckdb", marker = "extra == 'data-designer-nemo'" },
     { name = "duckdb", marker = "extra == 'test'" },
     { name = "fastapi" },
