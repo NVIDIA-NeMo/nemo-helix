@@ -165,7 +165,7 @@ brew install colima docker && colima start          # or Docker Desktop
 # without the gateway service, and the war-game needs the gateway. Pinned to a
 # release tag so the script can't change under you; matches the openshell>=0.1.2
 # the deployments plugin requires.
-curl -LsSf https://raw.githubusercontent.com/NVIDIA/OpenShell/v0.1.2/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.2/install.sh | sh
 openshell status                                     # expect "Status: Connected"
 ```
 
