@@ -31,11 +31,11 @@ Customizing this model is supported on NVIDIA Hopper or Blackwell GPUs, such as 
 | Max model length, as served | 114,688 |
 | Default Name | nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 |
 | Hugging Face | [BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16), [NVFP4](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4) |
-| NIM | [Nemotron 3.5 Super VL NIM](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/nemotron-3.5-super-vl-120b-a12b), base model only |
+| NIM | [Nemotron 3.5 Super VL NIM](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/nemotron-3.5-super-vl-120b-a12b), BF16 LoRA profile loads adapters; NVFP4 profiles serve the base model only |
 
 <Note>
 
-Train on the BF16 checkpoint. Automodel cannot dequantize the ModelOpt NVFP4 checkpoint. NVFP4 and the NIM serve the released base model only. Adapters and fine-tuned checkpoints are served on BF16.
+Train on the BF16 checkpoint. Automodel cannot dequantize the ModelOpt NVFP4 checkpoint. NVFP4 serves the released base model only. Adapters and fine-tuned checkpoints are served on BF16.
 
 </Note>
 
@@ -131,7 +131,7 @@ Upstream recipes. Only the CORD-v2 LoRA is measured on the platform. The other G
 
 ### Deployment Configuration
 
-Flags, LoRA hot-reload, merged checkpoints, and the weights volume: [Deploy Nemotron 3.5 Super VL](/documentation/models-and-inference/deploy-models#deploy-nemotron-super-vl). The [NIM](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/nemotron-3.5-super-vl-120b-a12b) serves the released base model only.
+Flags, LoRA hot-reload, merged checkpoints, and the weights volume: [Deploy Nemotron 3.5 Super VL](/documentation/models-and-inference/deploy-models#deploy-nemotron-super-vl). The [NIM](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/nemotron-3.5-super-vl-120b-a12b) loads adapters with its BF16 LoRA profile, and the recipe adapter scores the same on it as on vLLM.
 
 <a id="measured-uplift"></a>
 ### Measured Uplift
@@ -143,7 +143,8 @@ Platform CORD scores come from the [Vision LoRA on CORD-v2](/documentation/custo
 | Run | Upstream reference | Platform |
 | --- | --- | --- |
 | CORD-v2 LoRA, first 20 validation receipts, merged, step 199 | 8/20 exact, mean similarity 0.954, median 0.997 | 13/20 exact, mean similarity 0.986, median 1.0. Adapter not merged, step 299, hot-loaded on vLLM |
-| CORD-v2 LoRA, first 100 validation receipts, base model | | 0 exact, mean similarity 0.071. None of the outputs use the CORD tags |
-| CORD-v2 LoRA, first 100 validation receipts, adapter | | 47 exact (0.47), mean similarity 0.969, median 0.998. All 100 outputs use the CORD tags |
+| CORD-v2 LoRA, first 100 validation receipts, base model, served with vLLM | | 0 exact, mean similarity 0.071. None of the outputs use the CORD tags |
+| CORD-v2 LoRA, first 100 validation receipts, adapter, served with vLLM (4 GPUs) | | 47 exact (0.47), mean similarity 0.969, median 0.998. All 100 outputs use the CORD tags |
+| CORD-v2 LoRA, first 100 validation receipts, adapter, served with the NIM (2 GPUs, BF16 LoRA profile) | | 47 exact (0.47), mean similarity 0.967, median 0.998. All 100 outputs use the CORD tags |
 | Finance adapters | Headline numbers are in the [lora-finance cookbook](https://github.com/NVIDIA-NeMo/Nemotron/tree/main/usage-cookbook/Nemotron-3.5-Super-VL/lora-finance) | Not yet measured |
 | CLEVR-CoGenT GRPO, valA, 256 samples | 0.57 / 0.77 / 0.84 at steps 0 / 10 / 20. `gen_kl_error` about 0.006 to 0.009 | Not yet measured |
