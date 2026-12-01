@@ -20,7 +20,10 @@ ifeq ($(ARCH),arm64)
 	export BUILD_ARCH ?= linux/arm64
 endif
 PYTEST_EXTRA ?=
-# Default development toolchain versions. Keep these aligned with Flox; the
+TOOLCHAIN ?= mise
+export TOOLCHAIN
+
+# Default development toolchain versions. Keep these aligned with Mise; the
 # version-consistency checks validate them in pre-commit and CI.
 PYTHON_VERSION ?= 3.13
 UV_VERSION := 0.13.4
@@ -28,8 +31,7 @@ NODE_VERSION := 22.23.4
 PNPM_VERSION := 10.34.5
 GO_VERSION := 1.26.10
 BOOTSTRAP_CREATE_VENV ?= 1
-BOOTSTRAP_EXPECTED_VIRTUAL_ENV := $(CURDIR)/.venv
-BOOTSTRAP_ACTIVATION_REMINDER = if [ "$(TOOLCHAIN)" = "flox" ] && [ "$${FLOX_ENV_PROJECT:-}" != "$(CURDIR)" ]; then echo ""; echo "Next steps:"; echo "  flox -q activate"; echo "  nemo --help"; elif [ "$(TOOLCHAIN)" = "system" ] && [ "$${VIRTUAL_ENV:-}" != "$(BOOTSTRAP_EXPECTED_VIRTUAL_ENV)" ]; then echo ""; echo "Next steps:"; echo "  source .venv/bin/activate"; echo "  nemo --help"; fi
+BOOTSTRAP_SHELL ?= 1
 
 # Display platform info
 $(info local system architecture: $(PLATFORM)/$(ARCH))
@@ -211,6 +213,9 @@ clean-python: ## remove python virtual environment
 
 .PHONY: verify-python-version
 verify-python-version: verify-toolchain ## Verify Python version and install if necessary
+ifeq ($(TOOLCHAIN),mise)
+	mise install --locked uv
+endif
 	@echo "~~~~~~"
 	@echo "verifying python version"
 	$(UV) python find $(PYTHON_VERSION) || $(UV) python install $(PYTHON_VERSION)
@@ -256,41 +261,30 @@ bootstrap-python: verify-python-version verify-compiler ## Bootstrap Python depe
 		$(MAKE) bootstrap-plugins BOOTSTRAP_LOCAL_PLUGIN_DIRS="$(BOOTSTRAP_LOCAL_PLUGIN_DIRS)"; \
 	fi
 	@if [ "$(filter bootstrap-python,$(MAKECMDGOALS))" = "bootstrap-python" ]; then \
-		$(BOOTSTRAP_ACTIVATION_REMINDER); \
+		echo "Run the CLI with: script/uv run --frozen nemo --help"; \
 	fi
 
-TOOLCHAIN ?= flox
-FLOX ?= flox
-FLOX_QUIET ?= $(FLOX) -q
-ifeq ($(TOOLCHAIN),flox)
-ifeq ($(FLOX_ENV_PROJECT),$(CURDIR))
-FLOX_EXEC :=
-else
-FLOX_EXEC := $(FLOX_QUIET) activate --dir "$(CURDIR)" --
-endif
-else ifeq ($(TOOLCHAIN),system)
-FLOX_EXEC :=
-else
-$(error TOOLCHAIN must be either flox or system)
+ifeq ($(TOOLCHAIN),mise)
+TOOLCHAIN_EXEC := mise exec --
+else ifneq ($(TOOLCHAIN),system)
+$(error TOOLCHAIN must be either mise or system)
 endif
 UV := "$(CURDIR)/script/uv"
-ifeq ($(TOOLCHAIN),flox)
-FLOX_NODE_EXEC := $(FLOX_QUIET) activate --dir "$(CURDIR)/tools/nodejs" --
-NODE_EXEC := $(FLOX_NODE_EXEC)
-else
-NODE_EXEC := $(FLOX_EXEC)
-endif
+NODE_EXEC := $(TOOLCHAIN_EXEC)
 PNPM := $(NODE_EXEC) pnpm
 
+.PHONY: bootstrap-tools
+bootstrap-tools: ## Install the full locked developer toolchain
+ifeq ($(TOOLCHAIN),mise)
+	mise install --locked
+else
+	@$(MAKE) verify-toolchain
+endif
+
 .PHONY: verify-toolchain
-verify-toolchain: ## Verify the selected Flox or system toolchain
-ifeq ($(TOOLCHAIN),flox)
-	@if [ "$(FLOX_ENV_PROJECT)" = "$(CURDIR)" ]; then \
-		echo "Using the active Flox environment"; \
-	elif ! command -v "$(FLOX)" >/dev/null 2>&1; then \
-		echo "flox is required. Install it, then rerun this command."; \
-		exit 1; \
-	fi
+verify-toolchain: ## Verify Mise or the system toolchain is available
+ifeq ($(TOOLCHAIN),mise)
+	@command -v mise >/dev/null || { echo "Install Mise or use TOOLCHAIN=system." >&2; exit 1; }
 else
 	@bash script/verify-system-toolchain.sh
 endif
@@ -310,7 +304,7 @@ ifeq ($(TOOLCHAIN),system)
 endif
 	@$(PNPM) --version || { \
 		echo "pnpm not found."; \
-		echo "Install Flox or use TOOLCHAIN=system with pnpm on PATH."; \
+		echo "Run make bootstrap-studio or use TOOLCHAIN=system with pnpm on PATH."; \
 		exit 1; \
 	}
 
@@ -318,10 +312,14 @@ endif
 verify-node-version: verify-pnpm ## Verify pnpm and Node.js satisfy Studio's package engine
 	@echo "~~~~~~"
 	@echo "verifying Node.js version from web/package.json engines"
-	@$(FLOX_EXEC) bash script/verify-node-version.sh
+	@$(TOOLCHAIN_EXEC) bash script/verify-node-version.sh
 
 .PHONY: bootstrap-studio
-bootstrap-studio: verify-node-version ## Install web dependencies and build Studio assets for FastAPI
+bootstrap-studio: verify-toolchain ## Install web dependencies and build Studio assets for FastAPI
+ifeq ($(TOOLCHAIN),mise)
+	mise install --locked node pnpm
+endif
+	$(MAKE) verify-node-version
 	@echo "~~~~~~"
 	@echo "installing Studio web dependencies and building FastAPI assets"
 	cd web && CI=true $(PNPM) install --frozen-lockfile
@@ -344,13 +342,14 @@ bootstrap-plugins: .venv ## Install editable plugin packages not covered by the 
 		editable_args="$$editable_args -e $$plugin"; \
 	done; \
 	if [ -n "$$editable_args" ]; then \
-		. .venv/bin/activate && $(UV) pip install $$editable_args; \
+		$(UV) pip install --python .venv/bin/python $$editable_args; \
 	else \
 		echo "no local plugin packages configured, skipping"; \
 	fi
 
 .PHONY: bootstrap
-bootstrap: bootstrap-python ## Bootstrap the local dev environment, including Studio and plugin UI assets
+bootstrap: bootstrap-tools ## Bootstrap the local dev environment, including Studio assets
+	$(MAKE) bootstrap-python
 	@if ! $(MAKE) bootstrap-studio; then \
 		echo ""; \
 		echo "warning: optional Studio asset bootstrap did not complete."; \
@@ -366,7 +365,37 @@ bootstrap: bootstrap-python ## Bootstrap the local dev environment, including St
 		echo "  make build-plugin-web"; \
 	fi
 	@echo "bootstrap completed"
-	@$(BOOTSTRAP_ACTIVATION_REMINDER)
+	@if [ "$(BOOTSTRAP_SHELL)" = "1" ] && [ -z "$${CI:-}" ] && [ -t 0 ] && [ -t 1 ] && \
+		[ "$${VIRTUAL_ENV:-}" != "$(CURDIR)/.venv" ]; then \
+		$(MAKE) dev-shell; \
+	else \
+		echo "Open the development shell with: make dev-shell"; \
+	fi
+
+.PHONY: dev-shell
+dev-shell: ## Sync the Python environment and open the development shell
+	@unset MAKEFLAGS MFLAGS MAKELEVEL; \
+	shell="$${SHELL:-/bin/sh}"; \
+	case "$$shell" in \
+		fish|*/fish) \
+			init='mise activate fish | source'; \
+			if [ "$(TOOLCHAIN)" = "mise" ]; then \
+				exec "$$shell" --init-command="$$init"; \
+			fi; \
+			exec "$$shell" --init-command='source .venv/bin/activate.fish'; \
+			;; \
+	esac; \
+	export VIRTUAL_ENV="$(CURDIR)/.venv"; \
+	export PATH="$$VIRTUAL_ENV/bin:$$PATH"; \
+	if [ "$(TOOLCHAIN)" = "mise" ]; then \
+		mise run prepare-dev || exit $$?; \
+		exec mise en; \
+	fi; \
+	exec "$$shell"
+
+.PHONY: install-hooks
+install-hooks: ## Install Git hooks from this checkout after Python bootstrap
+	$(UV) run --frozen pre-commit install
 
 .PHONY: run
 run: build-policy ## Run the NeMo Helix locally with Docker job backend
@@ -402,13 +431,13 @@ check-copyright-headers: ## Checks to see if all copyright headers are appropria
 
 .PHONY: lint
 lint: ## Run all linters (licenses, openapi, config docs, python style/types, wheel metadata, auth config)
-	$(FLOX_EXEC) bash tools/lint/lint-all.sh
+	$(TOOLCHAIN_EXEC) bash tools/lint/lint-all.sh
 
 LINT_FIX_VERIFY ?= 0
 
 .PHONY: lint-fix
 lint-fix: ## Auto-fix lint issues (set LINT_FIX_VERIFY=1 to also run CI lint checks)
-	LINT_FIX_VERIFY=$(LINT_FIX_VERIFY) $(FLOX_EXEC) bash tools/lint/lint-fix.sh
+	LINT_FIX_VERIFY=$(LINT_FIX_VERIFY) $(TOOLCHAIN_EXEC) bash tools/lint/lint-fix.sh
 
 .PHONY: test-github-scripts
 test-github-scripts: verify-node-version ## Run unit tests for GitHub JavaScript scripts
@@ -416,7 +445,7 @@ test-github-scripts: verify-node-version ## Run unit tests for GitHub JavaScript
 		echo "Studio dependencies are required. Run make bootstrap-studio first."; \
 		exit 1; \
 	}
-	$(FLOX_NODE_EXEC) node --test .github/scripts/tests/*.test.cjs
+	$(TOOLCHAIN_EXEC) node --test .github/scripts/tests/*.test.cjs
 
 .PHONY: lint-github-scripts
 lint-github-scripts: verify-node-version ## Lint and format-check GitHub JavaScript scripts
@@ -424,8 +453,8 @@ lint-github-scripts: verify-node-version ## Lint and format-check GitHub JavaScr
 		echo "Studio dependencies are required. Run make bootstrap-studio first."; \
 		exit 1; \
 	}
-	$(FLOX_NODE_EXEC) web/node_modules/.bin/eslint --config .github/eslint.config.mjs .github/scripts --max-warnings 0
-	$(FLOX_NODE_EXEC) web/node_modules/.bin/prettier --check .github/scripts
+	$(TOOLCHAIN_EXEC) web/node_modules/.bin/eslint --config .github/eslint.config.mjs .github/scripts --max-warnings 0
+	$(TOOLCHAIN_EXEC) web/node_modules/.bin/prettier --check .github/scripts
 
 .PHONY: check-github-scripts
 check-github-scripts: test-github-scripts lint-github-scripts ## Test, lint, and format-check GitHub JavaScript scripts
@@ -688,22 +717,15 @@ test-markers: ## List all available pytest markers
 
 .PHONY: test-policy
 test-policy: ## Run OPA policy tests for auth service
-	@if ! command -v opa >/dev/null 2>&1; then \
-		echo ""; \
-		echo "ERROR: OPA (Open Policy Agent) is not installed."; \
-		echo ""; \
-		echo "For more info: https://www.openpolicyagent.org/docs/latest/#running-opa"; \
-		exit 1; \
-	fi
 	@echo "Running OPA policy tests..."
-	opa test services/core/auth/src/nhx/core/auth/app/policies services/core/auth/src/nhx/core/auth/app/policy_tests services/core/auth/src/nhx/core/auth/assets/static-authz.yaml -v
+	$(TOOLCHAIN_EXEC) opa test services/core/auth/src/nhx/core/auth/app/policies services/core/auth/src/nhx/core/auth/app/policy_tests services/core/auth/src/nhx/core/auth/assets/static-authz.yaml -v
 
 # Policy WASM bundle paths
 ASSETS_DIR := services/core/auth/src/nhx/core/auth/assets
 
 .PHONY: build-policy
 build-policy: ## Build OPA policies into WASM bundle
-	./script/build_policy_wasm.sh
+	$(TOOLCHAIN_EXEC) ./script/build_policy_wasm.sh
 
 .PHONY: check-policy
 check-policy: ## Verify WASM bundle is up-to-date with policies
@@ -722,12 +744,12 @@ check-policy: ## Verify WASM bundle is up-to-date with policies
 .PHONY: build-jobs-launcher
 build-jobs-launcher:
 	@echo "Building jobs launcher binary..."
-	cd services/core/jobs/jobs-launcher/ && $(FLOX_EXEC) ./build-manual.sh
+	cd services/core/jobs/jobs-launcher/ && $(TOOLCHAIN_EXEC) ./build-manual.sh
 
 .PHONY: test-jobs-launcher
 test-jobs-launcher:
 	@echo "Testing jobs launcher binary..."
-	cd services/core/jobs/jobs-launcher/ && $(FLOX_EXEC) go test ./... -v
+	cd services/core/jobs/jobs-launcher/ && $(TOOLCHAIN_EXEC) go test ./... -v
 
 .PHONY: test-e2e-docker
 test-e2e-docker: ## Run e2e tests using docker

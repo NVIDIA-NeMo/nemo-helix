@@ -101,14 +101,18 @@ This section is the **source checkout** path: use it to work on NeMo Helix itsel
 
 The steps below cover prerequisites install, service startup, provider registration, default/fast model selection, and optional sample workspace creation. Prefer them over the manual sections further down whenever the task fits:
 
-Before running `make bootstrap`, install Flox from the [Flox installation guide](https://flox.dev/docs/install-flox/install). Flox is the recommended source-development toolchain and does not need to be activated first. Contributors using a preinstalled host toolchain instead need the versions printed by `make toolchain-versions` and a C compiler; they must use `make TOOLCHAIN=system bootstrap`.
+Before running `make bootstrap`, install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer, GNU Make, and a C compiler. On macOS, Homebrew GNU Make is available as `gmake`. If you already have the tools listed by `make toolchain-versions`, use `make TOOLCHAIN=system bootstrap`.
 
 === "Interactive"
 
 ```bash
-make bootstrap           # installs Python deps, Studio assets, and plugins
-flox -q activate         # enter the managed development environment
-nemo setup               # interactive: configures models, then offers a sample workspace
+make bootstrap
+```
+
+Run the setup wizard inside the development shell:
+
+```bash
+nemo setup
 ```
 
 === "Non-interactive (CI)"
@@ -118,10 +122,15 @@ export OPENROUTER_API_KEY=sk-or-...
 nemo setup --auto --start-services --install-skills
 ```
 
-`make bootstrap` is the umbrella for three finer-grained targets — use these if you only need a subset:
+`make bootstrap` provisions the toolchain and dependencies. On an interactive terminal it opens the development shell, with `nemo` on `PATH` and a virtualenv prompt in Fish. Use `exit` to return to your original shell. CI and redirected runs skip opening the shell. To skip it explicitly, use `make BOOTSTRAP_SHELL=0 bootstrap`.
+
+Use these targets for individual steps:
 
 | Target | What it does |
 | --- | --- |
+| `make bootstrap-tools` | Installs the complete toolchain from `mise.lock` |
+| `make install-hooks` | Installs Git hooks after Python bootstrap |
+| `make dev-shell` | Opens Fish with Mise activation hooks, or prepares a subshell for other shells |
 | `make bootstrap-python` | Creates `.venv` and runs `uv sync` (Python deps + workspace packages) |
 | `make bootstrap-studio` | Installs web deps via `pnpm` and builds Studio assets for FastAPI |
 
@@ -129,24 +138,52 @@ nemo setup --auto --start-services --install-skills
 
 ### Toolchain: uv, Node.js, pnpm
 
-Flox pins all three — uv to satisfy `pyproject.toml`'s `required-version`, Node.js to match `.nvmrc`, and pnpm to match `web/package.json`. `make` invokes tools through Flox, so the pinned versions win over whatever is already on your PATH. Nothing is written to your shell rc.
+Mise supplies the exact tools declared in `mise.toml` and `mise.lock`. Bootstrap targets install tools explicitly.
 
-**Run `make bootstrap` before any other `make` target.** Targets such as `make test-unit`, `make update-licenses` and `make refresh-openapi` call uv through Flox. On a machine that does not have Flox yet, they fail like this:
+For daily work in Fish, activate Mise in your current shell:
 
-```text
-/bin/sh: flox: command not found
-make: *** [test-unit] Error 127
+```fish
+mise activate | source
 ```
 
-`make bootstrap` fixes it, as does `make verify-toolchain` on its own. CI uses `TOOLCHAIN=system` only after it has provisioned the matching toolchain explicitly.
+The entry hook checks the worktree's Python dependencies, synchronizes them when needed, installs missing Git hooks, and displays a welcome. Entry preparation and the Fish prompt label run only in interactive shells, so SSH `Match exec` commands do not launch development setup. Changes to `uv.lock` or workspace `pyproject.toml` files trigger another dependency check at the next prompt. Fish activates the worktree venv and shows its prompt label. Leaving the checkout restores the previous shell environment. Sync uses `--inexact` to preserve additional locally installed packages.
 
-That covers the `make` targets only. To run `uv` or `pnpm` directly, activate Flox first:
+If you add activation to `~/.config/fish/config.fish`, wrap it in
+`if status is-interactive` / `end` so noninteractive commands avoid shell
+integration overhead.
+
+`make dev-shell` opens a child Fish shell with this same activation. Other shells use a prepared subshell with `mise en`; use Mise's shell integration for ongoing directory and file-change hooks. Plain `mise en` loads tool paths and the venv but requires activation to run those hooks.
+
+`.miserc.toml` stops Mise config discovery at the parent of the current checkout, including nested worktrees. Make and Git hooks use `mise exec`. Each checkout has its own uv workspace, lockfile and `.venv`.
+
+From the checkout root, use the pinned tools directly:
 
 ```bash
-flox -q activate
+script/uv run --frozen nemo --help
+mise exec -- pnpm --version
 ```
 
-Without Flox, install the versions printed by `make toolchain-versions` and a C compiler, then run `make TOOLCHAIN=system bootstrap`. Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because the deployments service defaults to the Docker executor; it is not required for dependency bootstrap, remote/CLI-only use, or configs that omit or reconfigure deployments. See [docs/get-started/local-docker-and-executors.mdx](docs/get-started/local-docker-and-executors.mdx) for when jobs and agents use subprocess instead.
+The activation entry hook installs missing Git hooks. Run `make install-hooks`
+to install them explicitly after Python bootstrap. Linked worktrees can share
+a launcher tied to the installing checkout's Python, so use a durable checkout
+and keep its `.venv` available. The Helm, Studio, and toolchain checks call
+Mise directly. See [CONTRIBUTING.md](CONTRIBUTING.md#git-worktrees) for the
+worktree setup and validation details.
+
+The default tool store is `~/.local/share/mise/installs/`. Worktrees can share
+installed tools while selecting different versions. Automatic tool installation
+is disabled. Run `mise install --locked` after changing tool pins, and update
+`mise.lock` with `mise lock`. To retry a failed Python entry sync, run
+`mise run sync-python`. A new worktree may show a missing-venv warning before
+the entry hook creates it.
+
+Activation supplies pinned Node.js and pnpm. Web dependencies are installed
+by `make bootstrap-studio`. After web manifest or lockfile changes, run
+`pnpm install --frozen-lockfile` from `web/`. The Python watcher does not
+install JS dependencies or rebuild Studio. Use `mise deactivate` to disable
+Mise in the current shell, or `exit` to leave a development subshell.
+
+For preinstalled tools, match `make toolchain-versions` and run `make TOOLCHAIN=system bootstrap`. Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because the deployments service defaults to the Docker executor; it is not required for dependency bootstrap, remote/CLI-only use, or configs that omit or reconfigure deployments. See [docs/get-started/local-docker-and-executors.mdx](docs/get-started/local-docker-and-executors.mdx) for when jobs and agents use subprocess instead.
 
 If `nemo setup` is too high-level for the task (e.g. debugging startup, custom service set, custom plugin install after bootstrap), use the manual sections below.
 

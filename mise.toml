@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+min_version = "2026.11.15"
+
+[tools]
+uv = "0.13.4"
+node = "22.23.4"
+pnpm = "10.34.5"
+go = "1.26.10"
+actionlint = "1.7.12"
+shellcheck = "0.11.0"
+helm = "4.2.3"
+helm-docs = "1.14.2"
+kubeconform = "0.6.7"
+opa = "1.8.0"
+osv-scanner = "2.3.3"
+yq = "4.53.3"
+
+[env]
+UV_PYTHON = "3.13"
+
+[settings]
+auto_install = false
+lockfile_platforms = ["macos-arm64", "linux-x64", "linux-arm64"]
+python.uv_venv_auto = "source"
+
+[tasks.sync-python]
+description = "Synchronize this worktree's Python environment when needed"
+quiet = true
+run = '''
+if [ ! -x .venv/bin/python ] || ! script/uv sync --frozen --all-packages --inexact --check --quiet; then
+  echo "Synchronizing the Python environment with uv.lock..."
+  script/uv sync --frozen --all-packages --inexact
+fi
+'''
+
+[tasks.prepare-dev]
+description = "Prepare the worktree and welcome the developer"
+depends = ["sync-python"]
+quiet = true
+run = '''
+for hook in pre-commit pre-push commit-msg; do
+  hook_path="$(git rev-parse --git-path "hooks/$hook")"
+  if [ ! -x "$hook_path" ]; then
+    script/uv run --frozen pre-commit install
+    break
+  fi
+done
+if [ -t 2 ] && command -v gum >/dev/null 2>&1 &&
+  gum style --foreground '#76B900' --border rounded --padding '0 2' 'NeMo Helix'; then
+  :
+else
+  printf '\nNeMo Helix\n'
+fi
+printf '\n  nemo --help      Explore the CLI\n  make test-unit  Run Python unit tests\n  exit            Leave the development shell\n\n'
+'''
+
+[[hooks.enter]]
+shell = "fish"
+script = '''
+# Homebrew also activates Mise in noninteractive Fish (including SSH Match exec).
+if status is-interactive
+  MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev
+end
+'''
+
+[[hooks.enter]]
+shell = "bash"
+script = '''
+case $- in
+  *i*) MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev ;;
+esac
+'''
+
+[[hooks.enter]]
+shell = "zsh"
+script = '''
+case $- in
+  *i*) MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev ;;
+esac
+'''
+
+[[hooks.cd]]
+shell = "fish"
+script = '''
+# Entry preparation can create the venv after Mise first calculates PATH.
+if status is-interactive; and test -x "$MISE_PROJECT_ROOT/.venv/bin/python"; and test "$VIRTUAL_ENV" != "$MISE_PROJECT_ROOT/.venv"
+  mise env --shell fish | source
+end
+if status is-interactive; and not functions -q __nemo_helix_fish_prompt
+  functions -c fish_prompt __nemo_helix_fish_prompt
+  function fish_prompt
+    set -l prompt (__nemo_helix_fish_prompt)
+    if set -q VIRTUAL_ENV
+      printf '(NeMo Helix) '
+    end
+    string join -- \n $prompt
+  end
+end
+'''
+
+[[hooks.leave]]
+shell = "fish"
+script = '''
+if functions -q __nemo_helix_fish_prompt
+  functions -e fish_prompt
+  functions -c __nemo_helix_fish_prompt fish_prompt
+  functions -e __nemo_helix_fish_prompt
+end
+'''
+
+[[watch_files]]
+patterns = ["uv.lock", "pyproject.toml", "packages/**/pyproject.toml", "plugins/**/pyproject.toml", "services/**/pyproject.toml"]
+task = "sync-python"

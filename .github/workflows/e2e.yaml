@@ -75,11 +75,7 @@ jobs:
         # Test failures must fail CI status, not block consumers of a valid WASM.
         continue-on-error: true
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
-        with:
-          dir: ./tools/open-policy-agent
-          command: |
-            opa test services/core/auth/src/nhx/core/auth/app/policies services/core/auth/src/nhx/core/auth/app/policy_tests services/core/auth/src/nhx/core/auth/assets/static-authz.yaml -v
+        run: mise exec -- make test-policy
 
   python-auth-idp-static-test:
     name: Python auth-idp static tests

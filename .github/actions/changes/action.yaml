@@ -158,10 +158,12 @@ runs:
             - 'uv.lock'
             - 'third_party/wheels/**'  # vendored wheels that uv.lock installs by path
             - '.pre-commit-config.yaml'
-            - '.flox/**'
-            - 'tools/common/**'
-            - 'tools/osv-scanner/**'
-            - 'tools/python/**'
+            - 'mise.toml'
+            - 'mise.lock'
+            - '.miserc.toml'
+            - 'script/uv'
+            - '.github/actions/setup-mise/**'
+            - '.github/actions/build-policy-wasm/**'
           agents-harnesses:
             - 'script/dev-install-hermes.sh'
             - 'plugins/nemo-agents/**'
@@ -265,7 +267,9 @@ runs:
           web-studio:
             - 'web/**'
             - '.nvmrc'
-            - 'tools/nodejs/**'
+            - 'mise.toml'
+            - 'mise.lock'
+            - '.miserc.toml'
             # Studio inlines these at build time (see web/packages/studio/tsconfig.json).
             - 'plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/references/**'
           # Lives outside web/, so pnpm's changed-package filter never selects Studio for it.
@@ -343,9 +347,12 @@ runs:
             - 'packages/nhx_build_tools/**'
             - 'packages/sandboxed_gym/**'
           helm:
+            - 'mise.toml'
+            - 'mise.lock'
+            - '.miserc.toml'
+            - '.github/actions/setup-mise/**'
             - 'k8s/**'
             - 'tools/lint/lint-helm.sh'
-            - 'tools/helm/**'
             - '.github/workflows/ci.yaml'
             - '.github/actions/changes/action.yaml'
             - '.pre-commit-config.yaml'
@@ -384,7 +391,10 @@ runs:
             - '**/testdata/**'
             - '.github/scripts/go-modules.sh'
             - 'docker/base/Dockerfile.nhx-jobs-launcher'
-            - 'tools/go/**'
+            - 'mise.toml'
+            - 'mise.lock'
+            - '.miserc.toml'
+            - '.github/actions/setup-mise/**'
             - '.github/workflows/ci.yaml'
             - '.github/actions/changes/**'
           jobs-openshell:

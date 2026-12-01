@@ -2,17 +2,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Shared uv resolution shim for make and the pre-commit hooks.
-#
-# Guarantees make and the hooks agree on which uv runs:
-#   - TOOLCHAIN=system: the uv binary found on PATH.
-#   - FLOX_ENV_PROJECT resolving to this repo (an already-activated Flox shell):
-#     the uv on PATH, so an activated environment does not re-run activation.
-#   - Anything else: the Flox-pinned uv via `flox -q activate`.
+# Shared uv resolution for Make and the pre-commit hooks.
 
 set -euo pipefail
-
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 if [[ "${TOOLCHAIN:-}" == "system" ]]; then
   if ! command -v uv >/dev/null 2>&1; then
@@ -22,15 +14,23 @@ if [[ "${TOOLCHAIN:-}" == "system" ]]; then
   exec uv "$@"
 fi
 
-if [[ -n "${FLOX_ENV_PROJECT:-}" ]] \
-  && [[ "$(cd "${FLOX_ENV_PROJECT}" 2>/dev/null && pwd -P)" == "${repo_root}" ]]; then
-  exec uv "$@"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+if [[ ! -f "$repo_root/mise.toml" ]]; then
+  echo "Missing mise.toml in $repo_root." >&2
+  exit 1
 fi
-
-if ! command -v flox >/dev/null 2>&1; then
-  echo "flox is required to resolve the pinned uv for this repo." >&2
-  echo "Install flox (https://flox.dev), or rerun with TOOLCHAIN=system." >&2
+if ! command -v mise >/dev/null 2>&1; then
+  echo "Install Mise, or use TOOLCHAIN=system with uv on PATH." >&2
   exit 1
 fi
 
-exec flox -q activate --dir "${repo_root}" -- uv "$@"
+caller_dir="$PWD"
+# Start Mise at the root so it reads the checkout's .miserc.toml.
+cd "$repo_root"
+uv_path="$(mise which uv)" || {
+  echo "Install the pinned uv with mise install --locked uv." >&2
+  exit 1
+}
+export UV_MANAGED_PYTHON=1 UV_VENV_SEED=1
+# shellcheck disable=SC2016
+exec mise exec -- bash -c 'cd "$1" && shift && exec "$@"' _ "$caller_dir" "$uv_path" "$@"

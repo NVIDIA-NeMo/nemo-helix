@@ -1,141 +1,126 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for script/uv, which picks the uv binary that make and the pre-commit hooks run.
-
-Every flox and uv interaction is driven by stubs on an isolated PATH, so neither tool is required.
-"""
+"""Exercise uv and worktree-scoped Mise dispatch without installing tools."""
 
 import json
 import shutil
 import stat
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SHIM = REPO_ROOT / "script" / "uv"
-UV_LOCK_SCRIPT = REPO_ROOT / "script" / "uv-lock.sh"
+SHIM = REPO_ROOT / "script/uv"
+UV_LOCK_SCRIPT = REPO_ROOT / "script/uv-lock.sh"
 
-# Host tools the shim, uv-lock.sh, and the python3 stubs need.
-HOST_TOOLS = ("awk", "bash", "dirname", "python3")
+MISE_STUB = """\
+#!/usr/bin/env python3
+import json
+import os
+import sys
 
-STUB = """\
+args = sys.argv[1:]
+with open(os.environ["RECORD"], "a") as handle:
+    print(json.dumps([os.getcwd(), args]), file=handle)
+if args[0] == "which":
+    if "MISSING_PIN" in os.environ:
+        sys.exit(1)
+    print(os.path.join(os.path.dirname(sys.argv[0]), "managed-uv"))
+elif args[0] == "exec":
+    os.execvp(args[2], args[2:])
+"""
+
+UV_STUB = """\
 #!/usr/bin/env python3
 import json
 import os
 import sys
 
 name = os.path.basename(sys.argv[0])
-with open(os.path.join(os.environ["RECORD_DIR"], name + ".json"), "w") as handle:
-    json.dump(sys.argv[1:], handle)
-args = sys.argv[1:]
-if name == "flox" and args[-2:] == ["uv", "--version"]:
-    # The root Flox environment's activate profile writes banners to stdout.
-    print("NeMo Helix")
-    print("uv 0.13.4")
-elif args == ["--version"]:
-    print("uv 0.0.0")
+if sys.argv[1:] == ["--version"]:
+    print("uv 0.13.4" if name == "managed-uv" else "uv 0.0.0")
+else:
+    print(json.dumps([name, os.getcwd(), sys.argv[1:]]))
 """
-
-FLOX_ACTIVATE = ["-q", "activate", "--dir", str(REPO_ROOT), "--", "uv"]
-
-EnvFactory = Callable[..., dict[str, str]]
-Recorder = Callable[[str], list[str] | None]
 
 
 @pytest.fixture
-def stub_env(tmp_path: Path) -> tuple[EnvFactory, Recorder]:
-    """Return (env_factory, record_reader) for a PATH holding only the stubs and HOST_TOOLS."""
-    record_dir = tmp_path / "records"
-    record_dir.mkdir()
-
-    def make_env(*, tools: tuple[str, ...] = ("flox", "uv"), **extra: str) -> dict[str, str]:
-        bin_dir = tmp_path / "bin"
-        shutil.rmtree(bin_dir, ignore_errors=True)
-        bin_dir.mkdir()
-        for host_tool in HOST_TOOLS:
-            found = shutil.which(host_tool)
-            assert found, f"{host_tool} is required to run these tests"
-            (bin_dir / host_tool).symlink_to(found)
-        for name in tools:
-            stub = bin_dir / name
-            stub.write_text(STUB)
-            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-        return {"PATH": str(bin_dir), "RECORD_DIR": str(record_dir), **extra}
-
-    def record(name: str) -> list[str] | None:
-        path = record_dir / f"{name}.json"
-        return json.loads(path.read_text()) if path.exists() else None
-
-    return make_env, record
+def stub_path(tmp_path: Path) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for host_tool in ("awk", "bash", "dirname", "python3"):
+        found = shutil.which(host_tool)
+        assert found
+        (bin_dir / host_tool).symlink_to(found)
+    for name, source in (("mise", MISE_STUB), ("uv", UV_STUB), ("managed-uv", UV_STUB)):
+        stub = bin_dir / name
+        stub.write_text(source)
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    return {"PATH": str(bin_dir), "RECORD": str(tmp_path / "mise.jsonl")}
 
 
-def run(env: dict[str, str], *command: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(list(command), env=env, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+def run(env: dict[str, str], *command: str, cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, env=env, cwd=cwd, capture_output=True, text=True, check=False)
 
 
-@pytest.mark.parametrize(
-    "extra_env,expected_tool",
-    [
-        pytest.param({"TOOLCHAIN": "system"}, "uv", id="toolchain-system"),
-        pytest.param({"FLOX_ENV_PROJECT": str(REPO_ROOT)}, "uv", id="repo-flox-env-active"),
-        pytest.param({}, "flox", id="no-flox-env"),
-    ],
-)
-def test_shim_dispatch(stub_env: tuple[EnvFactory, Recorder], extra_env: dict[str, str], expected_tool: str) -> None:
-    make_env, record = stub_env
-    result = run(make_env(**extra_env), str(SHIM), "lock", "--check")
+def test_system_uv_bypasses_mise(stub_path: dict[str, str]) -> None:
+    result = run({**stub_path, "TOOLCHAIN": "system"}, str(SHIM), "--version")
     assert result.returncode == 0, result.stderr
-    expected = ["lock", "--check"] if expected_tool == "uv" else [*FLOX_ACTIVATE, "lock", "--check"]
-    assert record(expected_tool) == expected
-    assert record("flox" if expected_tool == "uv" else "uv") is None
+    assert result.stdout.strip() == "uv 0.0.0"
+    assert not Path(stub_path["RECORD"]).exists()
 
 
-def test_flox_env_project_is_compared_after_resolving_symlinks(
-    stub_env: tuple[EnvFactory, Recorder], tmp_path: Path
-) -> None:
-    make_env, record = stub_env
-    link = tmp_path / "repo-link"
-    link.symlink_to(REPO_ROOT, target_is_directory=True)
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
+def test_worktree_toolchain_uses_own_root_and_preserves_cwd(stub_path: dict[str, str], tmp_path: Path) -> None:
+    parent_checkout = tmp_path / "main"
+    worktree = parent_checkout / "worktrees" / "pilot"
+    scripts = worktree / "script"
+    scripts.mkdir(parents=True)
+    cwd = worktree / "web"
+    cwd.mkdir()
+    shutil.copy2(SHIM, scripts)
+    (worktree / "mise.toml").touch()
+    (parent_checkout / "mise.toml").touch()
+    result = run(
+        stub_path,
+        str(scripts / "uv"),
+        "lock",
+        "--check",
+        cwd=cwd,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["managed-uv", str(cwd.resolve()), ["lock", "--check"]]
+    calls = [json.loads(line) for line in Path(stub_path["RECORD"]).read_text().splitlines()]
+    assert calls[0] == [str(worktree.resolve()), ["which", "uv"]]
+    assert calls[1][0] == str(worktree.resolve())
+    assert calls[1][1][:2] == ["exec", "--"]
 
-    assert run(make_env(FLOX_ENV_PROJECT=str(link)), str(SHIM), "--version").returncode == 0
-    assert record("flox") is None
 
-    assert run(make_env(FLOX_ENV_PROJECT=str(elsewhere)), str(SHIM), "--version").returncode == 0
-    assert record("flox") == [*FLOX_ACTIVATE, "--version"]
-
-
-@pytest.mark.parametrize(
-    "tools,extra_env,expected_hint",
-    [
-        pytest.param(("flox",), {"TOOLCHAIN": "system"}, "TOOLCHAIN=system requires uv", id="system-without-uv"),
-        pytest.param(("uv",), {}, "flox is required", id="without-flox"),
-    ],
-)
-def test_missing_tool_explains_how_to_proceed(
-    stub_env: tuple[EnvFactory, Recorder], tools: tuple[str, ...], extra_env: dict[str, str], expected_hint: str
-) -> None:
-    make_env, _ = stub_env
-    result = run(make_env(tools=tools, **extra_env), str(SHIM), "--version")
+def test_missing_pin_does_not_use_system_uv(stub_path: dict[str, str]) -> None:
+    result = run({**stub_path, "MISSING_PIN": "1"}, str(SHIM), "--version")
     assert result.returncode != 0
-    assert expected_hint in result.stderr
+    assert "mise install --locked uv" in result.stderr
+    assert result.stdout == ""
 
 
-def test_uv_lock_rejects_version_mismatch(stub_env: tuple[EnvFactory, Recorder]) -> None:
-    make_env, _ = stub_env
-    result = run(make_env(TOOLCHAIN="system"), "bash", str(UV_LOCK_SCRIPT))
+def test_missing_worktree_config_does_not_load_parent(stub_path: dict[str, str], tmp_path: Path) -> None:
+    parent_checkout = tmp_path / "main"
+    scripts = parent_checkout / "worktree" / "script"
+    scripts.mkdir(parents=True)
+    (parent_checkout / "mise.toml").touch()
+    shim = shutil.copy2(SHIM, scripts)
+    result = run(stub_path, str(shim), "--version")
+    assert result.returncode != 0
+    assert "Missing mise.toml" in result.stderr
+    assert not Path(stub_path["RECORD"]).exists()
+
+
+def test_uv_lock_requires_exact_uv(stub_path: dict[str, str]) -> None:
+    result = run({**stub_path, "TOOLCHAIN": "system"}, "bash", str(UV_LOCK_SCRIPT))
     assert result.returncode != 0
     assert "uv 0.13.4" in result.stderr
-    assert "curl" not in result.stderr
 
-
-def test_uv_lock_tolerates_flox_activate_banner(stub_env: tuple[EnvFactory, Recorder]) -> None:
-    make_env, record = stub_env
-    result = run(make_env(), "bash", str(UV_LOCK_SCRIPT))
+    result = run(stub_path, "bash", str(UV_LOCK_SCRIPT))
     assert result.returncode == 0, result.stderr
-    assert record("flox") == [*FLOX_ACTIVATE, "lock"]
+    assert json.loads(result.stdout)[:3] == ["managed-uv", str(REPO_ROOT), ["lock"]]

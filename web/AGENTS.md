@@ -65,7 +65,8 @@ import { useFilesDeleteFileset } from '@nemo/sdk/generated/platform/files';
 
 - Use **pnpm** exclusively — never npm or yarn
 - Run frontend commands from `web/`, not from repo root
-- Node.js and pnpm come from the root Flox environment. Run `flox -q activate` for interactive work; Corepack provides the repository-pinned pnpm.
+- Install pinned Node.js, pnpm, and web dependencies with `make bootstrap-studio` from the root. In Fish, run `mise activate | source` to use `pnpm` directly. Otherwise run `mise exec -- pnpm` from `web/`.
+- After web manifest or lockfile changes, run `pnpm install --frozen-lockfile` from `web/`. Mise's dependency watcher currently syncs Python environments.
 - Install dependencies: `pnpm add <package>`
 - Run scripts: `pnpm <script-name>`
 

@@ -22,26 +22,53 @@ cd nemo-helix
 
 Install the local prerequisites first, then run the bootstrap targets from the repository root.
 
-#### Full Developer Environment with Flox
+#### Full Developer Environment with Mise
 
 For a complete contributor environment, including Python tooling and TypeScript
-dependencies, install [Flox](https://flox.dev/docs/install-flox/install) and
+dependencies, install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer and
 run bootstrap from the repository root:
 
 ```bash
-# macOS with Homebrew; see the Flox installation guide for other platforms.
-brew install flox
+# macOS with Homebrew
+brew install mise make bash
 
-make bootstrap
+gmake bootstrap
 ```
 
-`make bootstrap` activates Flox as needed, installs the pinned Python and Node.js
-toolchains, synchronizes Python dependencies, installs pnpm workspace
-dependencies, and builds Studio assets. Run `flox -q activate` afterward when you
-want to use `uv`, `node`, or `pnpm` directly. Flox supplies Node.js and Corepack
-installs the repository-pinned pnpm into the environment cache. Interactive
-activation installs the repository's pre-commit hook when needed; leave the
-environment with `flox deactivate` when you are done.
+`make bootstrap` installs the locked tools, syncs Python dependencies, builds
+Studio, and opens your shell when run interactively. On Linux, use `make`
+for the commands above. The full lint target needs Bash 4 or newer on `PATH`.
+Gum is optional and styles the welcome when available.
+
+For daily work, enable Mise in Fish:
+
+```fish
+mise activate | source
+```
+
+For future sessions, add this to `~/.config/fish/config.fish`:
+
+```fish
+if status is-interactive
+    mise activate | source
+end
+```
+
+The entry hook runs in interactive shells. It syncs the worktree's Python environment when needed
+and installs missing Git hooks. A watcher checks Python dependencies after
+`uv.lock` or workspace manifests change. The Fish prompt shows
+`(NeMo Helix)` while the environment is active. Hooks run at shell prompts.
+
+Use `make dev-shell` to open a child shell, `exit` to leave it, or
+`mise deactivate` to disable Mise in the current shell. To provision without
+opening a shell, run `make BOOTSTRAP_SHELL=0 bootstrap`.
+From an unactivated shell, use `script/uv` for Python or
+`mise exec -- pnpm` for web commands. Entry hooks require activation;
+`mise exec` and plain `mise en` do not run them.
+
+Some Homebrew installations also activate Mise in noninteractive Fish shells.
+The entry hook skips development setup in those shells, including shells
+started by SSH `Match exec` rules during Git pushes.
 
 #### Python Environment Setup
 
@@ -49,14 +76,14 @@ This project uses [uv](https://github.com/astral-sh/uv) for dependency managemen
 
 Additionally, it leverages [ruff](https://github.com/astral-sh/ruff) for linting and [ty](https://github.com/astral-sh/ty) for static typechecking, both of which are enforced by CI. For details on configuration, see the [`pyproject.toml`](./pyproject.toml).
 
-Install `uv`:
+Bootstrap supplies the pinned uv. To install only that tool, run:
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
+```sh
+mise install --locked uv
 ```
 
 > **NeMo Helix requires the uv version reported by `make toolchain-versions`.**
-> Flox and CI use that exact version; `pyproject.toml` intentionally remains a range.
+> Mise and CI use that exact version; `pyproject.toml` intentionally remains a range.
 
 #### Studio Environment Setup
 
@@ -66,11 +93,7 @@ For complete Studio setup instructions, see the [Getting Started section in the 
 
 ##### Prerequisites
 
-1. **Flox**: Activate the repository environment, which provides the pinned Node.js and pnpm versions:
-
-```bash
-flox -q activate
-```
+Run `make bootstrap-studio` to install the pinned Node.js and pnpm.
 
 #### Initialize the Repository
 
@@ -82,9 +105,37 @@ make bootstrap
 
 If you only need Python dependencies, use `make bootstrap-python`.
 
+#### Git worktrees
+
+Keep `mise.toml`, `mise.lock`, and `.miserc.toml` in each pilot branch.
+The declared ceiling prevents a nested worktree from loading the enclosing
+checkout's Mise configuration. Each checkout uses its own `uv.lock` and
+`.venv`. Installed tool versions and download caches can be shared, so
+worktrees can select different tool versions without reinstalling matching
+versions.
+
+After creating a worktree from the converted branch, run `mise install --locked`
+there if it needs tools you have not installed. In an activated Fish shell,
+entering the worktree creates and syncs its Python environment. Use
+`make bootstrap-studio` in that worktree when you need Studio assets.
+Automatic tool installation is disabled. Update a tool pin with `mise lock`
+and install it explicitly. After changing a Python requirement, update
+`uv.lock` with the pinned uv before relying on the dependency watcher.
+
+Git hook launchers can be shared between linked worktrees and refer to the
+Python interpreter that installed them. Install hooks from a durable checkout
+with `make install-hooks` and keep its `.venv` available. A separate clone
+has independent hook metadata. The ceiling applies to worktrees that contain
+`.miserc.toml`; branches predating the migration follow normal Mise discovery.
+
+The hook sync uses `--inexact` to retain additional locally installed packages.
+A fresh worktree can display Mise's missing-venv warning before the entry hook
+creates it. Dependency sync failures are reported by the hook. Once corrected,
+run `mise run sync-python` to retry.
+
 #### System Toolchain Alternative
 
-Flox is recommended, but contributors may use an existing toolchain. Install the
+Mise is recommended, but contributors may use an existing toolchain. Install the
 versions printed by `make toolchain-versions` and a C compiler, then run:
 
 ```bash
@@ -136,9 +187,8 @@ uv run nemo setup
 Then start the platform from the repository root:
 
 ```bash
-# From an activated Flox environment
-flox -q activate
-nemo services run
+# From a source checkout
+script/uv run --frozen nemo services run
 
 # Or run everything with quickstart config (builds OPA policy first)
 make run
@@ -153,9 +203,9 @@ NHX_CONFIG_FILE_PATH=packages/nhx_platform/config/local.yaml \
 
 Visit `http://localhost:8080/studio/` to access the Studio UI.
 
-After the first interactive `flox -q activate`, pre-commit is installed
-automatically. System-toolchain contributors can install it explicitly with
-`uv run pre-commit install`.
+Run `make install-hooks` from your durable checkout after Python bootstrap.
+System-toolchain contributors can use `make TOOLCHAIN=system install-hooks`.
+The Helm, Studio, and toolchain checks require Mise and their pinned tools.
 
 ## Development
 
