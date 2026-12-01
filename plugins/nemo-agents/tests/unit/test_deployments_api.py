@@ -24,9 +24,12 @@ from nemo_agents_plugin.entities import (
     AgentComputeSpec,
     AgentDeployment,
     AgentEnvironment,
+    AgentEnvironmentInline,
     AgentEnvironmentSpec,
     ComputeResources,
+    ComputeSpecInline,
     DeploymentStatus,
+    EnvironmentSpecInline,
 )
 from nemo_deployments_plugin.config import DeploymentsConfig, ExecutorConfigEntry
 from nemo_deployments_plugin.entities import Deployment
@@ -643,13 +646,16 @@ class TestCreateDeployment:
 
         mock_entity_client.create = AsyncMock(side_effect=_save_deployment)
         client = _test_client(mock_entity_client)
+        secrets_client = AsyncMock(spec=deployments_router_module.AsyncSecretsClient)
 
-        resp = client.post(
-            "/apis/agents/v2/workspaces/default/deployments",
-            json={"agent": "fabric-agent", "name": "fabric-dep", "environment": "default/env1"},
-        )
+        with patch.object(deployments_router_module.AsyncSecretsClient, "from_client", return_value=secrets_client):
+            resp = client.post(
+                "/apis/agents/v2/workspaces/default/deployments",
+                json={"agent": "fabric-agent", "name": "fabric-dep", "environment": "default/env1"},
+            )
 
         assert resp.status_code == 201
+        secrets_client.get_secret.assert_awaited_once_with(workspace="default", name="app-token")
         created: AgentDeployment = mock_entity_client.create.call_args[0][0]
         # Raw environment ref is snapshotted for provenance.
         assert created.environment == "default/env1"
@@ -722,6 +728,92 @@ class TestCreateDeployment:
         )
         assert resp.status_code == 422
         assert "require a configured OpenShell execution backend" in resp.json()["detail"]
+        entity_client.create.assert_not_awaited()
+
+    def test_create_uses_the_agent_default_environment(self) -> None:
+        agent = _make_agent(workspace="team")
+        agent.environment = AgentEnvironmentInline(
+            environment_spec=EnvironmentSpecInline(
+                env={"REGION": "us"}, secrets={"REMOTE_AGENT_API_KEY": "remote-key"}
+            ),
+            compute_spec=ComputeSpecInline(resources=ComputeResources(limits={"cpu": "1"})),
+        )
+        entity_client = AsyncMock()
+        entity_client.get = AsyncMock(return_value=agent)
+        entity_client.create = AsyncMock(side_effect=lambda deployment: deployment)
+        secrets_client = AsyncMock(spec=deployments_router_module.AsyncSecretsClient)
+
+        with patch.object(deployments_router_module.AsyncSecretsClient, "from_client", return_value=secrets_client):
+            resp = _test_client(entity_client).post(
+                "/apis/agents/v2/workspaces/team/deployments",
+                json={"agent": "fabric-agent", "name": "fabric-dep"},
+            )
+
+        assert resp.status_code == 201
+        created: AgentDeployment = entity_client.create.call_args[0][0]
+        assert created.secrets == {"REMOTE_AGENT_API_KEY": "team/remote-key"}
+        assert created.config["environment"]["env"]["REGION"] == "us"
+        assert created.compute is not None
+        assert created.compute.resources.limits == {"cpu": "1"}
+        assert created.environment is None
+        secrets_client.get_secret.assert_awaited_once_with(workspace="team", name="remote-key")
+
+    def test_create_layers_the_requested_environment_over_the_agent_default(self) -> None:
+        agent = _make_agent()
+        agent.environment = AgentEnvironmentInline(
+            environment_spec=EnvironmentSpecInline(
+                env={"REGION": "us", "TOKEN": "plain"}, secrets={"REMOTE_AGENT_API_KEY": "default/remote-key"}
+            ),
+            compute_spec=ComputeSpecInline(resources=ComputeResources(limits={"cpu": "1"})),
+        )
+        entity_client = AsyncMock()
+        entity_client.get = AsyncMock(return_value=agent)
+        entity_client.create = AsyncMock(side_effect=lambda deployment: deployment)
+        secrets_client = AsyncMock(spec=deployments_router_module.AsyncSecretsClient)
+
+        with patch.object(deployments_router_module.AsyncSecretsClient, "from_client", return_value=secrets_client):
+            resp = _test_client(entity_client).post(
+                "/apis/agents/v2/workspaces/default/deployments",
+                json={
+                    "agent": "fabric-agent",
+                    "name": "fabric-dep",
+                    "environment": {
+                        "environment_spec": {"env": {"REGION": "eu"}, "secrets": {"TOKEN": "default/token"}},
+                        "compute_spec": {"resources": {"limits": {"cpu": "4"}}},
+                    },
+                },
+            )
+
+        assert resp.status_code == 201
+        created: AgentDeployment = entity_client.create.call_args[0][0]
+        assert created.secrets == {"REMOTE_AGENT_API_KEY": "default/remote-key", "TOKEN": "default/token"}
+        assert created.config["environment"]["env"]["REGION"] == "eu"
+        assert "TOKEN" not in created.config["environment"]["env"]
+        assert created.compute is not None
+        assert created.compute.resources.limits == {"cpu": "4"}
+
+    @pytest.mark.parametrize(
+        ("error_type", "status_code"), [(PluginClientNotFoundError, 404), (PermissionDeniedError, 403)]
+    )
+    def test_create_refuses_a_secret_the_caller_cannot_read(
+        self, error_type: type[PluginClientNotFoundError] | type[PermissionDeniedError], status_code: int
+    ) -> None:
+        agent = _make_agent()
+        agent.environment = AgentEnvironmentInline(
+            environment_spec=EnvironmentSpecInline(secrets={"REMOTE_AGENT_API_KEY": "default/remote-key"})
+        )
+        entity_client = AsyncMock()
+        entity_client.get = AsyncMock(return_value=agent)
+        secrets_client = AsyncMock(spec=deployments_router_module.AsyncSecretsClient)
+        secrets_client.get_secret.side_effect = error_type(httpx.Response(status_code, json={"detail": "no"}))
+
+        with patch.object(deployments_router_module.AsyncSecretsClient, "from_client", return_value=secrets_client):
+            resp = _test_client(entity_client).post(
+                "/apis/agents/v2/workspaces/default/deployments",
+                json={"agent": "fabric-agent", "name": "fabric-dep"},
+            )
+
+        assert resp.status_code == status_code
         entity_client.create.assert_not_awaited()
 
     def test_create_rejects_missing_environment_ref(self) -> None:

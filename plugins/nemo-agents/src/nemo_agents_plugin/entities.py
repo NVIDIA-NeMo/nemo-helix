@@ -20,6 +20,7 @@ from nemo_helix_plugin.agents.ethos import ETHOS_FILENAME as ETHOS_FILENAME
 from nemo_helix_plugin.agents.ethos import ethos_file_ref as ethos_file_ref
 from nemo_helix_plugin.agents.ethos import ethos_fileset_name as ethos_fileset_name
 from nemo_helix_plugin.agents.types import (
+    AGENT_ENVIRONMENT_DESCRIPTION,
     CONTEXT_SCHEMA_DESCRIPTION,
     DEFAULT_INPUT_DESCRIPTION,
     LABELS_DESCRIPTION,
@@ -264,8 +265,8 @@ class AgentInline(BaseModel):
     context_schema: dict[str, Any] | None = Field(default=None, description=CONTEXT_SCHEMA_DESCRIPTION)
 
 
-# TODO: first-class environment, sandbox, and harness specs are planned for the
-# Agent entity. Add those specs to this object once the contract is finalized.
+# TODO: first-class sandbox and harness specs are planned for the Agent entity.
+# Add those specs to this object once the contract is finalized.
 class Agent(NemoEntity, AgentInline, entity_type="agent"):
     """An agent definition — stores agent config and metadata.
 
@@ -290,6 +291,7 @@ class Agent(NemoEntity, AgentInline, entity_type="agent"):
     plugin_managed_agent: PluginManagedAgentSpec | None = Field(
         default=None, description=PLUGIN_MANAGED_AGENT_DESCRIPTION
     )
+    environment: str | AgentEnvironmentInline | None = Field(default=None, description=AGENT_ENVIRONMENT_DESCRIPTION)
 
 
 class AgentDeployment(NemoEntity, entity_type="agent_deployment"):
@@ -345,7 +347,8 @@ class AgentDeployment(NemoEntity, entity_type="agent_deployment"):
         description=(
             "Resolved secret env references from the referenced environment, as "
             "ENV_VAR_NAME -> 'workspace/secret-name'. Compiled into secret-backed container env "
-            "vars (never plaintext) for docker/k8s modes; ignored for subprocess."
+            "vars (never plaintext) for docker/k8s modes; resolved on behalf of the creator into the "
+            "agent server's process env for subprocess mode."
         ),
     )
     source_fileset: FilesetRef | None = Field(

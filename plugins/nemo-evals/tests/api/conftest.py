@@ -157,7 +157,7 @@ def registered_agent(monkeypatch, files_client, request_body):
     agents = SimpleNamespace(
         get_agent=AsyncMock(
             return_value=SimpleNamespace(
-                data=lambda: SimpleNamespace(config_format="nemo-agents-spec-v1", config=config)
+                data=lambda: SimpleNamespace(config_format="nemo-agents-spec-v1", config=config, environment=None)
             )
         )
     )

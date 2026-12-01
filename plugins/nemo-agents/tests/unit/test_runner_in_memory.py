@@ -34,12 +34,15 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 import yaml
 from nemo_agents_plugin.config import AgentsConfig, ControllerConfig
 from nemo_agents_plugin.runner.backend import DeploymentInfo
 from nemo_agents_plugin.runner.fabric_artifact_staging import FabricArtifactStagingError
 from nemo_agents_plugin.runner.in_memory import InMemoryRunnerBackend, _resolve_nat_bin
+from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.config import Configuration, nhx_user_data_dir
 from nemo_helix_plugin.files.storage_config import GithubStorageConfig
 from nemo_helix_plugin.refs import FilesetRef
@@ -1101,3 +1104,116 @@ async def test_fabric_reservation_lifetime(tmp_path: Path, failure: str | None) 
                 replacement.listen()
             assert not backend._fabric_base_dir_for("ws", "dep").exists()
             assert await backend.get_deployment_status("ws", "dep") is None
+
+
+def _fabric_config() -> dict[str, Any]:
+    return {
+        "config_format": "nemo-agents-spec-v1",
+        "name": "fabric-agent",
+        "default_harness": "hermes",
+        "harnesses": {"hermes": {"kind": "hermes"}},
+        "models": {"default": {"provider": "openai", "model": "openai/gpt-5.4", "api_key_env": "OPENAI_API_KEY"}},
+    }
+
+
+def _secrets_nemo_client(values: dict[tuple[str, str], str]) -> tuple[MagicMock, AsyncMock]:
+    async def _access_secret(*, workspace: str, name: str) -> SimpleNamespace:
+        return SimpleNamespace(data=lambda: SimpleNamespace(value=values[(workspace, name)]))
+
+    secrets_client = AsyncMock()
+    secrets_client.access_secret = AsyncMock(side_effect=_access_secret)
+    nemo_client = MagicMock()
+    nemo_client.__aenter__ = AsyncMock(return_value=nemo_client)
+    nemo_client.__aexit__ = AsyncMock(return_value=None)
+    return nemo_client, secrets_client
+
+
+@pytest.mark.asyncio
+async def test_fabric_deployment_gets_secret_env_resolved_on_behalf_of_the_creator(tmp_path: Path) -> None:
+    backend = _backend(tmp_path)
+    nemo_client, secrets_client = _secrets_nemo_client({("default", "remote-key"): "s3cret"})
+    auth_context = AuthContext(principal_id="user:alice")
+    spawned_env: dict[str, str] = {}
+
+    async def _validate(config_: dict[str, Any], *, base_dir: Path) -> Any:
+        return SimpleNamespace(agent_config=SimpleNamespace(name="fabric-agent"))
+
+    def _spawn_fabric(self_, name, config_path, log_path, port, credential_env=None, *, socket_fd):  # noqa: ANN001
+        spawned_env.update(credential_env or {})
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("")
+        return SimpleNamespace(pid=4242, returncode=None, poll=lambda: None)
+
+    with (
+        patch("nemo_agents_plugin.runner.in_memory.validate_platform_agent_config", _validate),
+        patch.object(InMemoryRunnerBackend, "_spawn_fabric", _spawn_fabric),
+        patch("nemo_agents_plugin.runner.in_memory.platform_auth_enabled", return_value=True),
+        patch("nemo_agents_plugin.runner.in_memory.get_async_nemo_client", return_value=nemo_client) as get_client,
+        patch("nemo_agents_plugin.runner.in_memory.AsyncSecretsClient.from_client", return_value=secrets_client),
+    ):
+        info = await backend.create_deployment(
+            "default",
+            "fabric-dep",
+            _fabric_config(),
+            port=0,
+            auth_context=auth_context,
+            secrets={"REMOTE_AGENT_API_KEY": "remote-key"},
+        )
+
+    assert info.status == "starting"
+    assert spawned_env["REMOTE_AGENT_API_KEY"] == "s3cret"
+    assert "REMOTE_AGENT_API_KEY" not in os.environ
+    get_client.assert_called_once_with(as_service="agents", internal=True, on_behalf_of=auth_context.to_principal())
+    secrets_client.access_secret.assert_awaited_once_with(workspace="default", name="remote-key")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("secrets", "auth_context", "error"),
+    [
+        ({"NHX_BASE_URL": "default/x"}, AuthContext(principal_id="user:alice"), "would override the platform"),
+        ({"PYTHONPATH": "default/x"}, AuthContext(principal_id="user:alice"), "would override the platform"),
+        ({"API_KEY": "default/x"}, None, "creator's auth context"),
+    ],
+)
+async def test_fabric_deployment_fails_when_secret_env_cannot_be_injected(
+    tmp_path: Path, secrets: dict[str, str], auth_context: AuthContext | None, error: str
+) -> None:
+    backend = _backend(tmp_path)
+
+    with patch("nemo_agents_plugin.runner.in_memory.platform_auth_enabled", return_value=True):
+        info = await backend.create_deployment(
+            "default", "fabric-dep", _fabric_config(), port=0, auth_context=auth_context, secrets=secrets
+        )
+
+    assert info.status == "failed"
+    assert error in (info.error or "")
+
+
+@pytest.mark.asyncio
+async def test_fabric_deployment_fails_when_a_secret_cannot_be_read(tmp_path: Path) -> None:
+    backend = _backend(tmp_path)
+    nemo_client, secrets_client = _secrets_nemo_client({})
+    secrets_client.access_secret.side_effect = PermissionDeniedError(httpx.Response(403, json={"detail": "no"}))
+
+    with (
+        patch("nemo_agents_plugin.runner.in_memory.platform_auth_enabled", return_value=False),
+        patch("nemo_agents_plugin.runner.in_memory.get_async_nemo_client", return_value=nemo_client),
+        patch("nemo_agents_plugin.runner.in_memory.AsyncSecretsClient.from_client", return_value=secrets_client),
+    ):
+        info = await backend.create_deployment(
+            "default", "fabric-dep", _fabric_config(), port=0, secrets={"API_KEY": "team/key"}
+        )
+
+    assert info.status == "failed"
+    assert info.error == "Could not read secret 'team/key' for env var API_KEY: PermissionDeniedError."
+
+
+@pytest.mark.asyncio
+async def test_nat_deployment_with_secret_env_fails_instead_of_dropping_it(tmp_path: Path) -> None:
+    backend = _backend(tmp_path)
+
+    info = await backend.create_deployment("default", "nat-dep", {"workflow": {}}, port=0, secrets={"K": "ws/k"})
+
+    assert info.status == "failed"
+    assert "NAT workflow deployments cannot receive them" in (info.error or "")

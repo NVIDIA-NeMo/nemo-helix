@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
@@ -27,7 +27,11 @@ from nemo_agents_plugin.entities import (
     NEMO_AGENTS_SPEC_CONFIG_FORMAT,
     Agent,
     AgentDeployment,
+    AgentEnvironment,
+    AgentEnvironmentInline,
+    AgentEnvironmentSpec,
     DeploymentStatus,
+    McpFulfillment,
 )
 from nemo_helix_plugin.client.errors import BadRequestError, InternalServerError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entity_client import (
@@ -256,6 +260,75 @@ class TestRegisterAgent:
         if config is None:
             assert agent.config == {}
             assert agent.config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT
+
+    @pytest.mark.parametrize("environment", ["default/remote-env", {"environment_spec": "default/remote-spec"}])
+    def test_register_stores_environment_after_checking_its_secrets_as_the_caller(
+        self, client: TestClient, mock_entity_client: AsyncMock, environment: str | dict[str, Any]
+    ) -> None:
+        stored_spec = AgentEnvironmentSpec(
+            name="remote-spec",
+            workspace="default",
+            secrets={"REMOTE_AGENT_API_KEY": "remote-key"},
+            mcp={"github": McpFulfillment(url="https://mcp", secrets={"GITHUB_TOKEN": "team/gh"})},
+        )
+        stored_environment = AgentEnvironment(name="remote-env", workspace="default", environment_spec=stored_spec)
+        entity_lookup = {AgentEnvironment: stored_environment, AgentEnvironmentSpec: stored_spec}
+        mock_entity_client.get.side_effect = lambda entity_type, **_: entity_lookup[entity_type]
+        mock_entity_client.create.side_effect = lambda agent: agent
+        secrets_client = AsyncMock(spec=agents_router_module.AsyncSecretsClient)
+
+        with patch.object(agents_router_module.AsyncSecretsClient, "from_client", return_value=secrets_client):
+            resp = client.post(
+                "/apis/agents/v2/workspaces/default/agents",
+                json={"name": "remote", "config": _fabric_agent_config(), "environment": environment},
+            )
+
+        assert resp.status_code == 201
+        assert secrets_client.get_secret.await_args_list == [
+            call(workspace="default", name="remote-key"),
+            call(workspace="team", name="gh"),
+        ]
+        stored = mock_entity_client.create.call_args[0][0].environment
+        if isinstance(environment, dict):
+            assert stored == AgentEnvironmentInline.model_validate(environment)
+        else:
+            assert stored == environment
+
+    @pytest.mark.parametrize(("error_type", "status_code"), [(NotFoundError, 404), (PermissionDeniedError, 403)])
+    def test_register_refuses_an_environment_secret_the_caller_cannot_read(
+        self,
+        client: TestClient,
+        mock_entity_client: AsyncMock,
+        error_type: type[NotFoundError] | type[PermissionDeniedError],
+        status_code: int,
+    ) -> None:
+        secrets_client = AsyncMock(spec=agents_router_module.AsyncSecretsClient)
+        secrets_client.get_secret.side_effect = error_type(httpx.Response(status_code))
+
+        with patch.object(agents_router_module.AsyncSecretsClient, "from_client", return_value=secrets_client):
+            resp = client.post(
+                "/apis/agents/v2/workspaces/default/agents",
+                json={
+                    "name": "remote",
+                    "config": _fabric_agent_config(),
+                    "environment": {"environment_spec": {"secrets": {"REMOTE_AGENT_API_KEY": "default/remote-key"}}},
+                },
+            )
+
+        assert resp.status_code == status_code
+        mock_entity_client.create.assert_not_called()
+
+    def test_register_rejects_a_missing_environment(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
+        mock_entity_client.get.side_effect = NemoEntityNotFoundError("gone")
+
+        resp = client.post(
+            "/apis/agents/v2/workspaces/default/agents",
+            json={"name": "remote", "config": _fabric_agent_config(), "environment": "default/missing"},
+        )
+
+        assert resp.status_code == 422
+        assert "AgentEnvironment 'missing' not found" in resp.json()["detail"]
+        mock_entity_client.create.assert_not_called()
 
     @pytest.mark.parametrize(
         ("error", "status_code"),

@@ -34,7 +34,7 @@ from nemo_agents_plugin.entities import (
 from nemo_agents_plugin.environment_resolution import (
     EnvironmentResolutionError,
     merge_environment_spec_into_agent_config,
-    resolve_environment,
+    resolve_layered_environment,
 )
 from nemo_agents_plugin.fabric.adapters import (
     CONTEXT_UNAWARE_HINT,
@@ -493,17 +493,23 @@ class ExecuteAgentJob(NemoJob):
             agent_name=source.name,
         )
 
-        # Resolve and merge the referenced AgentEnvironment. The EnvironmentSpec is
-        # merged into the resolved config (EnvironmentSpec-wins precedence); the
-        # ComputeSpec and secret-env references are snapshotted onto the step for
-        # the executor. This mirrors ``create_deployment`` so environment errors
-        # surface on the create request and the referenced entities are captured
-        # as an immutable snapshot. ``EnvironmentResolutionError`` is surfaced as a
-        # ``ValueError`` (matching the "Agent not found" pattern) so the jobs
-        # create path reports it to the caller.
+        # Resolve the agent's default AgentEnvironment with the requested one
+        # layered on top, and merge it. The EnvironmentSpec is merged into the
+        # resolved config (EnvironmentSpec-wins precedence); the ComputeSpec and
+        # secret-env references are snapshotted onto the step for the executor.
+        # This mirrors ``create_deployment`` so environment errors surface on the
+        # create request and the referenced entities are captured as an immutable
+        # snapshot. ``EnvironmentResolutionError`` is surfaced as a ``ValueError``
+        # (matching the "Agent not found" pattern) so the jobs create path
+        # reports it to the caller. The jobs service checks the caller can read
+        # every secret-env ref when the job is created.
         try:
-            resolved_env = await resolve_environment(
-                request.environment, workspace=workspace, entity_client=typed_entity_client
+            resolved_env = await resolve_layered_environment(
+                source.environment,
+                request.environment,
+                agent_workspace=source.workspace,
+                workspace=workspace,
+                entity_client=typed_entity_client,
             )
             merged = merge_environment_spec_into_agent_config(
                 resolved_agent_config, resolved_env.environment_spec, workspace=workspace
@@ -993,6 +999,8 @@ class _AgentSource(BaseModel):
     """Kinds the Agent entity allows, or None for an inline agent, which declares none."""
     plugin_managed_type: PluginManagedAgentType | None = None
     """The agent's plugin-managed agent type, or None when it is not plugin-managed."""
+    environment: str | AgentEnvironmentInline | None = None
+    """The Agent entity's default environment, or None for an inline agent."""
 
 
 def _resolve_input(requested: str | None, source: _AgentSource) -> str:
@@ -1089,6 +1097,7 @@ async def _resolve_agent_source(
         default_input=entity.default_input,
         post_run_actions=entity.post_run_actions,
         plugin_managed_type=plugin_managed_type,
+        environment=entity.environment,
     )
 
 

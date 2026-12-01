@@ -1212,6 +1212,33 @@ async def test_to_spec_merges_inline_environment_into_config() -> None:
 
 
 @pytest.mark.asyncio
+async def test_to_spec_layers_the_request_environment_over_the_agent_default() -> None:
+    agent = _agent()
+    agent.workspace = "agents"
+    agent.environment = AgentEnvironmentInline(
+        environment_spec=EnvironmentSpecInline(env={"REGION": "us"}, secrets={"REMOTE_AGENT_API_KEY": "remote-key"}),
+        compute_spec=ComputeSpecInline(resources=ComputeResources(limits={"cpu": "1"})),
+    )
+    entity_client = AsyncMock()
+    entity_client.get.return_value = agent
+    environment = AgentEnvironmentInline(environment_spec=EnvironmentSpecInline(env={"REGION": "eu"}))
+
+    spec = await ExecuteAgentJob.to_spec(
+        ExecuteAgentJobConfig(agent="agents/calc", input="hello", environment=environment),
+        workspace="jobs",
+        entity_client=entity_client,
+        async_sdk=_sdk_with_files(),
+        is_local=False,
+    )
+
+    step_config = ExecuteAgentStepConfig.model_validate(spec)
+    assert step_config.agent.config["environment"]["env"] == {"REGION": "eu"}
+    assert step_config.secrets == {"REMOTE_AGENT_API_KEY": "agents/remote-key"}
+    assert step_config.compute is not None
+    assert step_config.compute.resources.limits == {"cpu": "1"}
+
+
+@pytest.mark.asyncio
 async def test_to_spec_mcp_secret_indirection_through_environment() -> None:
     """An Agent-declared MCP server is fulfilled with a secret ref via env-name
     indirection: the ref is collected into ``secrets`` (never written into the

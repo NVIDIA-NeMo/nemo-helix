@@ -29,6 +29,7 @@ from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFoundError
 from nemo_helix_plugin.openshell.environment import OpenShellEnvironmentSettings
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding as ResolvedProviderFulfillment
+from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
 
 class EnvironmentResolutionError(ValueError):
@@ -93,6 +94,105 @@ async def resolve_environment(
         resolved_env.compute_spec, workspace=workspace, entity_client=entity_client
     )
     return ResolvedEnvironment(environment_spec=environment_spec, compute_spec=compute_spec)
+
+
+async def resolve_layered_environment(
+    agent_environment: str | AgentEnvironmentInline | None,
+    requested_environment: str | AgentEnvironmentInline | None,
+    *,
+    agent_workspace: str,
+    workspace: str,
+    entity_client: NemoEntitiesClient,
+) -> ResolvedEnvironment:
+    """Resolve an agent's default environment with a run's requested environment layered on top.
+
+    The agent's environment resolves in the agent's workspace, and its unqualified secret refs are pinned
+    there, so a run from another workspace reads the secrets the agent was registered with. The requested
+    EnvironmentSpec is layered key by key (see :func:`layer_environment_specs`); a requested ComputeSpec
+    replaces the agent's.
+    """
+    default = await resolve_environment(agent_environment, workspace=agent_workspace, entity_client=entity_client)
+    requested = await resolve_environment(requested_environment, workspace=workspace, entity_client=entity_client)
+    default_spec = (
+        qualify_environment_secrets(default.environment_spec, workspace=agent_workspace)
+        if default.environment_spec is not None
+        else None
+    )
+    return ResolvedEnvironment(
+        environment_spec=layer_environment_specs(default_spec, requested.environment_spec),
+        compute_spec=requested.compute_spec or default.compute_spec,
+    )
+
+
+def qualify_environment_secrets(spec: EnvironmentSpecInline, *, workspace: str) -> EnvironmentSpecInline:
+    """Return *spec* with every top-level and MCP secret ref written as ``workspace/name``."""
+
+    def _qualify(refs: dict[str, str]) -> dict[str, str]:
+        return {
+            env_name: "/".join(parse_qualified_name(ref, default_workspace=workspace)) for env_name, ref in refs.items()
+        }
+
+    return _inline_spec(spec).model_copy(
+        update={
+            "secrets": _qualify(spec.secrets),
+            "mcp": {
+                name: fulfillment.model_copy(update={"secrets": _qualify(fulfillment.secrets)})
+                for name, fulfillment in spec.mcp.items()
+            },
+        }
+    )
+
+
+def layer_environment_specs(
+    base: EnvironmentSpecInline | None, override: EnvironmentSpecInline | None
+) -> EnvironmentSpecInline | None:
+    """Layer *override* onto *base*: dict fields merge with override keys winning, set scalars replace.
+
+    A name the override binds as plaintext drops the base's secret of that name, and the reverse, so
+    overriding a credential never trips the secret-vs-plaintext collision check.
+    """
+    if base is None:
+        return override
+    if override is None:
+        return base
+    base = _inline_spec(base)
+    override = _inline_spec(override)
+    layered: dict[str, Any] = {
+        **{name: getattr(base, name) for name in base.model_fields_set},
+        **{name: getattr(override, name) for name in override.model_fields_set},
+    }
+    layered["env"] = {k: v for k, v in base.env.items() if k not in override.secrets} | override.env
+    layered["secrets"] = {k: v for k, v in base.secrets.items() if k not in override.env} | override.secrets
+    for name in ("mcp", "connection", "metadata", "settings"):
+        layered[name] = getattr(base, name) | getattr(override, name)
+    return EnvironmentSpecInline(**layered)
+
+
+def environment_secret_refs(spec: EnvironmentSpecInline, *, workspace: str) -> set[tuple[str, str]]:
+    """Every secret *spec* binds, as ``(workspace, name)``: top-level, MCP and OpenShell provider credentials."""
+    refs = [*spec.secrets.values()]
+    for fulfillment in spec.mcp.values():
+        refs.extend(fulfillment.secrets.values())
+    for provider in _openshell_settings(spec).providers.values():
+        refs.extend(provider.credentials.values())
+    return {parse_qualified_name(ref, default_workspace=workspace) for ref in refs}
+
+
+async def authorize_secret_references(refs: set[tuple[str, str]], *, secrets_client: AsyncSecretsClient) -> None:
+    """Read each secret's metadata with *secrets_client*'s identity, which needs ``secrets.read``, not values.
+
+    Raises the client's ``NotFoundError`` / ``PermissionDeniedError`` for the first ref that fails.
+    """
+    for secret_workspace, name in sorted(refs):
+        await secrets_client.get_secret(workspace=secret_workspace, name=name)
+
+
+def _inline_spec(spec: EnvironmentSpecInline) -> EnvironmentSpecInline:
+    """Drop entity identity from a stored spec, keeping which fields were explicitly set."""
+    if type(spec) is EnvironmentSpecInline:
+        return spec
+    names = spec.model_fields_set & EnvironmentSpecInline.model_fields.keys()
+    return EnvironmentSpecInline(**{name: getattr(spec, name) for name in names})
 
 
 async def _resolve_agent_environment(

@@ -42,8 +42,9 @@ from nemo_agents_plugin.environment_resolution import (
     EnvironmentResolutionError,
     MergedEnvironment,
     ResolvedEnvironment,
+    authorize_secret_references,
     merge_environment_spec_into_agent_config,
-    resolve_environment,
+    resolve_layered_environment,
 )
 from nemo_agents_plugin.fabric.adapters import CUSTOM_IMAGE_HINT, UnknownAdapterError, validate_harness_kinds
 from nemo_agents_plugin.plugin_managed_agents import derive_agent
@@ -69,6 +70,7 @@ from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities import CLIENT_ERRORS
+from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
     NemoEntityConflictError,
@@ -162,13 +164,13 @@ async def create_deployment(
     # Off the event loop: a plugin-managed agent's config comes from loading its type.
     resolved_config = await asyncio.to_thread(_resolve_deployment_config, agent, workspace=workspace)
 
-    # 4. Resolve and snapshot the referenced AgentEnvironment. The environment
-    # spec is merged into the resolved config (Agent-config-wins precedence); the
-    # compute spec and secret-env references are snapshotted for the container
-    # backend. Once created, a deployment is not kept in sync with the underlying
-    # environment entities.
+    # 4. Resolve and snapshot the agent's default AgentEnvironment with the
+    # requested one layered on top. The environment spec is merged into the
+    # resolved config; the compute spec and secret-env references are
+    # snapshotted for the runner backend. Once created, a deployment is not kept
+    # in sync with the underlying environment entities.
     resolved_environment = await _resolve_deployment_environment(
-        body.environment, workspace=workspace, entity_client=entity_client
+        agent, body.environment, workspace=workspace, entity_client=entity_client
     )
     merged = _merge_environment(
         resolved_config, resolved_environment.environment_spec, workspace=workspace, backend=body.deployment_mode
@@ -182,6 +184,11 @@ async def create_deployment(
             raise HTTPException(status_code=404, detail="A provider secret was not found.") from exc
         except PermissionDeniedError as exc:
             raise HTTPException(status_code=403, detail="Access to a provider secret was denied.") from exc
+    if merged.secrets:
+        # Docker and k8s resolve these as a service, so the creator's access is checked here.
+        await _authorize_secret_env(
+            merged.secrets, workspace=workspace, secrets_client=AsyncSecretsClient.from_client(files_client)
+        )
     # An agent image may install adapters this server can't see; the container checks them itself.
     if agent.config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT and not (
         image and is_container_deployment_mode(body.deployment_mode)
@@ -268,17 +275,36 @@ def _validate_harness_kinds(config: dict[str, Any]) -> None:
 
 
 async def _resolve_deployment_environment(
+    agent: Agent,
     environment: str | AgentEnvironmentInline | None,
     *,
     workspace: str,
     entity_client: NemoEntitiesClient,
 ) -> ResolvedEnvironment:
     try:
-        return await resolve_environment(environment, workspace=workspace, entity_client=entity_client)
+        return await resolve_layered_environment(
+            agent.environment,
+            environment,
+            agent_workspace=agent.workspace,
+            workspace=workspace,
+            entity_client=entity_client,
+        )
     except EnvironmentResolutionError as exc:
         # 422: the request is syntactically valid but references an environment
         # (or one of its specs) that cannot be resolved (e.g. a missing entity).
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+async def _authorize_secret_env(secrets: dict[str, str], *, workspace: str, secrets_client: AsyncSecretsClient) -> None:
+    refs = {parse_qualified_name(ref, default_workspace=workspace) for ref in secrets.values()}
+    try:
+        await authorize_secret_references(refs, secrets_client=secrets_client)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="A secret bound in the agent environment was not found.") from exc
+    except PermissionDeniedError as exc:
+        raise HTTPException(
+            status_code=403, detail="Access to a secret bound in the agent environment was denied."
+        ) from exc
 
 
 def _merge_environment(

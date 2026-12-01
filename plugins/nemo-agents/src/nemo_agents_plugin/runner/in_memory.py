@@ -54,16 +54,70 @@ from nemo_agents_plugin.runner.backend import DeploymentInfo, LocalLog, LogLocat
 from nemo_agents_plugin.runner.fabric_artifact_staging import stage_fabric_ethos_dir
 from nemo_agents_plugin.spec_revision import SpecRevision, stage_with_spec_revision
 from nemo_agents_plugin.utils import get_base_url
-from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
+from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client_provider import get_async_nemo_client
+from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from nemo_helix_plugin.refs import FilesetRef
+from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
 # Match characters not safe for filesystem paths.  Deployment names are
 # normally URL-safe identifiers, but we sanitise defensively to ensure we
 # never spawn temp files outside the system dir.
 _FILENAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+class SubprocessSecretEnvError(RuntimeError):
+    """A secret env var for a subprocess deployment could not be injected."""
+
+
+# The agent server inherits the platform's environment; a secret must not rewire it.
+_RESERVED_SUBPROCESS_ENV_VAR_NAMES = frozenset({"PATH", "PYTHONPATH", "PYTHONHOME"})
+_RESERVED_SUBPROCESS_ENV_VAR_PREFIX = "NHX_"
+
+
+async def resolve_subprocess_secret_env(
+    secrets: dict[str, str] | None, *, workspace: str, auth_context: AuthContext | None
+) -> dict[str, str]:
+    """Read each secret-env ref's value on behalf of the deployment creator, for the agent server's env.
+
+    Values go only into the spawned process's environment, never the platform's own ``os.environ``.
+    """
+    if not secrets:
+        return {}
+    reserved = sorted(
+        name
+        for name in secrets
+        if name in _RESERVED_SUBPROCESS_ENV_VAR_NAMES or name.startswith(_RESERVED_SUBPROCESS_ENV_VAR_PREFIX)
+    )
+    if reserved:
+        raise SubprocessSecretEnvError(
+            f"Secret env var name(s) {', '.join(reserved)} would override the platform's own environment; "
+            f"rename them (reserved: {', '.join(sorted(_RESERVED_SUBPROCESS_ENV_VAR_NAMES))} and "
+            f"{_RESERVED_SUBPROCESS_ENV_VAR_PREFIX}*)."
+        )
+    auth_enabled = platform_auth_enabled()
+    if auth_enabled and auth_context is None:
+        raise SubprocessSecretEnvError("Secret env vars require the deployment creator's auth context.")
+    on_behalf_of = auth_context.to_principal() if auth_enabled and auth_context is not None else None
+    values: dict[str, str] = {}
+    async with get_async_nemo_client(as_service="agents", internal=True, on_behalf_of=on_behalf_of) as client:
+        secrets_client = AsyncSecretsClient.from_client(client)
+        for env_name, ref in secrets.items():
+            secret_workspace, secret_name = parse_qualified_name(ref, default_workspace=workspace)
+            try:
+                value = (await secrets_client.access_secret(workspace=secret_workspace, name=secret_name)).data().value
+            except NemoClientError as exc:
+                raise SubprocessSecretEnvError(
+                    f"Could not read secret '{secret_workspace}/{secret_name}' for env var {env_name}: "
+                    f"{type(exc).__name__}."
+                ) from exc
+            if not value:
+                raise SubprocessSecretEnvError(f"Secret '{secret_workspace}/{secret_name}' has no value.")
+            values[env_name] = value
+    return values
 
 
 def _sanitize_filename(name: str) -> str:
@@ -357,15 +411,28 @@ class InMemoryRunnerBackend(RunnerBackend):
         if providers:
             return DeploymentInfo(name=name, status="failed", error="Gateway providers require OpenShell execution.")
         # created_by drives on-behalf-of delegation only for container modes (via
-        # the auth-proxy sidecar). Subprocess deployments run in-process on the
-        # platform host and do not use the sidecar, so it does not apply here.
-        # resources (compute spec) and secrets (secret-env refs) only apply to
-        # container modes; subprocess runs in-process on the platform host with no
-        # resource isolation and injects no managed secrets.
-        del image, deployment_mode, created_by, auth_context, resources, secrets, use_image_entrypoint
+        # the auth-proxy sidecar). Subprocess deployments run on the platform host
+        # and do not use the sidecar, so it does not apply here. resources (compute
+        # spec) only apply to container modes: subprocess has no resource isolation.
+        del image, deployment_mode, created_by, resources, use_image_entrypoint
         if config.get("config_format") == NEMO_AGENTS_SPEC_CONFIG_FORMAT:
+            try:
+                secret_env = await resolve_subprocess_secret_env(
+                    secrets, workspace=workspace, auth_context=auth_context
+                )
+            except SubprocessSecretEnvError as exc:
+                return DeploymentInfo(name=name, status="failed", error=str(exc))
             return await self._create_fabric_deployment(
-                workspace, name, config, agent=agent, source_fileset=source_fileset
+                workspace, name, config, agent=agent, source_fileset=source_fileset, secret_env=secret_env
+            )
+        if secrets:
+            return DeploymentInfo(
+                name=name,
+                status="failed",
+                error=(
+                    "Secret env vars from the agent environment need a nemo-agents-spec-v1 agent in subprocess "
+                    "mode; NAT workflow deployments cannot receive them. Deploy with docker or k8s instead."
+                ),
             )
 
         port = port or self.allocate_port()
@@ -407,6 +474,7 @@ class InMemoryRunnerBackend(RunnerBackend):
         *,
         agent: str = "",
         source_fileset: FilesetRef | None = None,
+        secret_env: dict[str, str] | None = None,
     ) -> DeploymentInfo:
         """Validate and start a Platform-owned Fabric-backed agent server."""
         key = (workspace, name)
@@ -425,7 +493,7 @@ class InMemoryRunnerBackend(RunnerBackend):
                 config_path = await asyncio.to_thread(self._write_fabric_config, base_dir, config)
                 await validate_platform_agent_config(config, base_dir=base_dir)
                 log_path = self.log_path_for(workspace, name)
-                credential_env = platform_gateway_credential_env(config)
+                credential_env = {**platform_gateway_credential_env(config), **(secret_env or {})}
                 spawn_task = asyncio.create_task(
                     asyncio.to_thread(
                         self._spawn_fabric,

@@ -6507,6 +6507,7 @@ nemo agents register [OPTIONS]
 * `--agent-config, -c <FILE>`: Optional path to an agent YAML config file.
 * `--description`: [default: ]
 * `--label, -l`: Agent label as KEY=VALUE, e.g. team=search. Repeatable. [default: ]
+* `--environment, -e`: Default AgentEnvironment for every deployment, execute job and evaluation of the agent, as a 'workspace/name' ref. An environment passed at deploy time is layered on top of it.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 
 **Help:**

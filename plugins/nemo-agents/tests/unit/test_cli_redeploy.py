@@ -724,9 +724,12 @@ def test_redeploy_surfaces_real_delete_failure(tmp_path: Path, make_cli_state) -
 class _LabelsRecorder(_Recorder):
     """Serves the existing agent's labels (or a 404) and captures the recreate body."""
 
-    def __init__(self, *, existing_labels: dict[str, str] | None, **kwargs: Any) -> None:
+    def __init__(
+        self, *, existing_labels: dict[str, str] | None, existing_environment: Any = None, **kwargs: Any
+    ) -> None:
         super().__init__(**kwargs)
         self.existing_labels = existing_labels
+        self.existing_environment = existing_environment
         self.created: dict[str, Any] | None = None
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -735,7 +738,10 @@ class _LabelsRecorder(_Recorder):
             self.calls.append((req.method, path))
             if self.existing_labels is None:
                 return httpx.Response(404, json={"detail": "not found"})
-            return httpx.Response(200, json={"name": "my-agent", "labels": self.existing_labels})
+            return httpx.Response(
+                200,
+                json={"name": "my-agent", "labels": self.existing_labels, "environment": self.existing_environment},
+            )
         if req.method == "POST" and path.endswith("/agents"):
             self.created = json.loads(req.content)
         return super().__call__(req)
@@ -774,8 +780,6 @@ def test_redeploy_label_replaces_existing_labels(tmp_path: Path, make_cli_state)
     assert result.exit_code == 0, result.output
     assert rec.created is not None
     assert rec.created["labels"] == {"team": "billing"}
-    # An explicit --label needs nothing from the old agent.
-    assert ("GET", "/apis/agents/v2/workspaces/default/agents/my-agent") not in rec.calls
 
 
 def test_redeploy_absent_agent_recreates_without_labels(tmp_path: Path, make_cli_state) -> None:
@@ -800,7 +804,6 @@ def test_redeploy_clear_labels_recreates_without_labels(tmp_path: Path, make_cli
     assert result.exit_code == 0, result.output
     assert rec.created is not None
     assert "labels" not in rec.created
-    assert ("GET", "/apis/agents/v2/workspaces/default/agents/my-agent") not in rec.calls
 
 
 def test_redeploy_clear_labels_conflicts_with_label(tmp_path: Path, make_cli_state) -> None:
@@ -809,3 +812,16 @@ def test_redeploy_clear_labels_conflicts_with_label(tmp_path: Path, make_cli_sta
     assert result.exit_code == 2
     assert "--clear-labels cannot be combined with --label" in result.output
     assert rec.calls == []
+
+
+@pytest.mark.parametrize("label_args", [(), ("--label", "team=billing"), ("--clear-labels",)])
+def test_redeploy_keeps_the_agents_default_environment(
+    tmp_path: Path, make_cli_state, label_args: tuple[str, ...]
+) -> None:
+    rec = _LabelsRecorder(
+        existing_labels={"team": "support"}, existing_environment="default/remote-env", deployments=[]
+    )
+    result = _redeploy(tmp_path, make_cli_state, rec, *label_args)
+    assert result.exit_code == 0, result.output
+    assert rec.created is not None
+    assert rec.created["environment"] == "default/remote-env"

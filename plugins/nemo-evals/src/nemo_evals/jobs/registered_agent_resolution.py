@@ -26,7 +26,9 @@ from nemo_agents_plugin.agent_config_formats import AgentConfigFormatError, reso
 from nemo_agents_plugin.entities import ethos_fileset_name
 from nemo_agents_plugin.environment_resolution import (
     EnvironmentResolutionError,
+    layer_environment_specs,
     merge_environment_spec_into_agent_config,
+    qualify_environment_secrets,
 )
 from nemo_agents_plugin.fabric.gateway_credentials import platform_gateway_credential_env
 from nemo_agents_plugin.fabric.translator import (
@@ -56,9 +58,10 @@ from nemo_evals.jobs.fabric_harness_packages import fabric_harness_package
 from nemo_evals.jobs.utils import require_platform_client
 from nemo_evals.source_authorization import SourceReadAuthorizer
 from nemo_helix_plugin.agents.client import AsyncAgentsClient
-from nemo_helix_plugin.agents.types import EnvironmentSpecInline
+from nemo_helix_plugin.agents.types import AgentEnvironmentInline, EnvironmentSpecInline
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.refs import parse_entity_ref
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_env_runner import MCP_ENV_TEMPLATE, unbound_mcp_env_templates
@@ -152,6 +155,8 @@ async def _load_registered_agent(
             f"{FABRIC_AGENT_CONFIG_FORMAT!r} agents can be evaluated as a runner"
         )
 
+    default_environment = await _agent_default_environment_spec(agents, agent.environment, workspace=agent_workspace)
+    environment = layer_environment_specs(default_environment, environment)
     try:
         resolved = resolve_agent_config_for_deployment(
             agent.config_format,
@@ -195,6 +200,30 @@ async def _load_registered_agent(
         files=files,
         pending_files=pending_files,
     )
+
+
+async def _agent_default_environment_spec(
+    agents: AsyncAgentsClient, environment: str | AgentEnvironmentInline | None, *, workspace: str
+) -> EnvironmentSpecInline | None:
+    """The EnvironmentSpec of a registered agent's default environment, its secret refs pinned to ``workspace``.
+
+    Only the EnvironmentSpec applies to a trial; the environment's ComputeSpec sizes deployments, not jobs.
+    """
+    try:
+        if isinstance(environment, str):
+            env_workspace, env_name = parse_qualified_name(environment, default_workspace=workspace)
+            environment = (await agents.get_environment(workspace=env_workspace, name=env_name)).data()
+        spec = environment.environment_spec if environment is not None else None
+        if isinstance(spec, str):
+            spec_workspace, spec_name = parse_qualified_name(spec, default_workspace=workspace)
+            spec = (await agents.get_environment_spec(workspace=spec_workspace, name=spec_name)).data()
+    except NotFoundError as exc:
+        raise ValueError(f"the default environment of a registered agent in {workspace!r} does not exist") from exc
+    except PermissionDeniedError as exc:
+        raise PermissionError(
+            f"access denied to the default environment of a registered agent in {workspace!r}"
+        ) from exc
+    return qualify_environment_secrets(spec, workspace=workspace) if spec is not None else None
 
 
 def _merge_env_secrets(

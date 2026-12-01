@@ -106,6 +106,11 @@ LABELS_DESCRIPTION = (
     "Key/value labels for filtering and display, never for authorization. Keys are '<name>' or "
     "'<prefix>/<name>' with no dots."
 )
+AGENT_ENVIRONMENT_DESCRIPTION = (
+    'Default AgentEnvironment for every run of this agent: a "workspace/name" ref, an inline environment, '
+    "or None. Deployments, execute jobs and evaluations use it; an environment they pass is layered on top, "
+    "its env, secrets, MCP and settings keys winning. Secret references must be readable by the caller."
+)
 PLUGIN_MANAGED_AGENT_DESCRIPTION = (
     "Set when the agent is of a plugin-managed agent type. Its attributes "
     "are derived from the installed type whenever the agent is read or run, "
@@ -360,6 +365,7 @@ class Agent(EntityMetadata, AgentInline):
     plugin_managed_agent: PluginManagedAgentSpec | None = Field(
         default=None, description=PLUGIN_MANAGED_AGENT_DESCRIPTION
     )
+    environment: str | AgentEnvironmentInline | None = Field(default=None, description=AGENT_ENVIRONMENT_DESCRIPTION)
 
 
 class AgentComputeSpec(EntityMetadata, ComputeSpecInline):
@@ -451,6 +457,7 @@ class RegisterAgentRequest(BaseModel):
     post_run_actions: PostRunActionKinds = Field(
         default_factory=_default_post_run_actions, description=POST_RUN_ACTIONS_DESCRIPTION
     )
+    environment: str | AgentEnvironmentInline | None = Field(default=None, description=AGENT_ENVIRONMENT_DESCRIPTION)
     config_format: str = Field(
         default_factory=lambda data: (
             data["config"].get("config_format", NAT_WORKFLOW_CONFIG_FORMAT)

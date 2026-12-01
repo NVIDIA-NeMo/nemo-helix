@@ -481,6 +481,22 @@ telemetry:
   enabled: false
 ```
 
+To give the agent its key, store it as a secret and bind the secret to `api_key_env` in an
+[agent environment](/documentation/agents/deploy-agents#agent-environments) at registration. Every
+deployment, execute-agent job, and evaluation of the agent then gets the key:
+
+```bash
+printf '%s' "$REMOTE_AGENT_API_KEY" | nemo secrets create support-agent-key --from-file -
+
+nemo agents environment-specs create support-agent \
+  --spec '{"secrets":{"REMOTE_AGENT_API_KEY":"default/support-agent-key"}}'
+nemo agents environments create support-agent --environment-spec default/support-agent
+
+nemo agents register --name support-agent --agent-config agent.yaml --environment default/support-agent
+```
+
+Registration fails if you can't read a secret the environment binds.
+
 Register and deploy it like any other agent. Skills, MCP servers, tool policy, and tracing stay
 configured on the remote agent; tag its traces with the agent's name so they match. For live streaming and sessions, see the
 [Remote Agent example](https://github.com/NVIDIA-NeMo/nemo-helix/tree/main/plugins/nemo-agents/examples/nemo-agent-config#remote-agent).

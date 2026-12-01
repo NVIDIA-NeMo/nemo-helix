@@ -2901,6 +2901,18 @@ components:
           description: Set when the agent is of a plugin-managed agent type. Its attributes
             are derived from the installed type whenever the agent is read or run,
             not stored. List installed types with `nemo agents types`.
+        environment:
+          anyOf:
+          - type: string
+            title: Reference
+            description: A reference to AgentEnvironmentInline.
+          - $ref: '#/components/schemas/AgentEnvironmentInline'
+          title: Environment
+          description: 'Default AgentEnvironment for every run of this agent: a "workspace/name"
+            ref, an inline environment, or None. Deployments, execute jobs and evaluations
+            use it; an environment they pass is layered on top, its env, secrets,
+            MCP and settings keys winning. Secret references must be readable by the
+            caller.'
         id:
           type: string
           title: Id
@@ -3101,8 +3113,9 @@ components:
           title: Secrets
           description: Resolved secret env references from the referenced environment,
             as ENV_VAR_NAME -> 'workspace/secret-name'. Compiled into secret-backed
-            container env vars (never plaintext) for docker/k8s modes; ignored for
-            subprocess.
+            container env vars (never plaintext) for docker/k8s modes; resolved on
+            behalf of the creator into the agent server's process env for subprocess
+            mode.
         source_fileset:
           title: Source Fileset
           description: Agent source fileset snapshotted at creation. When absent,
@@ -6098,6 +6111,18 @@ components:
             A job that names none runs 'agents.noop' when it is in the set, or the
             only member when there is one; otherwise the job must choose. List installed
             kinds with `nemo agents post-run-actions list`.
+        environment:
+          anyOf:
+          - type: string
+            title: Reference
+            description: A reference to AgentEnvironmentInline.
+          - $ref: '#/components/schemas/AgentEnvironmentInline'
+          title: Environment
+          description: 'Default AgentEnvironment for every run of this agent: a "workspace/name"
+            ref, an inline environment, or None. Deployments, execute jobs and evaluations
+            use it; an environment they pass is layered on top, its env, secrets,
+            MCP and settings keys winning. Secret references must be readable by the
+            caller.'
         config_format:
           type: string
           title: Config Format

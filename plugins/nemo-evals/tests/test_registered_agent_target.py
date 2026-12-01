@@ -45,7 +45,7 @@ from nemo_evals.jobs.gym_sandbox import SandboxUnavailableError
 from nemo_evals.jobs.registered_agent_resolution import resolve_registered_agent
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.inline import InlineMetricBundlePackager
-from nemo_helix_plugin.agents.types import EnvironmentSpecInline, McpFulfillment
+from nemo_helix_plugin.agents.types import AgentEnvironmentInline, EnvironmentSpecInline, McpFulfillment
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
@@ -150,11 +150,17 @@ def _platform(mocker: MockerFixture, agent: object, *, ethos_fileset: bool = Fal
     return agents
 
 
-def _agent(config: dict[str, Any] | None = None, *, config_format: str = "nemo-agents-spec-v1") -> Any:
+def _agent(
+    config: dict[str, Any] | None = None,
+    *,
+    config_format: str = "nemo-agents-spec-v1",
+    environment: str | AgentEnvironmentInline | None = None,
+) -> Any:
     return SimpleNamespace(
         name="calculator-agent",
         config_format=config_format,
         config=config if config is not None else _calculator_config(),
+        environment=environment,
     )
 
 
@@ -477,6 +483,52 @@ async def test_environment_spec_reshapes_the_agent_exactly_as_a_deployment_would
     # Secret *refs* travel on the target; the compiler turns them into from_secret job env.
     assert resolved.env_secrets == {"CALC_TOKEN": SecretRef(root="dev/calc-token")}
     assert "CALC_TOKEN" not in env
+
+
+async def test_the_agents_default_environment_applies_under_the_submitted_one(mocker: MockerFixture) -> None:
+    default = AgentEnvironmentInline(
+        environment_spec=EnvironmentSpecInline(
+            env={"EVAL_MODE": "live", "REGION": "us"}, secrets={"REMOTE_AGENT_API_KEY": "remote-key"}
+        )
+    )
+    _platform(mocker, _agent(environment=default))
+
+    resolved = await _resolve(
+        _by_agent(
+            AgentRef(root="shared/calculator-agent"), environment=EnvironmentSpecInline(env={"EVAL_MODE": "mock"})
+        )
+    )
+
+    assert isinstance(resolved, FabricRunnerTarget) and resolved.config is not None
+    env = resolved.config["environment"]["env"]
+    assert env["EVAL_MODE"] == "mock"
+    assert env["REGION"] == "us"
+    assert resolved.env_secrets == {"REMOTE_AGENT_API_KEY": SecretRef(root="shared/remote-key")}
+
+
+async def test_the_agents_default_environment_ref_is_read_from_the_agents_workspace(mocker: MockerFixture) -> None:
+    agents = _platform(mocker, _agent(environment="remote-env"))
+    environment = mocker.Mock()
+    environment.data.return_value = AgentEnvironmentInline(environment_spec="remote-spec")
+    spec = mocker.Mock()
+    spec.data.return_value = EnvironmentSpecInline(secrets={"REMOTE_AGENT_API_KEY": "remote-key"})
+    agents.get_environment = AsyncMock(return_value=environment)
+    agents.get_environment_spec = AsyncMock(return_value=spec)
+
+    resolved = await _resolve(_by_agent(AgentRef(root="shared/calculator-agent")))
+
+    agents.get_environment.assert_awaited_once_with(workspace="shared", name="remote-env")
+    agents.get_environment_spec.assert_awaited_once_with(workspace="shared", name="remote-spec")
+    assert isinstance(resolved, FabricRunnerTarget)
+    assert resolved.env_secrets == {"REMOTE_AGENT_API_KEY": SecretRef(root="shared/remote-key")}
+
+
+async def test_a_missing_default_environment_fails_resolution(mocker: MockerFixture) -> None:
+    agents = _platform(mocker, _agent(environment="gone"))
+    agents.get_environment = AsyncMock(side_effect=_not_found())
+
+    with pytest.raises(ValueError, match="default environment"):
+        await _resolve(_by_agent())
 
 
 async def test_environment_spec_only_fulfils_servers_the_agent_declares(mocker: MockerFixture) -> None:

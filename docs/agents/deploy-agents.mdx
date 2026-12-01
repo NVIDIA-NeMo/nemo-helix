@@ -303,6 +303,13 @@ The environment is merged into the agent config and snapshotted onto the deploym
 created. Where both set the same field, the environment wins. The same environments work for
 [execute-agent jobs](/documentation/agents/execute-agents-as-jobs).
 
+To use an environment on every run of an agent, set it when you register the agent with
+`nemo agents register --environment default/research`. Deployments, execute-agent jobs, and
+evaluations of that agent then run under it. An environment you pass when deploying or running is
+layered on top: its env vars, secrets, MCP servers, and settings replace the agent's entries of the
+same name, and its compute spec replaces the agent's. Deploying checks that you can read every bound
+secret, and `subprocess` deployments receive the secret values in the agent server's environment.
+
 ## Interact with a Deployment
 
 ```bash

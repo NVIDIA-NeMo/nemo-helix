@@ -26,8 +26,12 @@ from nemo_agents_plugin.entities import (
 )
 from nemo_agents_plugin.environment_resolution import (
     EnvironmentResolutionError,
+    environment_secret_refs,
+    layer_environment_specs,
     merge_environment_spec_into_agent_config,
+    qualify_environment_secrets,
     resolve_environment,
+    resolve_layered_environment,
 )
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from nemo_helix_plugin.openshell.environment import ProviderFulfillment
@@ -559,3 +563,127 @@ def test_openshell_rejects_mcp_process_secret() -> None:
     with pytest.raises(EnvironmentResolutionError, match="external injection bindings"):
         result.require_runtime_support("openshell")
     result.require_runtime_support("docker")
+
+
+# ---------------------------------------------------------------------------
+# Agent default environment layering
+# ---------------------------------------------------------------------------
+
+
+def test_layer_returns_the_side_that_is_set() -> None:
+    spec = EnvironmentSpecInline(env={"A": "1"})
+    assert layer_environment_specs(None, spec) is spec
+    assert layer_environment_specs(spec, None) is spec
+    assert layer_environment_specs(None, None) is None
+
+
+def test_layer_merges_keys_with_the_override_winning() -> None:
+    base = EnvironmentSpecInline(
+        env={"REGION": "us", "TOKEN": "plain"},
+        secrets={"API_KEY": "ws/key", "OTHER": "ws/other"},
+        mcp={"github": McpFulfillment(url="https://base"), "jira": McpFulfillment(url="https://jira")},
+        settings={"a": 1},
+        provider="docker",
+        workspace_path="/base",
+    )
+    override = EnvironmentSpecInline(
+        env={"REGION": "eu", "OTHER": "plain-other"},
+        secrets={"TOKEN": "ws/token"},
+        mcp={"github": McpFulfillment(url="https://override")},
+        settings={"b": 2},
+        workspace_path="/override",
+    )
+
+    layered = layer_environment_specs(base, override)
+
+    assert layered is not None
+    assert layered.env == {"REGION": "eu", "OTHER": "plain-other"}
+    assert layered.secrets == {"API_KEY": "ws/key", "TOKEN": "ws/token"}
+    assert {name: f.url for name, f in layered.mcp.items()} == {"github": "https://override", "jira": "https://jira"}
+    assert layered.settings == {"a": 1, "b": 2}
+    assert layered.provider == "docker"
+    assert layered.workspace_path == "/override"
+
+
+def test_layered_provider_left_unset_keeps_the_agent_config_value() -> None:
+    layered = layer_environment_specs(EnvironmentSpecInline(env={"A": "1"}), EnvironmentSpecInline(env={"B": "2"}))
+
+    assert layered is not None
+    assert "provider" not in layered.model_fields_set
+    merged = merge_environment_spec_into_agent_config(_agent_config(environment={"provider": "docker"}), layered)
+    assert merged.config["environment"]["provider"] == "docker"
+
+
+def test_layer_drops_entity_identity_from_a_stored_spec() -> None:
+    stored = AgentEnvironmentSpec(name="espec", workspace="default", secrets={"API_KEY": "ws/key"})
+
+    layered = layer_environment_specs(stored, EnvironmentSpecInline(env={"A": "1"}))
+
+    assert type(layered) is EnvironmentSpecInline
+    assert layered.secrets == {"API_KEY": "ws/key"}
+
+
+def test_qualify_pins_unqualified_secret_refs_to_the_workspace() -> None:
+    spec = EnvironmentSpecInline(
+        secrets={"API_KEY": "key", "OTHER": "team/other"},
+        mcp={"github": McpFulfillment(url="https://mcp", secrets={"GH": "gh"})},
+    )
+
+    qualified = qualify_environment_secrets(spec, workspace="agents")
+
+    assert qualified.secrets == {"API_KEY": "agents/key", "OTHER": "team/other"}
+    assert qualified.mcp["github"].secrets == {"GH": "agents/gh"}
+
+
+def test_environment_secret_refs_covers_mcp_and_providers() -> None:
+    spec = EnvironmentSpecInline(
+        secrets={"API_KEY": "key"},
+        mcp={"github": McpFulfillment(url="https://mcp", secrets={"GH": "team/gh"})},
+        settings={"openshell": {"providers": {"svc": {"profile": "read", "credentials": {"TOKEN": "team/svc-token"}}}}},
+    )
+
+    assert environment_secret_refs(spec, workspace="default") == {
+        ("default", "key"),
+        ("team", "gh"),
+        ("team", "svc-token"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_resolve_layered_resolves_the_agent_environment_in_the_agent_workspace() -> None:
+    agent_environment = AgentEnvironment(
+        name="remote", workspace="agents", environment_spec=EnvironmentSpecInline(secrets={"API_KEY": "key"})
+    )
+    entity_client = AsyncMock()
+    entity_client.get = AsyncMock(return_value=agent_environment)
+
+    resolved = await resolve_layered_environment(
+        "remote",
+        AgentEnvironmentInline(environment_spec=EnvironmentSpecInline(env={"A": "1"})),
+        agent_workspace="agents",
+        workspace="jobs",
+        entity_client=entity_client,
+    )
+
+    entity_client.get.assert_awaited_once_with(AgentEnvironment, name="remote", workspace="agents")
+    assert resolved.environment_spec is not None
+    assert resolved.environment_spec.secrets == {"API_KEY": "agents/key"}
+    assert resolved.environment_spec.env == {"A": "1"}
+
+
+@pytest.mark.asyncio
+async def test_resolve_layered_prefers_the_requested_compute_spec() -> None:
+    def _environment(cpu: str) -> AgentEnvironmentInline:
+        return AgentEnvironmentInline(compute_spec=ComputeSpecInline(resources=ComputeResources(limits={"cpu": cpu})))
+
+    resolved = await resolve_layered_environment(
+        _environment("1"), _environment("4"), agent_workspace="a", workspace="a", entity_client=AsyncMock()
+    )
+    default_only = await resolve_layered_environment(
+        _environment("1"), None, agent_workspace="a", workspace="a", entity_client=AsyncMock()
+    )
+
+    assert resolved.compute_spec is not None
+    assert resolved.compute_spec.resources.limits == {"cpu": "4"}
+    assert default_only.compute_spec is not None
+    assert default_only.compute_spec.resources.limits == {"cpu": "1"}

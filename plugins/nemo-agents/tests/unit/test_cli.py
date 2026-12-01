@@ -325,6 +325,19 @@ def test_register_sends_labels() -> None:
     assert result.exit_code == 0, result.output
 
 
+def test_register_sends_environment() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert json.loads(req.content) == {"name": "calc", "environment": "default/remote-env"}
+        return httpx.Response(201, json={"name": "calc"})
+
+    with _install_mock_transport(handler):
+        result = CliRunner().invoke(
+            AgentsCLI().get_cli(), ["register", "--name", "calc", "--environment", "default/remote-env"]
+        )
+
+    assert result.exit_code == 0, result.output
+
+
 @pytest.mark.parametrize(
     ("label", "error"),
     [("team", "must be KEY=VALUE"), ("helix.agents.managed-by=x", "invalid --label")],

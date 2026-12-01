@@ -187,6 +187,7 @@ class AgentsResource:
         labels: Mapping[str, str] | None = None,
         config_format: str | None = None,
         reference: ReferenceConfig | Mapping[str, object] | None = None,
+        environment: str | Mapping[str, object] | AgentEnvironmentInline | None = None,
         workspace: str | None = None,
     ) -> JsonMap:
         """Register an agent.
@@ -201,6 +202,9 @@ class AgentsResource:
                 when present; otherwise defaults to Fabric for an empty config
                 or NAT for a nonempty config. Conflicting formats are rejected.
             reference: Optional fileset and container image references.
+            environment: Optional default AgentEnvironment for every run of the
+                agent — a ``"workspace/name"`` ref or an inline environment.
+                An environment passed to a deployment or job is layered on top.
             workspace: Target workspace. Defaults to the workspace configured
                 on the platform client, or ``"default"`` when the client has no
                 workspace.
@@ -228,6 +232,10 @@ class AgentsResource:
             payload["config_format"] = config_format
         if reference is not None:
             payload["reference"] = _spec_to_dict(reference)
+        if environment is not None:
+            payload["environment"] = (
+                AgentEnvironmentInline.model_validate(environment) if isinstance(environment, Mapping) else environment
+            )
         response = self._client.register_agent(
             workspace=workspace,
             body=RegisterAgentRequest.model_validate(payload),

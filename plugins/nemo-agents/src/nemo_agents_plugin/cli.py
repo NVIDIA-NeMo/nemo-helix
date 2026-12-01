@@ -1120,6 +1120,15 @@ def _register_platform_commands(app: typer.Typer) -> None:
             "-l",
             help="Agent label as KEY=VALUE, e.g. team=search. Repeatable.",
         ),
+        environment: Optional[str] = typer.Option(
+            None,
+            "--environment",
+            "-e",
+            help=(
+                "Default AgentEnvironment for every deployment, execute job and evaluation of the agent, as "
+                "a 'workspace/name' ref. An environment passed at deploy time is layered on top of it."
+            ),
+        ),
         workspace: WorkspaceOption = None,
     ) -> None:
         """Register an agent on the platform."""
@@ -1137,6 +1146,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             agent_config=agent_config,
             workspace=workspace,
             base_url=base_url,
+            environment=environment,
         )
         typer.echo(json.dumps(resp, indent=2))
 
@@ -1448,8 +1458,10 @@ def _register_platform_commands(app: typer.Typer) -> None:
 
         # Recreating the agent would otherwise drop its labels, so carry them over
         # unless the caller passed --label, which replaces them, or --clear-labels.
+        existing_agent = _run_sdk("GET agent API", lambda: _existing_agent(client, agent, workspace))
         if not label and not clear_labels:
-            labels = _run_sdk("GET agent API", lambda: _existing_agent_labels(client, agent, workspace))
+            labels = dict(existing_agent.get("labels") or {})
+        agent_environment = existing_agent.get("environment")
 
         # 2. Auto-detect runtime args from the agent's existing deployment(s).
         #    Explicit flags always win; omitted flags are filled from the
@@ -1571,6 +1583,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 agent_config=agent_config,
                 workspace=workspace,
                 base_url=base_url,
+                environment=agent_environment,
             )
             typer.echo(f"Recreated agent '{agent}'.")
         except typer.Exit:
@@ -3478,6 +3491,7 @@ def _register_agent_from_validated_config(
     agent_config: Path | None,
     workspace: str,
     base_url: str,
+    environment: str | dict[str, Any] | None = None,
 ) -> Any:
     """Register the agent entity and (for spec agents) upload its Ethos fileset.
 
@@ -3491,6 +3505,8 @@ def _register_agent_from_validated_config(
     payload.update(_registration_fields(registration))
     if labels:
         payload["labels"] = labels
+    if environment:
+        payload["environment"] = environment
     if agent_config is not None:
         payload.update(config=config_dict, config_format=config_format)
     client = _agents_client(base_url, workspace)
@@ -3637,13 +3653,12 @@ def _delete_agent_entity_if_present(client: AgentsClient, *, agent_name: str, wo
     return True
 
 
-def _existing_agent_labels(client: AgentsClient, agent_name: str, workspace: str) -> dict[str, str]:
-    """Return the agent entity's labels, or none if it is already absent (e.g. a re-run after teardown)."""
+def _existing_agent(client: AgentsClient, agent_name: str, workspace: str) -> dict[str, Any]:
+    """Return the agent entity, or an empty dict if it is already absent (e.g. a re-run after teardown)."""
     try:
-        agent = _json_from_response(client.get_agent(workspace=workspace, name=agent_name))
+        return _json_from_response(client.get_agent(workspace=workspace, name=agent_name))
     except PluginNotFoundError:
         return {}
-    return dict(agent.get("labels") or {})
 
 
 def _load_yaml(path: Path) -> Any:

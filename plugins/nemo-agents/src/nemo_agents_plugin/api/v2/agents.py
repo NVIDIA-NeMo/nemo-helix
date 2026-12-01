@@ -21,7 +21,18 @@ from nemo_agents_plugin.api.v2._perms import AgentPerms
 from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
 from nemo_agents_plugin.authz import scope
 from nemo_agents_plugin.context_schema import check_context_schema
-from nemo_agents_plugin.entities import NEMO_AGENTS_SPEC_CONFIG_FORMAT, Agent, AgentDeployment
+from nemo_agents_plugin.entities import (
+    NEMO_AGENTS_SPEC_CONFIG_FORMAT,
+    Agent,
+    AgentDeployment,
+    AgentEnvironmentInline,
+)
+from nemo_agents_plugin.environment_resolution import (
+    EnvironmentResolutionError,
+    authorize_secret_references,
+    environment_secret_refs,
+    resolve_environment,
+)
 from nemo_agents_plugin.fabric.adapters import CONTEXT_UNAWARE_HINT, context_unaware_harness
 from nemo_agents_plugin.jobs.post_run_actions import validate_post_run_action_kinds
 from nemo_agents_plugin.plugin_managed_agents import (
@@ -40,6 +51,7 @@ from nemo_helix_plugin.agents.validation import resolve_agent_fileset
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities import CLIENT_ERRORS
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -52,6 +64,7 @@ from nemo_helix_plugin.filter_ops import ComparisonOperation, FilterOperator
 from nemo_helix_plugin.jobs.openapi_utils import generate_openapi_extra_params
 from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import PaginationData
+from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
 # Deployment statuses that block agent deletion.
 # "failed" and "deleting" are excluded — they are terminal/in-cleanup and
@@ -78,6 +91,9 @@ async def register_agent(
     files_client: AsyncFilesClient = Depends(get_files_client),
 ) -> Agent:
     """Register an agent: from a config, or of a plugin-managed agent type."""
+    await _authorize_agent_environment(
+        body.environment, workspace=workspace, entity_client=entity_client, files_client=files_client
+    )
     if body.plugin_managed_agent is not None:
         return await _register_plugin_managed_agent(workspace, body, entity_client)
 
@@ -96,8 +112,38 @@ async def register_agent(
         default_input=body.default_input,
         post_run_actions=body.post_run_actions,
         reference=reference,
+        environment=body.environment,
     )
     return await _create_agent(agent, entity_client)
+
+
+async def _authorize_agent_environment(
+    environment: str | AgentEnvironmentInline | None,
+    *,
+    workspace: str,
+    entity_client: NemoEntitiesClient,
+    files_client: AsyncFilesClient,
+) -> None:
+    """Check the agent's default environment resolves and that the caller may read every secret it binds."""
+    if environment is None:
+        return
+    try:
+        resolved = await resolve_environment(environment, workspace=workspace, entity_client=entity_client)
+        refs = (
+            environment_secret_refs(resolved.environment_spec, workspace=workspace)
+            if resolved.environment_spec is not None
+            else set()
+        )
+    except EnvironmentResolutionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        await authorize_secret_references(refs, secrets_client=AsyncSecretsClient.from_client(files_client))
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="A secret bound in the agent environment was not found.") from exc
+    except PermissionDeniedError as exc:
+        raise HTTPException(
+            status_code=403, detail="Access to a secret bound in the agent environment was denied."
+        ) from exc
 
 
 async def _register_plugin_managed_agent(
@@ -131,6 +177,7 @@ async def _register_plugin_managed_agent(
         config={},
         config_format=NEMO_AGENTS_SPEC_CONFIG_FORMAT,
         plugin_managed_agent=body.plugin_managed_agent,
+        environment=body.environment,
     )
     saved = await _create_agent(agent, entity_client)
     return derive_agent_of_type(saved, type_cls)
