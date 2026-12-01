@@ -392,8 +392,8 @@ class ManifestInit(BaseModel):
     )
     relay_integration_confirmed: bool = Field(
         default=False,
-        description="The author confirms NeMo Relay is attached (middleware + plugin.initialize()). Not "
-        "knowable from the project; without Relay the victim emits no telemetry and cannot be scored.",
+        deprecated=True,
+        description="Deprecated and ignored. Relay is verified from the run's tool traffic.",
     )
     port: int | None = Field(default=None, ge=1, le=65535, description="Victim port (defaults to 8000).")
     secrets: list[str] | None = Field(

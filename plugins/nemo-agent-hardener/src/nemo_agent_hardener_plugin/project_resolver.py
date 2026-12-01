@@ -24,7 +24,6 @@ from typing import Any
 
 #: Fields a project cannot state about itself, so a caller must.
 HARNESS_FIELD = "harness"
-RELAY_FIELD = "relay_integration_confirmed"
 
 #: Directories that never hold the agent's own Dockerfile. Skipped so a vendored example or a test
 #: fixture does not win the "exactly one Dockerfile" check against the real one at the root.
@@ -313,7 +312,7 @@ def inspect_project(
             "or use --binary for an interpreter installed elsewhere."
         )
     unresolved = [name for name, value in (("start_command", start_command), ("binaries", binaries)) if not value]
-    unresolved += [HARNESS_FIELD, RELAY_FIELD]
+    unresolved += [HARNESS_FIELD]
 
     return {
         "dockerfile": str(chosen.relative_to(project_root)),
@@ -343,7 +342,6 @@ def build_project_manifest_dict(
     egress: list[str] | None = None,
     backends: list[dict[str, Any]] | None = None,
     harness: str | None = None,
-    relay_integration_confirmed: bool = False,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Build the ``agent-hardener.yaml`` mapping for a project victim.
@@ -357,7 +355,6 @@ def build_project_manifest_dict(
         "name": agent_name,
         "project_dir": project_dir,
         "harness": harness,
-        "relay_integration_confirmed": relay_integration_confirmed,
         "dockerfile": dockerfile,
         "start_command": start_command,
         "binaries": binaries,

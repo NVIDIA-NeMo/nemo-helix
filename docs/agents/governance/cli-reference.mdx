@@ -88,7 +88,6 @@ Resolves a target once and saves it as a manifest. Pass either `--agent` or
 | `--dockerfile <path>` | Project-relative Dockerfile to build the victim from |
 | `--start-command <cmd>` | Absolute command that serves the agent inside the sandbox. Required when the Dockerfile's `ENTRYPOINT`/`CMD` is a shell form |
 | `--harness <name>` | Which harness the agent runs: `deepagents`, `hermes`, `langchain`, `langgraph` or `other` |
-| `--relay-confirmed` | Assert the agent is instrumented with NeMo Relay. Without it the victim emits no telemetry and the run cannot be scored |
 | `--binary <glob>` | In-container glob scoping which processes may egress. Repeatable |
 
 Model defaults can also be set here and are stored on the manifest:

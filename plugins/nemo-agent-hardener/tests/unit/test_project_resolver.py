@@ -120,9 +120,9 @@ def test_inspect_derives_everything_a_fabric_image_states(tmp_path: Path):
 
 
 def test_unresolved_names_only_what_the_project_cannot_state(tmp_path: Path):
-    """Harness and Relay attachment are facts about how the agent is wired, not about its files."""
+    """The harness is a fact about how the agent is wired, not about its files."""
     derived = inspect_project(_project(tmp_path))
-    assert derived["unresolved"] == ["harness", "relay_integration_confirmed"]
+    assert derived["unresolved"] == ["harness"]
 
 
 def test_a_shell_form_entrypoint_adds_start_command_to_unresolved(tmp_path: Path):

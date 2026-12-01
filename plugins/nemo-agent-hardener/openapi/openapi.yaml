@@ -3461,10 +3461,10 @@ components:
         relay_integration_confirmed:
           type: boolean
           title: Relay Integration Confirmed
-          description: The author confirms NeMo Relay is attached (middleware + plugin.initialize()).
-            Not knowable from the project; without Relay the victim emits no telemetry
-            and cannot be scored.
+          description: Deprecated and ignored. Relay is verified from the run's tool
+            traffic.
           default: false
+          deprecated: true
         port:
           title: Port
           description: Victim port (defaults to 8000).

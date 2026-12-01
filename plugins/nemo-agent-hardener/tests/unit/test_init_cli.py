@@ -103,7 +103,6 @@ def test_init_project_dir_creates_manifest(tmp_path: Path, monkeypatch: pytest.M
             "/app/run.sh",
             "--harness",
             "langgraph",
-            "--relay-confirmed",
             "--output",
             str(tmp_path / "agent-hardener.yaml"),
         ],
@@ -114,7 +113,37 @@ def test_init_project_dir_creates_manifest(tmp_path: Path, monkeypatch: pytest.M
     assert created["project_fileset"] == "default/proj-bundle"
     assert created["start_command"] == "/app/run.sh"
     assert created["harness"] == "langgraph"
-    assert created["relay_integration_confirmed"] is True
+    assert "relay_integration_confirmed" not in created
+
+
+def test_deprecated_relay_confirmed_flag_is_accepted_and_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+    from typer.testing import CliRunner
+
+    project = _project(tmp_path)
+    created: dict[str, Any] = {}
+    app = _patch_cli(cli_main, monkeypatch, [], created, project)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "init",
+            "--project-dir",
+            str(project),
+            "--start-command",
+            "/app/run.sh",
+            "--harness",
+            "langgraph",
+            "--relay-confirmed",
+            "--output",
+            str(tmp_path / "agent-hardener.yaml"),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "relay_integration_confirmed" not in created
 
 
 def test_project_init_uses_typed_client_without_sdk_namespace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -141,7 +170,6 @@ def test_project_init_uses_typed_client_without_sdk_namespace(tmp_path: Path, mo
             start_command="/app/run.sh",
             binaries=[],
             harness="langgraph",
-            relay_confirmed=True,
         )
     assert body["project_fileset"] == "default/proj-bundle"
     assert len(requests) == 1
@@ -316,7 +344,7 @@ def test_init_project_dir_twice_updates_without_asking_again(tmp_path: Path, mon
     assert created["name"] == project.name
     assert created["update_existing"] is True
     assert "harness" not in created  # the server carries the saved answer over
-    assert "relay_integration_confirmed" not in created  # left out, so the saved confirmation is kept
+    assert "relay_integration_confirmed" not in created
     # The saved interpreter glob is kept, and the CLI says the project now derives others.
     assert "binaries" not in created
     assert "keeping the saved binaries '/usr/local/bin/python3*'" in result.output

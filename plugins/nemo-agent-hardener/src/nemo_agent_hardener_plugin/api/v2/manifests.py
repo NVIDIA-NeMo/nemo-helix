@@ -683,10 +683,6 @@ async def _build_project_manifest(
         egress=egress,
         backends=backends,
         harness=body.harness or stored_agent.get("harness"),
-        # Omitted keeps the saved answer; an explicit false withdraws it.
-        relay_integration_confirmed=body.relay_integration_confirmed
-        if "relay_integration_confirmed" in body.model_fields_set
-        else bool(stored_agent.get("relay_integration_confirmed")),
         env=runtime_env,
     )
     manifest = AgentHardenerManifest.from_project_upload(

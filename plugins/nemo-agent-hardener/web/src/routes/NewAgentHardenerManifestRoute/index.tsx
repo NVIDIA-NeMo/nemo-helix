@@ -74,7 +74,6 @@ export const NewAgentHardenerManifestRoute: FC = () => {
   const [projectFile, setProjectFile] = useState<File | null>(null);
   const [projectFileset, setProjectFileset] = useState('');
   const [derived, setDerived] = useState<InspectProjectResult | null>(null);
-  const [relayConfirmed, setRelayConfirmed] = useState(false);
   const { data: modelDefaults } = useAgentHardenerGetModelConfigDefaults(workspace, { query: {} });
 
   useBreadcrumbs({
@@ -213,7 +212,6 @@ export const NewAgentHardenerManifestRoute: FC = () => {
           : {
               source_type: 'project',
               project_fileset: projectFileset,
-              relay_integration_confirmed: relayConfirmed,
               ...(data.dockerfile ? { dockerfile: data.dockerfile } : {}),
               ...(data.startCommand ? { start_command: data.startCommand } : {}),
               ...(binaries.length ? { binaries } : {}),
@@ -357,19 +355,6 @@ export const NewAgentHardenerManifestRoute: FC = () => {
                             slotHelp: 'Not readable from the project.',
                           }}
                         />
-                      )}
-                      {derived && (
-                        <label className="flex items-center gap-2" data-testid="relay-confirmed">
-                          <input
-                            type="checkbox"
-                            checked={relayConfirmed}
-                            onChange={(event) => setRelayConfirmed(event.target.checked)}
-                          />
-                          <Text kind="body/regular/sm">
-                            NeMo Relay is attached to this agent (middleware + plugin.activate() held open).
-                            Without it the victim emits no telemetry and the run cannot be scored.
-                          </Text>
-                        </label>
                       )}
                     </Stack>
                   )}

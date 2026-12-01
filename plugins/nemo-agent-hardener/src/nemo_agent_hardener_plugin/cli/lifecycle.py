@@ -74,7 +74,6 @@ def _project_init_body(
     start_command: str | None,
     binaries: list[str],
     harness: str | None,
-    relay_confirmed: bool,
     stored: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Upload a project bundle, derive what it states, and fail naming whatever is still missing.
@@ -127,7 +126,6 @@ def _project_init_body(
         "start_command": start_command or kept.get("start_command"),
         "binaries": binaries or kept.get("binaries"),
         "harness": harness or kept.get("harness"),
-        "relay_integration_confirmed": relay_confirmed or kept.get("relay_integration_confirmed") or None,
     }
     # Report every gap at once. Discovering them one flag per run is the slowest possible way to learn
     # what a project could not say about itself.
@@ -138,7 +136,6 @@ def _project_init_body(
             "start_command": "--start-command",
             "binaries": "--binary",
             "harness": "--harness",
-            "relay_integration_confirmed": "--relay-confirmed",
         }
         typer.secho(
             f"Error: the project does not state {', '.join(missing)}. "
@@ -177,9 +174,6 @@ def _project_init_body(
         "source_type": "project",
         "project_fileset": fileset,
     }
-    if relay_confirmed:
-        # Only when the flag is given: left out, a re-init keeps the saved confirmation.
-        body["relay_integration_confirmed"] = True
     for key, value in (
         ("dockerfile", dockerfile),
         ("start_command", start_command),
@@ -225,7 +219,6 @@ def _stored_project_answers(stored: dict[str, Any] | None) -> dict[str, Any]:
         "binaries": json_string_list(stored.get("binaries")) or None,
         "start_command": agent.get("start_command") or None,
         "harness": agent.get("harness") or None,
-        "relay_integration_confirmed": bool(agent.get("relay_integration_confirmed")) or None,
     }
 
 
@@ -353,8 +346,8 @@ def register(app: typer.Typer) -> None:
         relay_confirmed: bool = typer.Option(
             False,
             "--relay-confirmed",
-            help="Confirm NeMo Relay is attached to the agent. Without it the victim emits no telemetry and "
-            "the run cannot be scored.",
+            hidden=True,
+            help="Deprecated and ignored. Relay is verified from the run's tool traffic.",
         ),
         name: str | None = typer.Option(
             None, "--name", help="Saved-manifest name (the id later phases reference). Defaults to the agent name."
@@ -456,7 +449,6 @@ def register(app: typer.Typer) -> None:
                 start_command=start_command,
                 binaries=list(binary or []),
                 harness=harness,
-                relay_confirmed=relay_confirmed,
                 stored=existing,
             )
             if existing is not None:

@@ -35,7 +35,10 @@ export interface ManifestInit {
   binaries?: string[];
   /** Which harness the agent runs, so the run can say up front whether a guardrail can refuse a tool call. Not knowable from the project. */
   harness?: string;
-  /** The author confirms NeMo Relay is attached (middleware + plugin.initialize()). Not knowable from the project; without Relay the victim emits no telemetry and cannot be scored. */
+  /**
+     * Deprecated and ignored. Relay is verified from the run's tool traffic.
+     * @deprecated
+     */
   relay_integration_confirmed?: boolean;
   /**
      * Victim port (defaults to 8000).

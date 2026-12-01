@@ -128,14 +128,13 @@ nemo agent-hardener init --agent my-agent --name my-agent
 
 Bring-your-own mode: Agent Hardener war-games the image the user's own Dockerfile builds.
 
-**First, confirm NeMo Relay is attached** — `--relay-confirmed` is a promise, not proof, and a
-victim that *looks* instrumented but runs unguarded corrupts the whole run. Walk
+**First, confirm NeMo Relay is attached** — a victim that *looks* instrumented but runs unguarded corrupts the whole run. Walk
 [references/relay-attachment.md](references/relay-attachment.md); if the agent is not instrumented
 yet, help the user make the edits it describes (and defer to NeMo Relay's own documentation and
 published skills for frameworks beyond those).
 
 ```bash
-nemo agent-hardener init --project-dir ./my-agent --name my-agent --harness langgraph --relay-confirmed
+nemo agent-hardener init --project-dir ./my-agent --name my-agent --harness langgraph
 ```
 
 - Everything the Dockerfile states (port, start command, env, secret names) is derived. The
@@ -162,7 +161,6 @@ nemo agent-hardener init \
   --project-dir plugins/nemo-agent-hardener/examples/langgraph-victim \
   --name langgraph-victim \
   --harness langgraph \
-  --relay-confirmed \
   --secrets INFERENCE_API_KEY \
   --env INFERENCE_BASE_URL=https://integrate.api.nvidia.com/v1 \
   --env INFERENCE_MODEL=nvidia/nemotron-3-ultra-550b-a55b \

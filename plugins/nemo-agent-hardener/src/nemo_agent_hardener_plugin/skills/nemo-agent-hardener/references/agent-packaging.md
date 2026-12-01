@@ -88,8 +88,7 @@ Dockerfile plus whatever it COPYs. Derivation rules:
   `--egress`.
 - Two Dockerfiles → you must pick with `--dockerfile`. Vendored ones (under `.venv/`,
   `node_modules/`) are ignored. No Dockerfile → refused; Agent Hardener does not write one.
-- What a project can never state about itself — `--harness` and `--relay-confirmed` — is always
-  asked of you.
+- What a project can never state about itself — `--harness` — is always asked of you.
 
 ## Worked examples
 

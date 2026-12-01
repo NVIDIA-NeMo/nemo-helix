@@ -398,12 +398,12 @@ override together so subsequent runs use the same listener.
 No registered agent needed: point `init` at the directory that holds your agent's Dockerfile.
 
 ```bash
-uv run nemo agent-hardener init --project-dir ~/my-agent --relay-confirmed
+uv run nemo agent-hardener init --project-dir ~/my-agent
 ```
 
 The project is uploaded and its Dockerfile read on the platform, the same way Studio's "Bring your own"
 option does it. Whatever the Dockerfile cannot state, `init` names in one error: pass `--dockerfile` (when
-there are several), `--start-command`, `--binary`, `--harness` or `--relay-confirmed`. `--port`,
+there are several), `--start-command`, `--binary` or `--harness`. `--port`,
 `--egress`, `--secrets` and `--env` work as above. From there it's the same `--manifest-id` flow.
 
 The war-game runs your image in an OpenShell sandbox, so the image must have:
@@ -418,8 +418,8 @@ The war-game runs your image in an OpenShell sandbox, so the image must have:
 - **NeMo Relay attached**: the `nemo-relay` package with your framework's extra (for example
   `nemo-relay[langgraph]`), its middleware on the agent, and `nemo_relay.plugin.activate(PluginConfig())`
   held open for the life of the process (for example in the server's lifespan).
-  Without Relay the agent's tool calls are invisible and the run cannot be scored. `--relay-confirmed`
-  records that you did this; the run still checks it against real traffic.
+  Without Relay the agent's tool calls are invisible and the run cannot be scored. The run checks
+  this against real traffic.
 
 Agent Hardener adds the rest itself: the guardrail plugin, the directories a run writes to
 (`/etc/nemo-relay` and its artifacts directory), and your `env` as `ENV` lines. Secrets never go into the

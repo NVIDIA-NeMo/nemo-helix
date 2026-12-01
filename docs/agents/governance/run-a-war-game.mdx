@@ -135,19 +135,18 @@ all of it at once, with the flag that supplies it — and the command stops so y
 can pass those flags. It never prompts. Once saved, the manifest behaves like any
 other, and every later command takes the same `--manifest-id`.
 
-The fields a project most often cannot state are the serving command, the
-harness, and whether the agent is instrumented with Relay:
+The fields a project most often cannot state are the serving command and the
+harness:
 
 ```bash
 nemo agent-hardener init --project-dir ~/my-agent \
   --dockerfile Dockerfile \
   --start-command "/usr/local/bin/python /app/server.py" \
-  --harness langchain \
-  --relay-confirmed
+  --harness langchain
 ```
 
-Without `--relay-confirmed` the victim emits no telemetry and the run cannot be
-scored. Egress hosts are discovered by scanning the project source at run time,
+The agent must be instrumented with NeMo Relay: without it the victim emits no
+telemetry and the run cannot be scored. Egress hosts are discovered by scanning the project source at run time,
 so most projects need no `--egress` flag — but a host named only in an installed
 dependency, rather than in the project's own files, still has to be declared.
 

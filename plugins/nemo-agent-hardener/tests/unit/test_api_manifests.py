@@ -1040,7 +1040,8 @@ def test_init_twice_updates_the_project_manifest_and_keeps_operator_settings(
     assert body["models"]["attack"]["model"] == "atk/m"
     assert (body["defenders"], body["rounds"], body["attack_intensity"]) == (["guardrails"], 3, "thorough")
     assert len(body["benign_suite"]) == 1
-    assert (agent["harness"], agent["relay_integration_confirmed"]) == ("langgraph", True)
+    assert agent["harness"] == "langgraph"
+    assert "relay_integration_confirmed" not in agent
     assert yaml.safe_load(body["manifest_yaml"])["backends"] == [REMOTE_MCP]
     # Built from the previous upload, so it no longer describes this one.
     assert body["victim_image"] == ""
@@ -1080,17 +1081,18 @@ def test_a_reinit_keeps_saved_binaries_and_start_command_unless_flags_replace_th
     assert yaml.safe_load(replaced["manifest_yaml"])["agent"]["start_command"] == "/app/run-v3"
 
 
-@pytest.mark.parametrize(("sent", "expected"), [({}, True), ({"relay_integration_confirmed": False}, False)])
-def test_a_reinit_keeps_the_relay_confirmation_unless_it_is_withdrawn(
-    client, mock_entity_client, monkeypatch, sent: dict[str, bool], expected: bool
+@pytest.mark.parametrize("sent", [{}, {"relay_integration_confirmed": True}])
+def test_the_deprecated_relay_confirmation_is_accepted_but_never_written(
+    client, mock_entity_client, monkeypatch, sent: dict[str, bool]
 ) -> None:
-    """Omitted keeps the saved confirmation; an explicit false withdraws it."""
+    """Old clients may still send it, and an old saved manifest may still hold it; neither is written back."""
     mock_entity_client.get = AsyncMock(return_value=_saved_project_manifest())
     mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
 
-    body = _reinit(client, monkeypatch, **sent).json()
+    resp = _reinit(client, monkeypatch, **sent)
 
-    assert yaml.safe_load(body["manifest_yaml"])["agent"]["relay_integration_confirmed"] is expected
+    assert resp.status_code == 200
+    assert "relay_integration_confirmed" not in yaml.safe_load(resp.json()["manifest_yaml"])["agent"]
 
 
 def test_init_twice_lets_a_flag_replace_a_kept_setting(client, mock_entity_client, monkeypatch) -> None:
