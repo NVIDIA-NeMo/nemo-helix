@@ -114,6 +114,7 @@ from nhx.core.jobs.controllers.backends.base import (
     JobBackend,
     JobUpdate,
     get_job_runtime_shared_envvars,
+    get_job_transfer_envvars,
     get_logs_endpoint_from_fileset,
     is_workload_identity_token_exchange_enabled,
     resolve_gpu_job_shm_size,
@@ -134,6 +135,8 @@ from nhx.core.jobs.controllers.backends.workload_tokens import (
 )
 from opentelemetry import trace
 from pydantic import Field
+from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import Timeout as RequestsTimeout
 
 import docker
 from docker import from_env as docker_from_env
@@ -238,6 +241,10 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
 
     def init(self) -> None:
         self._jobs_controller_instance_id = _resolve_jobs_controller_instance_id()
+        self._starting_steps: set[str] = set()
+        self._starting_steps_lock = threading.Lock()
+        self._last_daemon_probe = float("-inf")
+        self._daemon_available = True
         self._container_start_admission = threading.BoundedSemaphore(DOCKER_CONTAINER_START_WORKERS)
         self._container_run_threadpool = ThreadPoolExecutor(max_workers=DOCKER_CONTAINER_START_WORKERS)
         # Short probe first — avoid docker.from_env(timeout=180) hanging when the
@@ -943,6 +950,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
         # Thread through shared platform envvars to the job
         # Note: address_override defaults to None, which triggers automatic loopback detection
         env.update(get_job_runtime_shared_envvars(platform_config))
+        env.update(get_job_transfer_envvars(step))
 
         log_config = LogConfig(
             type=LogConfig.types.JSON,
@@ -959,6 +967,12 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 extra={"job": step.job, "step": step.name},
             )
             raise SchedulingDeferred("Docker start worker capacity is full")
+
+        with self._starting_steps_lock:
+            if step.id in self._starting_steps:
+                self._container_start_admission.release()
+                raise SchedulingDeferred("Docker launch is already in progress for this execution")
+            self._starting_steps.add(step.id)
 
         # The admission slot is owned by this method until submit succeeds.
         # After that, run_container releases it when the start worker exits.
@@ -988,6 +1002,8 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     )
                     self.cleanup_task_storage_volumes(step.workspace, step.job, task_id)
                 self._release_step_resources(step, reason="schedule_failed_before_start")
+                with self._starting_steps_lock:
+                    self._starting_steps.discard(step.id)
                 self._container_start_admission.release()
         logger.debug(
             "Docker run_container submitted",
@@ -1253,13 +1269,20 @@ chmod -R 777 {job_vol}/{storage_subpath}
                         job=step.job,
                         attempt=step.attempt_id,
                         body=HelixJobStatusUpdateRequest(status=status, error_details=e.error_details),
-                    )
+                    ).data()
                 except Exception:
                     logger.exception("Failed to persist scheduling error for job step")
                 if self._remove_container_after_failed_schedule(step, reason="scheduling_error"):
                     self._release_step_resources(step, reason="scheduling_error")
             except Exception as e:
+                if self._daemon_error(e):
+                    logger.warning(
+                        "Docker launch interrupted; reconciliation will inspect the execution", exc_info=True
+                    )
+                    self._record_daemon_wait(step)
+                    return
                 logger.exception("Unexpected error while scheduling container for job step")
+                self._persist_launch_error(step, "Unexpected error while scheduling Docker container")
                 self._try_revoke_workload_delegation(
                     workload_delegation_name,
                     reason="container scheduling failure",
@@ -1268,7 +1291,56 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 if self._remove_container_after_failed_schedule(step, reason="unexpected_scheduling_error"):
                     self._release_step_resources(step, reason="unexpected_scheduling_error")
             finally:
+                with self._starting_steps_lock:
+                    self._starting_steps.discard(step.id)
                 self._container_start_admission.release()
+
+    def _persist_launch_error(self, step: HelixJobStepWithContext, message: str) -> None:
+        try:
+            self._jobs.update_attempt_step_status(
+                name=step.name,
+                workspace=step.workspace,
+                job=step.job,
+                attempt=step.attempt_id,
+                body=HelixJobStatusUpdateRequest(status=HelixJobStatus.ERROR, error_details={"message": message}),
+            ).data()
+        except NemoClientError:
+            logger.exception("Failed to persist Docker launch failure")
+
+    def _record_daemon_wait(self, step: HelixJobStepWithContext) -> None:
+        try:
+            self._jobs.update_attempt_step_status(
+                name=step.name,
+                workspace=step.workspace,
+                job=step.job,
+                attempt=step.attempt_id,
+                body=HelixJobStatusUpdateRequest(
+                    status=HelixJobStatus.PENDING, status_details=self._daemon_wait_details(step)
+                ),
+            ).data()
+        except NemoClientError:
+            logger.exception("Failed to persist Docker daemon interruption")
+
+    @staticmethod
+    def _daemon_error(error: Exception) -> bool:
+        if isinstance(error, APIError):
+            return error.status_code is not None and error.status_code >= 500
+        return isinstance(error, (DockerException, RequestsConnectionError, RequestsTimeout))
+
+    @staticmethod
+    def _daemon_wait_details(step: HelixJobStepWithContext) -> dict[str, Any]:
+        return {
+            **(step.status_details or {}),
+            "docker_recovery": "waiting_for_daemon",
+            "message": "Docker daemon unavailable; waiting to reconnect",
+        }
+
+    def _daemon_is_available(self) -> bool:
+        now = time.monotonic()
+        if now - self._last_daemon_probe >= 1:
+            self._daemon_available = probe_docker(use_cache=False).available
+            self._last_daemon_probe = now
+        return self._daemon_available
 
     def _update_step_schedule_status(
         self,
@@ -1528,10 +1600,15 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     "duration_seconds": time.monotonic() - launcher_lookup_started_at,
                 },
             )
+            if step.step_spec is not None and step.step_spec.filesets.enabled and jobs_launcher_stream is None:
+                raise JobStorageError("Fileset transfers require the jobs-launcher binary")
             if jobs_launcher_stream is not None:
                 # Modify the container entrypoint and command to use the jobs-launcher
                 original_entrypoint = container_args.get("entrypoint", [])
-                container_args["entrypoint"] = ["/jobs-launcher", "run", "--"] + original_entrypoint
+                container_args["entrypoint"] = ["/jobs-launcher", "run"]
+                if step.step_spec is not None and step.step_spec.filesets.enabled:
+                    container_args["entrypoint"].append("--require-fileset-transfers")
+                container_args["entrypoint"] += ["--"] + original_entrypoint
                 logger.debug("Jobs launcher found, will be included in container")
             else:
                 logger.warning(
@@ -1602,7 +1679,10 @@ chmod -R 777 {job_vol}/{storage_subpath}
         )
 
         try:
-            # If no errors to this point, start the container
+            # Persist a Task before start, so its absence means the workload never began.
+            self._update_container_task(
+                step, container, HelixJobStatus.PENDING, {"message": "Container prepared; awaiting start"}, {}, ""
+            )
             status_details["message"] = "Starting container"
             pre_start_status_write_started_at = time.monotonic()
             self._jobs.update_attempt_step_status(
@@ -1611,7 +1691,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 job=step.job,
                 attempt=step.attempt_id,
                 body=HelixJobStatusUpdateRequest(status=status, status_details=status_details),
-            )
+            ).data()
             logger.debug(
                 "Docker pre-start status update succeeded",
                 extra={
@@ -1657,9 +1737,16 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 error_details={"message": f"Failed to start container: {e}"},
             ) from e
 
-    def _sync(self, step: HelixJobStepWithContext) -> JobUpdate:
+    def _sync(self, step: HelixJobStepWithContext, executor_config: ProviderT) -> JobUpdate:
         step_spec = self._require_step_spec(step)
-        container: Container | None = self.get_container(step)
+        if not self._daemon_is_available():
+            return JobUpdate(status=step.status, status_details=self._daemon_wait_details(step))
+        try:
+            container: Container | None = self.get_container(step)
+        except (DockerException, RequestsConnectionError, RequestsTimeout) as exc:
+            if not self._daemon_error(exc):
+                raise
+            return JobUpdate(status=step.status, status_details=self._daemon_wait_details(step))
         if step.status == HelixJobStatus.ACTIVE:
             if container is None:
                 task_fallback = self._get_terminal_task_fallback_update(step)
@@ -1679,6 +1766,26 @@ chmod -R 777 {job_vol}/{storage_subpath}
         elif step.status == HelixJobStatus.PENDING:
             if container is not None and container.status in ("running", "exited", "dead"):
                 return self.sync_pending(step, container)
+            with self._starting_steps_lock:
+                starting = step.id in self._starting_steps
+            if container is None and not starting:
+                tasks = (
+                    self._jobs.list_attempt_step_tasks(
+                        step=step.name, job=step.job, attempt=step.attempt_id, workspace=step.workspace
+                    )
+                    .data()
+                    .data
+                )
+                if tasks:
+                    return self._get_terminal_task_fallback_update(step) or self._missing_container_update(step)
+                recovering = (step.status_details or {}).get("docker_recovery") == "waiting_for_daemon"
+                if recovering or not self.check_step_ttl_before_active(
+                    step, self._execution_profile_config.ttl_seconds_before_active
+                ):
+                    try:
+                        return self.schedule(executor_config, step)
+                    except SchedulingDeferred:
+                        return JobUpdate(status=HelixJobStatus.PENDING)
             if result := self.enforce_sync_ttl(
                 step,
                 self._execution_profile_config.ttl_seconds_before_active,
@@ -1834,18 +1941,36 @@ chmod -R 777 {job_vol}/{storage_subpath}
             error_details=latest_task.error_details or {},
         )
 
+    def _missing_container_update(self, step: HelixJobStepWithContext) -> JobUpdate:
+        message = "Docker container disappeared after Task registration"
+        tasks = (
+            self._jobs.list_attempt_step_tasks(
+                step=step.name, job=step.job, attempt=step.attempt_id, workspace=step.workspace
+            )
+            .data()
+            .data
+        )
+        for task in tasks:
+            if not task.status.is_terminal():
+                if task.name is None:
+                    raise ValueError("Docker Task response is missing its runtime name")
+                self._jobs.update_attempt_step_task(
+                    workspace=step.workspace,
+                    job=step.job,
+                    attempt=step.attempt_id,
+                    step=step.name,
+                    name=task.name,
+                    body=HelixJobTaskUpdate(status=HelixJobStatus.ERROR, error_details={"message": message}),
+                ).data()
+        return JobUpdate(status=HelixJobStatus.ERROR, error_details={"message": message})
+
     def sync_active(self, step: HelixJobStepWithContext, container: Container | None) -> JobUpdate:
         if container is None:
             task_fallback = self._get_terminal_task_fallback_update(step)
             if task_fallback is not None:
                 return task_fallback
 
-            container_name = self.name_for_step(step)
-            logger.error("Container not found while syncing active step: %s", container_name)
-            return JobUpdate(
-                status=HelixJobStatus.ERROR,
-                error_details={"message": "Container not found while syncing active step"},
-            )
+            return self._missing_container_update(step)
         else:
             return self.create_step_update(step, container)
 
@@ -2043,7 +2168,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 error_details=error_details,
                 error_stack=error_stack,
             ),
-        )
+        ).data()
         logger.info("Updated task", extra={"task_id": task_id, "status": status})
 
     def _error_log_tail(self, container: Container) -> str:
@@ -2341,7 +2466,10 @@ class CPUDockerJobBackend(DockerJobBackend[CPUExecutionProvider]):
         self,
         step: HelixJobStepWithContext,
     ) -> JobUpdate:
-        return self._sync(step)
+        executor_config = self._require_step_spec(step).executor
+        if not isinstance(executor_config, CPUExecutionProvider):
+            raise ValueError("CPU Docker execution requires a CPU step")
+        return self._sync(step, executor_config)
 
     def configure_container(self, container_args: dict, executor_config: CPUExecutionProvider) -> dict:
         """Customize container arguments for CPU execution."""
@@ -2375,7 +2503,10 @@ class GPUDockerJobBackend(DockerJobBackend[GPUExecutionProvider]):
         self,
         step: HelixJobStepWithContext,
     ) -> JobUpdate:
-        job_update = self._sync(step)
+        executor_config = self._require_step_spec(step).executor
+        if not isinstance(executor_config, GPUExecutionProvider):
+            raise ValueError("GPU Docker execution requires a GPU step")
+        job_update = self._sync(step, executor_config)
         # Release GPU on any terminal state. Do not wait for cleanup_steps - that method
         # is called on the base class and has no visibility into the GPU pool!
         # Note: job_update.status may be a string or enum depending on code path

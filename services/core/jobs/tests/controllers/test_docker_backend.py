@@ -14,6 +14,7 @@ from docker.errors import APIError, NotFound
 from nemo_helix_plugin.capabilities import ProbeResult
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.jobs.types import AuthContext as JobStepAuthContext
+from nemo_helix_plugin.jobs.types import HelixJobListTaskResponse, HelixJobTaskResponse
 from nhx.common.auth import (
     NHX_PRINCIPAL_ENVVAR,
     AuthContext,
@@ -90,6 +91,7 @@ from nhx.core.jobs.controllers.backends.exceptions import (
 from nhx.core.jobs.controllers.backends.workload_tokens import WORKLOAD_DELEGATION_TTL_BUFFER_SECONDS
 from nhx.core.jobs.entities import STEP_SPEC_NAME_CONFIG_KEY
 from pydantic import ValidationError
+from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from services.core.jobs.tests.controllers.client_mocks import data_response
 
@@ -462,10 +464,13 @@ def test_docker_job_sync(docker_job, docker_client_mock, mock_jobs_client, test_
     container_mock.remove.assert_not_called()
     docker_client_mock.volumes.get.assert_not_called()
 
-    # Test sync with container not found
+    # A missing unstarted container is resubmitted without another execution ID.
     docker_client_mock.containers.get.side_effect = NotFound("Container not found")
-    update = docker_job.sync(test_job_step)
+    mock_jobs_client.list_job_step_tasks.return_value = data_response(HelixJobListTaskResponse(data=[]))
+    with patch.object(docker_job, "schedule", return_value=JobUpdate(status=HelixJobStatus.PENDING)) as schedule:
+        update = docker_job.sync(test_job_step)
     assert update.status == "pending"
+    schedule.assert_called_once_with(test_job_step.step_spec.executor, test_job_step)
 
     # Test sync with container not found and job not in pending state
     test_job_step.status = HelixJobStatus.ACTIVE
@@ -2093,8 +2098,7 @@ def test_gpu_sync_releases_allocation_when_step_pauses(mock_nemo_client, docker_
 
     executor.gpu_pool.allocate_gpu(step_id)
     assert executor.gpu_pool.gpu_to_workload_id[0] == step_id
-    step = MagicMock()
-    step.id = step_id
+    step = _gpu_step(step_id=step_id)
     with patch.object(executor, "_sync", return_value=JobUpdate(status=HelixJobStatus.PAUSED)):
         executor.sync(step)
     assert executor.gpu_pool.gpu_to_workload_id[0] is None
@@ -3888,3 +3892,149 @@ def test_cleanup_steps_with_multi_step_job_only_first_step_complete(docker_job, 
     # Verify persistent storage cleanup was NOT called
     # because the job is not terminal yet (step 2 still running)
     docker_job.cleanup_job_persistent_storage.assert_not_called()
+
+
+def test_unexpected_docker_launch_error_persists_failure(docker_job, test_job_step):
+    assert docker_job._container_start_admission.acquire(blocking=False)
+    docker_job._run_container_in_thread = MagicMock(side_effect=RuntimeError("unexpected launch failure"))
+    docker_job.run_container(test_job_step, {})
+    body = docker_job._jobs.update_attempt_step_status.call_args.kwargs["body"]
+    assert body.status == HelixJobStatus.ERROR
+    assert "Unexpected error" in body.error_details["message"]
+    assert docker_job._container_start_admission.acquire(blocking=False)
+    docker_job._container_start_admission.release()
+
+
+def test_daemon_interruption_retains_execution_for_reconciliation(docker_job, test_job_step):
+    assert docker_job._container_start_admission.acquire(blocking=False)
+    docker_job._run_container_in_thread = MagicMock(side_effect=RequestsConnectionError("daemon restarted"))
+    with patch.object(docker_job, "_remove_container_after_failed_schedule") as remove:
+        docker_job.run_container(test_job_step, {})
+    body = docker_job._jobs.update_attempt_step_status.call_args.kwargs["body"]
+    assert body.status == HelixJobStatus.PENDING
+    assert body.status_details["docker_recovery"] == "waiting_for_daemon"
+    remove.assert_not_called()
+
+
+def test_daemon_outage_keeps_step_nonterminal_until_reconnect(docker_job, test_job_step):
+    with patch("nhx.core.jobs.controllers.backends.docker.probe_docker", return_value=ProbeResult(available=False)):
+        result = docker_job.sync(test_job_step)
+    assert result.status == test_job_step.status
+    assert result.status_details["docker_recovery"] == "waiting_for_daemon"
+    docker_job._client.containers.get.assert_not_called()
+
+
+def test_reconnect_recovers_unstarted_launch_after_outage(
+    docker_job, docker_client_mock, mock_jobs_client, test_job_step
+):
+    test_job_step.status = HelixJobStatus.PENDING
+    test_job_step.status_details = {"docker_recovery": "waiting_for_daemon"}
+    old = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=1)
+    test_job_step.created_at = test_job_step.updated_at = old
+    docker_client_mock.containers.get.side_effect = NotFound("gone after restart")
+    mock_jobs_client.list_job_step_tasks.return_value = data_response(HelixJobListTaskResponse(data=[]))
+    with patch.object(docker_job, "schedule", return_value=JobUpdate(status=HelixJobStatus.PENDING)) as schedule:
+        result = docker_job.sync(test_job_step)
+    assert result.status == HelixJobStatus.PENDING
+    schedule.assert_called_once_with(test_job_step.step_spec.executor, test_job_step)
+
+
+def test_pending_sync_does_not_duplicate_inflight_launch(docker_job, docker_client_mock, test_job_step):
+    test_job_step.status = HelixJobStatus.PENDING
+    docker_job._starting_steps.add(test_job_step.id)
+    docker_client_mock.containers.get.side_effect = NotFound("not created yet")
+    with patch.object(docker_job, "schedule") as schedule:
+        result = docker_job.sync(test_job_step)
+    assert result.status == HelixJobStatus.PENDING
+    schedule.assert_not_called()
+
+
+def test_missing_registered_task_is_failed_without_relaunch(
+    docker_job, docker_client_mock, mock_jobs_client, test_job_step
+):
+    test_job_step.status = HelixJobStatus.PENDING
+    task = HelixJobTaskResponse(
+        id="task-entity",
+        entity_id="task-entity",
+        name="task-started",
+        parent=test_job_step.id,
+        step_id=test_job_step.id,
+        workspace=test_job_step.workspace,
+        status=HelixJobStatus.ACTIVE,
+    )
+    mock_jobs_client.list_job_step_tasks.return_value = data_response(HelixJobListTaskResponse(data=[task]))
+    docker_client_mock.containers.get.side_effect = NotFound("runtime lost")
+    with patch.object(docker_job, "schedule") as schedule:
+        result = docker_job.sync(test_job_step)
+    assert result.status == HelixJobStatus.ERROR
+    schedule.assert_not_called()
+    update = docker_job._jobs.update_attempt_step_task.call_args
+    assert update.kwargs["name"] == "task-started"
+    assert update.kwargs["body"].status == HelixJobStatus.ERROR
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_task_registration_precedes_docker_start(docker_job, docker_client_mock, test_job_step, denied: bool):
+    from nemo_helix_plugin.client.errors import NemoHTTPError
+
+    container = MagicMock()
+    container.name = "job-test-job-id-test-step"
+    container.status = "created"
+    container.attrs = {"State": {"Status": "created"}}
+    container.labels = {JOB_TASK_ID_LABEL: "prepared-task"}
+    docker_client_mock.containers.get.side_effect = None
+    docker_client_mock.containers.get.return_value = container
+    docker_job.cancel_scheduling = MagicMock(return_value=False)
+    order: list[str] = []
+    response = MagicMock()
+
+    def registered() -> HelixJobTaskResponse:
+        order.append("registered")
+        if denied:
+            raise NemoHTTPError(httpx.Response(503, json={"detail": "registration unavailable"}))
+        return HelixJobTaskResponse(
+            id="prepared-task",
+            entity_id="task-entity",
+            parent=test_job_step.id,
+            step_id=test_job_step.id,
+            workspace="default",
+            status=HelixJobStatus.PENDING,
+        )
+
+    response.data.side_effect = registered
+    docker_job._jobs.update_attempt_step_task.return_value = response
+    container.start.side_effect = lambda: order.append("started")
+    if denied:
+        with pytest.raises(NemoHTTPError):
+            docker_job._run_container_in_thread(test_job_step, {})
+        assert order == ["registered"]
+    else:
+        docker_job._run_container_in_thread(test_job_step, {})
+        assert order == ["registered", "started"]
+
+
+def test_daemon_reachability_is_rechecked_without_permanent_probe_cache(
+    docker_job, docker_client_mock, mock_jobs_client, test_job_step
+):
+    test_job_step.status = HelixJobStatus.PENDING
+    docker_client_mock.containers.get.side_effect = NotFound("not created")
+    mock_jobs_client.list_job_step_tasks.return_value = data_response(HelixJobListTaskResponse(data=[]))
+    with (
+        patch(
+            "nhx.core.jobs.controllers.backends.docker.probe_docker",
+            side_effect=[
+                ProbeResult(available=False),
+                ProbeResult(available=True),
+            ],
+        ) as probe,
+        patch.object(docker_job, "schedule", return_value=JobUpdate(status=HelixJobStatus.PENDING)) as schedule,
+    ):
+        first = docker_job.sync(test_job_step)
+        assert first.status_details["docker_recovery"] == "waiting_for_daemon"
+        test_job_step.status_details = first.status_details
+        docker_job._last_daemon_probe = float("-inf")
+        second = docker_job.sync(test_job_step)
+    assert second.status == HelixJobStatus.PENDING
+    schedule.assert_called_once()
+    assert probe.call_count == 2
+    assert all(call.kwargs == {"use_cache": False} for call in probe.call_args_list)
