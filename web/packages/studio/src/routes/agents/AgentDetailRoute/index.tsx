@@ -408,7 +408,11 @@ export const AgentDetailRoute: FC = () => {
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="logs">
-          <DeploymentLogsView workspace={workspace} deployment={selectedDeployment} />
+          <DeploymentLogsView
+            workspace={workspace}
+            deployment={selectedDeployment}
+            onDeploy={canDeploy ? onDeploy : undefined}
+          />
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-hidden p-0 py-6" value="chat">
