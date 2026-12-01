@@ -20190,6 +20190,11 @@ components:
           title: Num Shared Experts
           description: Number of shared experts (replicated, not sharded by EP)
           default: 0
+        expert_latent_size:
+          title: Expert Latent Size
+          description: Width the routed experts run in when narrower than hidden_size
+            (latent MoE).
+          type: integer
       type: object
       required:
       - num_experts
