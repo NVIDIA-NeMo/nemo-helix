@@ -31,6 +31,7 @@ from sandboxed_gym.environment_package import (
     NativeV1Package,
     WheelsV1Manifest,
     WheelsV1Package,
+    load_environment_package,
 )
 from sandboxed_gym.runtime import gym_host_runtime as runtime
 from sandboxed_gym.runtime.agent_bundle import AGENT_BUNDLE_FEATURE
@@ -825,6 +826,23 @@ def test_packaged_server_is_staged_onto_the_gym_checkout_and_searched_first(tmp_
     roots = runtime.os.environ[runtime.NEMO_GYM_EXTRA_ROOTS_ENV_KEY].split(os.pathsep)
     assert roots[0] == str(image.resolve())
     assert roots[1] == str(loaded.root)
+
+
+def test_environment_server_stages_without_a_packaged_agent_or_resources_server(tmp_path, monkeypatch):
+    package = tmp_path / "package"
+    _write_manifest(package, format="native-v1", config_paths=["responses_api_agents/default/configs/task.yaml"])
+    server = Path("environment_servers/default")
+    (package / server).mkdir(parents=True)
+    (package / server / "app.py").write_text("# packaged environment server\n")
+    (package / server / "requirements.txt").write_text("nemo-gym @ ../../\n")
+    checkout = tmp_path / "Gym"
+    checkout.mkdir()
+    monkeypatch.setenv(runtime.IMAGE_GYM_SRC_ENV_KEY, str(checkout))
+
+    loaded = load_environment_package(package)
+    assert runtime._stage_packaged_servers_into_gym_checkout(loaded)
+    assert (checkout / server / "app.py").read_text() == "# packaged environment server\n"
+    assert (checkout / server / "requirements.txt").read_text() == "nemo-gym @ ../../\n"
 
 
 def test_a_reference_only_server_does_not_replace_the_image_checkout(tmp_path, monkeypatch):

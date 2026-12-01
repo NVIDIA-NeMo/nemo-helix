@@ -1004,6 +1004,12 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
     image = Path(image_root)
     staged: list[str] = []
     loose_files: list[tuple[str, Path]] = []
+
+    def ships_server(directory: Path) -> bool:
+        return (directory / "app.py").is_file() and any(
+            (directory / marker).is_file() for marker in SERVER_INSTALL_MARKERS
+        )
+
     for kind in (CUSTOM_RESOURCES_SERVER_SUBDIR, CUSTOM_AGENT_SUBDIR):
         kind_dir = package.root / kind
         if not kind_dir.is_dir():
@@ -1015,9 +1021,7 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
                 if entry.is_file():
                     loose_files.append((kind, entry))
                 continue
-            if not (entry / "app.py").is_file():
-                continue
-            if not any((entry / marker).is_file() for marker in SERVER_INSTALL_MARKERS):
+            if not ships_server(entry):
                 continue
             destination = image / kind / entry.name
             if destination.exists():
@@ -1025,6 +1029,13 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(entry, destination, symlinks=False)
             staged.append(f"{kind}/{entry.name}")
+    # The tree merge below already copies environment servers and their supporting files.
+    # A package that ships only an environment server also needs that checkout as its search root.
+    staged.extend(
+        f"environment_servers/{server.name}"
+        for server in sorted((package.root / "environment_servers").glob("*"))
+        if ships_server(server)
+    )
     if not staged:
         return False
     for kind, entry in loose_files:
