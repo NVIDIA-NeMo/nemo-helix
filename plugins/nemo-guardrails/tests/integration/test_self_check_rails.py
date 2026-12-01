@@ -148,6 +148,46 @@ class TestSelfCheck:
         return {"models": models, "rails": rails, "prompts": prompts}
 
     @pytest.mark.parametrize(
+        ("rail_types", "stream"),
+        [([RailType.INPUT], False), ([RailType.OUTPUT], True), ([], False)],
+        ids=["input-only", "output-only-streaming", "unguarded"],
+    )
+    def test_only_unguarded_models_forward_responses_requests(
+        self, igw_plugin_harness: IGWPluginHarness, rail_types: list[RailType], stream: bool
+    ) -> None:
+        harness = igw_plugin_harness
+        names = make_guardrails_test_data_names(workspace=harness.workspace)
+        model = names.main_model_served_name
+        harness.add_provider(workspace=harness.workspace, served_models={model: model})
+        harness.mock_nim.expect_request("/v1/responses", method="POST").respond_with_json({"id": "resp_1"})
+
+        config = make_guardrail_config(
+            harness.workspace,
+            names.guardrail_config_name,
+            data=self._config_data(rail_types=rail_types, main_base_url=harness.nim_base_url),
+        )
+        with harness.load_plugin(GUARDRAILS_PLUGIN_NAME):
+            harness.add_virtual_model(
+                workspace=harness.workspace,
+                name=names.request_virtual_model_name,
+                default_model_entity=names.main_model_entity_ref,
+                request_middleware=[make_middleware_call(config)] if RailType.INPUT in rail_types else [],
+                response_middleware=[make_middleware_call(config)] if RailType.OUTPUT in rail_types else [],
+            )
+            response = harness.test_client.post(
+                f"/apis/inference-gateway/v2/workspaces/{harness.workspace}/openai/-/v1/responses",
+                json={"model": names.request_virtual_model_name, "input": self.USER_INPUT, "stream": stream},
+            )
+
+        if rail_types:
+            assert response.status_code == 400
+            assert "/v1/chat/completions" in response.json()["detail"]
+            assert not harness.mock_nim.log
+        else:
+            assert response.status_code == 200
+            assert response.json()["id"] == "resp_1"
+
+    @pytest.mark.parametrize(
         "expected_blocked_response",
         [
             pytest.param(False, id="safe"),
