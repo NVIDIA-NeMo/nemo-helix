@@ -274,6 +274,7 @@ def _detect_moe_on_block(cfg: Any) -> Optional[MoEConfig]:
         # Check for shared experts (DeepSeek V3 has shared + routed experts)
         # Shared experts are replicated (not sharded by EP)
         num_shared_experts = getattr(cfg, "n_shared_experts", 0)
+        shared_expert_ffn_size = getattr(cfg, "moe_shared_expert_intermediate_size", None)
 
         # Latent MoE (Nemotron-H Super) runs the routed experts in a smaller space than hidden_size.
         expert_latent_size = getattr(cfg, "moe_latent_size", None)
@@ -284,6 +285,7 @@ def _detect_moe_on_block(cfg: Any) -> Optional[MoEConfig]:
             num_expert_layers=int(num_expert_layers),
             expert_ffn_size=int(expert_ffn_size) if expert_ffn_size is not None else None,
             num_shared_experts=int(num_shared_experts or 0),
+            shared_expert_ffn_size=int(shared_expert_ffn_size) if shared_expert_ffn_size else None,
             expert_latent_size=int(expert_latent_size) if expert_latent_size else None,
         )
 

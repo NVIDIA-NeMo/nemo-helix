@@ -40,6 +40,7 @@ def _super_cfg(layer_types: list[str]) -> SimpleNamespace:
         num_experts_per_tok=22,
         moe_intermediate_size=2688,
         n_shared_experts=1,
+        moe_shared_expert_intermediate_size=5376,
         moe_latent_size=1024,
     )
 
@@ -118,3 +119,19 @@ def test_a_dense_interleaved_stack_with_mlp_blocks_needs_no_moe_config() -> None
     total = param_count(16, 1024, 4096, 32_000, True, None, mamba, 8, 8, True)
 
     assert total > 32_000 * 1024
+
+
+def test_shared_experts_use_their_own_width() -> None:
+    moe = detect_moe_config_from_cfg(_super_cfg(_BLOCKS))
+    assert moe is not None and moe.shared_expert_ffn_size == 5376
+    cfg = {**moe.model_dump(), "num_experts": 1, "num_experts_per_tok": 1, "expert_latent_size": None}
+    mamba = {"is_hybrid": True, "num_mamba_layers": 0, "num_attention_layers": 0, "num_mlp_layers": 0}
+
+    def total(**moe_overrides) -> int:
+        return param_count(1, 8, 8, 8, True, {**cfg, "num_expert_layers": 1, **moe_overrides}, mamba, 1, 1, False)
+
+    shared_5376 = total()
+    fallback = total(shared_expert_ffn_size=None)
+
+    # One shared expert, non-gated: 2 * d_model * width, so the two widths differ by 2 * 8 * (5376 - 2688).
+    assert shared_5376 - fallback == 2 * 8 * (5376 - 2688)

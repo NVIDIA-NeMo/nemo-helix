@@ -82,12 +82,13 @@ def _moe_block_params(d_model: int, d_ff: int, ffn_multiplier: int, moe_config: 
     num_shared_experts = moe_config.get("num_shared_experts", 0)  # Shared experts (replicated)
     # Use expert-specific FFN size if available (e.g., DeepSeek V3), otherwise use main FFN size
     expert_d_ff = moe_config.get("expert_ffn_size") or d_ff
+    shared_d_ff = moe_config.get("shared_expert_ffn_size") or expert_d_ff
     latent = moe_config.get("expert_latent_size")
 
     router = d_model * num_experts
     routed = num_experts * ffn_multiplier * (latent or d_model) * expert_d_ff
     latent_projections = 2 * d_model * latent if latent else 0
-    shared = num_shared_experts * ffn_multiplier * d_model * expert_d_ff
+    shared = num_shared_experts * ffn_multiplier * d_model * shared_d_ff
     return router + routed + latent_projections + shared
 
 
