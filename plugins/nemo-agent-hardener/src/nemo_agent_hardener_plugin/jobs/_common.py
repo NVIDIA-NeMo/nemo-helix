@@ -36,7 +36,7 @@ from nemo_agent_hardener_plugin.jobs.errors import (
     AgentHardenerRunError,
 )
 from nemo_agent_hardener_plugin.jobs.openshell_gateway import register_openshell_gateway
-from nemo_agent_hardener_plugin.model_config import ModelChoice, WarGameModels
+from nemo_agent_hardener_plugin.model_config import ModelChoice, WarGameModels, effective_safety, needs_own_key
 from nemo_helix_plugin.client.adapter import client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
@@ -279,10 +279,32 @@ def build_model_env(models: WarGameModels | None, *, sdk: Any, workspace: str) -
     so a custom provider's credential reaches garak (NIM_API_KEY) / the llm factory (INFERENCE_API_KEY) /
     the guardrail judge (AGENT_HARDENER_SAFETY_API_KEY).
     """
+    require_own_endpoint_keys(models)
     env: dict[str, str] = {}
     for group in _model_groups(models):
         _apply_group(env, group.choice, group.model_envvars, group.base_url_envvars, group.key_envvar, sdk, workspace)
     return env
+
+
+def require_own_endpoint_keys(models: WarGameModels | None) -> None:
+    """Refuse a model at a custom endpoint that names no key: the inference key goes only to the default one."""
+    keyless = [group.label for group in _model_groups(models) if needs_own_key(_key_choice(group, models))]
+    if keyless:
+        raise AgentHardenerRunError(
+            CATEGORY_MISSING_CREDENTIAL,
+            f"The {' and '.join(keyless)} model points at a custom base_url but names no API key Secret.",
+            remediation=(
+                "Create a Secret holding that endpoint's API key and set it as the model's api_key_secret. "
+                "The workspace's inference key is only sent to the default endpoint."
+            ),
+        )
+
+
+def _key_choice(group: _ModelGroup, models: WarGameModels | None) -> ModelChoice | None:
+    """The endpoint and key the group will really use: the judge falls back to the analysis ones."""
+    if group.label == "safety" and models is not None:
+        return effective_safety(models.safety, models.analysis)
+    return group.choice
 
 
 def model_key_secrets(models: WarGameModels | None) -> dict[str, str]:

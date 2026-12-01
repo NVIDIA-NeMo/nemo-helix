@@ -185,6 +185,9 @@ apply to one launch only.
 | `--safety-key-secret <name>` | Secrets-store name holding the safety endpoint's API key |
 | `--victim-image <ref>` | Registry image built from `stage`, which war-games that run in a container use as the victim. An empty value clears it |
 
+A custom `--*-base-url` needs its `--*-key-secret` too. The workspace's inference key is only ever sent to the
+default endpoint, so a war-game that sets a custom endpoint without its own key is rejected at submit.
+
 ## Running
 
 ### `synth-benign`

@@ -227,6 +227,10 @@ async def _reject_bad_inputs(
     the manifest declares has a source; and every user-chosen model answers with its key.
     """
     models = _merge_models(manifest.models if manifest else WarGameModels(), war_game.models or WarGameModels())
+    try:
+        _common.require_own_endpoint_keys(models)
+    except AgentHardenerRunError as exc:
+        raise _compilation_error(exc) from exc
     refs = {**manifest.deployed_secret_refs, **manifest.secret_refs} if manifest else {}
     refs |= _common.model_key_refs(models)
     if refs and (missing := await _common.missing_secret_refs(cast(AsyncNemoClient, async_sdk), refs, workspace)):

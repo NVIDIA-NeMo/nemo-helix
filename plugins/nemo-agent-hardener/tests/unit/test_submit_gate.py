@@ -15,7 +15,7 @@ from nemo_agent_hardener_plugin.config import AgentHardenerConfig
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.jobs import _common
 from nemo_agent_hardener_plugin.jobs import run as run_module
-from nemo_agent_hardener_plugin.model_config import ModelChoice, WarGameModels
+from nemo_agent_hardener_plugin.model_config import ANALYSIS_DEFAULT_BASE_URL, ModelChoice, WarGameModels
 from nemo_helix_plugin.client.errors import InternalServerError
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from nemo_helix_plugin.jobs import executor as executor_module
@@ -158,7 +158,7 @@ async def test_an_unavailable_model_is_rejected_listing_what_the_key_reaches(mon
         "validate_choice",
         lambda *_a, **_k: SimpleNamespace(ok=False, reason="unknown_model", available=["real/a"], detail=""),
     )
-    models = WarGameModels(analysis=ModelChoice(model="typo", base_url="https://x/v1"))
+    models = WarGameModels(analysis=ModelChoice(model="typo", base_url=ANALYSIS_DEFAULT_BASE_URL))
 
     message = await _rejection(_manifest(), models=models)
 
@@ -175,13 +175,40 @@ async def test_compile_probes_the_merged_models(
     monkeypatch.setattr(
         run_module, "validate_choice", lambda model, *_a, **_k: probes.append(model) or SimpleNamespace(ok=True)
     )
-    stored = WarGameModels(analysis=ModelChoice(model="stored", base_url="https://x/v1"))
+    stored = WarGameModels(analysis=ModelChoice(model="stored", base_url=ANALYSIS_DEFAULT_BASE_URL))
     override = WarGameModels(analysis=ModelChoice(model="override"))
 
     config = await _compile(_manifest(models=stored), models=override)
 
     assert probes == ["override"]
     assert config["manifest_id"] == "m1"
+
+
+async def test_a_custom_endpoint_without_its_own_key_is_rejected_before_any_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The workspace's inference key must never be sent to an endpoint a submitter chose."""
+    monkeypatch.setattr(run_module, "validate_choice", lambda *_a, **_k: pytest.fail("nothing may be probed"))
+    models = WarGameModels(attack=ModelChoice(model="m", base_url="https://attacker.example/v1"))
+
+    message = await _rejection(_manifest(), models=models)
+
+    assert "attack model points at a custom base_url but names no API key Secret" in message
+
+
+async def test_a_custom_endpoint_with_its_own_key_is_probed_with_that_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys: list[str | None] = []
+    monkeypatch.setattr(run_module, "get_nemo_client", lambda **_k: object())
+    monkeypatch.setattr(_common, "resolve_model_key", lambda *_a, **_k: "workspace-key")
+    monkeypatch.setattr(_common, "_resolve_secret", lambda _sdk, name, _ws: f"value-of-{name}")
+    monkeypatch.setattr(
+        run_module, "validate_choice", lambda _m, _u, key, **_k: keys.append(key) or SimpleNamespace(ok=True)
+    )
+    models = WarGameModels(attack=ModelChoice(model="m", base_url="https://other/v1", api_key_secret="other-key"))
+
+    await _compile(_manifest(), SecretsStore({"default/other-key"}), models=models)
+
+    assert keys == ["value-of-other-key"]
 
 
 async def test_a_busy_model_endpoint_does_not_block_submit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -193,7 +220,7 @@ async def test_a_busy_model_endpoint_does_not_block_submit(monkeypatch: pytest.M
         "validate_choice",
         lambda *_a, **_k: SimpleNamespace(ok=False, reason="provider_error", available=[], detail="HTTP 429"),
     )
-    models = WarGameModels(analysis=ModelChoice(model="busy", base_url="https://x/v1"))
+    models = WarGameModels(analysis=ModelChoice(model="busy", base_url=ANALYSIS_DEFAULT_BASE_URL))
 
     config = await _compile(_manifest(), models=models)
 

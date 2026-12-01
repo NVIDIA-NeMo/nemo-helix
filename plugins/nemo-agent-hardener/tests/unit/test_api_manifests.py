@@ -24,6 +24,7 @@ from nemo_agent_hardener_plugin.api.v2 import manifests as manifests_module
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.filesets import UploadedFileset
 from nemo_agent_hardener_plugin.jobs import manifest as job_manifest
+from nemo_agent_hardener_plugin.model_config import ANALYSIS_DEFAULT_BASE_URL
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import AuthenticationError, InternalServerError, PermissionDeniedError
 from nemo_helix_plugin.entity_client import (
@@ -503,12 +504,25 @@ def test_validate_model_uses_the_provisioned_key_when_no_secret_is_named(
 
     response = client.post(
         f"{PREFIX}/model-config/validate",
-        json={"model": "some/model", "base_url": "https://x/v1"},
+        json={"model": "some/model", "base_url": ANALYSIS_DEFAULT_BASE_URL},
     )
 
     assert response.status_code == 200
     assert response.json()["ok"] is True
     assert seen["secret"] is None  # the resolver is asked, and decides the fallback
+
+
+def test_validate_model_never_sends_the_workspace_key_to_a_custom_endpoint(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(manifests_module, "validate_choice", lambda *_a, **_k: pytest.fail("nothing may be probed"))
+
+    response = client.post(
+        f"{PREFIX}/model-config/validate", json={"model": "m", "base_url": "https://attacker.example/v1"}
+    )
+
+    assert (response.json()["ok"], response.json()["reason"]) == (False, "auth")
+    assert "own API key Secret" in response.json()["detail"]
 
 
 def test_validate_model_passes_a_named_secret_through(client, monkeypatch: pytest.MonkeyPatch) -> None:

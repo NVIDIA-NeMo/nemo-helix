@@ -66,7 +66,13 @@ from nemo_agent_hardener_plugin.jobs._common import (
 )
 from nemo_agent_hardener_plugin.jobs.errors import AgentHardenerRunError
 from nemo_agent_hardener_plugin.jobs.manifest import _apply_agent_port
-from nemo_agent_hardener_plugin.model_config import ModelConfigDefaults, WarGameModels, model_config_defaults
+from nemo_agent_hardener_plugin.model_config import (
+    ModelChoice,
+    ModelConfigDefaults,
+    WarGameModels,
+    model_config_defaults,
+    needs_own_key,
+)
 from nemo_agent_hardener_plugin.model_preflight import validate_choice
 from nemo_agent_hardener_plugin.project_resolver import HERMES_RUNTIME_ENV, build_project_manifest_dict, inspect_project
 from nemo_agent_hardener_plugin.schema_migrations import migrate_schema_manifest
@@ -212,6 +218,11 @@ async def validate_model_config(workspace: str, body: ValidateModelRequest) -> V
         # Falls back to the provisioned agent-hardener key when no Secret is named — the documented meaning of
         # a null `api_key_secret`. Probing with no key at all reported 401 for every model that a run would
         # in fact reach, which made this endpoint (and Studio's "Test connection") reject valid choices.
+        if needs_own_key(ModelChoice(base_url=body.base_url, api_key_secret=body.api_key_secret)):
+            # Never send the workspace's inference key to an endpoint the caller chose.
+            return ValidateModelResponse(
+                ok=False, reason="auth", detail="this endpoint needs its own API key Secret; set api_key_secret."
+            )
         api_key = resolve_model_key(client, body.api_key_secret, workspace=workspace)
         verdict = validate_choice(body.model, body.base_url, api_key)
         return ValidateModelResponse(
