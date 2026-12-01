@@ -434,15 +434,13 @@ override-dependencies = [
 
 ]
 
-[[tool.uv.index]]
-name = "data-designer-plugins"
-url = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/"
-explicit = true
-
 [tool.uv.sources]
-# Pin the official OpenShell release artifact.
-openshell = { url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" }
-data-designer-retrieval-sdg = { index = "data-designer-plugins" }
+# These two wheels are only published as GitHub Release assets. Downloading them in every CI job
+# gets throttled (the CDN answers with an XML error page and uv fails with "Invalid zip file
+# structure"), so the official release artifacts are vendored in third_party/wheels instead.
+# To bump one, download the new release wheel, replace the file, and run `uv lock`.
+openshell = { path = "third_party/wheels/openshell-0.1.6-py3-none-any.whl" }
+data-designer-retrieval-sdg = { path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" }
 nhx-auth = { workspace = true }
 nemo-anonymizer-plugin = { workspace = true }
 nemo-agent-hardener-plugin = { workspace = true }

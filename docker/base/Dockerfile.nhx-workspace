@@ -15,3 +15,5 @@ COPY services/ services/
 COPY packages/nhx_platform/ entrypoint/
 COPY script/ script/
 COPY tools/ tools/
+# Release wheels vendored for uv (see tool.uv.sources in pyproject.toml); the lock points at these paths.
+COPY third_party/wheels/ third_party/wheels/

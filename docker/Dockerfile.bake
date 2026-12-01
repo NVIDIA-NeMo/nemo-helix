@@ -19,6 +19,7 @@ ARG DISTROLESS_BASE_3_13=nvcr.io/nvidia/distroless/python:3.13-v4.0.9
     COPY docs /artifacts/docs
     COPY openapi /artifacts/openapi
     COPY uv.lock pyproject.toml /artifacts/
+    COPY third_party/wheels /artifacts/third_party/wheels
 
 #root-service-source-artifacts:
     FROM scratch AS root-service-source-artifacts
@@ -119,6 +120,7 @@ ARG DISTROLESS_BASE_3_13=nvcr.io/nvidia/distroless/python:3.13-v4.0.9
 #nemo-helix-base:
     FROM root-python-3-11 AS root-nemo-helix-base
     COPY --from=root-lib-source-artifacts /artifacts/uv.lock /artifacts/pyproject.toml /app/
+    COPY --from=root-lib-source-artifacts /artifacts/third_party/wheels /app/third_party/wheels
     COPY --from=root-lib-source-artifacts /artifacts/docs /app/docs
     COPY --from=root-lib-source-artifacts /artifacts/openapi /app/openapi
     RUN uv sync --frozen --no-install-project --no-install-workspace --package=nemohelix

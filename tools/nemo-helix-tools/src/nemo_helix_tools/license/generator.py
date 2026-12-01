@@ -31,6 +31,7 @@ from nemo_helix_tools.license.license_utils import (
     resolve_license,
 )
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from requests import RequestException
 from requests import get as http_get
 
@@ -356,6 +357,26 @@ def run_osv_scanner(lockfile: Path, output_file: Path, cwd: Optional[Path] = Non
         raise LicenseGenerationError("osv-scanner command not found")
 
 
+def _requirement_from_wheel_path(requirement_text: str) -> Optional[Requirement]:
+    """Turn a ``uv export`` line for a vendored wheel into a pinned requirement.
+
+    ``uv export`` writes a path-sourced wheel as a bare path (``./third_party/wheels/pkg-1.0-py3-none-any.whl``),
+    which is not a valid requirement. The wheel filename carries the name and version.
+    """
+    path_text, separator, marker = requirement_text.partition(";")
+    path_text = path_text.strip()
+    if not path_text.endswith(".whl"):
+        return None
+    try:
+        name, version, _, _ = parse_wheel_filename(Path(path_text).name)
+    except InvalidWheelFilename:
+        return None
+    try:
+        return Requirement(f"{name}=={version}{separator}{marker}")
+    except InvalidRequirement:
+        return None
+
+
 def _iter_exported_requirements(requirements_file: Path) -> Iterator[Requirement]:
     """Yield parsed top-level entries from a uv-exported requirements file."""
     if not requirements_file.exists():
@@ -373,8 +394,10 @@ def _iter_exported_requirements(requirements_file: Path) -> Iterator[Requirement
             try:
                 requirement = Requirement(requirement_text)
             except InvalidRequirement:
-                logger.warning("Could not parse exported requirement: %s", requirement_text)
-                continue
+                requirement = _requirement_from_wheel_path(requirement_text)
+                if requirement is None:
+                    logger.warning("Could not parse exported requirement: %s", requirement_text)
+                    continue
 
             yield requirement
 
