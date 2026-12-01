@@ -812,6 +812,59 @@ files and directories with `Dockerfile` at the root. If the service takes its ow
 `timeout_seconds`. `labels` are the spec's: `role: helper` marks an image such as a sidecar.
 Ignore labels you don't know.
 
+**The GKE client.** `nhx-build remote-gke`, in the builder's own `nhx-builder-tasks` image, builds
+on GKE: it uploads each context to `gs://<bucket>/<prefix>/<sha256>.tar.gz` (only if absent), runs a
+Kaniko Job in `namespace` that pushes to Artifact Registry, reads the digest from the pod's
+termination message, and deletes the Job on cancel. It authenticates as the step pod's Google
+service account (Workload Identity), never a key.
+
+```yaml
+builder:
+  backend: remote
+  remote:
+    registry: us-central1-docker.pkg.dev
+    repository: my-project/my-repo
+    profile: build-remote
+    image: <registry>/nhx-builder-tasks:<tag>
+    command: [nhx-build, remote-gke]
+    credential_secret: null             # must be null: the client uses Workload Identity
+    platforms: [linux/amd64]
+    settings:
+      bucket: my-bucket                 # where contexts are uploaded
+      namespace: builds                 # where build Jobs run
+      service_account: kaniko           # the build pods' Kubernetes service account
+      prefix: nhx-build-contexts        # optional
+      cluster_endpoint: https://<cluster DNS endpoint>   # optional, under .gke.goog; unset: the cluster the step runs in
+      builder_image: <image>@sha256:<digest>   # optional, pinned by digest; default Kaniko v1.24.0
+      cpu: "1"                          # optional; the build pod's requests and limits
+      memory: 2Gi                       # optional
+```
+
+Unknown `settings` keys are refused. Two identities, both through Workload Identity:
+
+- The step pod (the Kubernetes service account of the `build-remote` profile): `roles/storage.objectCreator`
+  on the bucket, and a Role in `namespace` for `create`, `get`, `list`, `delete` on `jobs.batch` and `list` on
+  `pods`. With `cluster_endpoint` set, give its Google service account `roles/container.clusterViewer` on the
+  project, which only lets it sign in, and bind that Role to the Google service account's email.
+- The build pod (`service_account` in `namespace`): `roles/storage.objectViewer` on the bucket and
+  `roles/artifactregistry.writer` on the repository.
+
+Every build's `RUN` steps hold the build pod's Google service account: any Dockerfile can read every
+context in the bucket and push to any tag in the repository. `per_workspace` does not isolate
+workspaces here. Use one bucket, repository and build service account per group of users who trust
+each other. Let only the step's service account create objects under `prefix`: a context is found by
+its hash, and an object already there is not checked.
+
+Kaniko runs as root in its pod, so give `namespace` to builds alone, on a node pool of its own if the
+cluster runs other work, and label it `pod-security.kubernetes.io/enforce=baseline`: whoever holds the
+step's identity can create Jobs there. Set a lifecycle rule on the bucket to delete old contexts.
+Finished Jobs delete themselves an hour after they end; a rerun after that builds again.
+
+Not handled: emulation (the pod runs on a node of the target's architecture), `.dockerignore`, and
+a pod that can't start (`ImagePullBackOff`, unschedulable), which shows as running until the
+build's deadline. Kaniko is archived upstream; `builder_image` can point at a fork that takes the
+same flags.
+
 **What the driver does.** For each image still `queued` or `pending`, it uploads the context,
 starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels
 the build on timeout, on `SIGTERM`, or on any error after the start. It marks the row ready only if
@@ -979,6 +1032,6 @@ lists what it needs to run against another cluster.
 | `entities.py` | `ContainerImage` |
 | `identity.py` | Registry hosts, repository paths and tags, and the system tag |
 | `config.py` | `BuilderConfig` |
-| `run/` | The programs: `fetch.py`, `supervise.py` and `push.py`; `main.py`, the `nhx-build` entry point; `utils.py`, what the steps share; and `tools.py`, which runs crane for `push` |
+| `run/` | The programs: `fetch.py`, `supervise.py` and `push.py`; `remote.py`, the remote backend's driver; `gke.py` and `gke_api.py`, its GKE client (`nhx-build remote-gke`); `main.py`, the `nhx-build` entry point; `utils.py`, what the steps share; and `tools.py`, which runs crane for `push` |
 | `docker/builder/`, at the repository root | The `nhx-builder-tasks` and `nhx-kaniko` images |
 | `config/` | The chart values for the minikube quickstart |
