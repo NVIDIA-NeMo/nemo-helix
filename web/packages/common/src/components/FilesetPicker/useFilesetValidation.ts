@@ -16,11 +16,9 @@ export interface UseFilesetValidationOptions {
   fileset?: FilesetOutput;
   /** The fileset's file listing. Leave undefined while it hasn't loaded, so nothing runs. */
   files?: readonly FilesetFileOutput[];
-  /** The chosen file. File-scope checks wait for it. */
   file?: FilesetFileOutput;
   /** While true, existing results stay and no rerun starts. One recheck follows when it ends. */
   uploading?: boolean;
-  /** Reads the start of a file, for checks that look at content. */
   readSample?: (path: string, signal: AbortSignal) => Promise<string>;
 }
 
@@ -54,9 +52,8 @@ export const useFilesetValidation = ({
     latest.current = { checks, fileset, files, file, readSample };
   });
 
-  // An upload can change a file's content without changing its path or size, so the end of every
-  // upload counts as a change. That guarantees the one recheck. It is bumped while rendering so it
-  // lands in the same commit as the new file listing, and the recheck runs once.
+  // An upload can change content without changing path or size, so the end of every upload counts
+  // as a change. Bumped while rendering so it lands with the new listing and the recheck runs once.
   const [uploadRevision, setUploadRevision] = useState(0);
   const [wasUploading, setWasUploading] = useState(uploading);
   if (wasUploading !== uploading) {

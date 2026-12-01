@@ -65,7 +65,6 @@ export const NotCheckedYet: Story = {
   args: { status: 'idle', results: resultsFor() },
 };
 
-/** Checks are running. The list is replaced by one status line. */
 export const Checking: Story = {
   args: { status: 'checking', results: resultsFor() },
 };

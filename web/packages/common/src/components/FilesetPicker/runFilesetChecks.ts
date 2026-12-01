@@ -14,7 +14,6 @@ const unmetState = (check: FilesetValidationCheck): FilesetCheckState =>
 const isSatisfied = (state: FilesetCheckState): boolean =>
   state === 'passed' || state === 'optional-not-met';
 
-/** Ids of the checks that can reach themselves through `dependsOn`, including a check that names itself. */
 const findCyclicIds = (byId: ReadonlyMap<string, FilesetValidationCheck>): Set<string> => {
   const cyclic = new Set<string>();
   for (const start of byId.keys()) {
@@ -38,7 +37,8 @@ const findCyclicIds = (byId: ReadonlyMap<string, FilesetValidationCheck>): Set<s
  * Runs every applicable check and resolves once all have finished, so results can be shown together.
  *
  * A check is left `not-checked` (and never run) when it needs a file and none is chosen, when a
- * dependency neither passed nor was an unmet optional check, or when its `dependsOn` names an unknown id or forms a cycle.
+ * dependency neither passed nor was an unmet optional check, or when its `dependsOn` names an
+ * unknown id or forms a cycle.
  */
 export const runFilesetChecks = (
   checks: readonly FilesetValidationCheck[],

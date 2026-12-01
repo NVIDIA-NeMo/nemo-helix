@@ -17,7 +17,7 @@ export interface FilesetValidationChecksProps {
 
 type GroupId = 'failed' | 'passed' | 'not-checked';
 
-/** The order the design shows them in. The failed group is the one that opens by default. */
+/** The order the design shows the groups in. */
 const GROUP_ORDER: readonly GroupId[] = ['passed', 'failed', 'not-checked'];
 
 /** An unmet optional check is informational, so it is listed with the passed checks. */
@@ -43,7 +43,6 @@ const STATE_TEXT: Record<FilesetCheckState, string> = {
 
 const ICON_SIZE = { width: 16, height: 16, 'aria-hidden': true } as const;
 
-/** Filled icons, as in the design. Meaning is also carried by screen-reader text, never colour alone. */
 const StateIcon: FC<{ state: FilesetCheckState }> = ({ state }) => {
   switch (state) {
     case 'passed':
@@ -57,7 +56,6 @@ const StateIcon: FC<{ state: FilesetCheckState }> = ({ state }) => {
   }
 };
 
-/** The failed heading uses the outline diamond; the others match their rows. */
 const GroupIcon: FC<{ groupId: GroupId }> = ({ groupId }) => {
   switch (groupId) {
     case 'passed':
@@ -70,7 +68,6 @@ const GroupIcon: FC<{ groupId: GroupId }> = ({ groupId }) => {
 };
 
 const CheckRow: FC<{ result: FilesetCheckResult }> = ({ result: { check, state } }) => {
-  // A failed (or unmet optional) row tells the user how to fix it; the others restate the rule.
   const message = state === 'failed' || state === 'optional-not-met' ? check.remedy : check.rule;
   return (
     <Flex align="start" gap="density-sm" data-testid={`fileset-check-${check.id}`}>
@@ -85,7 +82,6 @@ const CheckRow: FC<{ result: FilesetCheckResult }> = ({ result: { check, state }
   );
 };
 
-/** The "Validation checks" title sits above the list in every state, including while checking. */
 const TitledList: FC<{ children: ReactNode }> = ({ children }) => (
   <Stack gap="density-sm">
     <Text kind="body/regular/md" className="text-secondary">
@@ -120,8 +116,8 @@ export const FilesetValidationChecks: FC<FilesetValidationChecksProps> = ({ stat
     rows: results.filter((result) => getGroupId(result.state) === groupId),
   })).filter((group) => group.rows.length > 0);
 
-  // Only the failed group opens by default. With nothing checked yet there is no failed group, so
-  // open the list instead; otherwise the requirements users should read up front would be hidden.
+  // Only the failed group opens by default, but with nothing checked yet there is none, so open the
+  // list instead; otherwise the requirements users should read up front would be hidden.
   const defaultOpen: string[] = groups.some((group) => group.groupId === 'failed')
     ? ['failed']
     : groups.every((group) => group.groupId === 'not-checked')

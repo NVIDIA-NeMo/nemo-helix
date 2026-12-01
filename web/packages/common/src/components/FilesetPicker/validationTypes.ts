@@ -9,12 +9,10 @@ import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platf
  */
 export type FilesetCheckScope = 'fileset' | 'file';
 
-/** Passed, failed (required check not met), optional not met (informational), or not checked yet. */
 export type FilesetCheckState = 'passed' | 'failed' | 'optional-not-met' | 'not-checked';
 
 export interface FilesetValidationContext {
   fileset: FilesetOutput;
-  /** The fileset's file listing. */
   files: readonly FilesetFileOutput[];
   /** The chosen file. Always set for `scope: 'file'` checks. */
   file?: FilesetFileOutput;
