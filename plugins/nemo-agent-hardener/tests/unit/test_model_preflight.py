@@ -284,3 +284,25 @@ def test_preflight_skips_default_only_groups(monkeypatch: pytest.MonkeyPatch) ->
     )
     run_module._preflight_models(WarGameModels(), sdk=None, workspace="default", default_key="k")
     assert called["n"] == 0
+
+
+def test_a_model_that_answers_too_slowly_is_busy_not_unreachable() -> None:
+    """A read timeout means the endpoint took the call; a slow large model must only warn, like a 429."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "big/model"}]})
+        raise httpx.ReadTimeout("The read operation timed out", request=req)
+
+    verdict = validate_choice("big/model", "https://x/v1", "key", client=_client(handler))
+
+    assert (verdict.ok, verdict.reason) == (False, "provider_error")
+
+
+def test_a_connection_that_never_opens_is_still_unreachable() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        raise httpx.ConnectError("connection refused", request=req)
+
+    assert validate_choice("m", "https://x/v1", "key", client=_client(handler)).reason == "unreachable"

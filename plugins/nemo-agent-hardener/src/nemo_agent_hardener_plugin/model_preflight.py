@@ -133,6 +133,9 @@ def _probe_chat(
                 break
             time.sleep(min(retry_delay(retry, attempt, resp), _MAX_RETRY_AFTER_S))
             resp = client.post(url, headers=headers, json=body)
+    except httpx.ReadTimeout:
+        # Connected and sent, but the model did not answer in time: slow or busy, like a 429, not unreachable.
+        return Validation(ok=False, reason="provider_error", detail="the model did not answer the test call in time")
     except httpx.HTTPError as exc:
         return Validation(ok=False, reason="unreachable", detail=str(exc) or exc.__class__.__name__)
     finally:
