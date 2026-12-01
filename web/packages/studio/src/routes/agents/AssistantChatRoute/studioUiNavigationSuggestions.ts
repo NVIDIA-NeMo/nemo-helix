@@ -224,8 +224,8 @@ const STUDIO_UI_DESTINATIONS: readonly StudioUiDestination[] = [
   },
   {
     id: 'traces',
-    title: 'Open Traces',
-    description: 'Studio has a UI for inspecting intake traces and recording feedback.',
+    title: 'Open Agent Traces',
+    description: "Studio shows each agent's traces, with feedback, on the agent's Traces tab.",
     getHref: getIntakeTracesRoute,
     requiredFeatureFlags: ['intakeEnabled'],
     patterns: [
