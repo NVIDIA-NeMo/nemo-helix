@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
+import { getProviderChatStatus } from '@nemo/common/src/utils/models';
 import {
   getModelsGetProviderQueryKey,
   modelsGetProvider,
@@ -11,11 +12,32 @@ import type {
   ModelProvider,
   ServedModelMapping,
 } from '@nemo/sdk/generated/platform/schema';
-import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 const NOT_READY_REFETCH_MS = 15_000;
+
+const isBlockingChatFor = (
+  provider: ModelProvider | undefined,
+  modelEntityIds: readonly string[]
+) =>
+  provider !== undefined &&
+  getProviderChatStatus(provider).status !== 'enabled' &&
+  Boolean(
+    provider.served_models?.some(({ model_entity_id }) => modelEntityIds.includes(model_entity_id))
+  );
+
+export const providerQueryOptions = (ref: string, modelEntityIds: readonly string[]) => {
+  const { workspace, name } = getPartsFromReference(ref);
+  return {
+    queryKey: getModelsGetProviderQueryKey(workspace, name),
+    queryFn: () => modelsGetProvider(workspace, name),
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: ({ state }: { state: { data?: ModelProvider } }) =>
+      isBlockingChatFor(state.data, modelEntityIds) ? NOT_READY_REFETCH_MS : false,
+  };
+};
 
 export interface UseServedModelResult {
   /**
@@ -62,18 +84,10 @@ export function useServedModel(
   const enabled = Boolean(model) && providerRefs.length > 0 && Boolean(modelEntityId);
 
   const queries = useQueries({
-    queries: providerRefs.map((ref) => {
-      const parts = getPartsFromReference(ref);
-      return {
-        queryKey: getModelsGetProviderQueryKey(parts.workspace, parts.name),
-        queryFn: () => modelsGetProvider(parts.workspace, parts.name),
-        enabled,
-        retry: false,
-        staleTime: 5 * 60 * 1000,
-        refetchInterval: ({ state }: { state: { data?: ModelProvider } }) =>
-          state.data?.status === ModelProviderStatus.READY ? false : NOT_READY_REFETCH_MS,
-      };
-    }),
+    queries: providerRefs.map((ref) => ({
+      ...providerQueryOptions(ref, [modelEntityId]),
+      enabled,
+    })),
   });
 
   return useMemo(() => {
