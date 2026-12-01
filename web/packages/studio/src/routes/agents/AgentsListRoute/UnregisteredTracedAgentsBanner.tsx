@@ -9,6 +9,7 @@ import {
   getAgentsListAgentsQueryKey,
 } from '@nemo/sdk/generated/agents/agents';
 import { Banner, Button } from '@nvidia/foundations-react-core';
+import { tracedAgentRegistration } from '@studio/routes/agents/AgentsListRoute/tracedAgentRegistration';
 import { useTraceAgentNames } from '@studio/routes/agents/AgentsListRoute/useTraceAgentNames';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { type FC, useState } from 'react';
@@ -28,14 +29,14 @@ export const UnregisteredTracedAgentsBanner: FC<UnregisteredTracedAgentsBannerPr
   const toast = useToast();
   const queryClient = useQueryClient();
   const [dismissed, setDismissed] = useState(false);
-  const { names } = useTraceAgentNames(workspace, !dismissed);
+  const { names, latestVersions } = useTraceAgentNames(workspace, !dismissed);
 
-  // Registered with an empty config: the agent anchors its traces and insights, and needs a
-  // config before it can be deployed.
   const { mutate: registerAll, isPending } = useMutation({
     mutationFn: (toRegister: readonly string[]) =>
       Promise.allSettled(
-        toRegister.map((name) => agentsRegisterAgent(workspace, { name, config: {} }))
+        toRegister.map((name) =>
+          agentsRegisterAgent(workspace, tracedAgentRegistration(name, latestVersions.get(name)))
+        )
       ),
     onSuccess: (results, toRegister) => {
       const registered = toRegister.filter((_, index) => results[index]?.status === 'fulfilled');

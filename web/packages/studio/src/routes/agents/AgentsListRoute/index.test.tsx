@@ -6,6 +6,7 @@ import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
 import { PluginContext } from '@studio/plugins/PluginContext';
 import { AgentsListRoute } from '@studio/routes/agents/AgentsListRoute';
+import { TRACED_AGENT_DESCRIPTION } from '@studio/routes/agents/AgentsListRoute/tracedAgentRegistration';
 import { getAgentsListRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
@@ -110,7 +111,7 @@ describe('AgentsListRoute unregistered traced agents banner', () => {
   const registered: { name?: string; config?: unknown }[] = [];
 
   const mockTraces = (
-    agentNames: (string | undefined)[],
+    agentNames: (string | { name: string; version: string } | undefined)[],
     alreadyRegistered: string[] = [],
     failedLookups: string[] = []
   ) => {
@@ -118,11 +119,14 @@ describe('AgentsListRoute unregistered traced agents banner', () => {
     server.use(
       http.get('*/apis/intake/v2/workspaces/:workspace/traces', () =>
         HttpResponse.json({
-          data: agentNames.map((agent_name, index) => ({
+          data: agentNames.map((agent, index) => ({
             trace_id: `t-${index}`,
             root_span_id: `s-${index}`,
             started_at: '2026-01-01T00:00:00Z',
-            ...(agent_name ? { agent_name } : {}),
+            ...(typeof agent === 'string' ? { agent_name: agent } : {}),
+            ...(typeof agent === 'object'
+              ? { agent_name: agent.name, agent_version: agent.version }
+              : {}),
           })),
         })
       ),
@@ -175,7 +179,7 @@ describe('AgentsListRoute unregistered traced agents banner', () => {
     await waitFor(() => expect(screen.queryByText(/sending traces/)).not.toBeInTheDocument());
   });
 
-  it('registers every listed agent without a config, then hides', async () => {
+  it('registers every listed agent without a config, marked as coming from traces, then hides', async () => {
     const user = userEvent.setup();
     mockTraces(['billing-agent', 'research-agent']);
     renderAgentsList(getAgentsListRoute(workspace));
@@ -185,11 +189,44 @@ describe('AgentsListRoute unregistered traced agents banner', () => {
     await waitFor(() => expect(registered).toHaveLength(2));
     expect(registered).toEqual(
       expect.arrayContaining([
-        { name: 'billing-agent', config: {} },
-        { name: 'research-agent', config: {} },
+        {
+          name: 'billing-agent',
+          description: TRACED_AGENT_DESCRIPTION,
+          labels: { source: 'traces' },
+          config: {},
+        },
+        {
+          name: 'research-agent',
+          description: TRACED_AGENT_DESCRIPTION,
+          labels: { source: 'traces' },
+          config: {},
+        },
       ])
     );
     await waitFor(() => expect(screen.queryByText(/sending traces/)).not.toBeInTheDocument());
+  });
+
+  it('labels each agent with the version on its latest trace, skipping one the platform would reject', async () => {
+    const user = userEvent.setup();
+    mockTraces([
+      { name: 'billing-agent', version: '2.1.0' },
+      { name: 'billing-agent', version: '2.0.0' },
+      { name: 'research-agent', version: 'build #7' },
+    ]);
+    renderAgentsList(getAgentsListRoute(workspace));
+
+    await user.click(await screen.findByRole('button', { name: 'Register all' }));
+
+    await waitFor(() => expect(registered).toHaveLength(2));
+    expect(registered).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'billing-agent',
+          labels: { source: 'traces', 'agent-version': '2.1.0' },
+        }),
+        expect.objectContaining({ name: 'research-agent', labels: { source: 'traces' } }),
+      ])
+    );
   });
 
   it('stays hidden once dismissed', async () => {

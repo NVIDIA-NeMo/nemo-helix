@@ -14,6 +14,8 @@ const TRACE_SCAN_PAGE_SIZE = 1000;
 export interface TraceAgentNames {
   /** Agent names seen on traces that have no agent entity yet, oldest naming preserved. */
   readonly names: readonly string[];
+  /** The `agent_version` on each name's most recent trace that carries one. */
+  readonly latestVersions: ReadonlyMap<string, string>;
   readonly isLoading: boolean;
 }
 
@@ -30,13 +32,24 @@ export const useTraceAgentNames = (workspace: string, enabled: boolean): TraceAg
     { query: { enabled: enabled && !!workspace } }
   );
 
-  const tracedNames = useMemo(() => {
+  const { tracedNames, latestVersions } = useMemo(() => {
     const seen = new Set<string>();
+    const versions = new Map<string, string>();
     for (const trace of tracesResponse?.data ?? []) {
       const name = trace.agent_name?.trim();
-      if (name) seen.add(name);
+      if (!name) {
+        continue;
+      }
+      seen.add(name);
+      const version = trace.agent_version?.trim();
+      if (version && !versions.has(name)) {
+        versions.set(name, version);
+      }
     }
-    return [...seen].sort((a, b) => a.localeCompare(b));
+    return {
+      tracedNames: [...seen].sort((a, b) => a.localeCompare(b)),
+      latestVersions: versions,
+    };
   }, [tracesResponse]);
 
   // One lookup per name rather than a list: agents paginate with no name filter, so a registered
@@ -56,8 +69,9 @@ export const useTraceAgentNames = (workspace: string, enabled: boolean): TraceAg
       // Only a confirmed 404 means unregistered; any other failure leaves the name out rather
       // than offering one whose create would collide.
       names: tracedNames.filter((_, index) => isNotFoundError(lookups[index]?.error)),
+      latestVersions,
       isLoading: isTracesLoading || lookups.some((lookup) => lookup.isLoading),
     }),
-    [tracedNames, lookups, isTracesLoading]
+    [tracedNames, latestVersions, lookups, isTracesLoading]
   );
 };
