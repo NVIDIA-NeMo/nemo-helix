@@ -136,7 +136,10 @@ Examples:
   nemo chat "What is machine learning?" --interactive
   echo "What is machine learning?" | nemo chat
   nemo chat "What is machine learning?" -f json
-  nemo chat -m nvidia/llama-3.3-nemotron-super-49b-v1.5 --provider nvidia-build""",
+  nemo chat -m nvidia/llama-3.3-nemotron-super-49b-v1.5 --provider nvidia-build
+  nemo chat "Describe this image." --image receipt.png
+  nemo chat "Describe this image." --image 'fileset://default/cord-v2#validation/images/00000.png'
+  nemo chat -m 'default/base&adapters/default/my-adapter' "Describe this image." --image receipt.png""",
         name="chat",
         panel="CLI functions",
         kind="command",

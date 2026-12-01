@@ -86,6 +86,7 @@ runs:
         version: ${{ env.UV_VERSION }}
         python-version: ${{ inputs.python-version }}
         enable-cache: true
+        prune-cache: false
         cache-dependency-glob: ${{ inputs.source-root }}/uv.lock
 
     # Resolve early, before pnpm/node setup, so bad cadence/label/timestamp
