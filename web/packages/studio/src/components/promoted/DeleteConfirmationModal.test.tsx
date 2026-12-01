@@ -161,21 +161,6 @@ describe('DeleteConfirmationModal', () => {
     expect(screen.getByRole('button', { name: 'Delete 0 Models' })).toBeInTheDocument();
   });
 
-  it('uses the verb in the fallback success toast when no entity is given', async () => {
-    const { onNotify, user } = renderModal({
-      entity: undefined,
-      ids: undefined,
-      title: 'Remove member',
-      verb: 'remove',
-    });
-
-    await user.click(screen.getByRole('button', { name: 'Remove' }));
-
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith('Successfully removed!', 'success', undefined)
-    );
-  });
-
   it('does not close a reopened dialog when an abandoned delete settles', async () => {
     let resolveDelete!: (ok: boolean) => void;
     const onDelete = vi.fn(

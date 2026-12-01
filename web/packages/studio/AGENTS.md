@@ -73,3 +73,13 @@ own background (e.g. a sticky Block with bg-surface) are fine as-is.
 ```
 
 ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on a Delete/Remove entry in an item array and on `danger` in a menu.
+
+### Delete confirmations
+
+- Confirm every delete or remove with `DeleteConfirmationModal`. Don't build one from `ConfirmationModal`, `FormModal` or `Modal`.
+- Pass `entity` (singular, lowercase), `ids` (the names shown to the user) and a one-sentence `description` that names the consequence, e.g. "The agent and all of its deployments are deleted and can't be restored." Pass `entityPlural` when adding "s" is wrong.
+- The heading ("Delete model 'x'?", or "Delete 3 models?" with a list of the first 3 ids), the button and the toasts are generated, and Cancel gets the initial focus. Don't pass a title, write "Are you sure…?" copy, or ask the user to type a name to confirm.
+- Throw from `onDelete` instead of toasting your own error, so the modal shows one error toast with the API detail. Override `successText` only when the delete is asynchronous, e.g. "Started deleting deployment 'x'.".
+- When the selection can change while the dialog is open (bulk bars, explorers), snapshot the items when it opens.
+
+ESLint (`no-restricted-syntax`) fails on a modal other than `DeleteConfirmationModal` whose `title`, `slotHeading` or `submitButtonText` starts with Delete or Remove.
