@@ -3,6 +3,7 @@
 
 import {
   hasActiveModelFilters,
+  modelMetadataFilter,
   modelSizeFilter,
   toModelCapabilities,
   toModelModalities,
@@ -65,5 +66,25 @@ describe('hasActiveModelFilters', () => {
   it('needs at least one filter with a value', () => {
     expect(hasActiveModelFilters({ providers: [], sizes: ['small'] })).toBe(true);
     expect(hasActiveModelFilters({ capabilities: [] })).toBe(false);
+  });
+});
+
+describe('modelMetadataFilter', () => {
+  it('matches any selected capability, modality, or size', () => {
+    expect(
+      modelMetadataFilter({
+        capabilities: ['tool_calling', 'reasoning'],
+        inputModalities: ['image'],
+        sizes: ['small'],
+      })
+    ).toEqual({
+      capabilities: { $in: ['tool_calling', 'reasoning'] },
+      input_modalities: { $in: ['image'] },
+      parameter_count: { $gte: 0, $lt: 3 * BILLION },
+    });
+  });
+
+  it('sends nothing with no selections', () => {
+    expect(modelMetadataFilter({ capabilities: [], inputModalities: [], sizes: [] })).toEqual({});
   });
 });
