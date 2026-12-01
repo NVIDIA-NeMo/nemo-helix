@@ -4,7 +4,7 @@
 #
 # Usage: user_token.sh <user> <out-file>
 #
-# Write a 3 h OIDC access token for an Authentik demo user to out-file (0600), through the gateway. Prints nothing
+# Write an OIDC access token for an Authentik demo user to out-file (0600), through the gateway. Prints nothing
 # secret. Run after setup_taskset_runs.sh, with the same KIND_CLUSTER_NAME and NHX_E2E_STATE_DIR.
 #   nemo-setup  the demo's setup user, with its generated password (the platform admin once the setup has run)
 #   any other   an app password, minted through the Authentik API and kept in NHX_E2E_STATE_DIR (minted again when

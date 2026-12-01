@@ -112,6 +112,36 @@ def test_set_email_patches_only_when_the_address_differs(
         assert json.loads(body) == {"email": target_email}
 
 
+PROVIDER_LOOKUP = "/api/v3/providers/oauth2/?name=nemo-helix"
+
+
+@pytest.mark.parametrize("current", ["hours=1", "hours=3"])
+def test_token_validity_patches_only_when_it_differs(
+    fake_authentik: Callable[..., list[urllib.request.Request]], current: str
+) -> None:
+    responses: list[Response] = [("GET", PROVIDER_LOOKUP, {"results": [{"pk": 7, "access_token_validity": current}]})]
+    if current != "hours=3":
+        responses.append(("PATCH", "/api/v3/providers/oauth2/7/", None))
+    requests = fake_authentik(*responses)
+
+    authentik_admin.token_validity("nemo-helix", "hours=3")
+
+    assert len(requests) == len(responses)
+    if current != "hours=3":
+        body = requests[-1].data
+        assert isinstance(body, bytes)
+        assert json.loads(body) == {"access_token_validity": "hours=3"}
+
+
+def test_token_validity_for_a_missing_provider_fails(
+    fake_authentik: Callable[..., list[urllib.request.Request]],
+) -> None:
+    fake_authentik(("GET", PROVIDER_LOOKUP, {"results": []}))
+
+    with pytest.raises(SystemExit, match="no Authentik OAuth2 provider 'nemo-helix'"):
+        authentik_admin.token_validity("nemo-helix", "hours=3")
+
+
 def test_app_password_for_a_missing_user_does_not_create_a_file(
     fake_authentik: Callable[..., list[urllib.request.Request]], tmp_path: Path
 ) -> None:

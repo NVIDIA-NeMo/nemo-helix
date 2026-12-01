@@ -89,7 +89,8 @@ NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}" NHX_ACCESS_TOKEN="${token}" NHX_E2E_ACCESS
 - **Run time:** about 5 minutes when the image build fails; 10–15 minutes when the run completes.
 - **The cancel test:** the command runs it too, as the nightly does. It builds its own images and adds up to 15
   minutes; drop `taskset_runs_cancel_e2e` from `-m` to skip it.
-- **The token:** it expires after 3 hours, so mint a new one for each run.
+- **The token:** it expires after 3 hours, the lifetime the setup gives the `nemo-helix` client, so mint a new
+  one for each run.
 - **The platform and the user:** the command sets `NHX_BASE_URL` and `NHX_ACCESS_TOKEN` itself. The E2E fixtures
   keep any your shell already exports, which would run the test on another platform or as another user.
 

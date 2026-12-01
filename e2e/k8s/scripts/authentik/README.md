@@ -13,8 +13,8 @@ the `nemo-helix-jobs` ServiceAccount on behalf of the submitter. They build on t
 | File | Scope | What it does |
 | --- | --- | --- |
 | `lib.sh` | Generic | Sourced. The cluster, namespace, release, gateway URL and state-dir settings, plus `KUBECONFIG`. Helpers: `authentik_admin`, `gateway_keepalive`, `gateway_stop`, `log`, `die`. |
-| `admin.py` | Generic | Authentik API calls with the bootstrap token: `app-password <user> <out>`, `set-email <user> <email>`. Call it through `authentik_admin`, which keeps the token out of logs. |
-| `user_token.sh` | Generic | `user_token.sh <user> <out>`: a 3-hour OIDC access token for a demo user, written to a 0600 file. |
+| `admin.py` | Generic | Authentik API calls with the bootstrap token: `app-password <user> <out>`, `set-email <user> <email>`, `token-validity <provider> <validity>`. Call it through `authentik_admin`, which keeps the token out of logs. |
+| `user_token.sh` | Generic | `user_token.sh <user> <out>`: an OIDC access token for a demo user, written to a 0600 file. |
 | `setup_taskset_runs.sh` | Taskset runs | The taskset-run layer: the builder, OpenSandbox, the evals values, and the builder's `system` secrets. Use it as the template for a new setup. |
 
 Related helpers outside this folder:
@@ -79,7 +79,9 @@ Related helpers outside this folder:
 - **Token exchange is always on.** The demo's own services authenticate through it. For auth on without exchange,
   use the platform chart with `e2e/k8s/values/auth-overlay.yaml`, `allow_unsigned_jwt` and `unsigned_user_token.sh`,
   as the nightly's `auth-on-exchange-false` row does.
-- **Tokens last 3 hours.** The demo blueprint sets this on the `nemo-helix` client. Mint a new one for each run.
+- **Tokens last 1 hour by default.** That's Authentik's default for the `nemo-helix` client. For longer, have your
+  setup run `authentik_admin token-validity nemo-helix hours=3` after its helm upgrade, as `setup_taskset_runs.sh`
+  does. Keep it out of the shared demo blueprint, which the other demos and the auth-idp tests use.
 - **Use one checkout per cluster.** `run.sh` keeps the cluster's secrets in that checkout's git-ignored
   `contrib/auth/authentik/.generated/`. The taskset guide's
   [Friction](../../authentik-taskset-runs.md#friction) section covers this and the other pitfalls.

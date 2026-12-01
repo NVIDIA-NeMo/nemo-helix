@@ -100,9 +100,6 @@ def test_static_authentik_blueprint_declares_workload_provider_defaults() -> Non
     assert workload_provider_attrs["client_id"] == "nemo-helix-workload"
     assert workload_provider_attrs["access_token_validity"] == "minutes=5"
 
-    # One E2E token must outlast a whole test session; Authentik's default is 1 h.
-    assert _attrs(_entry_by_id(blueprint, "nemo-provider"))["access_token_validity"] == "hours=3"
-
     cli_provider = _entry_by_id(blueprint, "nemo-cli-provider")
     assert _attrs(cli_provider)["access_token_validity"] == "minutes=2"
     assert 'Use a longer value such as "hours=1"' in BLUEPRINT.read_text(encoding="utf-8")

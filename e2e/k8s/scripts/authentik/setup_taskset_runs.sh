@@ -13,7 +13,7 @@
 #   4. helm upgrade --reuse-values -f e2e/k8s/values/authentik-taskset-runs.yaml: evals, builder, controllers
 #   5. the node pulls from the in-cluster builder registry
 #   6. the gateway on https://127.0.0.1:18082, kept up
-#   7. nemo-setup becomes the platform admin and creates the builder's secrets in `system`
+#   7. nemo-setup becomes the platform admin and creates the builder's secrets in `system`; tokens last 3 h
 #
 # Inputs:
 #   NHX_E2E_IMAGE_REGISTRY, NHX_E2E_IMAGE_TAG   the platform images (nhx-api, -tasks, -builder-tasks, -kaniko)
@@ -100,6 +100,9 @@ done
 
 # 7. The platform admin (no demo user has auth.admin_email) and the builder's push secrets in `system`.
 authentik_admin set-email nemo-setup "${PLATFORM_ADMIN_EMAIL}"
+# One token outlasts both tests (up to 84 min within their budgets), not Authentik's 1 h default. Set here, after both
+# blueprint applies (run.sh's and the helm upgrade's), not in the shared demo blueprint, whose reapply keeps it.
+authentik_admin token-validity nemo-helix hours=3
 key="${STATE_DIR}/builder-signing-key.pem"
 [[ -s "${key}" ]] || (umask 077; openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "${key}")
 "${SCRIPT_DIR}/user_token.sh" nemo-setup "${STATE_DIR}/nemo-setup.token"
