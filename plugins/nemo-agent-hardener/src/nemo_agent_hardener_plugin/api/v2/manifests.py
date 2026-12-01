@@ -674,7 +674,11 @@ async def _build_project_manifest(
         dockerfile=derived["dockerfile"],
         start_command=start_command,
         binaries=list(binaries),
-        port=body.port or derived.get("port", 8000),
+        # The project's own port, else the saved one on a re-init, else the default.
+        port=body.port
+        or derived.get("declared_port")
+        or (stored.port if stored else None)
+        or derived.get("port", 8000),
         secrets=secrets,
         egress=egress,
         backends=backends,

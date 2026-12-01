@@ -158,6 +158,11 @@ def _absolutize(script: str, env: dict[str, str]) -> str:
 
 def derive_port(text: str, env: dict[str, str]) -> int:
     """Victim port from ``ENV PORT`` first, then ``EXPOSE``; 8000 when neither says."""
+    return declared_port(text, env) or 8000
+
+
+def declared_port(text: str, env: dict[str, str]) -> int | None:
+    """The victim port the Dockerfile states (``ENV PORT``, then ``EXPOSE``), or None when it states none."""
     port = env.get("PORT", "")
     if port.isdigit():
         return int(port)
@@ -166,7 +171,7 @@ def derive_port(text: str, env: dict[str, str]) -> int:
             candidate = line[7:].strip().split("/")[0].split()[0]
             if candidate.isdigit():
                 return int(candidate)
-    return 8000
+    return None
 
 
 def derive_binaries(text: str, env: dict[str, str]) -> list[str]:
@@ -316,6 +321,7 @@ def inspect_project(
         "start_command": start_command,
         "binaries": binaries,
         "port": derive_port(text, env),
+        "declared_port": declared_port(text, env),
         "secrets": secrets,
         "egress": secrets_and_egress,
         "env": plain_env,

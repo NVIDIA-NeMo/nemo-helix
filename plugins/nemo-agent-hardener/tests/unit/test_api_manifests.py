@@ -1046,6 +1046,23 @@ def test_init_twice_updates_the_project_manifest_and_keeps_operator_settings(
     assert body["victim_image"] == ""
 
 
+@pytest.mark.parametrize(("declared", "expected"), [(None, 9100), (7000, 7000)], ids=["silent", "declared"])
+def test_a_reinit_keeps_the_saved_port_unless_the_project_states_one(
+    client, mock_entity_client, monkeypatch, declared: int | None, expected: int
+) -> None:
+    mock_entity_client.get = AsyncMock(return_value=_saved_project_manifest().model_copy(update={"port": 9100}))
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+    monkeypatch.setattr(manifests_module, "download_and_extract_project", lambda *_a, **_k: Path("/tmp/p"))
+    monkeypatch.setattr(manifests_module, "inspect_project", lambda *_a, **_k: _derived_project(declared_port=declared))
+
+    body = client.post(
+        "/apis/agent-hardener/v2/workspaces/default/manifests",
+        json={"name": "p1", "source_type": "project", "project_fileset": "default/proj-v2", "update_existing": True},
+    ).json()
+
+    assert body["port"] == expected
+
+
 def test_a_reinit_keeps_saved_binaries_and_start_command_unless_flags_replace_them(
     client, mock_entity_client, monkeypatch
 ) -> None:
