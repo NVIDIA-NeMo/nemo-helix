@@ -15,8 +15,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@nemo/common/src/components/LogViewer', () => ({
-  LogViewer: ({ logStatus }: { logStatus?: string }) => (
-    <div data-testid="log-viewer" data-log-status={logStatus ?? 'none'} />
+  LogViewer: ({ logStatus, emptyMessage }: { logStatus?: string; emptyMessage?: string }) => (
+    <div data-testid="log-viewer" data-log-status={logStatus ?? 'none'}>
+      {emptyMessage}
+    </div>
   ),
 }));
 
@@ -117,6 +119,18 @@ describe('DeploymentLogsView', () => {
       expect(screen.getByTestId('log-viewer')).toHaveAttribute('data-log-status', 'ended');
     }
   );
+
+  it.each([
+    ['failed', /no logs are available for this deployment/i],
+    ['running', /may not have started writing/i],
+  ] as const)('explains empty logs for a %s deployment', async (status, message) => {
+    mocks.streamSse.mockReturnValue(new Promise(() => {}));
+
+    render(<DeploymentLogsView workspace="default" deployment={{ ...deployment, status }} />);
+
+    await waitFor(() => expect(streamSse).toHaveBeenCalled());
+    expect(screen.getByTestId('log-viewer')).toHaveTextContent(message);
+  });
 
   it('drops the live badge once the stream gives up, e.g. on a 401', async () => {
     mocks.streamSse.mockImplementation(async (_url: string, options: StreamSseOptions) => {

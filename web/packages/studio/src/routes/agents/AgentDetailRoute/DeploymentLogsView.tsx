@@ -138,7 +138,11 @@ const LogsForDeployment: FC<LogsForDeploymentProps> = ({ workspace, deploymentNa
       }
       downloadFilename={`${deploymentName}.log`}
       rows={40}
-      emptyMessage="No log output yet — the deployment may not have started writing."
+      emptyMessage={
+        status === 'failed'
+          ? 'No logs are available for this deployment. It failed before writing any log output.'
+          : 'No log output yet — the deployment may not have started writing.'
+      }
     />
   );
 };
