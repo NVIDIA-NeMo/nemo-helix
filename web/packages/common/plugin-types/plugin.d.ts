@@ -10095,7 +10095,7 @@ interface FilesetFilePickerCoreProps extends Omit<FilesetPickerCoreProps, 'value
   acceptedFileExtensions?: readonly string[];
   /** Shown on the file field once a fileset is picked, otherwise on the fileset field. */
   errorText?: string;
-  /** Offers an upload below the File field when the picked fileset is local. */
+  /** Offers an upload when the picked fileset is local. */
   uploadFile?: UploadFilesetFile;
 }
 /** Takes its fetchers so plugins can run it on `host.sdk`; Studio code uses `FilesetFilePicker`. */

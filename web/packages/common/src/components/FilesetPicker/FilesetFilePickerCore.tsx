@@ -38,7 +38,7 @@ export interface FilesetFilePickerCoreProps extends Omit<
   acceptedFileExtensions?: readonly string[];
   /** Shown on the file field once a fileset is picked, otherwise on the fileset field. */
   errorText?: string;
-  /** Offers an upload below the File field when the picked fileset is local. */
+  /** Offers an upload when the picked fileset is local. */
   uploadFile?: UploadFilesetFile;
 }
 
@@ -94,6 +94,7 @@ export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
     isLoading || isError ? undefined : getFileHelp(files, acceptedFileExtensions, noun);
 
   const disabled = filesetPickerProps.disabled || uploading;
+  const canUpload = Boolean(value.filesetRef && isSuccess && fileset?.storage.type === 'local');
 
   return (
     <Stack gap="3">
@@ -135,7 +136,7 @@ export const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps> = ({
           )}
         </FormField>
       ) : null}
-      {value.filesetRef && uploadFile && isSuccess && fileset?.storage.type === 'local' ? (
+      {uploadFile && canUpload ? (
         <FilesetFileUpload
           key={value.filesetRef}
           workspace={workspace}

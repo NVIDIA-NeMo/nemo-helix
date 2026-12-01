@@ -17,7 +17,6 @@ export interface FilesetFilePickerProps extends Omit<
   FilesetFilePickerCoreProps,
   'listFilesets' | 'retrieveFileset' | 'listFilesetFiles' | 'uploadFile'
 > {
-  /** Offers an upload below the File field when the picked fileset is local. */
   allowUpload?: boolean;
 }
 

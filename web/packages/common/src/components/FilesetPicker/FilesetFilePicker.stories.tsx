@@ -57,7 +57,6 @@ export const PickAFile: Story = {};
 
 const uploadedFiles = { ...STORY_FILES };
 
-/** Pick a local dataset such as `sft-chat-v3`, then upload a `.csv` instead of picking a file. */
 export const WithUpload: Story = {
   args: { allowUpload: true },
   parameters: {

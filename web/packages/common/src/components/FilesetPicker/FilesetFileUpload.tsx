@@ -35,6 +35,20 @@ export interface FilesetFileUploadProps {
   disabled?: boolean;
 }
 
+const getRefusal = (
+  fileName: string,
+  files: readonly FilesetFileOutput[],
+  acceptedFileExtensions: readonly string[] | undefined
+): string | undefined => {
+  if (!isAcceptedFileType(fileName, acceptedFileExtensions)) {
+    return `Choose a ${acceptedFileExtensions?.join(' or ')} file.`;
+  }
+  if (files.some((file) => file.path === fileName)) {
+    return 'A file with this name already exists. Rename your file or select the existing file.';
+  }
+  return undefined;
+};
+
 export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
   workspace,
   filesetName,
@@ -63,14 +77,8 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
     return null;
   }
 
-  const extensions = acceptedFileExtensions?.join(' or ');
-
   const start = async (item: UploadItem) => {
-    const refusal = !isAcceptedFileType(item.file.name, acceptedFileExtensions)
-      ? `Choose a ${extensions} file.`
-      : files.some((file) => file.path === item.file.name)
-        ? 'A file with this name already exists. Rename your file or select the existing file.'
-        : undefined;
+    const refusal = getRefusal(item.file.name, files, acceptedFileExtensions);
     if (refusal) {
       setUpload({ item: { ...item, status: 'error', errorMessage: refusal } });
       return;
@@ -119,7 +127,7 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
 
   return (
     <>
-      {selectedPath ? null : (
+      {selectedPath === null && (
         <Text kind="label/semibold/sm" className="text-center text-secondary">
           OR
         </Text>
