@@ -54,7 +54,7 @@ import { Link, useNavigate } from 'react-router';
 /** The harnesses agent-hardener knows how to stage; `other` is the honest escape hatch. */
 // What a brought image must have for the sandbox to run it (the plugin README's "Bring your own image").
 const IMAGE_REQUIREMENTS =
-  'The war-game runs your image in a sandbox, so it needs: a sandbox user and group; iproute2; a start ' +
+  'The war-game runs your image in a sandbox, so it needs: a sandbox user and group; a start ' +
   'command with absolute paths; the agent serving GET /health and POST /v1/chat/completions on the victim ' +
   'port; and NeMo Relay attached (nemo-relay middleware, plus nemo_relay.plugin.activate() held open ' +
   'for the life of the process).';
