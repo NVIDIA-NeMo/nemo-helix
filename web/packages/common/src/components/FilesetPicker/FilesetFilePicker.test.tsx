@@ -5,6 +5,7 @@ import type {
   ListFilesetFiles,
   ListFilesets,
   RetrieveFileset,
+  UploadFilesetFile,
 } from '@nemo/common/src/api/filesets/filesetPages';
 import { FilesetFilePicker } from '@nemo/common/src/components/FilesetPicker/FilesetFilePicker';
 import {
@@ -16,6 +17,7 @@ import {
   filesListFilesetFiles,
   filesListFilesets,
   filesRetrieveFileset,
+  filesUploadFile,
 } from '@nemo/sdk/generated/platform/files';
 import type {
   FilesetFileOutput,
@@ -33,6 +35,7 @@ vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
   filesListFilesets: vi.fn(),
   filesRetrieveFileset: vi.fn(),
   filesListFilesetFiles: vi.fn(),
+  filesUploadFile: vi.fn(),
 }));
 
 const fileset = (name: string): FilesetOutput => ({
@@ -70,6 +73,7 @@ const file = (path: string, size = 2048): FilesetFileOutput => ({
 const listFilesets = vi.fn<ListFilesets>();
 const retrieveFileset = vi.fn<RetrieveFileset>();
 const listFilesetFiles = vi.fn<ListFilesetFiles>();
+const uploadFile = vi.fn<UploadFilesetFile>();
 
 const withQueryClient = (ui: ReactNode) => (
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -77,7 +81,7 @@ const withQueryClient = (ui: ReactNode) => (
   </QueryClientProvider>
 );
 
-interface HarnessProps extends Pick<FilesetFilePickerCoreProps, 'onBlur'> {
+interface HarnessProps extends Pick<FilesetFilePickerCoreProps, 'onBlur' | 'uploadFile'> {
   initial?: FilesetFileValue;
   onValue?: (value: FilesetFileValue) => void;
 }
@@ -86,6 +90,7 @@ const Harness = ({
   initial = { filesetRef: null, filePath: null },
   onValue,
   onBlur,
+  uploadFile,
 }: HarnessProps) => {
   const [value, setValue] = useState<FilesetFileValue>(initial);
   return (
@@ -97,6 +102,7 @@ const Harness = ({
       listFilesets={listFilesets}
       retrieveFileset={retrieveFileset}
       listFilesetFiles={listFilesetFiles}
+      uploadFile={uploadFile}
       value={value}
       onBlur={onBlur}
       onChange={(next) => {
@@ -207,6 +213,237 @@ describe('FilesetFilePickerCore', () => {
   });
 });
 
+describe('FilesetFilePickerCore uploads', () => {
+  const picked = { filesetRef: 'default/eval-a', filePath: null };
+  const uploadInput = () => screen.findByLabelText('Upload a file');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    retrieveFileset.mockImplementation(async (_workspace, name) => fileset(name));
+    listFilesets.mockResolvedValue(filesetsPage([fileset('eval-a')]));
+    listFilesetFiles.mockResolvedValue({ data: [file('a.csv')] });
+  });
+
+  it('uploads a file into a local fileset and selects it', async () => {
+    const onValue = vi.fn();
+    uploadFile.mockImplementation(async (_workspace, _name, path) => {
+      listFilesetFiles.mockResolvedValue({ data: [file('a.csv'), file(path)] });
+      return file(path);
+    });
+    render(withQueryClient(<Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />));
+    expect(await screen.findByText('OR')).toBeInTheDocument();
+
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+
+    await waitFor(() =>
+      expect(onValue).toHaveBeenLastCalledWith({
+        filesetRef: 'default/eval-a',
+        filePath: 'new.csv',
+      })
+    );
+    expect(uploadFile).toHaveBeenCalledWith(
+      'default',
+      'eval-a',
+      'new.csv',
+      expect.any(Blob),
+      expect.any(AbortSignal)
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('new.csv')
+    );
+    expect(screen.queryByText('OR')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['a file with another extension', 'notes.txt', 'Choose a .csv or .parquet file.'],
+    [
+      'a name already in the fileset',
+      'a.csv',
+      'A file with this name already exists. Rename your file or select the existing file.',
+    ],
+  ])('refuses %s without uploading', async (_case, name, message) => {
+    render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+    await screen.findByRole('combobox', { name: 'File' });
+    await waitFor(() => expect(listFilesetFiles).toHaveBeenCalled());
+
+    await userEvent.upload(await uploadInput(), new File(['x'], name), { applyAccept: false });
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('clears an uploaded file when its card is removed', async () => {
+    const onValue = vi.fn();
+    uploadFile.mockImplementation(async (_workspace, _name, path) => {
+      listFilesetFiles.mockResolvedValue({ data: [file('a.csv'), file(path)] });
+      return file(path);
+    });
+    render(withQueryClient(<Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />));
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+    await waitFor(() =>
+      expect(onValue).toHaveBeenLastCalledWith({
+        filesetRef: 'default/eval-a',
+        filePath: 'new.csv',
+      })
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove file' }));
+
+    expect(onValue).toHaveBeenLastCalledWith({ filesetRef: 'default/eval-a', filePath: null });
+    expect(await uploadInput()).toBeInTheDocument();
+  });
+
+  it('reports a failed upload and leaves the value alone', async () => {
+    const onValue = vi.fn();
+    uploadFile.mockRejectedValue(new Error('boom'));
+    render(withQueryClient(<Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />));
+
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+
+    expect(await screen.findByText('boom')).toBeInTheDocument();
+    expect(onValue).not.toHaveBeenCalled();
+    expect(listFilesetFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it('offers no upload into an external fileset', async () => {
+    retrieveFileset.mockImplementation(async (_workspace, name) => ({
+      ...fileset(name),
+      storage: { type: 'huggingface', repo_id: `nvidia/${name}` },
+    }));
+    render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+    await screen.findByRole('combobox', { name: 'File' });
+    await waitFor(() => expect(retrieveFileset).toHaveBeenCalled());
+
+    expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['still loading', 'Loading files…', () => new Promise<never>(() => {})],
+    ['failed to load', "Couldn't load files", () => Promise.reject(new Error('boom'))],
+  ])(
+    'offers no upload while the file listing is %s',
+    async (_case, emptyMessage, listing: () => ReturnType<ListFilesetFiles>) => {
+      listFilesetFiles.mockImplementation(listing);
+      render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+      await waitFor(() => expect(retrieveFileset).toHaveBeenCalled());
+
+      await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
+      await waitFor(() =>
+        expect(
+          screen
+            .getAllByRole('listbox')
+            .some((listbox) => listbox.getAttribute('data-empty-message') === emptyMessage)
+        ).toBe(true)
+      );
+
+      expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+    }
+  );
+
+  it('does not select or allow another upload while a cancelled one finishes', async () => {
+    const onValue = vi.fn();
+    let release: (files: FilesetFileOutput[]) => void = () => {};
+    uploadFile.mockImplementation(async (_workspace, _name, path) => {
+      listFilesetFiles.mockImplementation(
+        () => new Promise((resolve) => (release = (files) => resolve({ data: files })))
+      );
+      return file(path);
+    });
+    render(withQueryClient(<Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />));
+
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+    await waitFor(() => expect(listFilesetFiles).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
+
+    expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+    release([file('a.csv'), file('new.csv')]);
+
+    expect(await uploadInput()).toBeInTheDocument();
+    expect(onValue).not.toHaveBeenCalledWith({ filesetRef: 'default/eval-a', filePath: 'new.csv' });
+  });
+
+  it('clears a cancelled upload even when the listing refresh fails', async () => {
+    uploadFile.mockImplementation((_workspace, _name, _path, _body, signal) => {
+      listFilesetFiles.mockRejectedValue(new Error('listing down'));
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      );
+    });
+    render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel upload' }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Cancel upload' })).not.toBeInTheDocument()
+    );
+    expect(screen.getByRole('combobox', { name: 'Dataset' })).toBeEnabled();
+  });
+
+  it('abandons a running upload when the picker unmounts', async () => {
+    const onValue = vi.fn();
+    let uploadSignal: AbortSignal | undefined;
+    let finish: () => void = () => {};
+    uploadFile.mockImplementation((_workspace, _name, path, _body, signal) => {
+      uploadSignal = signal;
+      return new Promise((resolve) => {
+        finish = () => resolve(file(path));
+      });
+    });
+    const { unmount } = render(
+      withQueryClient(<Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />)
+    );
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+    await waitFor(() => expect(uploadFile).toHaveBeenCalled());
+
+    unmount();
+    expect(uploadSignal?.aborted).toBe(true);
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onValue).not.toHaveBeenCalledWith({ filesetRef: 'default/eval-a', filePath: 'new.csv' });
+  });
+
+  it('waits for the listing refresh before offering another upload after a cancel', async () => {
+    let release: (files: FilesetFileOutput[]) => void = () => {};
+    uploadFile.mockImplementation((_workspace, _name, _path, _body, signal) => {
+      listFilesetFiles.mockImplementation(
+        () => new Promise((resolve) => (release = (files) => resolve({ data: files })))
+      );
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      );
+    });
+    render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel upload' }));
+    await waitFor(() => expect(listFilesetFiles).toHaveBeenCalledTimes(2));
+
+    expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+    release([file('a.csv'), file('new.csv')]);
+    expect(await uploadInput()).toBeInTheDocument();
+  });
+
+  it('offers no upload without an upload fetcher', async () => {
+    render(withQueryClient(<Harness initial={picked} />));
+    await screen.findByRole('combobox', { name: 'File' });
+
+    expect(screen.queryByText('OR')).not.toBeInTheDocument();
+    expect(retrieveFileset).not.toHaveBeenCalled();
+  });
+
+  it('hides the upload once a file is picked from the list', async () => {
+    render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+    expect(await uploadInput()).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'File' }));
+    await userEvent.click(await screen.findByRole('option', { name: /a\.csv/ }));
+
+    expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+  });
+});
+
 interface Form {
   source: FilesetFileValue;
 }
@@ -263,6 +500,28 @@ describe('FilesetFilePicker', () => {
     vi.mocked(filesListFilesets).mockResolvedValue(filesetsPage([fileset('eval-a')]));
     vi.mocked(filesRetrieveFileset).mockImplementation(async (_workspace, name) => fileset(name));
     vi.mocked(filesListFilesetFiles).mockResolvedValue({ data: [file('a.csv')] });
+  });
+
+  it('uploads through the SDK when allowUpload is set', async () => {
+    vi.mocked(filesUploadFile).mockResolvedValue(file('new.csv'));
+    render(
+      withQueryClient(
+        <FilesetFilePicker
+          workspace="default"
+          label="Dataset"
+          allowUpload
+          value={{ filesetRef: 'default/eval-a', filePath: null }}
+          onChange={vi.fn()}
+        />
+      )
+    );
+
+    await userEvent.upload(
+      await screen.findByLabelText('Upload a file'),
+      new File(['x'], 'new.csv')
+    );
+
+    await waitFor(() => expect(filesUploadFile).toHaveBeenCalled());
   });
 
   it("runs on Studio's SDK fetchers", async () => {

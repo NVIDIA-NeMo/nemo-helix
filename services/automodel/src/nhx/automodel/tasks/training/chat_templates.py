@@ -167,7 +167,8 @@ def apply_chat_template_to_checkpoint(
     chat_template: str | None,
 ) -> None:
     """
-    Apply chat template to the output checkpoint's tokenizer_config.json.
+    Apply chat template to the output checkpoint's tokenizer_config.json, and to chat_template.jinja when the
+    checkpoint has one (transformers loads that file in preference to the config entry).
 
     Also ensures pad_token is set if missing (uses eos_token as fallback),
     which is required by many inference frameworks.
@@ -179,6 +180,10 @@ def apply_chat_template_to_checkpoint(
     if not chat_template:
         logger.warning("No chat template provided, skipping")
         return
+
+    template_file = output_path / "chat_template.jinja"
+    if template_file.exists():
+        template_file.write_text(chat_template, encoding="utf-8")
 
     tokenizer_config = output_path / "tokenizer_config.json"
     if not tokenizer_config.exists():

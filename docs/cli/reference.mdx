@@ -466,6 +466,10 @@ By default, this shows only the effective current context (from `--context`,
 NHX_CURRENT_CONTEXT, or the config file) and its referenced cluster and user.
 Use `--all-contexts` to show the full configuration.
 
+The output format follows the same rules as other commands: `--output-format`,
+then the global `--output-format`, then the context's output_format preference.
+Table-style formats render as YAML, and piped output defaults to JSON.
+
 **Usage:**
 
 ```shell
@@ -503,6 +507,8 @@ nemo config set --context staging --base-url https://nhx.staging.example.com
 nemo config set --context production --base-url https://nhx.example.com --activate
 nemo config set --context local-tls --base-url https://localhost:8443 --certificate-authority /path/to/ca.crt
 nemo config set --workspace my-workspace --output-format json
+nemo config set --default-model default/nvidia-nemotron-3-5-super-vl-120b-a12b
+nemo config set --fast-model default/nvidia-nemotron-3.5-lightning-30b-a3b
 nemo config set --api-key YOUR_API_KEY
 nemo config set --api-key -        # prompts for API key securely
 nemo config set --access-token YOUR_ACCESS_TOKEN
@@ -522,6 +528,8 @@ nemo config set [OPTIONS]
 * `--api-key`: API key for authentication
 * `--access-token`: OAuth access token for authentication
 * `--workspace, -w`: Default workspace
+* `--default-model`: Default model entity ID ('workspace/name') for chat and agents; the value 'nemo setup' writes
+* `--fast-model`: Low-latency model entity ID ('workspace/name'); falls back to the default model when unset
 * `--output-format, -f <CHOICE>`: Default output format [possible values: table, json, yaml, markdown, csv, raw, code]
 * `--timestamp-format <CHOICE>`: Timestamp display format [possible values: relative, iso8601]
 * `--truncate, --no-truncate`: Truncate long output values
@@ -1072,6 +1080,9 @@ nemo chat "What is machine learning?" --interactive
 echo "What is machine learning?" | nemo chat
 nemo chat "What is machine learning?" -f json
 nemo chat -m nvidia/llama-3.3-nemotron-super-49b-v1.5 --provider nvidia-build
+nemo chat "Describe this image." --image receipt.png
+nemo chat "Describe this image." --image 'fileset://default/cord-v2#validation/images/00000.png'
+nemo chat -m 'default/base&adapters/default/my-adapter' "Describe this image." --image receipt.png
 ```
 
 **Usage:**
@@ -1094,6 +1105,7 @@ nemo chat [OPTIONS] [PROMPT]
 **Chat Options:**
 
 * `--interactive`: Start the terminal chat UI; cannot be used with piped stdin. With PROMPT, send it first.
+* `--image`: Attach an image to the prompt; repeat for several. Accepts a local PNG, JPEG, GIF or WebP file, or a fileset://workspace/fileset#path, http(s):// or data: URL. One-shot chat only.
 
 **Help:**
 
@@ -6619,6 +6631,7 @@ nemo agents deploy [OPTIONS]
 * `--image, -i`: Container image for docker/k8s/openshell modes. Falls back to the agent's reference.container_image, then deployments.default_image.
 * `--use-image-entrypoint`: For docker/k8s modes, preserve the image ENTRYPOINT/CMD instead of injecting the platform-owned agent server command.
 * `--environment, -e`: AgentEnvironment to deploy under, as a 'workspace/name' ref (e.g. 'default/repo-research-ben'). Its EnvironmentSpec is merged into the agent config and its ComputeSpec/secret refs are snapshotted onto the deployment at create time.
+* `--gateway-read-timeout-seconds <INTEGER RANGE>`: Maximum seconds the gateway waits between reads from the agent.
 * `--wait, --no-wait`: Wait for the deployment to reach a terminal status (running or failed) before returning.  Exits 0 only on running; exits 1 with the failure reason if runtime startup fails or readiness times out. Pass `--no-wait` for fire-and-forget behaviour (the original default — returns the pending deployment immediately as JSON).
 * `--timeout, -t <INTEGER>`: Maximum seconds to wait for a terminal status (only with `--wait`). [default: 300]
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
@@ -6658,6 +6671,7 @@ nemo agents redeploy [OPTIONS]
 * `--image, -i`: Container image for docker/k8s/openshell modes. Auto-detected from the existing deployment when omitted.
 * `--use-image-entrypoint, --no-use-image-entrypoint`: For docker/k8s modes, preserve the image ENTRYPOINT/CMD instead of injecting the platform-owned agent server command. Auto-detected from the existing deployment when omitted.
 * `--environment, -e`: AgentEnvironment to deploy under, as a 'workspace/name' ref. Auto-detected from the existing deployment when omitted; pass an empty string to deploy with no environment.
+* `--gateway-read-timeout-seconds <INTEGER RANGE>`: Maximum seconds the gateway waits between reads from the agent.
 * `--wait, --no-wait`: Wait for the new deployment to reach a terminal status (running or failed) before returning. Exits 0 only on running; exits 1 on failure or timeout. Pass `--no-wait` to return the pending deployment immediately as JSON.
 * `--timeout, -t <INTEGER>`: Maximum seconds to wait for a terminal status (only with `--wait`). [default: 300]
 * `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
@@ -10304,7 +10318,7 @@ nemo customization automodel merge [OPTIONS]
 
 * `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
 * `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
-* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--profile`: Execution profile (operator-configured). When omitted, the merge runs on the platform's configured Automodel training profile, 'gpu' unless the operator changed it.
 * `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
 * `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 
@@ -10601,9 +10615,6 @@ nemo customization automodel.jobs [OPTIONS] [COMMAND] [ARGS]...
 * `--training.lora.use-triton`: Use the optimized Triton LoRA kernel.
 * `--training.lora.use-memory-efficient-lora`: Use Automodel's lower-memory LoRA path. Recommended for large MoE checkpoints. Omit to use Automodel's default, which is on.
 * `--training.max-seq-length <INTEGER>`: Override `training.max_seq_length` in the spec.
-* `--training.max-pixels <INTEGER>`: Shorthand for image_size.longest_edge. The compiler writes it as the processor size and does not pass this name to transformers. Unset keeps the checkpoint ceiling. Rejected for text checkpoints.
-* `--training.image-size.longest-edge <INTEGER>`: Maximum pixels (an area, not a side length) in a resized image. Larger images are scaled down, which loses fine detail. The same ceiling as max_pixels.
-* `--training.image-size.shortest-edge <INTEGER>`: Minimum pixels (an area, not a side length) in a resized image. Smaller images are scaled up, which adds no detail.
 * `--training.execution-profile`: Override `training.execution_profile` in the spec.
 * `--training.teacher-model`: Override `training.teacher_model` in the spec.
 * `--training.distillation-ratio <FLOAT>`: Override `training.distillation_ratio` in the spec.
@@ -10689,7 +10700,7 @@ nemo customization automodel.jobs [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the AutomodelJobInput Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `training.training_type`, `training.recipe`, `training.finetuning_type`, `training.lora.target_modules`, `training.lora.exclude_modules`, `training.precision`, `training.attn_implementation`, `training.teacher_precision`, `training.retrieval.pooling`, `training.retrieval.export.primary`, `training.retrieval.export.precision`, `training.retrieval.export.attn_implementation`, `training.backend.attn`, `training.backend.linear`, `training.backend.rms_norm`, `training.backend.rope`, `training.backend.experts`, `training.backend.dispatcher`, `training.tokenizer_backend`, `training.freeze_modules`, `training.unfreeze_modules`, `schedule.checkpoint_selection`, `schedule.progress_reporting.time_series_metrics`, `optimizer.optimizer`, `optimizer.lr_decay_style`, `parallelism.pipeline.round_virtual_stages_to_pp_multiple`, `integrations.wandb.tags`, `integrations.mlflow.tags`, `deployment_config (other union forms)`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `training.training_type`, `training.recipe`, `training.finetuning_type`, `training.lora.target_modules`, `training.lora.exclude_modules`, `training.processor_arguments`, `training.precision`, `training.attn_implementation`, `training.teacher_precision`, `training.retrieval.pooling`, `training.retrieval.export.primary`, `training.retrieval.export.precision`, `training.retrieval.export.attn_implementation`, `training.backend.attn`, `training.backend.linear`, `training.backend.rms_norm`, `training.backend.rope`, `training.backend.experts`, `training.backend.dispatcher`, `training.tokenizer_backend`, `training.freeze_modules`, `training.unfreeze_modules`, `schedule.checkpoint_selection`, `schedule.progress_reporting.time_series_metrics`, `optimizer.optimizer`, `optimizer.lr_decay_style`, `parallelism.pipeline.round_virtual_stages_to_pp_multiple`, `integrations.wandb.tags`, `integrations.mlflow.tags`, `deployment_config (other union forms)`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**
@@ -10745,7 +10756,7 @@ nemo customization automodel.merge [OPTIONS] [COMMAND] [ARGS]...
 
 * `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
 * `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
-* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--profile`: Execution profile (operator-configured). When omitted, the merge runs on the platform's configured Automodel training profile, 'gpu' unless the operator changed it.
 * `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
 * `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 
@@ -10972,7 +10983,41 @@ nemo compass [OPTIONS] COMMAND [ARGS]...
 
 **Commands:**
 
+* `analyze`: Run the Compass analyst on an agent's telemetry.
 * `analysis`: Manage periodic agent analysis opt-in state.
+
+#### nemo compass analyze
+
+Run the Compass analyst on an agent's telemetry.
+
+Submits the same job as `nemo agents execute --agent <compass agent>`
+and prints it without waiting. Watch it with `nemo jobs watch <name>`.
+
+**Usage:**
+
+```shell
+nemo compass analyze [OPTIONS] TARGET_AGENT
+```
+
+**Arguments:**
+
+* `<TARGET_AGENT>`: Name of the agent whose telemetry to analyze.
+
+**Options:**
+
+* `--workspace, -w`: Workspace of the target agent and the Compass agent. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--since`: Analyze only telemetry from this ISO-8601 time on, e.g. 2026-11-01T00:00:00Z. Default: all of the agent's traces.
+* `--evaluation-id`: Analyze only the spans of this evaluation run.
+* `--default-model`: Model Entity ref for analysis work. Default: the configured default model.
+* `--fast-model`: Faster Model Entity ref Compass uses for part of its analysis. Default: the configured fast model.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
 
 #### nemo compass analysis
 

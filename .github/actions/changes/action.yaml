@@ -147,6 +147,7 @@ runs:
           deps:
             - 'pyproject.toml'
             - 'uv.lock'
+            - 'third_party/wheels/**'  # vendored wheels that uv.lock installs by path
             - '.pre-commit-config.yaml'
             - '.flox/**'
             - 'tools/common/**'
@@ -427,3 +428,11 @@ runs:
             - 'tests/auth_idp/**'
             - 'e2e/**'
             - 'contrib/auth/**'
+            - 'plugins/nemo-deployments/**'
+            - 'services/core/auth/**'
+            - 'packages/nhx_common/src/nhx/common/auth/**'
+            - 'packages/nhx_common/src/nhx/common/config/**'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/auth/**'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/client/**'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/config.py'
+            - 'packages/nemo_helix_ext/src/nemo_helix_ext/auth/**'

@@ -86,7 +86,8 @@ def test_workload_access_token_preserves_signed_account_context() -> None:
         (["legacy-alice", "user:alice"], ["user:alice", "alice@example.test", "legacy-alice"]),
         (None, ["user:alice", "alice@example.test"]),
         ("legacy-alice", ["user:alice", "alice@example.test"]),
-        (["legacy-alice", 123], ["user:alice", "alice@example.test"]),
+        (["legacy-alice", 123], ["user:alice", "alice@example.test", "legacy-alice"]),
+        (["", "legacy-alice", "legacy-alice"], ["user:alice", "alice@example.test", "legacy-alice"]),
     ],
 )
 def test_delegated_workload_token_subject_aliases(aliases: object, expected: list[str]) -> None:

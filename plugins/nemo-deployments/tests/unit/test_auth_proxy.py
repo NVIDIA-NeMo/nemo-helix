@@ -9,10 +9,46 @@ from unittest.mock import patch
 
 import pytest
 from nemo_deployments_plugin.auth_proxy import AUTH_PROXY_CONTAINER_NAME, build_auth_proxy_container
-from nemo_deployments_plugin.entities import DeploymentConfig
+from nemo_deployments_plugin.entities import Container, DeploymentConfig, EnvVar, WorkloadIdentitySpec
 from nemo_helix_plugin.auth import AuthContext
 
 _MOD = "nemo_deployments_plugin.auth_proxy"
+
+
+@pytest.mark.parametrize("exchange", [False, True])
+@pytest.mark.parametrize(
+    "ca_envvar,supported",
+    [("NHX_CLIENT_SSL_CERT_FILE", True), ("SSL_CERT_FILE", True), ("REQUESTS_CA_BUNDLE", False)],
+)
+def test_sidecar_shares_only_supported_workload_ca_paths_for_token_exchange(
+    exchange: bool, ca_envvar: str, supported: bool
+) -> None:
+    config = _config(
+        workload_identity=WorkloadIdentitySpec(enabled=exchange),
+        containers=[
+            Container(
+                name="client",
+                image="example.test/client:v2",
+                env=[
+                    EnvVar(name=ca_envvar, value="/custom/trust/roots.pem"),
+                    EnvVar(name="API_KEY", value="private"),
+                    EnvVar(name="NHX_BASE_URL", value="https://attacker.invalid"),
+                    EnvVar(name="NHX_AUTH_PROXY_PRINCIPAL", value="admin"),
+                ],
+            )
+        ],
+    )
+    with (
+        patch(f"{_MOD}.platform_auth_enabled", return_value=True),
+        patch(f"{_MOD}._upstream_base_url", return_value="https://gateway.example.test"),
+    ):
+        container = build_auth_proxy_container(config, auth_context=AuthContext(principal_id="user:alice"))
+    assert container is not None
+    env = {item.name: item.value for item in container.env}
+    assert env.get(ca_envvar) == ("/custom/trust/roots.pem" if exchange and supported else None)
+    assert "API_KEY" not in env
+    assert env["NHX_BASE_URL"] == "https://gateway.example.test"
+    assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "deployments"
 
 
 def _config(**kwargs) -> DeploymentConfig:

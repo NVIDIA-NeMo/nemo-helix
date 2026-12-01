@@ -238,7 +238,8 @@ class BuildSpec(BaseModel):
         exclude_if=lambda value: not value,
         description=(
             "Labels passed as they are to the build service's client with `backend: remote`; the in-cluster build "
-            "ignores them. `role: helper` marks an image that isn't a workload's main container, such as a sidecar."
+            "ignores them. `role` is `main` (the default) or `helper`, for an image that isn't a workload's main "
+            "container, such as a sidecar."
         ),
     )
 
@@ -246,11 +247,11 @@ class BuildSpec(BaseModel):
 
     @field_validator("labels")
     @classmethod
-    def _role_is_helper(cls, labels: dict[str, str]) -> dict[str, str]:
-        # A main image sets no `role` label; only a `role` that is set must be `helper`.
-        if "role" in labels and labels["role"] != "helper":
-            raise ValueError("labels.role can only be `helper`")
-        return labels
+    def _role_is_main_or_helper(cls, labels: dict[str, str]) -> dict[str, str]:
+        if labels.get("role", "main") not in ("main", "helper"):
+            raise ValueError("labels.role must be `main` or `helper`")
+        # `main` is the default: dropped, so naming it is the same request as leaving it out.
+        return {key: value for key, value in labels.items() if (key, value) != ("role", "main")}
 
     @model_validator(mode="after")
     def _dockerfile_stays_within_the_context(self) -> Self:

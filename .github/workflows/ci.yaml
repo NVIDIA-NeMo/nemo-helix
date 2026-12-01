@@ -38,6 +38,15 @@ env:
   UV_VERSION: "0.13.4"
   # Jobs here provision their own toolchain, so Make bypasses Flox activation.
   TOOLCHAIN: system
+  # Every setup-uv step that enables the cache also sets `prune-cache: false`. Pruning drops
+  # downloaded wheels before the cache is saved, so each job would re-download them all, including
+  # the wheels hosted as GitHub Release assets (openshell, data-designer-retrieval-sdg). With many
+  # parallel jobs, those downloads intermittently come back as an XML error page and uv fails with
+  # "Invalid zip file structure".
+  # Those steps also save only on main (`save-cache`). An unpruned cache is 170-950 MB, and a cache
+  # saved under a PR ref is visible only to that PR, so per-PR saves filled the repo's cache storage
+  # and evicted other caches. PRs and merge groups restore main's cache instead. The key changes
+  # only with uv.lock, and a uv.lock change runs these jobs on the main push that saves it.
 
 jobs:
   changes:
@@ -735,6 +744,8 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           python-version: "3.13"
           cache-dependency-glob: uv.lock
       - name: Set up web dependencies
@@ -823,6 +834,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run tools unit tests
         run: uv run pytest tools -v --junit-xml=report.xml
@@ -880,6 +893,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run unit tests
         run: make test-unit-ci
@@ -973,6 +988,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run automodel tests
         run: uv run --frozen --group automodel-tests pytest services/automodel/tests -v
@@ -999,6 +1016,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       # The OpenSandbox server extension is tested against the real opensandbox-server package, which only
       # the opt-in `opensandbox-ext` group installs; without it these tests skip themselves.
@@ -1069,6 +1088,10 @@ jobs:
           # `uv sync` refuses the interpreter outright.
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          # Partial sync: keep its cache apart so it cannot win the shared full-workspace key.
+          cache-suffix: fabric-wheel-smoke
           cache-dependency-glob: uv.lock
       # Installs the published nemo-fabric wheels (+ codex/claude/deepagents adapters) from the lock.
       # Linux is where jobs actually execute the runtime, and it validates that the manylinux
@@ -1141,6 +1164,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          # Partial sync: keep its cache apart so it cannot win the shared full-workspace key.
+          cache-suffix: evals-sdk-closure
           cache-dependency-glob: uv.lock
       - name: Install nhx-evals-sdk with no extras and no dev group
         run: uv sync --frozen --package nhx-evals-sdk --no-dev
@@ -1195,6 +1222,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Log in to Docker Hub
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
@@ -1293,6 +1322,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run evaluator integration tests
         run: >-
@@ -1342,6 +1373,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       # The script starts both platforms with `uv run` at once; sync first so they don't both build the environment.
       - name: Sync Python environment
@@ -1408,6 +1441,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Harbor taskset integration
         id: harbor-integration
@@ -1461,6 +1496,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run auth-idp static tests
         run: |
@@ -1753,6 +1790,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Mini-SWE-Agent integration tests
         run: make test-agents-mini-swe-agent
@@ -1783,6 +1822,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run NOOA integration tests
         run: make test-agents-nooa
@@ -1813,6 +1854,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Claude Code integration tests
         run: make test-agents-claude
@@ -1843,6 +1886,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Codex integration tests
         run: make test-agents-codex
@@ -1873,6 +1918,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Hermes integration tests
         run: make test-agents-hermes
@@ -1941,6 +1988,8 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run OpenShell deployment backend tests
         if: >-
@@ -2010,6 +2059,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Bootstrap Python environment
         working-directory: nemo-helix
