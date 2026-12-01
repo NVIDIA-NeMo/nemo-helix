@@ -73,7 +73,7 @@ def _match(record: ImportRecord, existing: list[Insight]) -> Insight | None:
     if len(matches) > 1:
         identity = record.source_id if record.source_id is not None else record.body.title
         raise InsightsFileError(
-            f"Ambiguous insight {identity!r} for agent {record.body.agent!r}; matches multiple platform insights"
+            f"Ambiguous insight {identity!r} for agent {record.body.agent!r}; matches multiple existing or planned insights"
         )
     return matches[0] if matches else None
 
@@ -87,9 +87,18 @@ def import_insights(client: CompassClient, *, workspace: str, agent: str, record
     )
     # Read every page, including resolved/deleted insights, before choosing identities.
     existing: list[Insight] = [item for item in response.items() if item.agent == agent and item.workspace == workspace]
-    # Reject pre-existing ambiguous identities before the first write.
+    # Check both evolving and final identities before the first write. A new
+    # source-ID finding can share a title, but must not make a title-only record
+    # in this same file ambiguous on reimport. Copies keep planned renames local.
+    planned = [item.model_copy(deep=True) for item in existing]
     for record in records:
-        _match(record, existing)
+        match = _match(record, planned)
+        if match is None:
+            planned.append(Insight(workspace=workspace, **record.body.model_dump()))
+        else:
+            match.title = record.body.title
+    for record in records:
+        _match(record, planned)
     results = []
     for record in records:
         match = _match(record, existing)

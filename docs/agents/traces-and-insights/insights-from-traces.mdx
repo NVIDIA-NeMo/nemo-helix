@@ -196,6 +196,13 @@ platform ID can update that Insight only in the same workspace and agent.
 Records without an ID match by the exact agent and title; a changed title then
 creates a new Insight. Records with an ID do not fall back to title matching.
 Ambiguous matches are rejected rather than choosing an arbitrary Insight.
+Before writing, the importer also checks planned creates and renames: it rejects
+a file whose resulting titles would make its own title-only records ambiguous
+on reimport. Distinct source IDs may share a title when no title-only record in
+the file depends on that title. Order matters when mixing formats: a source-ID
+record followed by a title-only record can update the same Insight, but a
+title-only record followed by a new source-ID record with the same title would
+create two Insights and is rejected before either is saved.
 
 Reimporting updates the title and description and any supplied ratings/date,
 while retaining the existing lifecycle status and the union of trace/span

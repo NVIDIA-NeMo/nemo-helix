@@ -299,6 +299,52 @@ def test_imported_export_uses_original_compass_id_not_new_platform_id(tmp_path: 
     assert api.requests[-1].path == "/insights/platform-1"
 
 
+@pytest.mark.parametrize("source_ids", [[None, "C"], ["C", "D", None], ["C", None, "D"], [None, "C", None]])
+def test_planned_title_collisions_fail_before_writes(
+    tmp_path: Path, api: FakeCompassAPI, source_ids: list[str | None]
+) -> None:
+    api.on("GET", "/insights", page_json([]))
+    records = [{"id": source_id, "name": "T", "description": "Details"} for source_id in source_ids]
+    result = invoke(tmp_path, api, records)
+    assert result.exit_code == 2, result.output
+    assert "Ambiguous insight" in result.output
+    assert [request.method for request in api.requests] == ["GET"]
+
+
+def test_distinct_source_ids_can_share_a_title_and_reimport(tmp_path: Path, api: FakeCompassAPI) -> None:
+    saved = [insight(id=f"platform-{source_id}", compass_id=source_id) for source_id in ("C", "D")]
+    api.on("GET", "/insights", page_json([]), page_json(saved))
+    api.on("POST", "/insights", *saved, status=201)
+    for item in saved:
+        api.on("PATCH", f"/insights/{item['id']}", item)
+    records = [{"id": source_id, "name": "Problem", "description": "Details"} for source_id in ("C", "D")]
+    for _ in range(2):
+        result = invoke(tmp_path, api, records)
+        assert result.exit_code == 0, result.output
+    assert [request.method for request in api.requests] == ["GET", "POST", "POST", "GET", "PATCH", "PATCH"]
+
+
+def test_source_id_then_title_only_record_remains_reimportable(tmp_path: Path, api: FakeCompassAPI) -> None:
+    saved = insight(compass_id="C")
+    api.on("GET", "/insights", page_json([]), page_json([saved]))
+    api.on("POST", "/insights", saved, status=201)
+    api.on("PATCH", "/insights/platform-1", saved)
+    records = [{"id": source_id, "name": "Problem", "description": "Details"} for source_id in ("C", None)]
+    for _ in range(2):
+        result = invoke(tmp_path, api, records)
+        assert result.exit_code == 0, result.output
+    assert sum(request.method == "POST" for request in api.requests) == 1
+
+
+def test_planned_rename_collision_does_not_write_or_mutate_saved_identity(tmp_path: Path, api: FakeCompassAPI) -> None:
+    api.on("GET", "/insights", page_json([insight(), insight(id="platform-2", compass_id="C", title="Other")]))
+    records = [{"name": "Problem", "description": "Details"}, {"id": "C", "name": "Problem", "description": "Details"}]
+    result = invoke(tmp_path, api, records)
+    assert result.exit_code == 2, result.output
+    assert "Ambiguous insight" in result.output
+    assert [request.method for request in api.requests] == ["GET"]
+
+
 def test_compass_id_is_optional_nullable_and_not_patchable() -> None:
     body = CreateInsightRequest(title="Problem", agent="demo-agent", description="Details")
     assert body.compass_id is None
