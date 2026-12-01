@@ -63,6 +63,20 @@ describe('getAgentGatewayModels', () => {
     ).toEqual(['shared/llama']);
   });
 
+  it('resolves an adapter composite to its base model', () => {
+    expect(
+      getAgentGatewayModels({
+        models: {
+          a: { model: 'llama&adapters/default/lora', base_url: `${igw}/default/openai/-/v1` },
+          b: {
+            model: 'shared/llama&adapters/default/lora',
+            base_url: `${igw}/default/openai/-/v1`,
+          },
+        },
+      })
+    ).toEqual(['default/llama', 'shared/llama']);
+  });
+
   it('skips models that call other hosts or name no model, and dedupes', () => {
     const shared = { model: 'llama', base_url: `${igw}/default/openai/-/v1` };
     expect(
