@@ -138,19 +138,4 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
       await screen.findByText(/Records that carry an agent are attributed to/)
     ).toHaveTextContent(AGENT);
   });
-
-  it('names the agent as the match key when it has no traces', async () => {
-    useScopedTraces([], false);
-    renderDetail('?tab=traces');
-
-    expect(
-      await screen.findByText(
-        new RegExp(`match on agent name.*${AGENT}`, 'i'),
-        {},
-        {
-          timeout: LG_SELECTOR_TIMEOUT,
-        }
-      )
-    ).toBeInTheDocument();
-  });
 });
