@@ -52,8 +52,8 @@ const SIDE_MARKERS: Record<DiffSide, string> = { after: '+', before: '−' };
 // syntax colours, which keep the line readable.
 const SIDE_TINTS: Record<DiffSide, string> = {
   // The dark theme's success background is near black, so tint from its brighter text colour.
-  after: 'bg-feedback-success/15 dark:bg-(color:--text-color-feedback-success)/15',
-  before: 'bg-feedback-danger/15 dark:bg-feedback-danger/30',
+  after: 'bg-feedback-success/25 dark:bg-(color:--text-color-feedback-success)/28',
+  before: 'bg-feedback-danger/25 dark:bg-feedback-danger/50',
 };
 
 const SIDE_MARKER_COLORS: Record<DiffSide, string> = {

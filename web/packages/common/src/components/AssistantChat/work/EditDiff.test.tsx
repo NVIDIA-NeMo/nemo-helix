@@ -38,9 +38,9 @@ describe('EditDiff', () => {
 
     const [removed] = getRows('before', 'change');
     const [added] = getRows('after', 'change');
-    expect(removed).toHaveClass('bg-feedback-danger/15');
+    expect(removed).toHaveClass('bg-feedback-danger/25');
     expect(removed).toHaveTextContent('−let a = 1;');
-    expect(added).toHaveClass('bg-feedback-success/15');
+    expect(added).toHaveClass('bg-feedback-success/25');
     expect(added).toHaveTextContent('+let a = 2;');
     expect(within(removed).getByText('−')).toHaveClass('text-feedback-danger');
     expect(within(added).getByText('+')).toHaveClass('text-feedback-success');
@@ -53,8 +53,8 @@ describe('EditDiff', () => {
       const context = getRows(side, 'context');
       expect(context).toHaveLength(2);
       for (const row of context) {
-        expect(row).not.toHaveClass('bg-feedback-danger/15');
-        expect(row).not.toHaveClass('bg-feedback-success/15');
+        expect(row).not.toHaveClass('bg-feedback-danger/25');
+        expect(row).not.toHaveClass('bg-feedback-success/25');
       }
     }
   });
