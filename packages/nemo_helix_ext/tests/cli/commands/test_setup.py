@@ -2679,6 +2679,18 @@ class TestPickDefaultChatEntity:
 _PROBE_URL = "http://localhost:8080/apis/inference-gateway/v2/workspaces/default/openai/v1/chat/completions"
 
 
+class _ToolCallPayload:
+    """Gateway response whose decoded body carries a tool call."""
+
+    def data(self) -> object:
+        return {"choices": [{"message": {"tool_calls": [{"id": "call-1"}]}}]}
+
+
+def _tool_call_response() -> _ToolCallPayload:
+    """Return the response a model gives when it calls the probe tool."""
+    return _ToolCallPayload()
+
+
 def _probe_error(status_code: int, text: str = "", body: object | None = None) -> NemoHTTPError:
     """Build the typed-client error the gateway raises for a non-2xx probe response."""
     return _http_error(status_code, text=text, body=body, url=_PROBE_URL)
@@ -2911,6 +2923,7 @@ class TestUsableModelPairSelection:
         _probe_post(client).side_effect = [
             _probe_error(404),
             MagicMock(),
+            _tool_call_response(),
         ]
 
         assert _select_usable_model_pair(client, "default", entity_ids) == ModelPair(
@@ -2926,6 +2939,8 @@ class TestUsableModelPairSelection:
         clock = {"now": 0.0}
 
         def post(*, trailing_uri: str, workspace: str, body: JsonBody) -> object:
+            if "tools" in body.root:
+                return _tool_call_response()
             entity_id = str(body.root["model"])
             attempts[entity_id] += 1
             if entity_id == large:
