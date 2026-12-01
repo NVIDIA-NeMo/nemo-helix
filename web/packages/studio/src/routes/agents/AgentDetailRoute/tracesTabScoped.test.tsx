@@ -5,6 +5,7 @@ vi.hoisted(() => {
   vi.stubEnv('VITE_FF_INTAKE_ENABLED', 'true');
 });
 
+import { encodeColumnFiltersParam } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
 import { getListSpansQueryKey } from '@nemo/sdk/generated/platform/spans';
 import { getListTracesQueryKey } from '@nemo/sdk/generated/platform/traces';
 import { ROUTES } from '@studio/constants/routes';
@@ -123,6 +124,32 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
 
     await waitFor(() => expect(spanFilters).toContain(AGENT), { timeout: LG_SELECTOR_TIMEOUT });
     expect(spanFilters.every((f) => f === AGENT)).toBe(true);
+  });
+
+  it('keeps a started_at filter when switching from traces to spans', async () => {
+    const user = userEvent.setup();
+    const gte: Array<string | null> = [];
+    useScopedTraces();
+    server.use(
+      http.get(mockApiUrl(getListSpansQueryKey, ':workspace'), ({ request }) => {
+        gte.push(new URL(request.url).searchParams.get('filter[started_at][$gte]'));
+        return HttpResponse.json(mockSpansPage);
+      })
+    );
+    const filters = encodeColumnFiltersParam([
+      { id: 'started_at', value: { $gte: '2026-01-02T00:00:00.000Z' } },
+    ]);
+    renderDetail(`?tab=traces&filters=${filters}`);
+    await screen.findByText(
+      'Answer customer policy question',
+      {},
+      { timeout: LG_SELECTOR_TIMEOUT }
+    );
+
+    await user.click(screen.getByRole('radio', { name: 'Spans' }));
+
+    await waitFor(() => expect(gte.length).toBeGreaterThan(0), { timeout: LG_SELECTOR_TIMEOUT });
+    expect(gte.every((v) => v === '2026-01-02T00:00:00.000Z')).toBe(true);
   });
 
   it('opens the import modal pinned to the agent', async () => {
