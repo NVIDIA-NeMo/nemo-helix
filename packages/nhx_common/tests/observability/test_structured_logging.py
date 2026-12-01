@@ -48,10 +48,22 @@ def _capture_console(output: StringIO) -> None:
     handler.setStream(output)
 
 
-def _flush_logs() -> None:
-    provider = structured_logging._logger_provider
-    assert provider is not None
-    provider.force_flush()
+@pytest.fixture
+def flush_logs(monkeypatch):
+    providers = []
+    create_provider = structured_logging._new_logger_provider
+
+    def capture_provider(resource):
+        provider = create_provider(resource)
+        providers.append(provider)
+        return provider
+
+    monkeypatch.setattr(structured_logging, "_new_logger_provider", capture_provider)
+
+    def flush():
+        assert providers[-1].force_flush()
+
+    return flush
 
 
 @pytest.mark.parametrize(
@@ -251,7 +263,7 @@ def test_auto_instrumentation_environment(monkeypatch, value, expected):
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("exporter_name", ["none", "otlp"])
 @pytest.mark.parametrize("log_format", ["plain", "json"])
-def test_handler_flag_exporter_and_console(monkeypatch, enabled, exporter_name, log_format):
+def test_handler_flag_exporter_and_console(monkeypatch, flush_logs, enabled, exporter_name, log_format):
     exporter_factory = Mock(return_value=InMemoryLogRecordExporter())
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: exporter_factory)
     monkeypatch.setattr(settings, "otel_python_log_auto_instrumentation", enabled)
@@ -268,14 +280,14 @@ def test_handler_flag_exporter_and_console(monkeypatch, enabled, exporter_name, 
     assert "secret" not in output.getvalue()
     assert exporter_factory.call_count == int(enabled and exporter_name == "otlp")
     if enabled:
-        _flush_logs()
+        flush_logs()
     if enabled and exporter_name == "otlp":
         assert len(exporter_factory.return_value.get_finished_logs()) == 1
 
 
 @pytest.mark.parametrize("internal_enabled", [True, False])
 @pytest.mark.parametrize("level", [logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.CRITICAL])
-def test_standard_handler_preserves_exceptions_context_and_filtering(monkeypatch, internal_enabled, level):
+def test_standard_handler_preserves_exceptions_context_and_filtering(monkeypatch, flush_logs, internal_enabled, level):
     exporter = InMemoryLogRecordExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
@@ -303,7 +315,7 @@ def test_standard_handler_preserves_exceptions_context_and_filtering(monkeypatch
         root.info("user input: %s", "bad\nforged", extra={"user": "bad\nforged"})
     finally:
         context._app_context.reset(token)
-    _flush_logs()
+    flush_logs()
     logs = exporter.get_finished_logs()
     assert len(logs) == 2 + int(internal_enabled)
     record = logs[0].log_record
@@ -336,7 +348,7 @@ def test_standard_handler_preserves_exceptions_context_and_filtering(monkeypatch
 
 
 @pytest.mark.parametrize("disable_with", ["flag", "exporter"])
-def test_reinitialization_emits_each_message_once(monkeypatch, disable_with):
+def test_reinitialization_emits_each_message_once(monkeypatch, flush_logs, disable_with):
     exporters = [InMemoryLogRecordExporter(), InMemoryLogRecordExporter()]
     factory = Mock(side_effect=exporters)
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: factory)
@@ -347,7 +359,7 @@ def test_reinitialization_emits_each_message_once(monkeypatch, disable_with):
     output = StringIO()
     _capture_console(output)
     root.info("once")
-    _flush_logs()
+    flush_logs()
     assert len(exporters[1].get_finished_logs()) == 1
     assert output.getvalue().count("once") == 1
     if disable_with == "flag":
@@ -361,9 +373,39 @@ def test_reinitialization_emits_each_message_once(monkeypatch, disable_with):
     assert factory.call_count == 2
 
 
+@pytest.mark.parametrize("shutdown_fails", [False, True])
+def test_reinitialization_drains_old_exporter_and_preserves_console(monkeypatch, capsys, shutdown_fails):
+    logger = logging.getLogger(__name__)
+
+    class RetiringExporter(InMemoryLogRecordExporter):
+        def shutdown(self) -> None:
+            logger.warning("exporter shutting down")
+            logger.warning("sensitive shutdown message", extra={"sensitive": True})
+            super().shutdown()
+            if shutdown_fails:
+                raise RuntimeError("exporter shutdown failed")
+
+    exporter = RetiringExporter()
+    monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
+    monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
+    initialize_logging()
+    logger.info("log before reinitialization")
+
+    monkeypatch.setattr(settings, "otel_python_log_auto_instrumentation", False)
+    initialize_logging()
+    logger.info("console after reinitialization")
+
+    output = capsys.readouterr().err
+    assert output.count("exporter shutting down") == 1
+    assert output.count("console after reinitialization") == 1
+    assert "sensitive shutdown message" not in output
+    assert ("Could not shut down the previous OpenTelemetry log provider" in output) is shutdown_fails
+    assert [record.log_record.body for record in exporter.get_finished_logs()] == ["log before reinitialization"]
+
+
 @pytest.mark.parametrize("entrypoint", ["observability", "task"])
 @pytest.mark.parametrize("enabled", [True, False])
-def test_shared_observability_and_task_initialization(monkeypatch, entrypoint, enabled):
+def test_shared_observability_and_task_initialization(monkeypatch, flush_logs, entrypoint, enabled):
     """Repeated initialization keeps one working console and direct export path."""
     exporters = []
 
@@ -398,19 +440,19 @@ def test_shared_observability_and_task_initialization(monkeypatch, entrypoint, e
     assert output.getvalue().count(f"{entrypoint} initialized") == 1
     assert len(logging.getLogger().handlers) == 1 + int(enabled)
     if enabled:
-        _flush_logs()
+        flush_logs()
         assert len(exporters[-1].get_finished_logs()) == 1
     else:
         assert exporters == []
 
 
-def test_direct_log_without_active_span(monkeypatch):
+def test_direct_log_without_active_span(monkeypatch, flush_logs):
     exporter = InMemoryLogRecordExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
     initialize_logging()
     logging.getLogger().info("outside a span")
-    _flush_logs()
+    flush_logs()
     records = exporter.get_finished_logs()
     assert len(records) == 1
     record = records[0].log_record
@@ -431,7 +473,7 @@ def test_direct_log_without_active_span(monkeypatch):
         ('/opt/application/src/quoted"worker.py', 'quoted"worker.py'),
     ],
 )
-def test_exported_source_metadata_keeps_filename_without_directories(monkeypatch, source_path, filename):
+def test_exported_source_metadata_keeps_filename_without_directories(monkeypatch, flush_logs, source_path, filename):
     exporter = InMemoryLogRecordExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
@@ -440,7 +482,7 @@ def test_exported_source_metadata_keeps_filename_without_directories(monkeypatch
     _capture_console(output)
     record = logging.LogRecord("source-test", logging.INFO, source_path, 37, "message %s", ("preserved",), None, "run")
     logging.getLogger().handle(record)
-    _flush_logs()
+    flush_logs()
 
     logs = exporter.get_finished_logs()
     assert len(logs) == 1
@@ -463,7 +505,7 @@ def test_exported_source_metadata_keeps_filename_without_directories(monkeypatch
         ('/opt/application/src/quoted"worker.py', 'quoted"worker.py'),
     ],
 )
-def test_exported_exceptions_keep_details_without_source_directories(monkeypatch, source_path, filename):
+def test_exported_exceptions_keep_details_without_source_directories(monkeypatch, flush_logs, source_path, filename):
     exporter = InMemoryLogRecordExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
@@ -473,7 +515,7 @@ def test_exported_exceptions_keep_details_without_source_directories(monkeypatch
         exec(compile(source, source_path, "exec"), {})
     except ValueError:
         logging.getLogger().exception("operation failed")
-    _flush_logs()
+    flush_logs()
 
     logs = exporter.get_finished_logs()
     assert len(logs) == 1
@@ -491,7 +533,7 @@ def test_exported_exceptions_keep_details_without_source_directories(monkeypatch
     assert __file__ not in stacktrace
 
 
-def test_encoded_otlp_stacktrace_drops_truncated_frame_path(monkeypatch):
+def test_encoded_otlp_stacktrace_drops_truncated_frame_path(monkeypatch, flush_logs):
     monkeypatch.setenv("OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT", "64")
     exporter = InMemoryLogRecordExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
@@ -506,7 +548,7 @@ def test_encoded_otlp_stacktrace_drops_truncated_frame_path(monkeypatch):
         assert tb is not None and tb.tb_next is not None
         # Keep the synthetic frame first so the limit cuts inside its path.
         logging.getLogger().error("operation failed", exc_info=(type(exc), exc, tb.tb_next))
-    _flush_logs()
+    flush_logs()
 
     logs = exporter.get_finished_logs()
     assert len(logs) == 1
@@ -517,7 +559,7 @@ def test_encoded_otlp_stacktrace_drops_truncated_frame_path(monkeypatch):
     assert attributes["exception.message"] == "failure details"
 
 
-def test_only_marked_sensitive_records_are_dropped(monkeypatch):
+def test_only_marked_sensitive_records_are_dropped(monkeypatch, flush_logs):
     exporter = InMemoryLogRecordExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
@@ -533,7 +575,7 @@ def test_only_marked_sensitive_records_are_dropped(monkeypatch):
     except ValueError:
         root.exception("private exception", extra={"sensitive": True})
         root.exception("public exception")
-    _flush_logs()
+    flush_logs()
 
     logs = exporter.get_finished_logs()
     assert [item.log_record.body for item in logs] == ["public content", "public exception"]
@@ -554,13 +596,13 @@ def test_only_marked_sensitive_records_are_dropped(monkeypatch):
     assert message in console
 
 
-def test_source_privacy_preserves_otlp_encoding_and_dropped_attribute_counts(monkeypatch):
+def test_source_privacy_preserves_otlp_encoding_and_dropped_attribute_counts(monkeypatch, flush_logs):
     exporter = InMemoryLogRecordExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
     initialize_logging()
     logging.getLogger().info("bounded record", extra={f"field_{index}": index for index in range(200)})
-    _flush_logs()
+    flush_logs()
 
     logs = exporter.get_finished_logs()
     assert len(logs) == 1

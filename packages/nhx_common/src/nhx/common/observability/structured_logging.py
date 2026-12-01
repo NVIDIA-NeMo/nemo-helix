@@ -84,9 +84,6 @@ def _source_path_log_processor() -> LogRecordProcessor:
     return SourcePathLogProcessor()
 
 
-_logger_provider: LoggerProvider | None = None
-
-
 def _SpanLogProcessor(logger: logging.Logger, method_name: str, event_dict: dict):
     """
     Adds trace context to each log line
@@ -148,12 +145,25 @@ def _sanitize_log_strings(logger: logging.Logger, method_name: str, event_dict: 
     return event_dict
 
 
-def clear_loggers():
-    global _logger_provider
-    logging.getLogger().handlers.clear()
-    if _logger_provider is not None:
-        _logger_provider.shutdown()
-        _logger_provider = None
+def _replace_root_handlers(handlers: list[logging.Handler], provider: LoggerProvider | None = None) -> None:
+    root_logger = logging.getLogger()
+    # Keep ownership with the root logger even if extra logging config replaces its handlers.
+    state = vars(root_logger)
+    previous_provider: LoggerProvider | None = state.pop("_nhx_otel_logger_provider", None)
+    if provider is not None:
+        state["_nhx_otel_logger_provider"] = provider
+    root_logger.handlers = handlers
+
+    # Install the filtered console before the old provider flushes and shuts down.
+    if previous_provider is not None and previous_provider is not provider:
+        try:
+            previous_provider.shutdown()
+        except Exception:
+            root_logger.warning("Could not shut down the previous OpenTelemetry log provider", exc_info=True)
+
+
+def clear_loggers() -> None:
+    _replace_root_handlers([])
 
 
 class DiscardSensitiveMessages(logging.Filter):
@@ -204,8 +214,6 @@ def initialize_logging(resource: Resource | None = None):
 
     Based on: https://www.structlog.org/en/stable/standard-library.html#rendering-within-structlog
     """
-    global _logger_provider
-
     if settings.log_format == "json":
         renderer = structlog.processors.JSONRenderer()
         timestamp_processor = structlog.processors.TimeStamper(fmt="iso")
@@ -243,6 +251,7 @@ def initialize_logging(resource: Resource | None = None):
 
     final_processors: list = [structlog.stdlib.ProcessorFormatter.remove_processors_meta]
 
+    logger_provider = None
     otel_handler = None
     if not settings.otel_sdk_disabled and settings.otel_python_log_auto_instrumentation:
         from opentelemetry.sdk._logs import LoggingHandler
@@ -293,13 +302,11 @@ def initialize_logging(resource: Resource | None = None):
     if not settings.log_internal_requests:
         handler.addFilter(DiscardInternalRequests())
 
-    clear_loggers()
-    root_logger = logging.getLogger()
-    root_logger.addHandler(handler)
+    handlers: list[logging.Handler] = [handler]
     if otel_handler is not None:
-        _logger_provider = logger_provider
-        root_logger.addHandler(otel_handler)
-    root_logger.setLevel(settings.log_level)
+        handlers.append(otel_handler)
+    logging.getLogger().setLevel(settings.log_level)
+    _replace_root_handlers(handlers, logger_provider)
     quiet_loggers()
     apply_extra_log_config()
 

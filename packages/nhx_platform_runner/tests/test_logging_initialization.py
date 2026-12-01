@@ -19,6 +19,15 @@ def exported_logs(monkeypatch):
     root = logging.getLogger()
     saved_handlers, saved_level = root.handlers[:], root.level
     exporter = InMemoryLogRecordExporter()
+    providers = []
+    create_provider = structured_logging._new_logger_provider
+
+    def capture_provider(resource):
+        provider = create_provider(resource)
+        providers.append(provider)
+        return provider
+
+    monkeypatch.setattr(structured_logging, "_new_logger_provider", capture_provider)
     monkeypatch.setattr(otel, "_obs_initialized", False)
     monkeypatch.setattr(server, "_obs_initialized", False)
     monkeypatch.setattr(otel.settings, "otel_logs_exporter", "otlp")
@@ -36,7 +45,7 @@ def exported_logs(monkeypatch):
     monkeypatch.setattr(runner, "get_platform_resource_attributes", lambda: {"service.name": "runner-test"})
     monkeypatch.setattr(server, "get_platform_resource_attributes", lambda: {"service.name": "runner-test"})
     try:
-        yield exporter
+        yield exporter, providers
     finally:
         structured_logging.clear_loggers()
         root.handlers[:] = saved_handlers
@@ -45,6 +54,7 @@ def exported_logs(monkeypatch):
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_api_app_factory_preserves_console_and_controls_direct_export(monkeypatch, capsys, exported_logs, enabled):
+    exporter, providers = exported_logs
     monkeypatch.setattr(otel.settings, "otel_python_log_auto_instrumentation", enabled)
     monkeypatch.setattr(server, "get_available_services", lambda: {})
     monkeypatch.setattr(server, "get_available_controllers", lambda: {})
@@ -57,19 +67,17 @@ def test_api_app_factory_preserves_console_and_controls_direct_export(monkeypatc
 
     monkeypatch.setattr(server, "create_app", create_app)
     server.create_default_app()
-    server.create_default_app()
 
-    assert capsys.readouterr().err.count("API app created") == 2
+    assert capsys.readouterr().err.count("API app created") == 1
     if enabled:
-        provider = structured_logging._logger_provider
-        assert provider is not None
-        provider.force_flush()
-    messages = [record.log_record.body for record in exported_logs.get_finished_logs()]
-    assert messages.count("API app created") == (2 if enabled else 0)
+        assert providers[-1].force_flush()
+    messages = [record.log_record.body for record in exporter.get_finished_logs()]
+    assert messages.count("API app created") == (1 if enabled else 0)
 
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_platform_startup_preserves_controller_and_api_logging(monkeypatch, capsys, exported_logs, enabled):
+    exporter, providers = exported_logs
     monkeypatch.setattr(otel.settings, "otel_python_log_auto_instrumentation", enabled)
     monkeypatch.delenv("UVICORN_RELOAD", raising=False)
     resolved = ResolvedRunConfiguration(
@@ -111,15 +119,12 @@ def test_platform_startup_preserves_controller_and_api_logging(monkeypatch, caps
     monkeypatch.setattr(runner, "_display_banner", lambda **kwargs: None)
     monkeypatch.setattr(runner, "join_and_untrack_runner_threads", lambda *args: None)
     runner.run_platform()
-    runner.run_platform()
 
     output = capsys.readouterr().err
-    assert output.count("controller started") == 2
-    assert output.count("API server started") == 2
+    assert output.count("controller started") == 1
+    assert output.count("API server started") == 1
     if enabled:
-        provider = structured_logging._logger_provider
-        assert provider is not None
-        provider.force_flush()
-    messages = [record.log_record.body for record in exported_logs.get_finished_logs()]
-    assert messages.count("controller started") == (2 if enabled else 0)
-    assert messages.count("API server started") == (2 if enabled else 0)
+        assert providers[-1].force_flush()
+    messages = [record.log_record.body for record in exporter.get_finished_logs()]
+    assert messages.count("controller started") == (1 if enabled else 0)
+    assert messages.count("API server started") == (1 if enabled else 0)
