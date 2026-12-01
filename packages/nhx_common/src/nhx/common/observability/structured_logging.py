@@ -49,13 +49,35 @@ def _new_logger_provider(resource: Resource) -> LoggerProvider:
 def _source_path_log_processor() -> LogRecordProcessor:
     """Strip source directories after the standard handler creates OTel attributes."""
     import ntpath
-    import re
 
     from opentelemetry.sdk._logs import LogRecordProcessor
 
-    # Match complete frame locations and any trailing frame cut off by the SDK's
-    # attribute-length limit. Preserve the rest of the traceback.
-    frame_path = re.compile(r'(?m)^([ \t|+]*File ")(?:(.+)(", line \d+)(?=, in |$)|[^\n]*\Z)')
+    def sanitize_stacktrace(stacktrace: str) -> str:
+        frame_prefix = 'File "'
+        line_separator = '", line '
+        lines = stacktrace.split("\n")
+        for index, line in enumerate(lines):
+            frame = line.lstrip(" \t|+")
+            if not frame.startswith(frame_prefix):
+                continue
+            # Python terminates each frame line with a newline. The SDK may cut
+            # off the last frame inside a filename that resembles frame syntax.
+            if index == len(lines) - 1:
+                lines[index] = ""
+                continue
+
+            location = frame[len(frame_prefix) :]
+            # Work from the right because filenames can contain quotes and the line separator.
+            search_end = len(location)
+            while (position := location.rfind(line_separator, 0, search_end)) > 0:
+                line_number = location[position + len(line_separator) :].partition(", in ")[0]
+                if line_number.isdecimal():
+                    prefix = line[: len(line) - len(location)]
+                    filename = ntpath.basename(location[:position])
+                    lines[index] = prefix + filename + location[position:]
+                    break
+                search_end = position
+        return "\n".join(lines)
 
     class SourcePathLogProcessor(LogRecordProcessor):
         def on_emit(self, log_record) -> None:
@@ -70,10 +92,7 @@ def _source_path_log_processor() -> LogRecordProcessor:
                     attributes[key] = ntpath.basename(value)
             stacktrace = attributes.get("exception.stacktrace")
             if isinstance(stacktrace, str):
-                attributes["exception.stacktrace"] = frame_path.sub(
-                    lambda match: match[1] + ntpath.basename(match[2]) + match[3] if match[2] is not None else "",
-                    stacktrace,
-                )
+                attributes["exception.stacktrace"] = sanitize_stacktrace(stacktrace)
 
         def shutdown(self) -> None:
             pass

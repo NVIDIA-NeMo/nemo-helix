@@ -567,14 +567,50 @@ def test_exported_exceptions_keep_details_without_source_directories(monkeypatch
     assert __file__ not in stacktrace
 
 
-def test_encoded_otlp_stacktrace_drops_truncated_frame_path(monkeypatch, flush_logs):
+def test_exported_chained_exception_group_keeps_frame_details(monkeypatch, flush_logs):
+    exporter = InMemoryLogRecordExporter()
+    monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
+    monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
+    initialize_logging()
+
+    source_path = '/opt/application/src/worker", line 7, in nested.py'
+    source = (
+        "try:\n"
+        "    raise ValueError('original failure')\n"
+        "except ValueError as cause:\n"
+        "    raise ExceptionGroup('group failure', [RuntimeError('member failure')]) from cause\n"
+    )
+    try:
+        exec(compile(source, source_path, "exec"), {})
+    except ExceptionGroup:
+        logging.getLogger().exception("operation failed")
+    flush_logs()
+
+    attributes = exporter.get_finished_logs()[0].log_record.attributes
+    assert attributes is not None
+    stacktrace = attributes["exception.stacktrace"]
+    assert isinstance(stacktrace, str)
+    assert 'File "worker", line 7, in nested.py", line 2, in <module>' in stacktrace
+    assert '|   File "worker", line 7, in nested.py", line 4, in <module>' in stacktrace
+    assert "The above exception was the direct cause" in stacktrace
+    assert "RuntimeError: member failure" in stacktrace
+    assert source_path not in stacktrace
+
+
+@pytest.mark.parametrize(
+    "source_path",
+    [
+        "/opt/application/long-internal-build-directory/source/worker.py",
+        '/a", line 7, in /secret-dir/worker.py',
+    ],
+)
+def test_encoded_otlp_stacktrace_drops_truncated_frame_path(monkeypatch, flush_logs, source_path):
     monkeypatch.setenv("OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT", "64")
     exporter = InMemoryLogRecordExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
     initialize_logging()
 
-    source_path = "/opt/application/long-internal-build-directory/source/worker.py"
     try:
         exec(compile("raise ValueError('failure details')", source_path, "exec"), {})
     except ValueError as exc:
