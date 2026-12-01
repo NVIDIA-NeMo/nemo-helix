@@ -345,6 +345,23 @@ def test_planned_rename_collision_does_not_write_or_mutate_saved_identity(tmp_pa
     assert [request.method for request in api.requests] == ["GET"]
 
 
+@pytest.mark.parametrize("redirect", [False, True])
+def test_planned_title_dependency_must_keep_same_reimport_target(
+    tmp_path: Path, api: FakeCompassAPI, redirect: bool
+) -> None:
+    saved = [insight(compass_id="C")]
+    if redirect:
+        saved.append(insight(id="platform-2", compass_id="D", title="Other"))
+    api.on("GET", "/insights", page_json(saved))
+    records = [{"name": "Problem", "description": "A"}, {"id": "C", "name": "Renamed", "description": "B"}]
+    if redirect:
+        records.append({"id": "D", "name": "Problem", "description": "C"})
+    result = invoke(tmp_path, api, records)
+    assert result.exit_code == 2, result.output
+    assert "Unstable insight" in result.output
+    assert [request.method for request in api.requests] == ["GET"]
+
+
 def test_compass_id_is_optional_nullable_and_not_patchable() -> None:
     body = CreateInsightRequest(title="Problem", agent="demo-agent", description="Details")
     assert body.compass_id is None

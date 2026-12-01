@@ -91,14 +91,22 @@ def import_insights(client: CompassClient, *, workspace: str, agent: str, record
     # source-ID finding can share a title, but must not make a title-only record
     # in this same file ambiguous on reimport. Copies keep planned renames local.
     planned = [item.model_copy(deep=True) for item in existing]
+    targets: list[Insight] = []
     for record in records:
         match = _match(record, planned)
         if match is None:
-            planned.append(Insight(workspace=workspace, **record.body.model_dump()))
+            match = Insight(workspace=workspace, **record.body.model_dump())
+            planned.append(match)
         else:
             match.title = record.body.title
-    for record in records:
-        _match(record, planned)
+        targets.append(match)
+    for record, target in zip(records, targets, strict=True):
+        final_match = _match(record, planned)
+        if record.source_id is None and final_match is not target:
+            raise InsightsFileError(
+                f"Unstable insight {record.body.title!r} for agent {agent!r}; "
+                "a planned rename changes its title-only reimport target"
+            )
     results = []
     for record in records:
         match = _match(record, existing)
