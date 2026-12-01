@@ -17,6 +17,7 @@ from nhx.customization_common.training import lora
 from nhx.customization_common.training.lora_shard_merge import (
     AdapterTensors,
     ShardMergeUnsupported,
+    copy_checkpoint_files,
     merge_into_shards,
     parse_adapter_key,
     plan_shard_merge,
@@ -206,6 +207,8 @@ _EXTRA = {"base_model.model.m.lora_embedding_A": ("F32", [8])}
         (r"has \[.A.\] tensors", [_M], {"tensors": _LORA_A}),  # lora_B missing
         ("a DoRA adapter has", [_M], {"use_dora": True}),  # no magnitude vector
         ("sets modules_to_save", [_M], {"modules_to_save": ["lm_head"]}),
+        # PEFT maps adapter layers onto original layers through it: the deltas would land on the wrong ones.
+        ("sets layer_replication", [_M], {"layer_replication": [[1, 3]]}),
         ("config says", [_M], {"r": 8}),
         ("is not LoRA", [_M], {"peft_type": "IA3"}),
         ("is not a lora_A/lora_B weight", [_M], {"tensors": _LORA_A | _LORA_B | _EXTRA}),
@@ -499,6 +502,24 @@ def test_the_merged_checkpoint_is_the_base_checkpoint_with_its_files_and_index(t
         base / "model.safetensors.index.json"
     ).read_bytes()
     assert not list(merged.glob("*.partial"))
+
+
+def test_the_named_chat_templates_of_the_base_checkpoint_are_kept(tmp_path: Path) -> None:
+    """transformers picks tool_use.jinja from this directory when tools are passed, so a merge cannot drop it."""
+    base, merged = tmp_path / "base", tmp_path / "merged"
+    (base / "additional_chat_templates").mkdir(parents=True)
+    (base / "additional_chat_templates" / "tool_use.jinja").write_text("{{ tools }}")
+    (base / "other_dir").mkdir()
+    (base / "other_dir" / "ignored.txt").write_text("not a checkpoint file")
+    (base / ".cache").mkdir()
+    (base / "config.json").write_text("{}")
+    (base / "model-00001.safetensors").write_bytes(b"shard")
+    merged.mkdir()
+
+    copy_checkpoint_files(base, merged)
+
+    assert sorted(path.name for path in merged.iterdir()) == ["additional_chat_templates", "config.json"]
+    assert (merged / "additional_chat_templates" / "tool_use.jinja").read_text() == "{{ tools }}"
 
 
 # Variants are architecture-independent, so llama carries them.

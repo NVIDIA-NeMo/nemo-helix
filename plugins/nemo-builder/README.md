@@ -324,6 +324,7 @@ job, and each spec becomes one `ContainerImage` row.
 | `dockerfile` | Path relative to the context, or an absolute path to a file inside one of the spec's `mounts`. `..` is rejected. Defaults to `Dockerfile`. A copy takes none. |
 | `mounts` | Optional. Files the build's `RUN` instructions read that the context mustn't hold: see [Mounting files into a build](#mounting-files-into-a-build). A copy takes none. |
 | `platform` | Passed to kaniko. Defaults to `linux/amd64`. |
+| `labels` | Optional string map, passed as it is to the build service's client with `backend: remote`; the in-cluster build ignores it. `role` is `main`, the default, or `helper`, for an image that isn't a workload's main container, such as a sidecar. |
 | `output.repository`, `output.tag` | Optional. Where the image is published, within your workspace's part of the registry. Tags containing `--` or starting with `sha256-` are reserved for system tags and signatures. |
 
 A misspelt field is a `422`, never silently ignored.
@@ -808,7 +809,8 @@ def main() -> int:
 `RetryableError` for failures worth retrying and `PermanentError` for the rest. `upload_context`
 and `start` must be safe to repeat with the same `key`. The context arrives as a `.tar.gz` of plain
 files and directories with `Dockerfile` at the root. If the service takes its own timeout, pass it
-`timeout_seconds`.
+`timeout_seconds`. `labels` are the spec's: `role: helper` marks an image such as a sidecar.
+Ignore labels you don't know.
 
 **What the driver does.** For each image still `queued` or `pending`, it uploads the context,
 starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels

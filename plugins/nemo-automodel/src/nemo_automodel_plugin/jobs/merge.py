@@ -137,6 +137,7 @@ async def compile_merge(
     entity = ModelEntityTaskConfig(
         name=spec.output.name,
         workspace=workspace,
+        description=spec.output.description,
         fileset=FileSetRef(workspace=None, name=spec.output.name),
         base_model=base_ref,
         model_entity=base_ref,
@@ -172,6 +173,10 @@ async def compile_merge(
 class AutomodelMergeJob(NemoJob):
     name: ClassVar[str] = "automodel.merge"
     description: ClassVar[str] = "Merge a LoRA adapter into its base model and register the result as a new model."
+    profile_help: ClassVar[str | None] = (
+        "Execution profile (operator-configured). When omitted, the merge runs on the platform's configured "
+        "Automodel training profile, 'gpu' unless the operator changed it."
+    )
     job_collection_path: ClassVar[str | None] = "/automodel-merge/jobs"
     spec_schema: ClassVar[type[BaseModel] | None] = AutomodelMergeSpec
     dependencies: ClassVar[list[str]] = ["entities", "auth", "jobs", "secrets", "files", "models"]

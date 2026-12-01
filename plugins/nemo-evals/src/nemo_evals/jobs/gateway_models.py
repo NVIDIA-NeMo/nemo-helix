@@ -43,7 +43,12 @@ from nemo_helix_plugin.config import LOOPBACK_ADDRESSES
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.jobs.api_factory import EnvironmentVariable
 from nemo_helix_plugin.models.client import AsyncModelsClient
-from nemo_helix_plugin.models.refs import model_entity_route_openai_url, parse_workspace_name_ref
+from nemo_helix_plugin.models.refs import (
+    model_entity_route_openai_url,
+    parse_workspace_name_ref,
+    split_adapter_ref,
+    workspace_openai_route_url,
+)
 from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient, VirtualModelsClient
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborEnvironmentConfig, HarborRuntimeConfig
 from nhx_evals_sdk.values import ModelRef
@@ -143,8 +148,14 @@ def point_agent_at_gateway_model(
     env = target.gateway_agent_env
     if target.gateway_model is None or env is None:
         return config
-    workspace, name = parse_workspace_name_ref(target.gateway_model.root, label="Gateway model")
-    route = model_entity_route_openai_url(base_url=origin, workspace=workspace, name=name).removesuffix("/v1")
+    base, adapter = split_adapter_ref(target.gateway_model.root)
+    workspace, name = parse_workspace_name_ref(base, label="Gateway model")
+    # An adapter has no route of its own: the gateway reads the composite id from the body and serves it through its base.
+    route = (
+        workspace_openai_route_url(base_url=origin, workspace=workspace)
+        if adapter is not None
+        else model_entity_route_openai_url(base_url=origin, workspace=workspace, name=name)
+    ).removesuffix("/v1")
     env_secrets = config.env_secrets
     if env.api_key_env not in env_secrets:
         env_secrets = {**env_secrets, env.api_key_env: SecretRef(GATEWAY_PLACEHOLDER_KEY)}
@@ -389,8 +400,8 @@ async def _require_closed_book_model(
 
 
 def gateway_model_id(model: ModelRef) -> str:
-    """``workspace/name`` of the VirtualModel a gateway model reference names, as the gateway identifies it."""
-    workspace, name = parse_workspace_name_ref(model.root, label="Gateway model")
+    """``workspace/name`` of the model a gateway model reference names, as the gateway identifies it; an adapter's base."""
+    workspace, name = parse_workspace_name_ref(split_adapter_ref(model.root)[0], label="Gateway model")
     return f"{workspace}/{name}"
 
 
@@ -506,7 +517,7 @@ def check_trial_route(client: NemoClient | AsyncNemoClient, gateway_model: Model
     middleware, records calls when it lists the trial-recording middleware in its response middleware, and leads to
     the VirtualModels that middleware's ``routes_to`` lists. A VirtualModel that can't be read offers none of these.
     """
-    workspace, name = parse_workspace_name_ref(gateway_model.root, label="Gateway model")
+    workspace, name = parse_workspace_name_ref(split_adapter_ref(gateway_model.root)[0], label="Gateway model")
 
     async def get(async_client: AsyncNemoClient) -> VirtualModel:
         models = AsyncVirtualModelsClient.from_client(async_client)
