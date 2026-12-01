@@ -66,7 +66,7 @@ import { useFilesDeleteFileset } from '@nemo/sdk/generated/platform/files';
 - Use **pnpm** exclusively — never npm or yarn
 - Run frontend commands from `web/`, not from repo root
 - Install pinned Node.js, pnpm, and web dependencies with `make bootstrap-studio` from the root. Activate with `eval "$(mise activate)"` in Bash or Zsh to use `pnpm` directly. Fish uses `mise activate | source`. From an unactivated shell, run `mise exec -- pnpm` from `web/`.
-- After web manifest or lockfile changes, run `pnpm install --frozen-lockfile` from `web/`. Mise's dependency watcher currently syncs Python environments.
+- After editing web dependency manifests, run `pnpm install` from `web/` to update the lockfile and install dependencies. Use `pnpm install --frozen-lockfile` when the manifest and lockfile are already synchronized, such as in CI or after pulling matching changes. Mise's dependency watcher currently syncs Python environments.
 - Install dependencies: `pnpm add <package>`
 - Run scripts: `pnpm <script-name>`
 
