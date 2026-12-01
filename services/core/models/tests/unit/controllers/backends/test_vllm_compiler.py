@@ -402,9 +402,24 @@ def test_compute_tp_cpu_only():
     assert vllm_compiler.compute_tensor_parallel_size(0, None) == 1
 
 
-def test_compute_tp_missing_spec_defaults_to_one():
-    model_entity = _model_entity(spec=None)
-    assert vllm_compiler.compute_tensor_parallel_size(4, model_entity) == 1
+@pytest.mark.parametrize(
+    "spec",
+    [None, _spec(hidden_size=None), _spec(num_attention_heads=None)],
+    ids=["no-spec", "no-hidden-size", "no-attention-heads"],
+)
+def test_compute_tp_missing_architecture_is_rejected_for_multiple_gpus(spec):
+    # Guessing TP=1 starts an engine on one of the allocated GPUs and runs it out of memory.
+    model_entity = SimpleNamespace(workspace="default", name="super-vl", spec=spec)
+    with pytest.raises(ValueError, match=r"default/super-vl.*--tensor-parallel-size"):
+        vllm_compiler.compute_tensor_parallel_size(2, model_entity)
+
+
+def test_compile_vllm_args_missing_spec_multi_gpu_accepts_explicit_tp():
+    model = _model_entity(spec=None, trust_remote_code=True)
+    view = _view(gpu=2, model_name="super-vl", additional_args=["--tensor-parallel-size", "2"])
+    args = vllm_compiler.compile_vllm_args(view, model)
+    assert args.count("--tensor-parallel-size") == 1
+    assert args[args.index("--tensor-parallel-size") + 1] == "2"
 
 
 def test_compute_tp_picks_largest_valid_divisor():

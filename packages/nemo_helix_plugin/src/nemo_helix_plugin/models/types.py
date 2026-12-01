@@ -240,6 +240,13 @@ class MoEConfig(BaseModel):
     num_expert_layers: int = Field(description="Number of layers with MoE")
     expert_ffn_size: int | None = Field(default=None, description="FFN size for experts (if different from main FFN)")
     num_shared_experts: int = Field(default=0, description="Number of shared experts (replicated, not sharded by EP)")
+    shared_expert_ffn_size: int | None = Field(
+        default=None, description="FFN size for shared experts (if different from expert_ffn_size)"
+    )
+    expert_latent_size: int | None = Field(
+        default=None,
+        description="Width the routed experts run in when narrower than hidden_size (latent MoE).",
+    )
 
 
 class MambaConfig(BaseModel):

@@ -967,12 +967,22 @@ def test_weight_puller_refuses_missing_creator(monkeypatch: pytest.MonkeyPatch, 
         compile_model_deployment(_resolved("vllm"), DeploymentsPluginConfig())
 
 
+def test_vllm_multi_gpu_without_model_spec_is_not_compiled() -> None:
+    # Model registered a moment ago, spec not populated: do not start an engine on TP=1 across 2 GPUs.
+    resolved = _resolved("vllm")
+    resolved.view.gpu = 2
+    with pytest.raises(ValueError, match="--tensor-parallel-size"):
+        compile_model_deployment(resolved, DeploymentsPluginConfig())
+
+
 @pytest.mark.parametrize("engine", ["vllm", "nim"])
 @pytest.mark.parametrize(("gpu", "expected"), [(4, "32Gi"), (1, "8Gi"), (0, None)])
 def test_gpu_server_gets_shared_memory_per_gpu(engine: str, gpu: int, expected: str | None) -> None:
     # Multi-GPU servers fail at startup on the 64Mi runtime default for /dev/shm.
     resolved = _resolved(engine)
     resolved.view.gpu = gpu
+    # No model spec, so vLLM needs an explicit tensor parallel size on more than one GPU.
+    resolved.view.additional_args = ["--tensor-parallel-size", str(gpu)] if gpu > 1 else None
     compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
     assert compiled.server_config.shm_size == expected
     # The controller sends the plugin a request DTO, which must carry the field. Unset takes the
