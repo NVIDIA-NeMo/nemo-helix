@@ -6,7 +6,6 @@ import { withHelixBrowserAuthRequest } from '@nemo/sdk/src/utils/platformRequest
 import { DeploymentLogsView } from '@studio/routes/agents/AgentDetailRoute/DeploymentLogsView';
 import { streamSse, type StreamSseOptions } from '@studio/util/sseStream';
 import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { MemoryRouter } from 'react-router';
 
@@ -147,29 +146,17 @@ describe('DeploymentLogsView', () => {
     expect(screen.getByTestId('log-viewer')).toHaveTextContent(/may not have started writing/i);
   });
 
-  it('shows the failure and offers a redeploy when a failed deployment has no logs', async () => {
+  it('shows the failure reason without actions when a failed deployment has no logs', async () => {
     mocks.streamSse.mockReturnValue(new Promise(() => {}));
     mocks.useAgentsGetDeployment.mockReturnValue({ data: { error: 'Image pull failed' } });
-    const onDeploy = vi.fn();
 
-    renderView({ deployment: { ...deployment, status: 'failed' }, onDeploy });
+    renderView({ deployment: { ...deployment, status: 'failed' } });
 
     await waitFor(() => expect(streamSse).toHaveBeenCalled());
     expect(screen.getByText('Deployment failed')).toBeInTheDocument();
     expect(screen.getByText(/no logs are available/i)).toBeInTheDocument();
     expect(screen.getByText('Image pull failed')).toBeInTheDocument();
     expect(screen.queryByTestId('log-viewer')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy again' }));
-    expect(onDeploy).toHaveBeenCalled();
-  });
-
-  it('omits the redeploy action when the agent cannot be deployed', async () => {
-    mocks.streamSse.mockReturnValue(new Promise(() => {}));
-
-    renderView({ deployment: { ...deployment, status: 'failed' } });
-
-    await waitFor(() => expect(streamSse).toHaveBeenCalled());
-    expect(screen.getByText('Deployment failed')).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 

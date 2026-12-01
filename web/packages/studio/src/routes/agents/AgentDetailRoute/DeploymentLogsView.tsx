@@ -13,7 +13,7 @@ import {
 import type { AgentDeployment, AgentDeploymentStatus } from '@nemo/sdk/generated/agents/schema';
 import type { HelixJobLog } from '@nemo/sdk/generated/platform/schema';
 import { withHelixBrowserAuthRequest } from '@nemo/sdk/src/utils/platformRequest';
-import { Block, Button, Stack, Text } from '@nvidia/foundations-react-core';
+import { Block, Stack, Text } from '@nvidia/foundations-react-core';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { useOidcBearerToken } from '@studio/providers/auth/useOidcBearerToken';
 import { streamSse } from '@studio/util/sseStream';
@@ -23,21 +23,15 @@ interface DeploymentLogsViewProps {
   workspace: string;
   /** The header's selection, any status. */
   deployment?: AgentDeployment;
-  onDeploy?: () => void;
 }
 
-export const DeploymentLogsView: FC<DeploymentLogsViewProps> = ({
-  workspace,
-  deployment,
-  onDeploy,
-}) =>
+export const DeploymentLogsView: FC<DeploymentLogsViewProps> = ({ workspace, deployment }) =>
   deployment?.name ? (
     <Block className="h-full min-h-0 w-full" paddingX="2">
       <LogsForDeployment
         workspace={workspace}
         deploymentName={deployment.name}
         status={deployment.status}
-        onDeploy={onDeploy}
       />
     </Block>
   ) : (
@@ -52,7 +46,6 @@ interface LogsForDeploymentProps {
   workspace: string;
   deploymentName: string;
   status?: AgentDeploymentStatus;
-  onDeploy?: () => void;
 }
 
 const TAIL_LINES = 500;
@@ -62,13 +55,11 @@ const NO_LOGS_MESSAGE = 'No logs are available. The deployment failed before wri
 interface FailedDeploymentMessageProps {
   workspace: string;
   deploymentName: string;
-  onDeploy?: () => void;
 }
 
 const FailedDeploymentMessage: FC<FailedDeploymentMessageProps> = ({
   workspace,
   deploymentName,
-  onDeploy,
 }) => {
   const { data } = useAgentsGetDeployment(workspace, deploymentName);
   return (
@@ -92,25 +83,12 @@ const FailedDeploymentMessage: FC<FailedDeploymentMessageProps> = ({
           )}
         </Stack>
       }
-      slotFooter={
-        onDeploy ? (
-          <Button kind="secondary" onClick={onDeploy}>
-            Deploy again
-          </Button>
-        ) : (
-          false
-        )
-      }
+      slotFooter={false}
     />
   );
 };
 
-const LogsForDeployment: FC<LogsForDeploymentProps> = ({
-  workspace,
-  deploymentName,
-  status,
-  onDeploy,
-}) => {
+const LogsForDeployment: FC<LogsForDeploymentProps> = ({ workspace, deploymentName, status }) => {
   const { data, isLoading } = useAgentsGetDeploymentLogs(
     workspace,
     deploymentName,
@@ -191,13 +169,7 @@ const LogsForDeployment: FC<LogsForDeploymentProps> = ({
   }, [data, streamedLines]);
 
   if (status === 'failed' && !isLoading && logs.length === 0) {
-    return (
-      <FailedDeploymentMessage
-        workspace={workspace}
-        deploymentName={deploymentName}
-        onDeploy={onDeploy}
-      />
-    );
+    return <FailedDeploymentMessage workspace={workspace} deploymentName={deploymentName} />;
   }
 
   return (
