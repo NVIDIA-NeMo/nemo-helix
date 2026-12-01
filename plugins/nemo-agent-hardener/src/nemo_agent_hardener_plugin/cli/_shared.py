@@ -35,6 +35,7 @@ from nemo_helix_plugin.agent_hardener.types import JsonMap, JsonValue
 from nemo_helix_plugin.cli_error_handling import REMOTE_ERROR_EXIT_CODE, handle_errors
 from nemo_helix_plugin.cli_errors import print_http_request_error, print_http_status_error
 from nemo_helix_plugin.client.adapter import SyncHelixClient
+from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.jobs.client import JobsClient
 
 # The entity's own Literal is the single source of truth for the valid presets.
@@ -63,6 +64,17 @@ def require_host_preflight(
     """Check this host's venvs, Docker and gateway, unless the deployment runs war-games in its task image."""
     if not agent_hardener.runs_in_containers(workspace=workspace):
         checks.require_preflight(config)
+
+
+def war_games_run_in_containers(config: AgentHardenerConfig) -> bool | None:
+    """Whether the deployment runs war-games in its task image, leaving this host's tools unused.
+
+    None when the platform cannot be asked (not running, or unreachable).
+    """
+    try:
+        return AgentHardenerPluginResource(make_sdk(base_url())).runs_in_containers(workspace=config.default_workspace)
+    except (NemoClientError, httpx.HTTPError):
+        return None
 
 
 def command_context(workspace: str | None, *, preflight: bool = True) -> CommandContext:

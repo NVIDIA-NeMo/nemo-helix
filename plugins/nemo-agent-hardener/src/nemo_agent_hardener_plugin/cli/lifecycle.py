@@ -27,6 +27,7 @@ from nemo_agent_hardener_plugin.cli._shared import (
     parse_env_pairs,
     preflight_models,
     wait_for_job,
+    war_games_run_in_containers,
 )
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig, manifest_agent
 from nemo_agent_hardener_plugin.filesets import download_and_extract_project, upload_project_dir
@@ -276,6 +277,10 @@ def register(app: typer.Typer) -> None:
     def doctor() -> None:
         """Read-only preflight: agent-hardener venv, garak venv, Docker daemon, OpenShell CLI and gateway versions."""
         config = AgentHardenerConfig.get()
+        if war_games_run_in_containers(config):
+            # Each war-game job runs agent-hardener's preflight in the cluster before it starts.
+            typer.secho("War-games run in the cluster's task image: host tools are not needed here.", fg="green")
+            return
         typer.echo("Agent Hardener preflight:")
         results = checks.run_checks(config)
         checks.print_checks(results)
