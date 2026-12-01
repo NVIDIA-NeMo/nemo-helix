@@ -410,8 +410,6 @@ The war-game runs your image in an OpenShell sandbox, so the image must have:
 
 - **A `sandbox` user and group.** The sandbox runs the agent as that user; without it the container
   crash-loops with `sandbox user not found in image`.
-- **`iproute2`** (the `ip` binary). The sandbox uses it to set up the network namespace; without it you
-  get `trusted ip helper not found`.
 - **A start command with absolute paths** (`/app/.venv/bin/python server.py`, not `python server.py`).
   The sandbox replaces the image's `PATH`, so a bare name may not resolve.
 - **The agent listening on the victim port** (default 8000), answering `GET /health` with a 2xx within

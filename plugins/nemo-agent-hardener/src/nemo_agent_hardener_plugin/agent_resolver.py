@@ -20,8 +20,8 @@ Two constraints shape it:
 
 The image is not hand-rolled. ``render_fabric_dockerfile(..., sandbox_runtime="openshell")`` is the
 platform's own Fabric packaging pipeline, and the ``openshell`` sandbox profile already bakes in
-exactly what Agent Hardener's sandbox requires — a non-root ``sandbox`` user, ``iproute2`` and
-``nftables`` — so the agent under test is packaged the same way a deployed one is.
+the non-root ``sandbox`` user Agent Hardener's sandbox requires, so the agent under test is packaged
+the same way a deployed one is.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ AGENT_CONFIG_FILENAME = "agent.yaml"
 DOCKERFILE_FILENAME = "Dockerfile"
 
 #: The sandbox Agent Hardener runs victims in. Selects the image profile that bakes in the non-root
-#: ``sandbox`` user, ``iproute2`` and ``nftables`` the OpenShell supervisor needs.
+#: ``sandbox`` user the OpenShell sandbox runs the agent as.
 SANDBOX_RUNTIME = "openshell"
 
 #: Where the Fabric image puts its venv and the agent config (``container/template.py``). Agent Hardener

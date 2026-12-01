@@ -68,7 +68,6 @@ user. The image must therefore:
 | Requirement | Why |
 |---|---|
 | a `sandbox` user and group | OpenShell runs the container as `sandbox`, not root |
-| `iproute2` installed | the sandbox's egress enforcement needs it inside the image |
 | `/etc/nemo-relay/` writable by the runtime user | each round's guardrails are uploaded there as `plugins.toml` |
 | absolute paths in ENTRYPOINT/CMD | OpenShell replaces `PATH`; a bare `python` never resolves |
 | exec-form ENTRYPOINT (`["…", "…"]`) | shell-form is not machine-readable — BYO derivation will ask for `--start-command` |
