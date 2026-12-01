@@ -55,13 +55,14 @@ from nemo_evals.jobs.agent_spec import (
     FabricRunnerTarget,
     FilesetTaskSource,
     GymRunnerTarget,
+    HarborBuiltinAgentSource,
     HarborRunnerTarget,
     ModelTarget,
     RegisteredAgentSource,
     Target,
+    agent_files,
+    agent_files_receipt,
     registered_agent_config,
-    registered_agent_files,
-    registered_agent_files_receipt,
     validate_task_collection,
 )
 from nemo_evals.jobs.attempt_tasks import load_attempt_tasks
@@ -92,6 +93,7 @@ from nemo_evals.jobs.gym_sandbox import (
     require_fileset_sandbox_storage_identity,
 )
 from nemo_evals.jobs.gym_submission import gym_runtime_target, prepare_gym_submission
+from nemo_evals.jobs.harbor_agent_skills import resolve_harbor_agent_skills, take_harbor_agent_skills_snapshot
 from nemo_evals.jobs.kinds.registry import KIND_ADAPTERS, get_adapter
 from nemo_evals.jobs.kinds.types import PrepareContext, SubmitContext, TaskKindAdapter
 from nemo_evals.jobs.metric_resolution import gateway_models_as_job
@@ -233,23 +235,26 @@ def _require_fabric_env_secrets_resolved(target: FabricRunnerTarget) -> None:
 
 
 def _staged_agent_files(target: FabricRunnerTarget | HarborRunnerTarget, ctx: JobContext) -> Path | None:
-    """Where the preceding staging step put a registered agent's Ethos files, once it is verified present."""
-    fileset = registered_agent_files(target)
+    """Where the preceding staging step put the agent's files, once it is verified present.
+
+    A registered agent's Ethos files, or the skills a run gives a built-in Harbor agent.
+    """
+    fileset = agent_files(target)
     if fileset is None:
         return None
     staged = ctx.storage.persistent / ENVIRONMENT_STORAGE_DIR
     if not staged.is_dir():
         raise ValueError(
-            f"registered agent files {fileset.root!r} were not staged at {staged}; the stage-environment "
+            f"agent files {fileset.root!r} were not staged at {staged}; the stage-environment "
             "step did not run or did not complete"
         )
     return staged
 
 
 async def _discard_resolved_agent_files(target: object, async_sdk: AsyncHelixClient | None) -> None:
-    """Delete the registered agent's files snapshot resolution took, for a submission that creates no job."""
+    """Delete the agent files snapshot resolution took, for a submission that creates no job."""
     snapshot = (
-        registered_agent_files_receipt(target)
+        agent_files_receipt(target)
         if isinstance(target, (FabricRunnerTarget, HarborRunnerTarget, GymRunnerTarget))
         else None
     )
@@ -289,10 +294,11 @@ class _AgentEvalJobBase(NemoJob):
         """Resolve each task's metric references into inline metrics for the canonical spec.
 
         ``authorize``, when set, checks each stored task, metric and model as the caller before it is read.
-        ``defer``, when set, receives the submission's writes: the registered agent's files snapshot, then a
-        FileSet source's snapshot publication. The job route runs them only once compilation has also passed,
-        and a dry run never does. Without it they run here, after every check. Either way, the caller's
-        permission for them is checked with every other check.
+        ``defer``, when set, receives the submission's writes: the agent's files snapshot (a registered
+        agent's Ethos files, or a built-in Harbor agent's skills), then a FileSet source's snapshot
+        publication. The job route runs them only once compilation has also passed, and a dry run never
+        does. Without it they run here, after every check. Either way, the caller's permission for them
+        is checked with every other check.
         """
         del is_local
         submit_spec = (
@@ -336,6 +342,13 @@ class _AgentEvalJobBase(NemoJob):
             authorize=authorize,
             snapshot_files=defer is None,
         )
+        target = await resolve_harbor_agent_skills(
+            target,
+            workspace=workspace,
+            async_sdk=async_sdk,
+            authorize=authorize,
+            snapshot_files=defer is None,
+        )
         writes: list[DeferredWrite] = []
         try:
             await check_gateway_model(target, async_sdk=async_sdk, authorize=authorize)
@@ -356,6 +369,7 @@ class _AgentEvalJobBase(NemoJob):
                 async def snapshot_agent_files(canonical: BaseModel) -> BaseModel:
                     assert isinstance(canonical, AgentEvalSpec)
                     taken = await take_registered_agent_files_snapshot(canonical.target, async_sdk=async_sdk)
+                    taken = await take_harbor_agent_skills_snapshot(taken, async_sdk=async_sdk)
                     return canonical.model_copy(update={"target": taken})
 
                 writes.append(snapshot_agent_files)
@@ -643,7 +657,9 @@ class _AgentEvalJobBase(NemoJob):
             target = upgrade_registered_agent_config(target)
             agent_kwargs = dict(target.agent_kwargs)
             staged = _staged_agent_files(target, ctx)
-            if staged is not None:
+            # A registered agent's files are its Fabric config bundle; a built-in agent's are its run's skills.
+            skills = [staged] if staged is not None and isinstance(target.source, HarborBuiltinAgentSource) else []
+            if staged is not None and not skills:
                 agent_kwargs["fabric_config_bundle"] = str(staged)
             harbor_config = HarborRuntimeConfig(
                 jobs_dir=ctx.storage.persistent / AGENT_BUNDLE_DIR / "evidence" / "harbor",
@@ -654,6 +670,7 @@ class _AgentEvalJobBase(NemoJob):
                 env_secrets=target.env_secrets,
                 env_vars=target.env_vars,
                 mcp_servers=target.mcp_servers,
+                skills=skills,
                 n_attempts=target.n_attempts,
                 max_retries=target.max_retries,
                 artifacts=target.artifacts,

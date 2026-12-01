@@ -114,6 +114,11 @@ def _harbor_target(runner: HarborAgentTaskRunner) -> HarborRunnerTarget:
     for field, default in required_defaults.items():
         if getattr(config, field) != default:
             raise UnsubmittableRunnerError(f"Harbor {field} must retain its default for job submission.")
+    if config.skills:
+        raise UnsubmittableRunnerError(
+            "Harbor skills are local directories, which cannot travel with a job submission; upload them to a "
+            "FileSet and name each skill in the target's `source.skills`."
+        )
     source: HarborBuiltinAgentSource | HarborImportedAgentSource
     if config.agent_import_path is not None:
         if config.mcp_servers:

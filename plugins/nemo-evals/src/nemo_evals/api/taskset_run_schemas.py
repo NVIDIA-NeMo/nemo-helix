@@ -252,8 +252,8 @@ def request_digest(req: TasksetRunInput) -> str:
     Returns:
         SHA-256 of compact JSON with sorted keys, excluding idempotency_key. An omitted
         ``publication``, a Harbor target's unset ``closed_book``, a built-in Harbor agent's unset
-        ``mcp_servers``, and empty result-retention settings are left out too, so requests from
-        before those fields existed keep their digest.
+        ``mcp_servers`` and ``skills``, and empty result-retention settings are left out too, so
+        requests from before those fields existed keep their digest.
     """
     exclude = {"idempotency_key"} if req.publication is not None else {"idempotency_key", "publication"}
     body = req.model_dump(mode="json", exclude=exclude)
@@ -264,8 +264,10 @@ def request_digest(req: TasksetRunInput) -> str:
     if isinstance(req.spec.target, HarborRunnerTarget) and not req.spec.target.closed_book and isinstance(target, dict):
         target.pop("closed_book", None)
     source = target.get("source") if isinstance(target, dict) else None
-    if isinstance(req.spec.target, HarborRunnerTarget) and isinstance(source, dict) and not source.get("mcp_servers"):
-        source.pop("mcp_servers", None)
+    if isinstance(req.spec.target, HarborRunnerTarget) and isinstance(source, dict):
+        for field in ("mcp_servers", "skills", "files", "fileset_id"):
+            if not source.get(field):
+                source.pop(field, None)
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 

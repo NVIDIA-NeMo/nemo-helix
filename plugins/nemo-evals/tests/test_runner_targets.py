@@ -68,6 +68,8 @@ HARBOR_REJECTED_VALUES = {
     "verifier_timeout_multiplier": 2.0,
     "environment_build_timeout_multiplier": 2.0,
     "environment": HarborEnvironmentConfig(import_path="custom.environment:Environment"),
+    # Local directories: a submitted run names a skills FileSet on its source instead.
+    "skills": [Path("local-skills")],
 }
 #: Travels on a built-in agent's source, so an import-path agent can't carry it.
 HARBOR_BUILTIN_AGENT_VALUES = {

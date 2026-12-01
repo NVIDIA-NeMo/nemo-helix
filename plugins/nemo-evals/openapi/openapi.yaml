@@ -6175,12 +6175,55 @@ components:
             they carry no secrets: an MCP server that needs one belongs to a registered
             agent. A task that restricts network access must itself allow a server''s
             host. The agent must support MCP servers.'
+        skills:
+          items:
+            $ref: '#/components/schemas/HarborFilesetSkill'
+          type: array
+          title: Skills
+          description: Agent skills the agent gets in every trial of this run, each
+            from a FileSet. Their files are copied at submit, so a later change to
+            a FileSet doesn't change the run. Skill names must be unique. The agent
+            must support skills.
+        files:
+          allOf:
+          - $ref: '#/components/schemas/FilesetRef'
+          description: 'Set at submit, never by the submitter: the job-owned copy
+            of the `skills` the run stages.'
+        fileset_id:
+          title: Fileset Id
+          description: ID of the copy's allocation.
+          type: string
       additionalProperties: false
       type: object
       required:
       - name
       title: HarborBuiltinAgentSource
       description: One of Harbor's built-in agents, selected by name.
+    HarborFilesetSkill:
+      properties:
+        fileset:
+          allOf:
+          - $ref: '#/components/schemas/FilesetRef'
+          description: The FileSet that holds the skill, as `workspace/name` or `name`
+            in the submission workspace. Rewritten to the qualified form at submit.
+        path:
+          title: Path
+          description: The folder of the FileSet that holds the skill's `SKILL.md`.
+            Unset, the skill is the whole FileSet. The skill is named after this folder,
+            or after the FileSet when unset.
+          type: string
+        digest:
+          title: Digest
+          description: 'Set at submit, never by the submitter: SHA-256 of the skill''s
+            files as copied for the run.'
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - fileset
+      title: HarborFilesetSkill
+      description: 'One agent skill a run gives a built-in Harbor agent: a folder
+        of a FileSet that holds a ``SKILL.md``.'
     HarborGatewayModel:
       properties:
         ref:
@@ -6286,7 +6329,7 @@ components:
           title: Source
           description: "The agent Harbor runs in each task container: a built-in agent\
             \ by `name` (with an optional `model`, by name or as a gateway model ref,\
-            \ and optional `mcp_servers` for this run), your own by `import_path`,\
+            \ and optional `mcp_servers` and `skills` for this run), your own by `import_path`,\
             \ or a registered platform `agent` (with an optional `environment`). A\
             \ registered agent is resolved at submit into the SDK's installed Fabric\
             \ agent with the agent's translated config in `agent_kwargs.fabric_config`,\
