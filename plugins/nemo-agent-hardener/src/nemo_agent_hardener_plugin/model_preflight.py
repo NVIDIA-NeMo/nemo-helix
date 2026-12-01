@@ -16,8 +16,8 @@ The same helper backs both the interactive Studio "Test connection" and the laun
 from __future__ import annotations
 
 import re
-import time
 from dataclasses import dataclass, field
+from time import sleep
 from urllib.parse import urlsplit
 
 import httpx
@@ -131,7 +131,7 @@ def _probe_chat(
         for attempt in range(retry.max_retries):
             if not is_retryable(retry, resp):
                 break
-            time.sleep(min(retry_delay(retry, attempt, resp), _MAX_RETRY_AFTER_S))
+            sleep(min(retry_delay(retry, attempt, resp), _MAX_RETRY_AFTER_S))
             resp = client.post(url, headers=headers, json=body)
     except httpx.ReadTimeout:
         # Connected and sent, but the model did not answer in time: slow or busy, like a 429, not unreachable.
