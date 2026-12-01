@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import AsyncIterator, List, Optional
 
 from nhx.common.api.filter import FilterOperation
+from nhx.core.entities.app.database import QuerySummary
 from nhx.core.entities.app.repository.sqlalchemy.filter import SQLAlchemyFilterRepository
 from nhx.core.entities.app.repository.sqlalchemy.models import DBWorkspace, _utcnow
 from nhx.core.entities.app.repository.workspace import WorkspaceRepositoryInterface
@@ -86,7 +87,8 @@ class SQLAlchemyWorkspaceRepository(WorkspaceRepositoryInterface):
     ) -> Optional[Workspace]:
         """Get a workspace by name."""
         async with self._get_session(session) as sess:
-            result = await sess.execute(select(DBWorkspace).where(DBWorkspace.name == name))
+            query = select(DBWorkspace).where(DBWorkspace.name == name)
+            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.WORKSPACE_BY_NAME))
             db_workspace = result.scalar_one_or_none()
 
             if db_workspace is None:
@@ -112,7 +114,9 @@ class SQLAlchemyWorkspaceRepository(WorkspaceRepositoryInterface):
                 query = query.where(filter_op.apply(filter_repo))
 
             count_query = select(func.count()).select_from(query.subquery())
-            total_result = await sess.execute(count_query)
+            total_result = await sess.execute(
+                count_query.execution_options(entities_query_summary=QuerySummary.WORKSPACE_COUNT)
+            )
             total = total_result.scalar() or 0
 
             if sort is not None:
@@ -126,7 +130,7 @@ class SQLAlchemyWorkspaceRepository(WorkspaceRepositoryInterface):
 
             query = query.offset((page - 1) * page_size).limit(page_size)
 
-            result = await sess.execute(query)
+            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.WORKSPACE_PAGE))
             db_workspaces = result.scalars().all()
             workspaces = [ws.to_pydantic() for ws in db_workspaces]
 

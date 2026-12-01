@@ -7,11 +7,21 @@ from pathlib import Path
 import pytest
 from nhx.common.config.base import DatabaseConfig
 from nhx.core.entities.app import database
+from nhx.core.entities.app.repository.sqlalchemy.base import Base
+from nhx.core.entities.app.repository.sqlalchemy.entity import SQLAlchemyEntityRepository
+from nhx.core.entities.app.repository.sqlalchemy.workspace import SQLAlchemyWorkspaceRepository
 from nhx.core.entities.config import EntitiesConfig
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import Histogram, InMemoryMetricReader
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import SpanKind, StatusCode
 from sqlalchemy import column, literal, select, table
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext import asyncio as sqlalchemy_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 
 @pytest.fixture
@@ -121,3 +131,126 @@ async def test_batch_execution_records_one_operation(tmp_path: Path, metric_read
             assert (await connection.exec_driver_sql("SELECT count(*) FROM example")).scalar_one() == 2
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_repository_queries_record_stable_summaries(tmp_path: Path, metric_reader: InMemoryMetricReader) -> None:
+    engine = database.create_async_engine_for_entities(_config(tmp_path / "entities.db"))
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        sessions = async_sessionmaker(engine)
+        entities = SQLAlchemyEntityRepository(sessions)
+        workspaces = SQLAlchemyWorkspaceRepository(sessions)
+        for page, name in enumerate(("first-input", "second-input"), start=1):
+            assert await entities.get_entity_by_id(entity_id=name) is None
+            assert (
+                await entities.get_entity_by_name(
+                    workspace=name, entity_type="example", name=name, parent=name if page == 2 else None
+                )
+                is None
+            )
+            assert await entities.list_entities(
+                workspace=name, entity_type="example" if page == 2 else None, page=page
+            ) == ([], 0)
+            assert await workspaces.get_workspace_by_name(name=name) is None
+            assert await workspaces.list_workspaces(page=page) == ([], 0)
+
+        points = [
+            point
+            for point in _operation_duration(metric_reader).data_points
+            if (point.attributes or {}).get("db.operation.name") == "SELECT"
+        ]
+        summaries = (
+            "SELECT entities by ID",
+            "SELECT entities by name",
+            "SELECT entities page",
+            "SELECT entities count",
+            "SELECT workspaces by name",
+            "SELECT workspaces page",
+            "SELECT workspaces count",
+        )
+        assert {tuple(sorted((point.attributes or {}).items())): point.count for point in points} == {
+            (("db.operation.name", "SELECT"), ("db.query.summary", summary), ("db.system.name", "sqlite")): 2
+            for summary in summaries
+        }
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_records_summary_for_failed_repository_query_and_ignores_arbitrary_option(
+    tmp_path: Path, metric_reader: InMemoryMetricReader
+) -> None:
+    engine = database.create_async_engine_for_entities(_config(tmp_path / "entities.db"))
+    try:
+        entities = SQLAlchemyEntityRepository(async_sessionmaker(engine))
+        with pytest.raises(OperationalError, match="no such table"):
+            await entities.get_entity_by_id(entity_id="private-input")
+
+        async with engine.connect() as connection:
+            query = select(literal(1)).execution_options(entities_query_summary="private-input")
+            assert (await connection.execute(query)).scalar_one() == 1
+
+        points = {
+            tuple(sorted((point.attributes or {}).items())): point.count
+            for point in _operation_duration(metric_reader).data_points
+        }
+        assert points == {
+            (("db.operation.name", "SELECT"), ("db.system.name", "sqlite")): 1,
+            (
+                ("db.operation.name", "SELECT"),
+                ("db.query.summary", "SELECT entities by ID"),
+                ("db.system.name", "sqlite"),
+                ("error.type", "sqlalchemy.exc.OperationalError"),
+            ): 1,
+        }
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_classifies_the_existing_sql_span_for_entities_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metric_reader: InMemoryMetricReader
+) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+    instrumentor = SQLAlchemyInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    try:
+        # The platform instruments SQLAlchemy before importing the Entities engine factory.
+        monkeypatch.setattr(database, "create_async_engine", sqlalchemy_asyncio.create_async_engine)
+        entities_engine = database.create_async_engine_for_entities(_config(tmp_path / "entities.db"))
+        other_engine = sqlalchemy_asyncio.create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'other.db'}")
+        try:
+            for operation, engine in (("entities request", entities_engine), ("other request", other_engine)):
+                with tracer.start_as_current_span(operation):
+                    async with engine.connect() as connection:
+                        with pytest.raises(OperationalError, match="no such table"):
+                            await connection.exec_driver_sql("SELECT name FROM missing_table")
+        finally:
+            await entities_engine.dispose()
+            await other_engine.dispose()
+
+        spans = exporter.get_finished_spans()
+        parents = {span.name: span for span in spans if span.kind == SpanKind.INTERNAL}
+        errors = {}
+        for name, parent in parents.items():
+            (sql_span,) = (
+                span
+                for span in spans
+                if span.parent == parent.context
+                and span.kind == SpanKind.CLIENT
+                and span.status.status_code == StatusCode.ERROR
+            )
+            assert "error.type" not in (parent.attributes or {})
+            errors[name] = (sql_span.attributes or {}).get("error.type")
+        assert errors == {"entities request": "sqlalchemy.exc.OperationalError", "other request": None}
+        (point,) = _operation_duration(metric_reader).data_points
+        assert (point.count, (point.attributes or {}).get("error.type")) == (1, errors["entities request"])
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
