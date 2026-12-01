@@ -105,4 +105,27 @@ describe('IntakeSpansTable', () => {
     expect(screen.queryByText('Session ID')).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText('Search by span ID')).not.toBeInTheDocument();
   });
+
+  it('scopes list requests to agentName and does not offer the agent column filter', async () => {
+    const user = userEvent.setup();
+    const agentParams: Array<string | null> = [];
+    server.use(
+      http.get(mockApiUrl(getListSpansQueryKey, ':workspace'), ({ request }) => {
+        agentParams.push(new URL(request.url).searchParams.get('filter[agent_name]'));
+        return HttpResponse.json(mockSpansPage);
+      })
+    );
+
+    renderRoute(<IntakeSpansTable workspace="default" agentName="agent-a" />, {
+      history: '/workspaces/default/intake/spans',
+    });
+
+    await screen.findByText('Answer customer policy question');
+    expect(agentParams.length).toBeGreaterThan(0);
+    expect(agentParams.every((value) => value === 'agent-a')).toBe(true);
+
+    await user.click(await screen.findByTestId('open-filters-button'));
+    expect(await screen.findByText('Trace ID')).toBeInTheDocument();
+    expect(screen.queryByTestId('column-filter-agent_name')).not.toBeInTheDocument();
+  });
 });

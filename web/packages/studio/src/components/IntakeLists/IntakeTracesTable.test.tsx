@@ -283,6 +283,28 @@ describe('IntakeTracesTable', () => {
 
     await waitFor(() => expect(agentParams).toContain('email-security-triage'));
   });
+  it('scopes list requests to agentName and does not offer the agent column filter', async () => {
+    const user = userEvent.setup();
+    const agentParams: (string | null)[] = [];
+    server.use(
+      http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), ({ request }) => {
+        agentParams.push(new URL(request.url).searchParams.get('filter[agent_name]'));
+        return HttpResponse.json(mockTracesPage);
+      })
+    );
+
+    renderRoute(<IntakeTracesTable workspace="default" agentName="agent-a" />, {
+      history: '/workspaces/default/intake/traces',
+    });
+
+    await screen.findByText('Answer customer policy question');
+    expect(agentParams.length).toBeGreaterThan(0);
+    expect(agentParams.every((value) => value === 'agent-a')).toBe(true);
+
+    await user.click(await screen.findByTestId('open-filters-button'));
+    expect(await screen.findByTestId('column-filter-session_id')).toBeInTheDocument();
+    expect(screen.queryByTestId('column-filter-agent_name')).not.toBeInTheDocument();
+  });
   it('offers the intake skill and CLI when no traces have been ingested', async () => {
     const user = userEvent.setup();
     server.use(
