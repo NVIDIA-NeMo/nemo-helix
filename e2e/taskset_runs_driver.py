@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 import yaml
 from nemo_evals.api.schemas import AgentEvalResult
 from nemo_evals.api.taskset_run_schemas import TasksetRunStatus
+from nemo_evals.runs_cli import read_builds
 from nemo_evals.sdk.resources import Evaluator
 from nemo_evals.sdk.taskset_run_resources import NamedTask, TasksetRunResults
 from nemo_helix_plugin.client.client import NemoClient
@@ -586,7 +587,8 @@ class RunDriver:
         return jobs, attempts
 
     def snapshot(self, taskset_ref: str) -> Snapshot:
-        """Each task's newest image build, read through the public SDK in the taskset's workspace.
+        """Each task's image build that ``runs submit`` follows: its newest for the default platform, read with the
+        CLI's own ``read_builds``, so a build for another platform of the same revision never stands in for it.
 
         ``build-images --status`` can't do this: it prints counts and skips ready builds.
         """
@@ -595,13 +597,9 @@ class RunDriver:
         workspace, _, name = head.partition("/")
         taskset = evaluator.tasksets.retrieve(name, revision=digest, workspace=workspace)
         snapshot: Snapshot = {}
-        for member in taskset.tasks:
-            task_head, _, revision = member.root.partition("#")
-            task_workspace, _, task = task_head.partition("/")
-            builds = Evaluator.from_client(self.sdk()).tasks.list_image_builds(
-                task, revision=revision, page_size=1, workspace=task_workspace
-            )
-            for build in builds.data:  # newest first; page_size=1 keeps only the newest
+        for ref, build in read_builds(evaluator, [member.root for member in taskset.tasks]).items():
+            if build is not None:
+                task = ref.partition("#")[0].partition("/")[2]
                 snapshot[task] = BuildView(
                     id=build.id,
                     job=build.job,

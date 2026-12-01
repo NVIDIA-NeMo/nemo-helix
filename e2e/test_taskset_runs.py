@@ -187,10 +187,15 @@ def test_taskset_run_on_kubernetes(
             # The credential the CLI and SDK submitted with: the e2e fixtures resolve it into NHX_ACCESS_TOKEN.
             token = os.environ.get("NHX_ACCESS_TOKEN")
             submitter = token_subject(token) if token else None
-            # The run's own Jobs: its task Jobs, its bundle Job, and the image builds its submit started.
-            jobs = {job for job in task_jobs.values() if job} | builds_since(before, submitted_at)
+            # The run's own Jobs, each needing a pod seen: its task Jobs, its bundle Job, and its image builds (all
+            # of them in a workspace made for this test, else those created since the submit, not cache hits).
+            builds = {b.job for b in before.values() if b.job} if fresh else builds_since(before, submitted_at)
+            jobs = {job for job in task_jobs.values() if job} | builds
             if status.bundle is not None:
                 jobs.add(status.bundle.job)
+            # Plus every earlier attempt of a run Job (`<run_id>-…`) that had a pod: a retry that succeeded must not
+            # hide one that ran as someone else.
+            jobs |= {pod.job for pod in pods if pod.job.startswith(f"{run_id}-")}
             driver.evidence.record("test_1", submitter=submitter, identity_jobs=sorted(jobs))
             check_workload_identity(pods, exchange=exchange, jobs=jobs, submitter=submitter)
 

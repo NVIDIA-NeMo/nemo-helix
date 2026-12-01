@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -34,6 +35,7 @@ from nhx_evals_sdk.agent_eval.scores import AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
 from pydantic import BaseModel
 
+import e2e.taskset_runs_driver as driver_module
 from e2e.taskset_runs_driver import (
     BUNDLE_FILES,
     CLEANUP,
@@ -1212,6 +1214,27 @@ def test_submit_keeps_its_own_error_when_the_failed_build_is_not_its_own(
 
 def build_view(job: str | None, created_at: datetime | None) -> BuildView:
     return BuildView(id="b", job=job, status="ready", error=None, images=(), created_at=created_at)
+
+
+def test_snapshot_follows_the_default_platform_build_the_cli_follows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A newer build for another platform of the same revision must not stand in for the one submit waits on."""
+
+    def build(job: str, platform: str | None) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=job, job=job, status="ready", error=None, images=[], created_at=SINCE, platform=platform
+        )
+
+    newest_first = [build("arm-build", "linux/arm64"), build("default-build", None)]
+    evaluator = SimpleNamespace(
+        tasksets=SimpleNamespace(retrieve=lambda *a, **k: SimpleNamespace(tasks=[SimpleNamespace(root="ws/t1#r1")])),
+        tasks=SimpleNamespace(list_image_builds=lambda *a, **k: SimpleNamespace(data=newest_first)),
+    )
+    monkeypatch.setattr(driver_module, "Evaluator", SimpleNamespace(from_client=lambda client: evaluator))
+    driver, _ = make_driver(tmp_path, lambda *args: done(""), Clock())
+
+    assert {task: view.job for task, view in driver.snapshot("ws/ts#abc").items()} == {"t1": "default-build"}
 
 
 def test_builds_since_keeps_the_builds_a_submit_started_and_exempts_cache_hits() -> None:
