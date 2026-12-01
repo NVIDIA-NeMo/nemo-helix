@@ -29,8 +29,6 @@ from pydantic import BaseModel, Field
 
 _EVENT_PAGE_SIZE = 200
 _SEQ_ATTEMPTS = 5
-_RUN_ID_CACHE_LIMIT = 4096
-_run_ids: dict[tuple[str, str], str] = {}
 
 
 class EventIn(BaseModel):
@@ -53,22 +51,15 @@ class EventsResponse(BaseModel):
 
 
 async def _run_id(entity_client: NemoEntitiesClient, workspace: str, name: str) -> str | None:
-    """The run's entity id, or None when there is no such run. Cached: a run's id never changes."""
-    key = (workspace, name)
-    if (run_id := _run_ids.get(key)) is None:
-        try:
-            run = await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
-        except NemoEntityNotFoundError:
-            return None
-        if len(_run_ids) >= _RUN_ID_CACHE_LIMIT:
-            _run_ids.clear()
-        run_id = _run_ids[key] = run.id
-    return run_id
+    """The run's entity id, or None when there is no such run.
 
-
-def forget_run(workspace: str, name: str) -> None:
-    """Drop a deleted run from the id cache; the store deletes its event children with it."""
-    _run_ids.pop((workspace, name), None)
+    Looked up on every request, not cached: a run deleted and recreated under the same name gets a new id,
+    and a per-replica cache would keep serving the old one on every replica but the one that deleted it.
+    """
+    try:
+        return (await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)).id
+    except NemoEntityNotFoundError:
+        return None
 
 
 def _children_of(run_id: str, *conditions: FilterOperation) -> FilterOperation:

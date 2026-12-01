@@ -28,8 +28,7 @@ def platform() -> Iterator[ClientContext]:
 
 
 @pytest.fixture
-def api(platform: ClientContext, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    monkeypatch.setattr(events, "_run_ids", {})
+def api(platform: ClientContext) -> Iterator[TestClient]:
     app = FastAPI()
     for router in (events.router, runs.router):
         app.include_router(router, prefix="/v2/workspaces/{workspace}")
@@ -106,3 +105,16 @@ def test_deleting_a_run_deletes_its_events(api: TestClient, platform: ClientCont
     assert _events(api, "run-a") == []
     _post(api, "run-a", "fresh")
     assert [(e["id"], e["event"]) for e in _events(api, "run-a")] == [(1, "fresh")]
+
+
+def test_a_run_recreated_under_the_same_name_gets_its_own_events(api: TestClient, platform: ClientContext) -> None:
+    """The delete may land on another replica: this one must not keep serving the old run's id."""
+    _create_run(platform, "run-a")
+    _post(api, "run-a", "old")
+    entities = EntitiesClient.from_client(platform.client)
+    entities.delete_entity_by_name(name="run-a", entity_type=AGENT_HARDENER_RUN_TYPE, workspace="default")
+    _create_run(platform, "run-a")
+
+    _post(api, "run-a", "new")
+
+    assert [(e["id"], e["event"]) for e in _events(api, "run-a")] == [(1, "new")]
