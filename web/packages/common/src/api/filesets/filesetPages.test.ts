@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  getFilesetFileQueryKey,
   getFilesetFilesQueryKey,
   getFilesetQueryKey,
   getFilesetsQueryKey,
 } from '@nemo/common/src/api/filesets/filesetPages';
 import {
+  getFilesDownloadFileQueryKey,
   getFilesListFilesetFilesQueryKey,
   getFilesListFilesetsQueryKey,
   getFilesRetrieveFilesetQueryKey,
@@ -18,6 +20,9 @@ describe('fileset query keys', () => {
     expect(getFilesetQueryKey('ws', 'data')).toEqual(getFilesRetrieveFilesetQueryKey('ws', 'data'));
     expect(getFilesetFilesQueryKey('ws', 'data')).toEqual(
       getFilesListFilesetFilesQueryKey('ws', 'data')
+    );
+    expect(getFilesetFileQueryKey('ws', 'data', 'train.jsonl')).toEqual(
+      getFilesDownloadFileQueryKey('ws', 'data', 'train.jsonl')
     );
   });
 });

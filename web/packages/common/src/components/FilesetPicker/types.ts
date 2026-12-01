@@ -29,3 +29,16 @@ export interface FilesetFileSelection {
   fileset?: FilesetOutput;
   file?: FilesetFileOutput;
 }
+
+export interface FilesetFileSummaryFile {
+  path: string;
+  /** Rows in the file. Leave undefined when unknown: it shows as "—", never 0. */
+  sampleCount?: number;
+}
+
+export interface FilesetFileSummarySection {
+  label: string;
+  required: boolean;
+  files: readonly FilesetFileSummaryFile[];
+  showSampleCount?: boolean;
+}

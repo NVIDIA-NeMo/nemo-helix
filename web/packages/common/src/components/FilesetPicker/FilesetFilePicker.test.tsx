@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type {
-  ListFilesetFiles,
-  ListFilesets,
-  RetrieveFileset,
-  UploadFilesetFile,
+import {
+  getFilesetFileQueryKey,
+  type ListFilesetFiles,
+  type ListFilesets,
+  type RetrieveFileset,
+  type UploadFilesetFile,
 } from '@nemo/common/src/api/filesets/filesetPages';
 import { FilesetFilePicker } from '@nemo/common/src/components/FilesetPicker/FilesetFilePicker';
 import {
@@ -75,10 +76,10 @@ const retrieveFileset = vi.fn<RetrieveFileset>();
 const listFilesetFiles = vi.fn<ListFilesetFiles>();
 const uploadFile = vi.fn<UploadFilesetFile>();
 
-const withQueryClient = (ui: ReactNode) => (
-  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    {ui}
-  </QueryClientProvider>
+const testQueryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+const withQueryClient = (ui: ReactNode, queryClient = testQueryClient()) => (
+  <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>
 );
 
 interface HarnessProps extends Pick<FilesetFilePickerCoreProps, 'onBlur' | 'uploadFile'> {
@@ -252,6 +253,25 @@ describe('FilesetFilePickerCore uploads', () => {
       expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('new.csv')
     );
     expect(screen.queryByText('OR')).not.toBeInTheDocument();
+  });
+
+  it('refreshes a cached preview of the path it uploads to', async () => {
+    const queryClient = testQueryClient();
+    const previewKey = [...getFilesetFileQueryKey('default', 'eval-a', 'new.csv'), 'preview'];
+    queryClient.setQueryData(previewKey, 'old rows');
+    uploadFile.mockResolvedValue(file('new.csv'));
+    const onValue = vi.fn();
+    render(
+      withQueryClient(
+        <Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />,
+        queryClient
+      )
+    );
+
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+
+    await waitFor(() => expect(onValue).toHaveBeenCalled());
+    expect(queryClient.getQueryState(previewKey)?.isInvalidated).toBe(true);
   });
 
   it.each([

@@ -10044,6 +10044,7 @@ type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal
 type RetrieveFileset = (workspace: string, name: string, signal?: AbortSignal) => Promise<FilesetOutput>;
 type ListFilesetFiles = (workspace: string, name: string, params?: FilesListFilesetFilesParams, signal?: AbortSignal) => Promise<ListFilesetFilesResponse>;
 type UploadFilesetFile = (workspace: string, name: string, path: string, body: Blob, signal?: AbortSignal) => Promise<FilesetFileOutput>;
+type DownloadFilesetFile = (workspace: string, name: string, path: string, signal?: AbortSignal) => Promise<Blob>;
 //#endregion
 //#region src/components/FilesetPicker/types.d.ts
 interface FilesetPickerNoun {
@@ -10060,6 +10061,17 @@ interface FilesetFileValue {
 interface FilesetFileSelection {
   fileset?: FilesetOutput;
   file?: FilesetFileOutput;
+}
+interface FilesetFileSummaryFile {
+  path: string;
+  /** Rows in the file. Leave undefined when unknown: it shows as "—", never 0. */
+  sampleCount?: number;
+}
+interface FilesetFileSummarySection {
+  label: string;
+  required: boolean;
+  files: readonly FilesetFileSummaryFile[];
+  showSampleCount?: boolean;
 }
 //#endregion
 //#region src/components/FilesetPicker/FilesetPickerCore.d.ts
@@ -10098,6 +10110,27 @@ interface FilesetFilePickerCoreProps extends Omit<FilesetPickerCoreProps, 'value
 }
 /** Takes its fetchers so plugins can run it on `host.sdk`; Studio code uses `FilesetFilePicker`. */
 declare const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps>;
+//#endregion
+//#region src/components/FilesetPicker/FilesetFileSummary.d.ts
+interface FilesetFileSummaryProps {
+  filesetName: string;
+  /** One section per file the consumer expects, in the order to show them. */
+  sections: readonly FilesetFileSummarySection[];
+  /** Shows an eye button on each file. Pair with `FilesetFilePreview`. */
+  onPreviewFile?: (path: string) => void;
+}
+export declare const FilesetFileSummary: FC<FilesetFileSummaryProps>;
+//#endregion
+//#region src/components/FilesetPicker/FilesetFilePreviewCore.d.ts
+interface FilesetFilePreviewCoreProps {
+  workspace: string;
+  filesetName: string;
+  /** The file to show. The panel is closed while this is null. */
+  filePath: string | null;
+  onClose: () => void;
+  downloadFile: DownloadFilesetFile;
+}
+declare const FilesetFilePreviewCore: FC<FilesetFilePreviewCoreProps>;
 //#endregion
 //#region src/api/filesets/useFilesetSearchCore.d.ts
 interface UseFilesetSearchCoreOptions {
@@ -11791,4 +11824,4 @@ export declare const CJobLaunchableStatuses: HelixJobStatus$1[];
 export declare const CJobTerminalStatuses: HelixJobStatus$1[];
 export declare const HelixJobTerminalStatuses: HelixJobStatus$1[];
 //#endregion
-export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };
+export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFilesetFile, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, FilesetFilePreviewCore as FilesetFilePreview, type FilesetFilePreviewCoreProps as FilesetFilePreviewProps, type FilesetFileSelection, type FilesetFileSummaryFile, type FilesetFileSummaryProps, type FilesetFileSummarySection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };

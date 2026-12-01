@@ -64,8 +64,19 @@ export {
   FilesetFilePickerCore as FilesetFilePicker,
   type FilesetFilePickerCoreProps as FilesetFilePickerProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePickerCore';
+export {
+  FilesetFileSummary,
+  type FilesetFileSummaryProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetFileSummary';
+// Pass `host.sdk.platform.filesDownloadFile`. It downloads the whole file; the panel shows the first 512 KB.
+export {
+  FilesetFilePreviewCore as FilesetFilePreview,
+  type FilesetFilePreviewCoreProps as FilesetFilePreviewProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewCore';
 export type {
   FilesetFileSelection,
+  FilesetFileSummaryFile,
+  FilesetFileSummarySection,
   FilesetFileValue,
   FilesetPickerNoun,
   FilesetPickerPurpose,
@@ -76,6 +87,7 @@ export {
   type UseFilesetSearchResult,
 } from '@nemo/common/src/api/filesets/useFilesetSearchCore';
 export type {
+  DownloadFilesetFile,
   ListFilesetFiles,
   ListFilesets,
   RetrieveFileset,

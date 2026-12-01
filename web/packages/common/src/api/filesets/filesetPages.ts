@@ -37,6 +37,13 @@ export type UploadFilesetFile = (
   signal?: AbortSignal
 ) => Promise<FilesetFileOutput>;
 
+export type DownloadFilesetFile = (
+  workspace: string,
+  name: string,
+  path: string,
+  signal?: AbortSignal
+) => Promise<Blob>;
+
 // Mirror the SDK keys so Studio's invalidations reach these queries, without bundling the SDK
 // fetch client into the plugin surface.
 export const getFilesetsQueryKey = (workspace: string) =>
@@ -47,3 +54,6 @@ export const getFilesetQueryKey = (workspace: string, name: string) =>
 
 export const getFilesetFilesQueryKey = (workspace: string, name: string) =>
   [`/apis/files/v2/workspaces/${workspace}/filesets/${name}/files`] as const;
+
+export const getFilesetFileQueryKey = (workspace: string, name: string, path: string) =>
+  [`/apis/files/v2/workspaces/${workspace}/filesets/${name}/-/${path}`] as const;

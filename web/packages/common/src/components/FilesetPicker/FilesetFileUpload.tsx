@@ -3,6 +3,7 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import {
+  getFilesetFileQueryKey,
   getFilesetFilesQueryKey,
   type UploadFilesetFile,
 } from '@nemo/common/src/api/filesets/filesetPages';
@@ -95,9 +96,14 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
         item.file.slice(0, item.file.size, 'application/octet-stream'),
         controller.signal
       );
-      await queryClient.invalidateQueries({
-        queryKey: getFilesetFilesQueryKey(workspace, filesetName),
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: getFilesetFilesQueryKey(workspace, filesetName),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: getFilesetFileQueryKey(workspace, filesetName, uploaded.path),
+        }),
+      ]);
       if (controller.signal.aborted) {
         setUpload(null);
         return;
