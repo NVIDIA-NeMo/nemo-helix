@@ -32,6 +32,7 @@ from nemo_evals.jobs.registered_agent_cleanup import discard_snapshot
 from nemo_evals.jobs.registered_agent_resolution import has_pending_files_snapshot
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.inline import InlineMetricBundlePackager
+from nemo_helix_plugin.agents.types import FilesetSkillSource, Skill
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
@@ -120,9 +121,7 @@ def test_a_built_in_agent_takes_mcp_servers_and_skills_for_the_run() -> None:
 
 def test_a_skills_path_is_a_folder_of_its_fileset() -> None:
     def path(value: str | None) -> str | None:
-        source = _target(skills=[{"fileset": "review-skills", "path": value}]).source
-        assert isinstance(source, HarborBuiltinAgentSource)
-        return source.skills[0].path
+        return _skills(_target(skills=[{"fileset": "review-skills", "path": value}]))[0]["path"]
 
     assert (path("/team/review/"), path(""), path(None)) == ("team/review", None, None)
 
@@ -140,7 +139,12 @@ def test_a_skills_path_is_a_folder_of_its_fileset() -> None:
             {"name": "codex", "skills": [_REVIEW, {"fileset": "shared/other", "path": "team/review"}]},
             "skill names must be unique; repeated: review",
         ),
-        ({"name": "codex", "skills": [{"fileset": "dev/review-skills#review"}]}, "names a whole FileSet"),
+        ({"name": "codex", "skills": [{"fileset": "dev/review-skills#review"}]}, "must name a whole FileSet"),
+        ({"name": "codex", "skills": [{"path": "review"}]}, "a skill takes either `skill` or `fileset`"),
+        ({"name": "codex", "skills": [{"skill": "dev/team/review"}]}, "should match pattern"),
+        # A registered Skill and a FileSet folder with one name would land in one folder.
+        ({"name": "codex", "skills": [_REVIEW, {"skill": "shared/review"}]}, "repeated: review"),
+        ({"name": "codex", "skills": [{"skill": "shared/.hidden"}]}, "can't start with a dot"),
         ({"name": "codex", "skills": [{"fileset": "review-skills", "path": "../other"}]}, "must be a folder"),
         # Harbor skips a folder whose name starts with a dot.
         ({"name": "codex", "skills": [{"fileset": "review-skills", "path": ".hidden"}]}, "can't start with a dot"),
@@ -157,6 +161,8 @@ def test_a_request_the_agent_cannot_take_is_refused_at_submit(source: dict[str, 
     [
         ({"skills": [_REVIEW], "files": "dev/agent-files-0123abcd4567"}, "`source.files` is set at submit"),
         ({"skills": [{**_REVIEW, "digest": "0" * 64}]}, "`digest` is set at submit"),
+        ({"skills": [{"skill": "review", "digest": "0" * 64}]}, "`digest` is set at submit"),
+        ({"skills": [{"skill": "review", "source": {"fileset": "dev/other"}}]}, "`source` is set at submit"),
     ],
 )
 def test_the_skills_copy_is_set_at_submit_never_by_the_submitter(source: dict[str, Any], message: str) -> None:
@@ -455,3 +461,121 @@ async def test_the_skills_copy_is_deleted_with_the_run_that_owned_it(mocker: Moc
     await discard_snapshot(_resolved(), files)
 
     files.delete_fileset_by_id.assert_awaited_once_with(workspace="dev", fileset_id="snapshot-id")
+
+
+# --- Registered skills -------------------------------------------------------------------------------
+
+
+def _registered(files: Any, mocker: MockerFixture, **source: Any) -> None:
+    """Make the Agents client return a registered Skill whose files live at ``source``."""
+
+    async def get_skill(*, workspace: str, name: str) -> Any:
+        response = mocker.Mock()
+        response.data.return_value = Skill(name=name, workspace=workspace, source=FilesetSkillSource(**source))
+        return response
+
+    files.get_skill = AsyncMock(side_effect=get_skill)
+
+
+def test_a_run_names_a_registered_skill_or_gives_a_fileset_folder() -> None:
+    source = _target(skills=[{"skill": "shared/code-review"}, {"skill": "triage"}, _REVIEW]).source
+
+    assert isinstance(source, HarborBuiltinAgentSource)
+    # A registered Skill keeps its own name; a FileSet folder is named after the folder.
+    assert [skill.name for skill in source.skills] == ["code-review", "triage", "review"]
+
+
+async def test_submit_reads_a_registered_skill_and_copies_what_it_names(mocker: MockerFixture) -> None:
+    files = _files(mocker, ["skills/review/SKILL.md", "skills/review/scripts/lint.sh", "skills/triage/SKILL.md"])
+    # The Skill names its FileSet without a workspace: its own workspace's.
+    _registered(files, mocker, fileset="review-skills", path="skills/review")
+    authorized: list[tuple[str, str]] = []
+
+    async def authorize(method: str, path: str) -> None:
+        authorized.append((method, path))
+
+    resolved = await resolve_harbor_agent_skills(
+        _target(skills=[{"skill": "shared/code-review"}]),
+        workspace="dev",
+        async_sdk=_async_platform(),
+        authorize=authorize,
+    )
+
+    files.get_skill.assert_awaited_once_with(workspace="shared", name="code-review")
+    files.list_files.assert_awaited_once_with(workspace="shared", name="review-skills")
+    [skill] = _skills(resolved)
+    # The run records the reference, what it named at submit, and what was copied.
+    assert skill["skill"] == "shared/code-review"
+    assert skill["source"] == {"fileset": "shared/review-skills", "path": "skills/review"}
+    assert len(skill["digest"]) == 64
+    # The copy is named after the Skill, not after the folder its files live in.
+    assert sorted(call.kwargs["path"] for call in files.upload_file.await_args_list) == [
+        "code-review/SKILL.md",
+        "code-review/scripts/lint.sh",
+    ]
+    # Checked as the caller before each read: the Skill, then its FileSet, then the copy's writes.
+    snapshot = getattr(agent_files(resolved), "root").removeprefix("dev/")
+    assert authorized == [
+        ("GET", "/apis/agents/v2/workspaces/shared/skills/code-review"),
+        ("GET", "/apis/files/v2/workspaces/shared/filesets/review-skills/files"),
+        ("POST", "/apis/files/v2/workspaces/dev/filesets"),
+        ("PUT", f"/apis/files/v2/workspaces/dev/filesets/{snapshot}/-/file"),
+    ]
+
+
+async def test_a_bare_skill_reference_is_read_from_the_submission_workspace(mocker: MockerFixture) -> None:
+    files = _files(mocker, ["SKILL.md", "review/SKILL.md"])
+    _registered(files, mocker, fileset="dev/triage-files")
+
+    resolved = await resolve_harbor_agent_skills(
+        _target(skills=[{"skill": "triage"}, _REVIEW]),
+        workspace="dev",
+        async_sdk=_async_platform(),
+        snapshot_files=False,
+    )
+
+    files.get_skill.assert_awaited_once_with(workspace="dev", name="triage")
+    triage, review = _skills(resolved)
+    assert (triage["skill"], triage["source"]) == ("dev/triage", {"fileset": "dev/triage-files", "path": None})
+    # A deferred copy leaves the digests for the write; the source is already recorded.
+    assert (triage["digest"], review["digest"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised", "message"),
+    [
+        (_http_error(NotFoundError, 404), ValueError, "skill dev/code-review does not exist"),
+        (_http_error(PermissionDeniedError, 403), PermissionError, "access denied to skill dev/code-review"),
+    ],
+)
+async def test_a_registered_skill_the_caller_cannot_read_stops_the_submission_before_any_write(
+    mocker: MockerFixture, failure: Exception, raised: type[Exception], message: str
+) -> None:
+    files = _files(mocker, ["review/SKILL.md"])
+    files.get_skill = AsyncMock(side_effect=failure)
+
+    with pytest.raises(raised, match=message):
+        await resolve_harbor_agent_skills(
+            _target(skills=[{"skill": "code-review"}]), workspace="dev", async_sdk=_async_platform()
+        )
+
+    files.list_files.assert_not_awaited()
+    files.create_fileset.assert_not_awaited()
+
+
+async def test_a_registered_skill_whose_folder_has_no_skill_file_is_refused(mocker: MockerFixture) -> None:
+    files = _files(mocker, ["review/README.md"])
+    _registered(files, mocker, fileset="dev/review-skills", path="review")
+
+    with pytest.raises(ValueError, match="skill 'code-review': FileSet dev/review-skills holds no `review/SKILL.md`"):
+        await resolve_harbor_agent_skills(
+            _target(skills=[{"skill": "code-review"}]), workspace="dev", async_sdk=_async_platform()
+        )
+
+    files.create_fileset.assert_not_awaited()
+
+
+def test_a_spec_whose_registered_skill_was_never_resolved_cannot_run() -> None:
+    source = {"name": "codex", "skills": [{"skill": "dev/code-review"}]}
+    with pytest.raises(ValidationError, match="carries no copy of them"):
+        AgentEvalSpec.model_validate({"tasks": [_RESOLVED_TASK], "target": {"kind": "harbor", "source": source}})

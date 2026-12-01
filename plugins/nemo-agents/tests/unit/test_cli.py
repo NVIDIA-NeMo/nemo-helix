@@ -1563,6 +1563,69 @@ def test_compute_spec_create_and_list() -> None:
     assert _j.loads(captured["body"])["name"] == "big"
 
 
+def test_skill_create_list_and_delete() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured.setdefault("requests", []).append((req.method, req.url.path))
+        if req.method == "POST":
+            captured["body"] = json.loads(req.read())
+            return httpx.Response(201, json={"name": "code-review", "source": captured["body"]["source"]})
+        if req.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "name": "code-review",
+                        "workspace": "default",
+                        "source": {"fileset": "default/review-skills", "path": "code-review"},
+                    }
+                ],
+                "pagination": {
+                    "page": 1,
+                    "page_size": 1,
+                    "current_page_size": 1,
+                    "total_pages": 1,
+                    "total_results": 1,
+                },
+            },
+        )
+
+    app = AgentsCLI().get_cli()
+    with _install_mock_transport(handler):
+        create = CliRunner().invoke(
+            app,
+            [
+                "skills",
+                "create",
+                "code-review",
+                "--fileset",
+                "review-skills",
+                "--path",
+                "code-review",
+                "--description",
+                "Reviews a diff.",
+            ],
+        )
+        listing = CliRunner().invoke(app, ["skills", "list", "--output-format", "json"])
+        delete = CliRunner().invoke(app, ["skills", "delete", "code-review", "--yes"])
+
+    assert create.exit_code == 0, create.stderr
+    assert listing.exit_code == 0, listing.stderr
+    assert delete.exit_code == 0, delete.stderr
+    assert captured["body"] == {
+        "name": "code-review",
+        "description": "Reviews a diff.",
+        "source": {"fileset": "review-skills", "path": "code-review"},
+    }
+    skills = "/apis/agents/v2/workspaces/default/skills"
+    assert captured["requests"] == [("POST", skills), ("GET", skills), ("DELETE", f"{skills}/code-review")]
+    assert "code-review" in listing.stdout
+    assert "Skill 'code-review' deleted." in delete.stdout
+
+
 def test_environment_delete_confirmation() -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.method == "DELETE"

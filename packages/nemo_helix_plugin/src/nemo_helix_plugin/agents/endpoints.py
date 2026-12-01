@@ -29,6 +29,7 @@ from nemo_helix_plugin.agents.types import (
     CreateExecuteJobRequest,
     CreateSampleAgentRequest,
     CreateSessionRequest,
+    CreateSkillRequest,
     DeploymentLogsQueryParams,
     DeploymentLogsResponse,
     DeploymentModeList,
@@ -46,6 +47,7 @@ from nemo_helix_plugin.agents.types import (
     PostRunActionInfo,
     RegisterAgentRequest,
     SampleAgentStreamEvent,
+    Skill,
 )
 from nemo_helix_plugin.client.endpoint import delete, get, post
 from nemo_helix_plugin.client.types import BinaryContent, CursorPagination, Paginated, PreparedRequest, Stream
@@ -57,6 +59,7 @@ _SESSIONS = f"{_PREFIX}/sessions"
 _ENVIRONMENT_SPECS = f"{_PREFIX}/environment-specs"
 _ENVIRONMENTS = f"{_PREFIX}/environments"
 _COMPUTE_SPECS = f"{_PREFIX}/compute-specs"
+_SKILLS = f"{_PREFIX}/skills"
 _EXECUTE_JOBS = f"{_PREFIX}/jobs/execute"
 _JOBS = f"{_PREFIX}/jobs/{{collection}}"
 _SAMPLE_AGENT = "/apis/agents/v2/sample-agent"
@@ -258,6 +261,33 @@ def get_compute_spec(*, workspace: str | None = None, name: str) -> AgentCompute
 @delete(f"{_COMPUTE_SPECS}/{{name}}")
 @abstractmethod
 def delete_compute_spec(*, workspace: str | None = None, name: str) -> None: ...
+
+
+# ---------------------------------------------------------------------------
+# Skill CRUD
+# ---------------------------------------------------------------------------
+
+
+@post(_SKILLS)
+@abstractmethod
+def create_skill(*, workspace: str | None = None, body: CreateSkillRequest) -> Skill: ...
+
+
+@get(_SKILLS)
+@abstractmethod
+def list_skills(
+    *, workspace: str | None = None, query_params: ListEnvironmentResourcesQueryParams | None = None
+) -> Paginated[Skill]: ...
+
+
+@get(f"{_SKILLS}/{{name}}")
+@abstractmethod
+def get_skill(*, workspace: str | None = None, name: str) -> Skill: ...
+
+
+@delete(f"{_SKILLS}/{{name}}")
+@abstractmethod
+def delete_skill(*, workspace: str | None = None, name: str) -> None: ...
 
 
 # ---------------------------------------------------------------------------

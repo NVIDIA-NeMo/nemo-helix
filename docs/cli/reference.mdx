@@ -6299,6 +6299,7 @@ nemo agents [OPTIONS] [COMMAND] [ARGS]...
 * `environment-specs`: Manage agent environment specs.
 * `environments`: Manage agent environments.
 * `compute-specs`: Manage agent compute specs.
+* `skills`: Manage agent skills.
 * `post-run-actions`: Discover the post-run actions an execute-agent job can...
 
 *Deployed agent interaction:*
@@ -7289,6 +7290,131 @@ nemo agents compute-specs delete [OPTIONS] NAME
 **Arguments:**
 
 * `<NAME>`: Compute-spec name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+#### nemo agents skills
+
+Manage agent skills.
+
+**Usage:**
+
+```shell
+nemo agents skills [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `create`: Create a skill that points at a folder of a FileSet.
+* `list`: List skills.
+* `get`: Get a skill by name.
+* `delete`: Delete a skill by name.
+
+##### nemo agents skills create
+
+Create a skill that points at a folder of a FileSet.
+
+Upload the skill's files first, for example with `nemo files upload ./code-review/ review-skills`.
+
+**Usage:**
+
+```shell
+nemo agents skills create [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Unique skill name. It is the folder an agent finds the skill under.
+
+**Options:**
+
+* `--fileset`: FileSet that holds the skill, as 'workspace/name', or 'name' in the workspace.
+* `--path`: Folder of the FileSet that holds the skill's SKILL.md. Default: the whole FileSet.
+* `--description`: Human-readable description of the skill. [default: ]
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+##### nemo agents skills list
+
+List skills.
+
+**Usage:**
+
+```shell
+nemo agents skills list [OPTIONS]
+```
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
+* `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
+
+**Pagination Options:**
+
+* `--all-pages`: Fetch all pages.
+
+##### nemo agents skills get
+
+Get a skill by name.
+
+**Usage:**
+
+```shell
+nemo agents skills get [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Skill name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo agents skills delete
+
+Delete a skill by name. The files its source names are left as they are.
+
+**Usage:**
+
+```shell
+nemo agents skills delete [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Skill name.
 
 **Options:**
 

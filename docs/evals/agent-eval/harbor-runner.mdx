@@ -757,7 +757,7 @@ target = HarborRunnerTarget(
             {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/app"]},
         ],
         skills=[
-            {"fileset": "my-workspace/review-skills", "path": "code-review"},
+            {"skill": "my-workspace/code-review"},
             {"fileset": "my-workspace/review-skills", "path": "triage"},
         ],
     ),
@@ -781,13 +781,23 @@ in its own configuration, and an imported agent takes neither.
     container can reach. A task that restricts network access must allow the host itself. On
     Kubernetes, the run's sandbox profile must allow it too; see
     [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
-- **`skills`** lists the skills, each a folder of a FileSet that holds a `SKILL.md`: `fileset` names
-  the FileSet and `path` the folder in it. Without `path`, the skill is the whole FileSet. A skill is
-  named after its folder, or after its FileSet when it has no `path`, and the names must be unique.
+- **`skills`** lists the skills. Each is a folder that holds a `SKILL.md`, named in one of two ways:
+  - **`skill`** names a registered Skill, as `workspace/name`. A Skill is a named pointer to a FileSet
+    folder; create one with
+    `nemo agents skills create code-review --fileset review-skills --path code-review`. The skill keeps
+    the Skill's name.
+  - **`fileset`** gives the folder inline: `fileset` names the FileSet and `path` the folder in it.
+    Without `path`, the skill is the whole FileSet. The skill is named after its folder, or after its
+    FileSet when it has no `path`.
+
+  Either way:
   - Upload a local folder of skills with `nemo files upload ./skills/ review-skills`.
-  - Submit copies each skill into an `agent-files-<id>` FileSet in the run's workspace, so changing
-    yours later doesn't change a run that is queued or running. It records each skill's `digest`, a
-    SHA-256 of the copied files, on the run.
+  - Skill names must be unique within a run.
+  - You need read access to each registered Skill and to the FileSet it points to.
+  - Submit copies each skill into an `agent-files-<id>` FileSet in the run's workspace, so changing a
+    Skill or a FileSet later doesn't change a run that is queued or running. On the run, it records
+    each skill's `digest`, a SHA-256 of the copied files, and for a registered Skill the `source` it
+    pointed to.
   - An evaluation job deletes its copy once it succeeds; a Kubernetes taskset run keeps it.
   - Harbor copies the skills into each trial's container, where the agent finds them.
 - The agent must support what it is given. `oracle`, `nop` and `aider` support neither, and some

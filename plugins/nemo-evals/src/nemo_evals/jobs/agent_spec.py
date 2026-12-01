@@ -32,8 +32,9 @@ from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, v
 from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities
 from nemo_evals.jobs.publication_spec import PublicationSpec
 from nemo_evals.metric_refs import MetricRefOrInline
-from nemo_helix_plugin.agents.types import EnvironmentSpecInline
+from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSource
 from nemo_helix_plugin.models.refs import split_adapter_ref
+from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
@@ -273,60 +274,65 @@ HarborAgentModel: TypeAlias = Annotated[
 ]
 
 
-class HarborFilesetSkill(BaseModel):
-    """One agent skill a run gives a built-in Harbor agent: a folder of a FileSet that holds a ``SKILL.md``."""
+class HarborFilesetSkill(FilesetSkillSource):
+    """One agent skill a run gives a built-in Harbor agent, straight from a FileSet folder.
+
+    The skill is named after its folder, or after its FileSet when it is the whole FileSet.
+    """
+
+    digest: str | None = Field(
+        default=None,
+        description="Set at submit, never by the submitter: SHA-256 of the skill's files as copied for the run.",
+    )
+
+    @property
+    def name(self) -> str:
+        """The skill's name: the folder Harbor puts it in for the agent."""
+        return (self.path or self.fileset).rpartition("/")[2]
+
+
+class HarborSkillRef(BaseModel):
+    """One agent skill a run gives a built-in Harbor agent, by the name of a registered Skill."""
 
     model_config = ConfigDict(extra="forbid")
 
-    fileset: FilesetRef = Field(
-        description="The FileSet that holds the skill, as `workspace/name` or `name` in the submission workspace. "
-        "Rewritten to the qualified form at submit."
+    skill: str = Field(
+        pattern=ENTITY_REF_PATTERN,
+        description="A registered Skill, as `workspace/name` or `name` in the submission workspace. Rewritten to "
+        "the qualified form at submit. The skill keeps the Skill's name.",
     )
-    path: str | None = Field(
+    source: FilesetSkillSource | None = Field(
         default=None,
-        description="The folder of the FileSet that holds the skill's `SKILL.md`. Unset, the skill is the whole "
-        "FileSet. The skill is named after this folder, or after the FileSet when unset.",
+        description="Set at submit, never by the submitter: where the Skill's files lived when the run was submitted.",
     )
     digest: str | None = Field(
         default=None,
         description="Set at submit, never by the submitter: SHA-256 of the skill's files as copied for the run.",
     )
 
-    @field_validator("fileset")
-    @classmethod
-    def _fileset_is_a_whole_fileset(cls, value: FilesetRef) -> FilesetRef:
-        try:
-            _, _, file_path = parse_fileset_ref(value.root, workspace_fallback="default")
-        except FilesetPathError as exc:
-            raise ValueError("`fileset` must be a FileSet reference: `workspace/name`, or `name`") from exc
-        if file_path:
-            raise ValueError("`fileset` names a whole FileSet; name the skill's folder in `path`")
-        return value
-
-    @field_validator("path")
-    @classmethod
-    def _path_is_a_folder_of_the_fileset(cls, value: str | None) -> str | None:
-        parts = (value or "").strip("/").split("/")
-        if parts == [""]:
-            return None
-        if any(part in ("", ".", "..") for part in parts):
-            raise ValueError("`path` must be a folder of the FileSet, without empty, `.` or `..` segments")
-        return "/".join(parts)
-
-    @model_validator(mode="after")
-    def _name_is_one_harbor_reads(self) -> Self:
-        # Harbor skips a folder whose name starts with a dot when it looks for skills.
-        if self.name.startswith("."):
-            raise ValueError(f"skill name {self.name!r} can't start with a dot")
-        return self
-
     @property
     def name(self) -> str:
         """The skill's name: the folder Harbor puts it in for the agent."""
-        if self.path is not None:
-            return self.path.rpartition("/")[2]
-        _, fileset, _ = parse_fileset_ref(self.fileset.root, workspace_fallback="default")
-        return fileset
+        return self.skill.rpartition("/")[2]
+
+
+def _harbor_skill_kind(value: Any) -> str | None:
+    if isinstance(value, Mapping):
+        return "skill" if "skill" in value else "fileset" if "fileset" in value else None
+    return (
+        "skill" if isinstance(value, HarborSkillRef) else "fileset" if isinstance(value, HarborFilesetSkill) else None
+    )
+
+
+#: How a run names one skill: a registered `skill`, or a `fileset` folder given inline.
+HarborAgentSkill: TypeAlias = Annotated[
+    Annotated[HarborSkillRef, Tag("skill")] | Annotated[HarborFilesetSkill, Tag("fileset")],
+    Discriminator(
+        _harbor_skill_kind,
+        custom_error_type="harbor_agent_skill",
+        custom_error_message="a skill takes either `skill` or `fileset`",
+    ),
+]
 
 
 class HarborBuiltinAgentSource(BaseModel):
@@ -347,11 +353,11 @@ class HarborBuiltinAgentSource(BaseModel):
         "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
         "network access must itself allow a server's host. The agent must support MCP servers.",
     )
-    skills: list[HarborFilesetSkill] = Field(
+    skills: list[HarborAgentSkill] = Field(
         default_factory=list,
-        description="Agent skills the agent gets in every trial of this run, each from a FileSet. Their files are "
-        "copied at submit, so a later change to a FileSet doesn't change the run. Skill names must be unique. The "
-        "agent must support skills.",
+        description="Agent skills the agent gets in every trial of this run: each a registered Skill, or a FileSet "
+        "folder given inline. Their files are copied at submit, so a later change to a Skill or a FileSet doesn't "
+        "change the run. Skill names must be unique. The agent must support skills.",
     )
     files: FilesetRef | None = Field(
         default=None,
@@ -365,6 +371,10 @@ class HarborBuiltinAgentSource(BaseModel):
         repeated = sorted(name for name, count in Counter(skill.name for skill in self.skills).items() if count > 1)
         if repeated:
             raise ValueError(f"skill names must be unique; repeated: {', '.join(repeated)}")
+        # Harbor skips a folder whose name starts with a dot when it looks for skills.
+        hidden = sorted(skill.name for skill in self.skills if skill.name.startswith("."))
+        if hidden:
+            raise ValueError(f"a skill's name can't start with a dot: {', '.join(hidden)}")
         capabilities = harbor_agent_capabilities(self.name)
         if capabilities is None:  # not a built-in agent: the run refuses the name itself
             return self
@@ -1229,8 +1239,12 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
         files_source = agent_files_source(target)
         if files_source is not None and (files_source.files is not None or files_source.fileset_id is not None):
             raise ValueError("`source.files` is set at submit, not by the submitter")
-        if isinstance(files_source, HarborBuiltinAgentSource) and any(skill.digest for skill in files_source.skills):
-            raise ValueError("a skill's `digest` is set at submit, not by the submitter")
+        if isinstance(files_source, HarborBuiltinAgentSource):
+            for skill in files_source.skills:
+                if skill.digest is not None:
+                    raise ValueError("a skill's `digest` is set at submit, not by the submitter")
+                if isinstance(skill, HarborSkillRef) and skill.source is not None:
+                    raise ValueError("a skill's `source` is set at submit, not by the submitter")
         source = registered_agent_source(target)
         if isinstance(target, HarborRunnerTarget) and source is not None and "fabric_config" in target.agent_kwargs:
             raise ValueError(

@@ -455,9 +455,10 @@ target = HarborRunnerTarget(
 `HarborImportedAgentSource(import_path=...)` for a custom Harbor agent. A built-in agent takes its
 model as `model=HarborModelName(name=...)`, or as `model=HarborGatewayModel(ref=...)` for a model the
 Inference Gateway serves; an imported agent takes `model_name`. A built-in agent also takes
-`mcp_servers=[{"name": ..., "transport": ..., "url": ...}]` and `skills=[{"fileset": "workspace/fileset", "path": "folder"}]` (each a
-FileSet folder that holds a `SKILL.md`, copied at submit) for the run, with no agent to
-register; these MCP servers carry no secrets. Pass the agent's constructor arguments as
+`mcp_servers=[{"name": ..., "transport": ..., "url": ...}]` and `skills=[...]` for the run, with no
+agent to register; these MCP servers carry no secrets. Each skill is `{"skill": "workspace/name"}`, a
+Skill registered with `nemo agents skills create`, or `{"fileset": "workspace/fileset", "path": "folder"}`,
+a FileSet folder that holds a `SKILL.md`; both are copied at submit. Pass the agent's constructor arguments as
 `agent_kwargs` (a JSON mapping, Harbor's `--ak key=value`). Do not put secrets
 in `agent_kwargs`: Harbor persists them unredacted across the job directory and
 needs the real value to run. Credential-shaped plaintext is rejected at submit

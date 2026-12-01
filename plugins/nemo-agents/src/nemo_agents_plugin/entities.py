@@ -59,10 +59,16 @@ from nemo_helix_plugin.agents.types import (
     EnvironmentSpecInline as EnvironmentSpecInline,
 )
 from nemo_helix_plugin.agents.types import (
+    FilesetSkillSource as FilesetSkillSource,
+)
+from nemo_helix_plugin.agents.types import (
     McpFulfillment as McpFulfillment,
 )
 from nemo_helix_plugin.agents.types import (
     ModelProviderOverride as ModelProviderOverride,
+)
+from nemo_helix_plugin.agents.types import (
+    SkillInline as SkillInline,
 )
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity import NemoEntity
@@ -230,6 +236,16 @@ class AgentEnvironment(NemoEntity, AgentEnvironmentInline, entity_type="agent_en
     Entity type: ``agent_environment``
     The single thing an AgentDeployment references. Each part is a
     ``ref | inline | None`` union so specs can be authored once and reused.
+    """
+
+
+class Skill(NemoEntity, SkillInline, entity_type="agent_skill"):
+    """A named agent skill: a pointer to where the skill's files live.
+
+    Entity type: ``agent_skill``
+    The entity holds no skill content. Its name is the folder an agent finds the skill under, and its
+    ``source`` says where the files are: a run that names the skill copies them from there when it is
+    submitted.
     """
 
 
