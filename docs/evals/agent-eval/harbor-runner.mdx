@@ -636,6 +636,8 @@ completed
   (matching `KEY`, `SECRET`, `TOKEN` but not `TOKENS`, `PASSWORD`, `CREDENTIAL` or `AUTH`,
   case-insensitively, such as `TOKENIZERS_PARALLELISM`), since Harbor would mask them in `config.json` and scrub their values from every
   trial file.
+- **`mcp_servers`** — MCP servers the agent gets in every trial; see
+  [Give an agent MCP servers](#give-an-agent-mcp-servers).
 
 <Warning>
 
@@ -655,7 +657,8 @@ HarborRuntimeConfig  (on the platform, HarborRunnerTarget.source fills the three
         ├─ agent_import_path   → Harbor AgentConfig.import_path   (source.import_path; overrides agent_name)
         ├─ agent_model_name    → Harbor AgentConfig.model_name    (source.model; source.model_name for an imported agent)
         ├─ agent_kwargs        → Harbor AgentConfig.kwargs
-        └─ env_secrets/env_vars → Harbor AgentConfig.env ({NAME: "${<source var>}"} + literals)
+        ├─ env_secrets/env_vars → Harbor AgentConfig.env ({NAME: "${<source var>}"} + literals)
+        └─ mcp_servers         → Harbor AgentConfig.mcp_servers   (source.mcp_servers)
                                        │
                                        ▼
                      Harbor AgentFactory constructs
@@ -735,6 +738,48 @@ above is an explicit reproducibility pin, not a platform-wide default.
 
 For a complete runnable example, see the
 [Harbor taskset evaluation notebook](https://github.com/NVIDIA-NeMo/nemo-helix/blob/main/plugins/nemo-evals/examples/harbor_taskset/harbor_taskset_e2e.ipynb).
+
+### Give an agent MCP servers
+
+A task can declare MCP servers in its `task.toml`. A run can also give its agent MCP servers, for
+every task, without changing the tasks and without registering an agent:
+
+```python
+from nemo_evals.jobs.agent_spec import HarborBuiltinAgentSource, HarborModelName, HarborRunnerTarget
+
+target = HarborRunnerTarget(
+    source=HarborBuiltinAgentSource(
+        name="codex",
+        model=HarborModelName(name="gpt-5.6-luna"),
+        mcp_servers=[
+            {"name": "docs", "transport": "streamable-http", "url": "https://mcp.example.com/mcp"},
+            {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/app"]},
+        ],
+    ),
+)
+```
+
+As JSON, the same `source` is `{"name": "codex", "model": {"name": ...}, "mcp_servers": [...]}`.
+`mcp_servers` belongs to a built-in agent's `source`. A registered agent lists its MCP servers in its
+own configuration, and an imported agent takes none.
+
+Each server has the fields of a task's `[[environment.mcp_servers]]`: a `name`, a `transport` (`sse`,
+the default, `streamable-http` or `stdio`), and a `url`, or for `stdio` a `command` with `args`. The
+agent gets them on top of the servers its task declares; a server named like a task's replaces it.
+
+- A `stdio` server's command runs in the task container, so the task's image must have it.
+- Harbor gives an MCP server no environment variables and no headers, so these servers carry no
+  secrets, and a credential in a `url` or in `args` is refused. An MCP server that needs a secret
+  belongs to a registered agent.
+- The agent reaches a `url` server from the task's container, so the server's host must be one the
+  container can reach. A task that restricts network access must allow the host itself. On
+  Kubernetes, the run's sandbox profile must allow it too; see
+  [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
+- The agent must support MCP servers. `oracle`, `nop` and `aider` don't, and submit refuses a run
+  that gives them one.
+
+In a standalone SDK run, set them on the config: `HarborRuntimeConfig(mcp_servers=[...])`. There they
+apply to whichever agent the config selects.
 
 ### Run a closed-book evaluation
 
@@ -1037,6 +1082,8 @@ The SDK stores the cache stamp in `jobs_dir/<job_name>/.nemo-eval-harbor-cache.j
 - **`options`** — SHA-256 of result-affecting `HarborRuntimeConfig` fields, including `agent_kwargs`;
   must match exactly.
 - **`agent`** — digest of `agent_dir` contents, or `"<none>"` when unset; must match exactly.
+- **`mcp_servers`** — digest of the MCP servers as given, or `"<none>"` when unset; must match
+  exactly. A stamp written before this field existed matches a run that sets none.
 - **`tasks`** — every requested task digest must match; extra cached tasks are ignored. Cached A, B, C
   can serve A, but cached A cannot serve A and B.
 - **Scoring and scheduling settings** — `reward_key`, selected metrics, `quiet`, and

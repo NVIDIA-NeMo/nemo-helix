@@ -100,6 +100,7 @@ def test_openhands_request_is_valid_once_the_task_source_supplies_the_taskset(tm
     assert request.spec.target.source.model_dump(exclude_none=True) == {
         "name": "openhands",
         "model": {"ref": "default/nvidia-nemotron-3-5-super-vl-120b-a12b"},
+        "mcp_servers": [],
     }
     assert request.spec.target.model_dump(mode="json")["env_secrets"] == {"LLM_API_KEY": "evals-inference-key"}
 
@@ -138,6 +139,7 @@ def test_guide_closed_book_fragment_makes_the_openhands_request_closed_book(tmp_
     assert request.spec.target.source.model_dump(exclude_none=True) == {
         "name": "openhands",
         "model": {"ref": "default/nemotron-super-closed-book"},
+        "mcp_servers": [],
     }
 
 

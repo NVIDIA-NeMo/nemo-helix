@@ -389,6 +389,7 @@ Save as `openhands-run.json`:
 - `max_retries: 1`: a trial that errors, such as a failed agent install, reruns once in a new sandbox. Agent or verifier timeouts, auth errors and unknown models aren't retried.
 - `execution` is required. `{}` uses the deployment's defaults.
 - The task source on the command line supplies `spec.tasks`.
+- To give the agent MCP servers for this run, add `mcp_servers` to `source`; see [Give an agent MCP servers](/documentation/evaluate-models/agent-eval/harbor-runner#give-an-agent-mcp-servers).
 
 <Note>
 
