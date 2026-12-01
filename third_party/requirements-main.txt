@@ -2486,7 +2486,7 @@ opensandbox==1.2.0 ; (platform_machine == 'arm64' and sys_platform == 'darwin') 
     --hash=sha256:15a0f3c3245018afa43b75fb14e892a64c2c8807276a0fdaf2a1a469f5e214ea \
     --hash=sha256:e7936d0bf3f7defa4e26571b0634089b4c3eb15d023909f6da9d940b95736c54
     # via nemo-sandboxed-gym
-openshell @ https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl ; (platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') \
+openshell==0.1.6 ; (platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') \
     --hash=sha256:a0c5b0e9954ffdbdb4d34110d4a9d0d2dc57579a53e4a67372e0f8dd3b75cd81
     # via
     #   nemo-deployments-plugin
@@ -4284,6 +4284,7 @@ uvicorn==0.52.1 ; (platform_machine == 'arm64' and sys_platform == 'darwin') or 
     #   mlflow-skinny
     #   nemo-fabric-collector
     #   nemo-helix
+    #   nemo-helix-plugin
     #   nemo-safe-synthesizer-plugin
     #   nemo-sandboxed-gym
     #   nemohelix
