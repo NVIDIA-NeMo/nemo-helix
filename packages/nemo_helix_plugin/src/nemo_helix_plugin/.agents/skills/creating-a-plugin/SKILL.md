@@ -72,8 +72,10 @@ Every plugin route needs an authz rule — the `@scope.read`/`.write` scope gate
 
 **Step 4: Install editable**
 
+Install the plugin, plus `nemo-helix[all]` for the `nemo` CLI and platform used in Step 5. Keep `nemo-helix` out of the plugin's runtime dependencies.
+
 ```bash
-uv pip install -e .
+uv pip install -e . "nemo-helix[all]"
 ```
 
 **Step 5: Start and test**
@@ -96,7 +98,7 @@ dependencies = ["nemo-helix-plugin", "pydantic>=2.0.0"]
 # Optional: install the `nemo` CLI and platform for local development.
 # A plugin must not depend on `nemo-helix` at runtime.
 [dependency-groups]
-dev = ["nemo-helix"]
+dev = ["nemo-helix[all]"]
 
 [project.entry-points."nemo.services"]
 my-plugin = "nemo_my_plugin.service:MyService"
