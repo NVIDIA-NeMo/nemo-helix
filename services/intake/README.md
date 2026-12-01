@@ -223,6 +223,35 @@ Read it back:
 curl -i "http://127.0.0.1:8000/apis/intake/v2/workspaces/default/spans?filter[session_id]=sample-session"
 ```
 
+### Filter spans and traces by attributes
+
+Use the existing `filter` parameter to match stored span attribute key/value pairs:
+
+```bash
+curl -G 'http://127.0.0.1:8000/apis/intake/v2/workspaces/default/spans' \
+  --data-urlencode 'filter={"attributes":{"label.source":"relay","label.task":"pick-place"}}'
+curl -G 'http://127.0.0.1:8000/apis/intake/v2/workspaces/default/traces' \
+  --data-urlencode 'filter={"attributes":{"label.source":"relay","label.task":"pick-place"}}'
+```
+
+Dotted keys are literal stored attribute names. Bracket notation also works:
+`filter[attributes][label.source]=relay`. Combine attributes with existing filters,
+for example `session_id`, in the same JSON object. Values use exact, type-sensitive
+equality: JSON numbers match the numeric bag, booleans match the boolean bag, and
+strings match the string bag. Bracket values are strings; use JSON for numbers or
+booleans. Missing keys never match zero, `false`, or an empty string. Null, arrays,
+non-equality operators, OR, and NOT are not supported.
+
+All pairs must match on **one live span**. Trace filtering can match a child span;
+root-only filters such as `status` and `started_at` keep their existing meaning.
+Filtering happens before counting and pagination, in every response mode. Trace
+rollups still include **all** live spans, not just matching spans. Span groups use
+the same attribute filters and count only matching spans.
+
+Keys address the stored typed attribute bags. Source aliases consumed during
+normalization and fields nested inside serialized JSON payloads are not searched;
+use existing semantic filters such as `model` for normalized fields.
+
 Seed an Experiment rollup and read it back:
 
 ```bash

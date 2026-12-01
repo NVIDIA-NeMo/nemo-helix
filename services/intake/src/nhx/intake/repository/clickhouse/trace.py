@@ -14,6 +14,7 @@ from math import isfinite
 from typing import Any
 
 from nhx.common.api.common import PaginatedResult
+from nhx.intake.repository.clickhouse.attribute_filters import raw_attribute_where
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseExternalData, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.trace import TraceAmbiguousError, TraceRepository
@@ -132,6 +133,7 @@ class ClickHouseTraceRepository(TraceRepository):
             trace_index_table,
             filters,
             mode="summary",
+            spans_table=spans_table,
         )
 
         total_results = int(
@@ -245,6 +247,7 @@ class ClickHouseTraceRepository(TraceRepository):
             trace_index_table=trace_index_table,
             filters=filters,
             bucket=bucket,
+            spans_table=spans_table,
         )
         # Reuses the same per-trace span rollup as trace hydration, rescoped from a
         # page of trace refs to whatever the filter selected.
@@ -447,8 +450,9 @@ def _trace_index_sql(
     filters: TraceListFilter,
     *,
     mode: TraceMode,
+    spans_table: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    where_sql, parameters = _trace_index_where(filters, qualifier="trace_roots")
+    where_sql, parameters = _trace_index_where(filters, qualifier="trace_roots", spans_table=spans_table)
     select_columns, select_parameters = _trace_index_select_columns(mode=mode)
     parameters.update(select_parameters)
     query = f"""
@@ -589,7 +593,9 @@ _TRACE_INDEX_FILTER_COLUMNS = {
 }
 
 
-def _trace_index_where(filters: TraceListFilter, *, qualifier: str) -> tuple[str, dict[str, Any]]:
+def _trace_index_where(
+    filters: TraceListFilter, *, qualifier: str, spans_table: str | None = None
+) -> tuple[str, dict[str, Any]]:
     def column(name: str) -> str:
         return f"{qualifier}.{name}"
 
@@ -622,6 +628,26 @@ def _trace_index_where(filters: TraceListFilter, *, qualifier: str) -> tuple[str
         parameter_name = f"filter_{field}"
         clauses.append(f"{column(filter_column)} = %({parameter_name})s")
         parameters[parameter_name] = value
+
+    if filters.raw_attribute_filters:
+        if spans_table is None:
+            raise ValueError("Span attribute filtering requires the spans table.")
+        raw_clauses, raw_parameters = raw_attribute_where(filters.raw_attribute_filters)
+        parameters.update(raw_parameters)
+        span_clauses = ["workspace = %(workspace)s", "is_deleted = 0", *raw_clauses]
+        # Restrict by session/trace when supplied, but not root time or status:
+        # attributes may be on a child span with a different timestamp/status.
+        if filters.session_id is not None:
+            span_clauses.append("session_id = %(session_id)s")
+        if filters.trace_ids is not None:
+            span_clauses.append("trace_id IN %(trace_ids)s")
+        if filters.source_format is not None:
+            span_clauses.append("source_format = %(source_format)s")
+        clauses.append(
+            f"({column('source_format')}, {column('trace_id')}, {column('session_id')}) IN "
+            f"(SELECT source_format, trace_id, session_id FROM {spans_table} FINAL "
+            f"WHERE {' AND '.join(span_clauses)})"
+        )
 
     return " AND ".join(clauses), parameters
 
@@ -727,10 +753,11 @@ def _metric_roots_sql(
     trace_index_table: str,
     filters: TraceListFilter,
     bucket: TraceMetricBucket,
+    spans_table: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Build the deduplicated root-span CTE the metric buckets group over."""
 
-    where_sql, parameters = _trace_index_where(filters, qualifier="trace_roots")
+    where_sql, parameters = _trace_index_where(filters, qualifier="trace_roots", spans_table=spans_table)
     query = f"""
         SELECT
             trace_roots.workspace AS workspace,
