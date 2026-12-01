@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from datetime import datetime
 from typing import Annotated, Any, Literal, NotRequired, Self, TypeAlias, TypedDict
 
@@ -33,6 +34,17 @@ from pydantic import (
 JsonMap: TypeAlias = dict[str, Any]
 JsonObject: TypeAlias = JsonMap
 StringMap: TypeAlias = dict[str, str]
+
+GatewayReadTimeoutSeconds: TypeAlias = Annotated[
+    int | None,
+    Field(
+        strict=True,
+        ge=1,
+        le=int(sys.float_info.max),  # The HTTP transport uses a floating-point deadline.
+        description="Maximum seconds between upstream reads. When unset, use the gateway default.",
+        json_schema_extra={"type": ["integer", "null"]},  # Preserve null through OpenAPI union normalization.
+    ),
+]
 
 DeploymentStatus: TypeAlias = Literal["pending", "starting", "running", "failed", "deleting"]
 DeploymentMode: TypeAlias = Literal["subprocess", "docker", "k8s", "openshell"]
@@ -378,6 +390,7 @@ class AgentDeployment(EntityMetadata):
     """A running, pending, failed, or deleting deployment of an Agent."""
 
     agent: str = Field(default="", description="Name of the Agent entity this deployment is for.")
+    gateway_read_timeout_seconds: GatewayReadTimeoutSeconds = None
     config: JsonMap = Field(
         default_factory=dict,
         description="Resolved agent config used by the deployment.",
@@ -558,6 +571,7 @@ class CreateDeploymentRequest(BaseModel):
     """Request body for ``POST /v2/workspaces/{workspace}/deployments``."""
 
     agent: str = Field(description="Name of the Agent to deploy.")
+    gateway_read_timeout_seconds: GatewayReadTimeoutSeconds = None
     name: str | None = Field(
         default=None,
         description="Optional deployment name.  Auto-generated from agent name + random suffix if omitted.",

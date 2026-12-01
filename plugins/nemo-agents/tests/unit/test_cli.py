@@ -1223,6 +1223,8 @@ def test_deploy_forwards_environment_ref() -> None:
                 "subprocess",
                 "--environment",
                 "default/env1",
+                "--gateway-read-timeout-seconds",
+                "900",
                 "--no-wait",
             ],
         )
@@ -1233,6 +1235,7 @@ def test_deploy_forwards_environment_ref() -> None:
     body = _j.loads(captured["body"])
     assert body["agent"] == "a1"
     assert body["environment"] == "default/env1"
+    assert body["gateway_read_timeout_seconds"] == 900
 
 
 def _deployment_modes(subprocess_enabled: bool, *, default_image: bool) -> dict[str, Any]:

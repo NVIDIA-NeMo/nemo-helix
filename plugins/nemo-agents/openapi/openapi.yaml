@@ -3072,6 +3072,15 @@ components:
           title: Agent
           description: Name of the Agent entity this deployment is for.
           default: ''
+        gateway_read_timeout_seconds:
+          type:
+          - integer
+          - 'null'
+          title: Gateway Read Timeout Seconds
+          description: Maximum seconds between upstream reads. When unset, use the
+            gateway default.
+          maximum: 1.7976931348623157e+308
+          minimum: 1.0
         config:
           additionalProperties: true
           type: object
@@ -3839,6 +3848,15 @@ components:
           type: string
           title: Agent
           description: Name of the Agent to deploy.
+        gateway_read_timeout_seconds:
+          type:
+          - integer
+          - 'null'
+          title: Gateway Read Timeout Seconds
+          description: Maximum seconds between upstream reads. When unset, use the
+            gateway default.
+          maximum: 1.7976931348623157e+308
+          minimum: 1.0
         name:
           title: Name
           description: Optional deployment name.  Auto-generated from agent name +
