@@ -42,12 +42,8 @@ RUN --mount=from=golang:1.27.4,source=/usr/local/go,target=/usr/local/go,readonl
     --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=bind,source=docker/scripts/update-python-trust.py,target=/tmp/update-python-trust.py,readonly \
     --mount=type=bind,source=docker/scripts/collect-go-module-sources.py,target=/tmp/collect-go-module-sources.py,readonly \
-    GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py
-
-# Ray carries its own aiohttp, independent of the fixed top-level lock pin.
-RUN --mount=type=bind,source=docker/scripts/refresh-shadowed-python-package.py,target=/tmp/refresh-shadowed-python-package.py,readonly \
-    /opt/gym-venv/bin/python /tmp/refresh-shadowed-python-package.py \
-        --package aiohttp --ray-root /opt/gym-venv
+    GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py \
+        --refresh-ray-aiohttp-from /opt/gym-venv
 
 FROM cpu-tasks AS runtime
 COPY --from=gym-builder /usr/share/nemo-helix/source-distributions/rebuilt-wandb/ /usr/share/nemo-helix/source-distributions/rebuilt-wandb/

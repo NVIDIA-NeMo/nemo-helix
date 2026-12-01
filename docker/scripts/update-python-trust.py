@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Update Python CA bundles and verify or rebuild wandb-core with patched Go."""
+"""Update Python CA bundles, included package copies, and embedded Go clients."""
 
 import argparse
 import base64
@@ -43,6 +43,22 @@ ROOTS = (
 SOURCE_OUTPUT = Path("/usr/share/nemo-helix/source-distributions/rebuilt-wandb")
 CACHE_ROOTS = (Path("/opt/uv_cache"), Path("/home/ubuntu/.cache/uv"))
 FIXED_PACKAGES = {"certifi": "2026.10.19", "pip": "26.2.2", "uv": "0.13.4"}
+MINIMUM_VERSIONS = {"certifi": FIXED_PACKAGES["certifi"], "aiohttp": "3.14.5"}
+RAY_VENDOR_PATH = Path("ray/_private/runtime_env/agent/thirdparty_files")
+# Python 3.13 Gym locks supply this dependency closure. attrs also ships attr.
+AIOHTTP_PACKAGES = (
+    "aiohappyeyeballs",
+    "aiosignal",
+    "attrs",
+    "frozenlist",
+    "idna",
+    "multidict",
+    "propcache",
+    "yarl",
+    "aiohttp",
+)
+PACKAGE_MODULES: dict[str, tuple[str, ...]] = {name: (name,) for name in (*AIOHTTP_PACKAGES, "certifi")}
+PACKAGE_MODULES["attrs"] = ("attr", "attrs")
 # W&B 0.31.1 requires Go 1.27.4; keep every Docker rebuild mount aligned.
 WANDB_GO_VERSION = "1.27.4"
 
@@ -142,6 +158,118 @@ def update_bundles(python: Path) -> None:
             ],
             check=True,
         )
+
+
+def numeric_version(version: str) -> tuple[int, ...]:
+    # These two pinned packages use numeric release versions; reject prereleases.
+    return tuple(int(part) for part in version.split("."))
+
+
+def distribution_info(site: Path, package: str) -> tuple[Path, str]:
+    candidates = list(site.glob(f"{package}-*.dist-info"))
+    if len(candidates) != 1:
+        raise ValueError(f"Expected one {package} distribution in {site}, found {len(candidates)}")
+    info = candidates[0]
+    distribution = importlib.metadata.PathDistribution(info)
+    if distribution.metadata["Name"].lower() != package:
+        raise ValueError(f"Unexpected distribution name in {info}")
+    return info, distribution.version
+
+
+def ray_targets(roots: list[Path]) -> list[Path]:
+    targets = {
+        info.parent
+        for root in roots
+        for info in root.rglob("aiohttp-*.dist-info")
+        if info.parent.as_posix().endswith("/" + RAY_VENDOR_PATH.as_posix())
+    }
+    if not targets:
+        raise ValueError("No Ray-vendored aiohttp distributions found")
+    return sorted(targets)
+
+
+def remove_package_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def refresh_distribution(source: Path, target: Path, package: str) -> str:
+    """Copy fixed code and metadata, detaching old cached/shared package files."""
+    source, target = source.resolve(), target.resolve()
+    for module in PACKAGE_MODULES[package]:
+        source_package, target_package = source / module, target / module
+        if (
+            source == target
+            or source_package.is_relative_to(target_package)
+            or target_package.is_relative_to(source_package)
+        ):
+            raise ValueError("Source and target package directories must not overlap")
+    info, version = distribution_info(source, package)
+    if package in MINIMUM_VERSIONS and numeric_version(version) < numeric_version(MINIMUM_VERSIONS[package]):
+        raise ValueError(f"Source {package} {version} is older than {MINIMUM_VERSIONS[package]}")
+    if not all((source / module).is_dir() for module in PACKAGE_MODULES[package]) or not target.is_dir():
+        raise ValueError("Source package and target site-packages must exist")
+    # Remove stale metadata as well as code. Preserve unrelated distributions.
+    for old in target.glob(f"{package}-*.dist-info"):
+        remove_package_path(old)
+    for name in (*PACKAGE_MODULES[package], f"{package}.libs"):
+        remove_package_path(target / name)
+        if (source / name).exists():
+            shutil.copytree(source / name, target / name)
+    shutil.copytree(info, target / info.name)
+    _, installed_version = distribution_info(target, package)
+    if installed_version != version:
+        raise RuntimeError(f"Replacement version mismatch in {target}")
+    return version
+
+
+def verify_import(target: Path, package: str, version: str, python: Path = Path(sys.executable)) -> None:
+    # A fresh process avoids reusing top-level imports. aiohttp.web also checks
+    # compatibility with bundled yarl (older versions lack query_to_pairs).
+    run_process(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "import importlib, pathlib, sys; "
+            "target = pathlib.Path(sys.argv[1]).resolve(); "
+            "sys.path.insert(0, str(target)); "
+            "module = importlib.import_module(sys.argv[2]); "
+            "assert pathlib.Path(module.__file__).resolve().is_relative_to(target); "
+            "assert module.__version__ == sys.argv[3]; "
+            "importlib.import_module('aiohttp.web') if sys.argv[2] == 'aiohttp' else None",
+            str(target),
+            package,
+            version,
+        ],
+        check=True,
+    )
+
+
+def refresh_included_packages(venv: Path, package: str, targets: list[Path]) -> None:
+    """Reuse fixed venv packages without another download or resolution step."""
+    python = venv / "bin/python"
+    source = Path(
+        check_output(
+            [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            text=True,
+        ).strip()
+    )
+    packages = AIOHTTP_PACKAGES if package == "aiohttp" else (package,)
+    # Require a complete, fixed source set before changing any included copies.
+    for name in packages:
+        _, version = distribution_info(source, name)
+        if name in MINIMUM_VERSIONS and numeric_version(version) < numeric_version(MINIMUM_VERSIONS[name]):
+            raise ValueError(f"Source {name} {version} is older than {MINIMUM_VERSIONS[name]}")
+        if not all((source / module).is_dir() for module in PACKAGE_MODULES[name]):
+            raise ValueError(f"Source package is incomplete: {name}")
+    for target in targets:
+        for name in packages:
+            version = refresh_distribution(source, target, name)
+            print(f"Refreshed {name} {version} in {target}", flush=True)
+        verify_import(target, package, version, python)
 
 
 def download_sdist(version: str, destination: Path) -> Path:
@@ -253,6 +381,16 @@ def main() -> None:
     parser.add_argument(
         "--bundles-only", action="store_true", help="Update Python bundles without rebuilding Go clients"
     )
+    parser.add_argument(
+        "--refresh-system-certifi-from",
+        type=Path,
+        help="Copy fixed certifi from this venv into the NGC system site-packages",
+    )
+    parser.add_argument(
+        "--refresh-ray-aiohttp-from",
+        type=Path,
+        help="Copy this Gym venv's fixed aiohttp dependency set into Ray's bundled copies",
+    )
     args = parser.parse_args()
     SOURCE_OUTPUT.mkdir(parents=True, exist_ok=True)
     roots = args.root or [Path(root) for root in ROOTS]
@@ -260,6 +398,25 @@ def main() -> None:
     for python in python_environments(roots):
         update_bundles(python)
         update_ensurepip(python)
+    # Opt-in on the existing image invocations: do not change unrelated images
+    # that use this helper with different Ray or Python dependency sets.
+    if args.refresh_system_certifi_from:
+        targets = [
+            info.parent
+            for root in roots
+            for info in root.rglob("certifi-*.dist-info")
+            if info.parent.name == "dist-packages" and re.fullmatch(r"python\d+\.\d+", info.parent.parent.name)
+        ]
+        if not targets:
+            raise ValueError("No system certifi distribution found")
+        refresh_included_packages(args.refresh_system_certifi_from, "certifi", sorted(set(targets)))
+    if args.refresh_ray_aiohttp_from:
+        gym_roots = [args.refresh_ray_aiohttp_from, *(root for root in roots if root.name == "gym_venvs")]
+        refresh_included_packages(
+            args.refresh_ray_aiohttp_from,
+            "aiohttp",
+            ray_targets([*gym_roots, *CACHE_ROOTS]),
+        )
     if args.bundles_only:
         return
     # Include the caches that supply symlinked RL and Gym environments.
