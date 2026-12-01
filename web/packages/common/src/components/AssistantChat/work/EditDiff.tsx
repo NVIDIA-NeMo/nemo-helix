@@ -232,7 +232,9 @@ export const EditDiff = ({ after, before, path, suffix = '' }: EditDiffProps) =>
   const language = getLanguageFromFilePath(path) ?? 'text';
   const beforeText = useMemo(() => splitDiffLines(before ?? '').join('\n'), [before]);
   const afterText = useMemo(() => splitDiffLines(after ?? '').join('\n'), [after]);
-  const rows = useMemo(() => getDiffRows(beforeText, afterText), [afterText, beforeText]);
+  // `getDiffRows` splits the text itself; diffing the already-split text would drop a second
+  // trailing newline and hide a deleted blank line.
+  const rows = useMemo(() => getDiffRows(before ?? '', after ?? ''), [after, before]);
   const beforeHighlight = useHighlight(beforeText, language);
   const afterHighlight = useHighlight(afterText, language);
   const showBefore = Boolean(before);

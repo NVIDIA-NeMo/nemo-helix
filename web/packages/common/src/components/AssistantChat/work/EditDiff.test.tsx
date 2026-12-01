@@ -66,6 +66,15 @@ describe('EditDiff', () => {
     expect(getRows('after', 'filler')).toHaveLength(0);
   });
 
+  it('shows a deleted trailing blank line', async () => {
+    await renderSettledDiff({ after: 'a\n', before: 'a\n\n', path: 'notes.txt' });
+
+    expect(getRows('before', 'context')).toHaveLength(1);
+    expect(getRows('before', 'change')).toHaveLength(1);
+    expect(getRows('after', 'context')).toHaveLength(1);
+    expect(getRows('after', 'filler')).toHaveLength(1);
+  });
+
   it('folds unchanged lines far from the change into a gap row in both panels', async () => {
     const lines = Array.from({ length: 20 }, (_, index) => `line ${index}`);
     const changed = [...lines];
