@@ -1460,3 +1460,107 @@ describe('NewAgentModal deploy after create', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('NewAgentModal remote endpoint tab', () => {
+  const openRemoteTab = async (dialog: HTMLElement) => {
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Remote endpoint' }));
+    await within(dialog).findByRole('textbox', { name: 'Base URL' });
+  };
+
+  it('registers a remote-agent config named after the agent, then deploys it', async () => {
+    const user = userEvent.setup();
+    const { created, deployments } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openRemoteTab(dialog);
+    await user.type(
+      within(dialog).getByRole('textbox', { name: 'Base URL' }),
+      'https://agent.example.com/v1'
+    );
+    await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'support-agent');
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]).toEqual({
+      name: 'support-agent',
+      config: {
+        config_format: 'nemo-agents-spec-v1',
+        name: 'support-agent',
+        default_harness: 'remote-agent',
+        harnesses: {
+          'remote-agent': {
+            kind: 'remote-agent',
+            settings: { base_url: 'https://agent.example.com/v1', api_type: 'openai-responses' },
+          },
+        },
+        models: { default: { provider: 'remote', model: 'support-agent' } },
+        telemetry: { enabled: false },
+      },
+    });
+    await waitFor(() =>
+      expect(deployments).toEqual([{ agent: 'support-agent', deployment_mode: 'subprocess' }])
+    );
+    expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
+  });
+
+  it('registers with the chosen API type and model name', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openRemoteTab(dialog);
+    await user.type(
+      within(dialog).getByRole('textbox', { name: 'Base URL' }),
+      'http://localhost:9000/v1'
+    );
+    await user.click(within(dialog).getByRole('combobox', { name: 'API type' }));
+    await user.click(await screen.findByRole('option', { name: 'Anthropic Messages' }));
+    await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'support-agent');
+    await user.type(within(dialog).getByRole('textbox', { name: 'Model' }), 'claude-agent');
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]?.config).toMatchObject({
+      harnesses: { 'remote-agent': { settings: { api_type: 'anthropic-messages' } } },
+      models: { default: { model: 'claude-agent' } },
+    });
+  });
+
+  it('holds Register until the base URL is http or https, and says why once the field is left', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openRemoteTab(dialog);
+    await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'support-agent');
+    const baseUrl = within(dialog).getByRole('textbox', { name: 'Base URL' });
+    await user.type(baseUrl, 'agent.example.com/v1');
+    await user.tab();
+
+    expect(
+      await within(dialog).findByText('Enter a URL that starts with http:// or https://.')
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    await user.clear(baseUrl);
+    await user.type(baseUrl, 'https://agent.example.com/v1');
+
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
+    );
+    expect(created).toEqual([]);
+  });
+
+  it('says that endpoints needing an API key are not supported yet', async () => {
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openRemoteTab(dialog);
+
+    expect(
+      within(dialog).getByText(/Endpoints that need an API key are not supported here yet/)
+    ).toBeInTheDocument();
+  });
+});

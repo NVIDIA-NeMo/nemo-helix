@@ -54,6 +54,11 @@ import {
   githubTokenSecretDefaults,
   parseGitHubSource,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/github';
+import {
+  buildRemoteAgentConfig,
+  isRemoteBaseUrl,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/remote';
+import { RemoteEndpointFields } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/RemoteEndpointFields';
 import type {
   NewAgentModalProps,
   NewAgentTab,
@@ -153,11 +158,19 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     reset: resetRepoMutation,
   } = useCreateAgentFromGitHub({ onSuccess: onAgentCreated });
 
-  const isPending = isUploading || isImporting;
+  const {
+    mutateAsync: registerRemoteAgent,
+    error: remoteCreateError,
+    isPending: isRegisteringRemote,
+    reset: resetRemoteMutation,
+  } = useAgentsRegisterAgent({ mutation: { onSuccess: onAgentCreated } });
+
+  const isPending = isUploading || isImporting || isRegisteringRemote;
   const onUploadTab = tab === 'upload';
   const onGitHubTab = tab === 'github';
   const onTracesTab = tab === 'imported-traces';
-  const onCreateTab = onUploadTab || onGitHubTab || onTracesTab;
+  const onRemoteTab = tab === 'remote-endpoint';
+  const onCreateTab = onUploadTab || onGitHubTab || onTracesTab || onRemoteTab;
 
   const formDefaults = {
     ...UPLOAD_AGENT_FORM_DEFAULTS,
@@ -200,6 +213,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const watchedSecretKey = useWatch({ control, name: 'secretKey' });
   const watchedDeploy = useWatch({ control, name: 'deploy' });
   const watchedDefaultModel = useWatch({ control, name: 'defaultModel' });
+  const watchedRemoteBaseUrl = useWatch({ control, name: 'remoteBaseUrl' });
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
   const parsedRepo = useMemo((): { source?: GitHubAgentSource; problem?: string } => {
@@ -226,6 +240,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     resetMutation();
     resetRepoMutation();
     resetTracedMutation();
+    resetRemoteMutation();
     resetForm(formDefaults);
     deployAfterCreate.current = null;
     setEntries([]);
@@ -360,6 +375,21 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     const defaultModel = needsModel ? formData.defaultModel || undefined : undefined;
     deployAfterCreate.current = deployOnCreate.plan(formData);
     try {
+      if (onRemoteTab) {
+        await registerRemoteAgent({
+          workspace,
+          data: {
+            name,
+            config: buildRemoteAgentConfig({
+              name,
+              baseUrl: formData.remoteBaseUrl,
+              apiType: formData.remoteApiType,
+              model: formData.remoteModel,
+            }),
+          },
+        });
+        return;
+      }
       if (onGitHubTab) {
         if (!repoSource) return;
         await createAgentFromRepo({
@@ -404,7 +434,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     ? repoError
     : onTracesTab
       ? tracedCreateError
-      : (selectionError ?? createError);
+      : onRemoteTab
+        ? remoteCreateError
+        : (selectionError ?? createError);
   const errorMessage =
     typeof failure === 'string'
       ? failure
@@ -452,6 +484,22 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     />
   ) : null;
 
+  const nameField = (
+    <ControlledTextInput
+      useControllerProps={{ control, name: 'name' }}
+      label="Name"
+      formFieldProps={{
+        slotHelp: agentNameError ? undefined : agentPreview ? (
+          <>
+            Your agent will be created as <span className="text-primary">{agentPreview}</span>
+          </>
+        ) : undefined,
+        slotError: agentNameError,
+        status: agentNameError ? 'error' : undefined,
+      }}
+    />
+  );
+
   const deployFields = (
     <DeployOnCreateFields
       deployOnCreate={deployOnCreate}
@@ -485,7 +533,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             ? !repoSource || awaitingDeployModes || awaitingModel
             : onTracesTab
               ? !tracedAgent
-              : entries.length === 0 || awaitingDeployModes || awaitingModel
+              : onRemoteTab
+                ? !isRemoteBaseUrl(watchedRemoteBaseUrl ?? '') || awaitingDeployModes
+                : entries.length === 0 || awaitingDeployModes || awaitingModel
         }
         slotFooterRight={
           onCreateTab ? undefined : (
@@ -507,6 +557,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             <TabsTrigger value="upload">Register with code upload</TabsTrigger>
             <TabsTrigger value="github">Register from GitHub</TabsTrigger>
             <TabsTrigger value="imported-traces">Register from traces</TabsTrigger>
+            <TabsTrigger value="remote-endpoint">Remote endpoint</TabsTrigger>
             <TabsTrigger value="coding-agent-prompt">Coding agent prompt</TabsTrigger>
           </TabsList>
 
@@ -650,6 +701,19 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                 />
               </Stack>
             )}
+          </TabsContent>
+
+          <TabsContent value="remote-endpoint" className="items-stretch p-0 pt-density-lg">
+            <Stack gap="density-md">
+              <RemoteEndpointFields
+                baseUrlControllerProps={{ control, name: 'remoteBaseUrl' }}
+                apiTypeControllerProps={{ control, name: 'remoteApiType' }}
+                modelControllerProps={{ control, name: 'remoteModel' }}
+                nameField={nameField}
+                modelPlaceholder={agentPreview}
+              />
+              {deployFields}
+            </Stack>
           </TabsContent>
 
           <TabsContent value="coding-agent-prompt" className="items-stretch p-0 pt-density-lg">

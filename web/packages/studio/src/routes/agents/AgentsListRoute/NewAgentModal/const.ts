@@ -3,6 +3,7 @@
 
 import { sanitizeEntityName, toValidEntityName } from '@nemo/common/src/utils/entityName';
 import { deployOnCreateFormSchema } from '@studio/api/agents/useDeployOnCreate';
+import { remoteAgentFormSchema } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/remote';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
 import { z } from 'zod';
 
@@ -12,6 +13,7 @@ export const NEW_AGENT_TABS = [
   'upload',
   'github',
   'imported-traces',
+  'remote-endpoint',
   'coding-agent-prompt',
 ] as const;
 
@@ -70,7 +72,8 @@ export const uploadAgentFormSchema = z
     secretKey: z.string().default(''),
     defaultModel: z.string().default(''),
   })
-  .merge(deployOnCreateFormSchema);
+  .merge(deployOnCreateFormSchema)
+  .merge(remoteAgentFormSchema);
 
 export const UPLOAD_AGENT_FORM_DEFAULTS = {
   name: '',
