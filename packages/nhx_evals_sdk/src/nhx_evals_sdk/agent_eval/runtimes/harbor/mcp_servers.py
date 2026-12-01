@@ -9,18 +9,61 @@ in a task's ``[[environment.mcp_servers]]``. It is its own model because Harbor 
 
 Harbor gives an MCP server a URL or a command, and nothing else: no environment variables and no headers.
 A server named here therefore can't be handed a secret, and Harbor writes what it is given to the job
-directory, so a credential in a URL or an argument is refused.
+directory, so a URL or an argument that carries a credential this module recognizes is refused. It
+recognizes a user and password in a URL, a query parameter, flag or header named like a key or a token,
+and a value shaped like an issued token. It can't recognize every secret.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, Literal, Self
+from urllib.parse import parse_qsl, urlsplit
 
 from nhx_evals_sdk.agent_eval.runtimes.harbor.agent_layer import has_url_credentials
 from nhx_evals_sdk.agent_eval.runtimes.provenance import credential_shaped_settings
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+#: An argument that names its own value: ``--flag=value``, ``NAME=value`` or ``Header: value``.
+_NAMED_ARG = re.compile(r"-{0,2}([A-Za-z][\w.-]*)\s*[=:]\s*(\S.*)", re.DOTALL)
+#: A value no credential has: a number or a switch, as in ``--token-limit 4096``.
+_PLAIN_VALUE = re.compile(r"[\d.,_]+|true|false|yes|no|on|off|none|null", re.IGNORECASE)
+
+
+def _named_values(url: str | None, args: Sequence[str]) -> Iterator[tuple[str, str, str]]:
+    """What a server's URL and arguments carry under a name, as ``(where, name, value)``.
+
+    A query parameter of the URL, an argument that names its own value, and a ``--flag`` followed by its value.
+    """
+    if url:
+        for name, value in parse_qsl(urlsplit(url).query):
+            yield "query parameter", name, value
+    flag: str | None = None
+    for arg in args:
+        named = _NAMED_ARG.fullmatch(arg)
+        if named:
+            yield "argument", named[1], named[2]
+        elif flag is not None and not arg.startswith("-"):
+            yield "argument", flag, arg
+        flag = arg.lstrip("-") if arg.startswith("-") and named is None else None
+
+
+def _credential_names(url: str | None, args: Sequence[str]) -> list[str]:
+    """The query parameters and arguments whose name says they hold a credential, such as ``apiKey`` or ``--token``.
+
+    Only names are returned, never values. ``${NAME}`` templates, numbers and switches pass.
+    """
+    found: list[str] = []
+    for where, name, value in _named_values(url, args):
+        if _PLAIN_VALUE.fullmatch(value):
+            continue
+        # `apiKey` and `x-api-key` read as `api_key`, the spelling the shared check knows.
+        words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).replace("-", "_")
+        if credential_shaped_settings({words: value}):
+            found.append(f"{where} `{name}`")
+    return list(dict.fromkeys(found))
 
 
 class HarborMcpServer(BaseModel):
@@ -63,11 +106,13 @@ class HarborMcpServer(BaseModel):
     @model_validator(mode="after")
     def _carries_no_credentials(self) -> Self:
         settings = self.model_dump(exclude={"name", "transport"}, exclude_none=True)
-        if has_url_credentials(settings) or credential_shaped_settings(settings):
+        named = _credential_names(self.url, self.args)
+        if has_url_credentials(settings) or credential_shaped_settings(settings) or named:
             raise ValueError(
                 "an MCP server's `url`, `command` and `args` are written to the job directory as they are, so "
                 "they can't hold a credential. Harbor gives a run's MCP servers no secrets; an MCP server that "
                 "needs one belongs to a registered agent."
+                + (f" Named like a credential: {', '.join(named)}." if named else "")
             )
         return self
 

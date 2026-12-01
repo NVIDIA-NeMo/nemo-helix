@@ -769,8 +769,11 @@ agent gets them on top of the servers its task declares; a server named like a t
 
 - A `stdio` server's command runs in the task container, so the task's image must have it.
 - Harbor gives an MCP server no environment variables and no headers, so these servers carry no
-  secrets, and a credential in a `url` or in `args` is refused. An MCP server that needs a secret
-  belongs to a registered agent.
+  secrets. An MCP server that needs a secret belongs to a registered agent.
+- Don't put a key in a `url` or in `args`: Harbor writes both to the job directory as they are. Submit
+  refuses the credentials it recognizes there: a user and password in a URL, a query parameter, flag
+  or header named like a key or a token (`?apiKey=...`, `--token ...`, `Authorization: ...`), and a
+  value shaped like an issued token. It can't recognize every secret.
 - The agent reaches a `url` server from the task's container, so the server's host must be one the
   container can reach. A task that restricts network access must allow the host itself. On
   Kubernetes, the run's sandbox profile must allow it too; see

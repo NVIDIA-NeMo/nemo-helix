@@ -59,6 +59,52 @@ def test_a_server_holding_a_credential_is_refused_without_echoing_it(server: dic
     assert "sk-not-a-real-key-0123" not in str(excinfo.value)
 
 
+def _url_server(query: str) -> dict[str, Any]:
+    return {"name": "search", "transport": "streamable-http", "url": f"https://mcp.example.com/mcp?{query}"}
+
+
+def _stdio_server(*args: str) -> dict[str, Any]:
+    return {"name": "search", "transport": "stdio", "command": "serve", "args": list(args)}
+
+
+@pytest.mark.parametrize(
+    ("server", "named"),
+    [
+        # With no headers and no environment to give, a key in the query string is what a user reaches for.
+        (_url_server("apiKey=opaque-value-0123"), "query parameter `apiKey`"),
+        (_url_server("v=2&access_token=opaque-value-0123"), "query parameter `access_token`"),
+        (_stdio_server("--x-api-key=opaque-value-0123"), "argument `x-api-key`"),
+        (_stdio_server("--token", "opaque-value-0123"), "argument `token`"),
+        (_stdio_server("--header", "Authorization: Bearer opaque-value-0123"), "argument `Authorization`"),
+        (_stdio_server("SERVICE_PASSWORD=opaque-value-0123"), "argument `SERVICE_PASSWORD`"),
+    ],
+)
+def test_a_value_whose_name_says_credential_is_refused_and_only_the_name_is_shown(
+    server: dict[str, Any], named: str
+) -> None:
+    """An opaque key has no shape to recognize, so the name it sits under is what gives it away."""
+    with pytest.raises(ValidationError, match="can't hold a credential") as excinfo:
+        HarborMcpServer.model_validate(server)
+    assert f"Named like a credential: {named}." in str(excinfo.value)
+    assert "opaque-value-0123" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        _url_server("version=2&topic=tokenizers"),
+        # A number or a switch under such a name is a setting, not a credential.
+        _url_server("max_tokens=4096"),
+        _stdio_server("--token-limit", "4096", "--use-auth-token=false"),
+        # `${NAME}` names a credential without carrying it.
+        _stdio_server("--api-key", "${SEARCH_API_KEY}"),
+        _stdio_server("-y", "@modelcontextprotocol/server-filesystem", "/app", "--root=/srv/data"),
+    ],
+)
+def test_ordinary_query_parameters_and_arguments_are_accepted(server: dict[str, Any]) -> None:
+    HarborMcpServer.model_validate(server)
+
+
 def test_two_servers_of_one_run_cannot_share_a_name() -> None:
     """Harbor would keep the last and drop the first without saying so."""
     servers = [{"name": "docs", "url": "https://a.example"}, {"name": "docs", "url": "https://b.example"}]
