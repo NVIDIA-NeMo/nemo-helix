@@ -98,6 +98,12 @@ class FabricRuntimeStream:
         self._stream = stream
         self._timeout_seconds = timeout_seconds
         self.streaming_method = streaming_method
+        self._result: FabricRuntimeResult | None = None
+
+    @property
+    def completed_result(self) -> FabricRuntimeResult | None:
+        """The terminal result once :meth:`result` has returned it."""
+        return self._result
 
     async def records(self) -> AsyncIterator[dict[str, Any]]:
         """Yield Relay records or native OpenAI chunks; buffered runs have neither."""
@@ -116,7 +122,8 @@ class FabricRuntimeStream:
     async def result(self) -> FabricRuntimeResult:
         """Return the authoritative terminal Fabric result for this stream."""
         if self.streaming_method is StreamingMethod.BUFFERED:
-            return await asyncio.shield(self._stream)
+            self._result = await asyncio.shield(self._stream)
+            return self._result
         try:
             result = await asyncio.wait_for(
                 self._stream.result(),
@@ -128,7 +135,8 @@ class FabricRuntimeStream:
             ) from error
         except FabricError as error:
             raise _invocation_error(error, streaming=True) from error
-        return _normalize_fabric_run_result(result)
+        self._result = _normalize_fabric_run_result(result)
+        return self._result
 
     async def aclose(self) -> None:
         """Finalize unread stream records without cancelling the harness turn."""
@@ -391,6 +399,7 @@ def _normalize_fabric_run_result(result: RunResult) -> FabricRuntimeResult:
         runtime_id=result.runtime_id,
         invocation_id=result.invocation_id,
         request_id=result.request_id,
+        usage=_to_plain_value(result.usage),
     )
 
 

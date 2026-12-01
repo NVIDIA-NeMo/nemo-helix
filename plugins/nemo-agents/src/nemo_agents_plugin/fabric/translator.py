@@ -336,10 +336,17 @@ def _apply_telemetry(fabric_config: Any, config: AgentConfig, model: ModelConfig
 
     _default_relay_extension_path(fabric_config)
 
+    observability = _relay_observability_config(config, model)
+    if fabric_config.harness is not None and fabric_config.harness.adapter_id == HARNESS_ADAPTER_IDS["remote-agent"]:
+        # Relay runs inside the remote service, so Helix records its ATIF (telemetry/remote_trajectory.py).
+        observability.pop("atif", None)
+        if "atof" not in observability and "opentelemetry" not in observability:
+            return
+
     fabric_config.enable_relay(
         project=telemetry.project,
         output_dir=telemetry.output_dir,
-        observability=_relay_observability_config(config, model),
+        observability=observability,
     )
 
 

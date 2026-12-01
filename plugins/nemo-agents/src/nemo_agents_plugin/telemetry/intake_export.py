@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from nemo_agents_plugin.agent_config import TelemetryConfig
+from nemo_agents_plugin.telemetry.remote_trajectory import REMOTE_AGENT_ADAPTER_ID
 from nemo_fabric import Fabric
 from pydantic import ValidationError
 
@@ -33,13 +34,16 @@ INTAKE_ATIF_INGEST_PATH = "/apis/intake/v2/workspaces/{workspace}/ingest/atif"
 
 
 def supports_intake_atif_export(config: dict[str, Any], *, base_dir: Path | None = None) -> bool:
-    """Whether the agent's adapter declares that Relay can export ATIF for it.
+    """Whether the agent's ATIF trajectory can be exported to the wired destination.
 
     Adapters advertise this in their descriptor's ``telemetry.providers``, and
     Fabric rejects a relay configuration outright for one that does not -- so
     wiring without asking turns "this agent cannot be traced" into "this agent
     cannot run". The ``atif`` output is checked too: an adapter may support
     Relay for OpenTelemetry alone, and ATIF is what this wires.
+
+    The Remote Agent adapter is the exception: Relay runs inside the remote
+    service, so Helix records its trajectory instead (``remote_trajectory``).
 
     Anything we cannot answer -- a config that will not validate, a plan that
     fails -- returns False. Those failures belong to whoever runs the agent
@@ -51,8 +55,11 @@ def supports_intake_atif_export(config: dict[str, Any], *, base_dir: Path | None
         from nemo_agents_plugin.fabric.translator import translate_agent_config
 
         agent_config = AgentConfig.model_validate(config)
+        fabric_config = translate_agent_config(agent_config)
+        if fabric_config.harness is not None and fabric_config.harness.adapter_id == REMOTE_AGENT_ADAPTER_ID:
+            return True
         with _plan_directory(base_dir) as resolved_base:
-            plan = Fabric().plan(translate_agent_config(agent_config), base_dir=resolved_base)
+            plan = Fabric().plan(fabric_config, base_dir=resolved_base)
         descriptor = plan.to_dict().get("adapter_descriptor") or {}
         relay = descriptor.get("descriptor", descriptor).get("telemetry", {}).get("providers", {}).get("relay")
     except Exception:

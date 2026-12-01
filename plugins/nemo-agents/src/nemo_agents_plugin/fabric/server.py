@@ -384,7 +384,10 @@ def create_fabric_serving_app(
                     await cleanup_task
                 finally:
                     # A staged root is only safe to remove once no runtime can still write to it.
-                    await session_manager.close_all_sessions()
+                    try:
+                        await session_manager.close_all_sessions()
+                    finally:
+                        await session_manager.flush_trajectories()
         finally:
             if skills_snapshot is not None:
                 await asyncio.to_thread(remove_deepagents_workspace, skills_snapshot)

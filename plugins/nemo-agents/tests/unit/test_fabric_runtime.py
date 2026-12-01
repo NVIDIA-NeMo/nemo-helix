@@ -44,6 +44,7 @@ class _FakeRunResult:
         status: str = "succeeded",
         output: Any | None = None,
         error: Any | None = None,
+        usage: Any | None = None,
     ) -> None:
         self.status = status
         self.output = output if output is not None else _FabricMapping({"response": "hello"})
@@ -55,6 +56,7 @@ class _FakeRunResult:
         self.runtime_id = "runtime-1"
         self.invocation_id = "invocation-1"
         self.request_id = "request-1"
+        self.usage = usage
 
 
 class _FakeRuntime:

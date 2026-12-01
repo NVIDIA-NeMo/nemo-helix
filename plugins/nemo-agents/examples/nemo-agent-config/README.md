@@ -222,6 +222,10 @@ The endpoint must support SSE. Set `api_type` to `openai-responses` (default),
 `openai-completions`, or `anthropic-messages`. Configure skills, MCP, and tool
 policy on the remote agent.
 
+Deployments and execute jobs send Intake one ATIF trajectory per request with the
+input, final response, token usage and timing. Set `telemetry.enabled: false` to
+turn this off.
+
 For live streaming and sessions, use a Relay-instrumented OpenAI Responses or
 Chat Completions endpoint and a running collector reachable by both services.
 Update the example config:

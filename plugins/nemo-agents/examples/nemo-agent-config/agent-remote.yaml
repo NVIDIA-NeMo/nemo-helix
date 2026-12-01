@@ -19,5 +19,3 @@ models:
     api_key_env: REMOTE_AGENT_API_KEY
 runtime:
   timeout_seconds: 600
-telemetry:
-  enabled: false

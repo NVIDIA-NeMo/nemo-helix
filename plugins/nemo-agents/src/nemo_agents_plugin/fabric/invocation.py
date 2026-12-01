@@ -19,6 +19,7 @@ from nemo_agents_plugin.fabric.progress import LocalProgressObserver
 from nemo_agents_plugin.fabric.progress import logger as progress_logger
 from nemo_agents_plugin.fabric.runtime import FabricOneShotRequest, FabricRuntimeResult, run_fabric_agent_once
 from nemo_agents_plugin.fabric.translator import translate_agent_config
+from nemo_agents_plugin.telemetry.remote_trajectory import RemoteAgentTrajectoryRecorder, recorded_turn
 
 FABRIC_BASE_DIR_NAME = "fabric"
 
@@ -109,22 +110,28 @@ async def invoke_agent_config_request_once(request: AgentConfigInvocationRequest
                 observer_task = asyncio.create_task(observer.run())
         except Exception:
             progress_logger.warning("Live agent telemetry observer setup failed; invocation continues.")
+    recorder = RemoteAgentTrajectoryRecorder.from_agent_config(request.agent_config)
     try:
-        return await run_fabric_agent_once(
-            FabricOneShotRequest(
-                fabric_config=fabric_config,
-                base_dir=request.base_dir,
-                input=request.input,
-                request_id=request.request_id,
-                caller_context=request.caller_context,
-                timeout_seconds=request.timeout_seconds,
+        async with recorded_turn(recorder, request.input, request_id=request.request_id) as turn:
+            result = await run_fabric_agent_once(
+                FabricOneShotRequest(
+                    fabric_config=fabric_config,
+                    base_dir=request.base_dir,
+                    input=request.input,
+                    request_id=request.request_id,
+                    caller_context=request.caller_context,
+                    timeout_seconds=request.timeout_seconds,
+                )
             )
-        )
+            turn.complete(result)
+            return result
     finally:
         if observer_task is not None:
             observer_task.cancel()
             with suppress(asyncio.CancelledError):
                 await observer_task
+        if recorder is not None:
+            await recorder.aclose()
 
 
 async def invoke_agent_config_once(

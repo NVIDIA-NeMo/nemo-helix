@@ -49,6 +49,7 @@ class FabricRuntimeResult:
     runtime_id: str | None = None
     invocation_id: str | None = None
     request_id: str | None = None
+    usage: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)

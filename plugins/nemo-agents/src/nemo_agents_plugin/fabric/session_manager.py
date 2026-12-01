@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +42,11 @@ from nemo_agents_plugin.fabric.session_registry import (
 from nemo_agents_plugin.fabric.streaming import resolve_streaming_method
 from nemo_agents_plugin.fabric.translator import FabricTranslationError, translate_agent_config
 from nemo_agents_plugin.fabric.validation import FabricValidationError, plan_fabric_config
+from nemo_agents_plugin.telemetry.remote_trajectory import (
+    RemoteAgentTrajectoryRecorder,
+    RemoteAgentTurn,
+    recorded_turn,
+)
 from nemo_fabric import Fabric, FabricConfig, FabricError, Runtime
 
 logger = logging.getLogger(__name__)
@@ -98,6 +103,7 @@ class FabricSessionManager:
         self._invocation_semaphore = (
             asyncio.Semaphore(max_concurrent_invocations) if max_concurrent_invocations > 0 else None
         )
+        self._trajectory_recorder = RemoteAgentTrajectoryRecorder.from_agent_config(agent_config)
 
     async def open_session(self, *, session_id: str | None = None) -> FabricRuntimeSession:
         """Materialize a Fabric config, start its runtime, and register the session."""
@@ -174,17 +180,24 @@ class FabricSessionManager:
         """Run one request on an ephemeral runtime without registering a session."""
         async with self._invocation_slot():
             one_shot_request, _ = await self._to_one_shot_request(request, streaming=False)
-            return await run_fabric_agent_once(one_shot_request, fabric=self._fabric)
+            async with self._recorded_turn(request) as turn:
+                result = await run_fabric_agent_once(one_shot_request, fabric=self._fabric)
+                turn.complete(result)
+                return result
 
     @asynccontextmanager
     async def stream_once(self, request: FabricInvocationRequest) -> AsyncGenerator[FabricRuntimeStream, None]:
         """Stream one request from an ephemeral, unregistered runtime."""
         async with self._invocation_slot():
             one_shot_request, method = await self._to_one_shot_request(request, streaming=True)
-            async with stream_fabric_agent_once(
-                one_shot_request, fabric=self._fabric, streaming_method=method
-            ) as stream:
-                yield stream
+            async with (
+                self._recorded_turn(request) as turn,
+                stream_fabric_agent_once(one_shot_request, fabric=self._fabric, streaming_method=method) as stream,
+            ):
+                try:
+                    yield stream
+                finally:
+                    self._complete_turn(turn, stream)
 
     async def invoke_session(
         self,
@@ -196,8 +209,10 @@ class FabricSessionManager:
             if session.closing:
                 raise FabricSessionNotFoundError(f"Fabric session '{session.session_id}' was not found.")
             try:
-                async with self._invocation_slot():
-                    return await invoke_fabric_runtime(session.runtime, request)
+                async with self._invocation_slot(), self._recorded_turn(request) as turn:
+                    result = await invoke_fabric_runtime(session.runtime, request)
+                    turn.complete(result)
+                    return result
             finally:
                 await self._session_registry.refresh_activity(session)
 
@@ -212,8 +227,12 @@ class FabricSessionManager:
             if session.closing:
                 raise FabricSessionNotFoundError(f"Fabric session '{session.session_id}' was not found.")
             try:
-                async with self._invocation_slot():
-                    yield stream_fabric_runtime(session.runtime, request, streaming_method=session.streaming_method)
+                async with self._invocation_slot(), self._recorded_turn(request) as turn:
+                    stream = stream_fabric_runtime(session.runtime, request, streaming_method=session.streaming_method)
+                    try:
+                        yield stream
+                    finally:
+                        self._complete_turn(turn, stream)
             finally:
                 await self._session_registry.refresh_activity(session)
 
@@ -238,6 +257,11 @@ class FabricSessionManager:
         expired = await self._session_registry.remove_expired(idle_timeout_seconds=idle_timeout_seconds)
         await self._stop_sessions(expired)
         return len(expired)
+
+    async def flush_trajectories(self) -> None:
+        """Wait for every submitted Remote Agent trajectory export to finish."""
+        if self._trajectory_recorder is not None:
+            await self._trajectory_recorder.aclose()
 
     async def close_all_sessions(self) -> int:
         """Drain the registry and stop every remaining runtime."""
@@ -355,6 +379,18 @@ class FabricSessionManager:
             workspace_dir=workspace_dir,
         )
         return one_shot_request, method
+
+    def _recorded_turn(self, request: FabricInvocationRequest) -> AbstractAsyncContextManager[RemoteAgentTurn]:
+        return recorded_turn(
+            self._trajectory_recorder,
+            request.input,
+            session_root=request.relay_session_root,
+            request_id=request.request_id,
+        )
+
+    def _complete_turn(self, turn: RemoteAgentTurn, stream: FabricRuntimeStream) -> None:
+        if self._trajectory_recorder is not None and stream.completed_result is not None:
+            turn.complete(stream.completed_result)
 
     @asynccontextmanager
     async def _invocation_slot(self) -> AsyncGenerator[None, None]:
