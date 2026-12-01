@@ -148,18 +148,24 @@ class TestSelfCheck:
         return {"models": models, "rails": rails, "prompts": prompts}
 
     @pytest.mark.parametrize(
-        ("rail_types", "stream"),
-        [([RailType.INPUT], False), ([RailType.OUTPUT], True), ([], False)],
-        ids=["input-only", "output-only-streaming", "unguarded"],
+        ("rail_types", "endpoint", "payload"),
+        [
+            pytest.param([RailType.INPUT], "responses", {"input": USER_INPUT}, id="input-only"),
+            pytest.param(
+                [RailType.OUTPUT], "responses", {"input": USER_INPUT, "stream": True}, id="output-only-streaming"
+            ),
+            pytest.param([RailType.INPUT], "completions", {"prompt": USER_INPUT}, id="legacy-completions"),
+            pytest.param([], "responses", {"input": USER_INPUT}, id="unguarded"),
+        ],
     )
-    def test_only_unguarded_models_forward_responses_requests(
-        self, igw_plugin_harness: IGWPluginHarness, rail_types: list[RailType], stream: bool
+    def test_only_unguarded_models_forward_non_chat_requests(
+        self, igw_plugin_harness: IGWPluginHarness, rail_types: list[RailType], endpoint: str, payload: dict[str, Any]
     ) -> None:
         harness = igw_plugin_harness
         names = make_guardrails_test_data_names(workspace=harness.workspace)
         model = names.main_model_served_name
         harness.add_provider(workspace=harness.workspace, served_models={model: model})
-        harness.mock_nim.expect_request("/v1/responses", method="POST").respond_with_json({"id": "resp_1"})
+        harness.mock_nim.expect_request(f"/v1/{endpoint}", method="POST").respond_with_json({"id": "resp_1"})
 
         config = make_guardrail_config(
             harness.workspace,
@@ -175,8 +181,8 @@ class TestSelfCheck:
                 response_middleware=[make_middleware_call(config)] if RailType.OUTPUT in rail_types else [],
             )
             response = harness.test_client.post(
-                f"/apis/inference-gateway/v2/workspaces/{harness.workspace}/openai/-/v1/responses",
-                json={"model": names.request_virtual_model_name, "input": self.USER_INPUT, "stream": stream},
+                f"/apis/inference-gateway/v2/workspaces/{harness.workspace}/openai/-/v1/{endpoint}",
+                json={"model": names.request_virtual_model_name, **payload},
             )
 
         if rail_types:

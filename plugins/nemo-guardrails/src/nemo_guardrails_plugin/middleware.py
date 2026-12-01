@@ -120,6 +120,11 @@ def set_guardrails_library_log_level() -> None:
         library_logger.setLevel(platform_log_level)
 
 
+def _require_chat_completions(path: str) -> None:
+    if path.lstrip("/") not in ("v1/chat/completions", "chat/completions"):
+        raise InferenceMiddlewareError("Guarded models only support /v1/chat/completions.", status_code=400)
+
+
 def is_streaming_response_result(result: ResponseResult) -> TypeIs[AsyncIterator[dict[str, Any]]]:
     """Discriminate ``ResponseResult`` (``dict[str, Any] | AsyncIterator[dict[str, Any]]``).
 
@@ -384,11 +389,8 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
     # ------------------------------------------------------------------
 
     async def check_access(self, request: InferenceAccessRequest) -> None:
-        if PLUGIN_NAME in request.middleware_names and request.path.lstrip("/") not in (
-            "v1/chat/completions",
-            "chat/completions",
-        ):
-            raise InferenceMiddlewareError("Guarded models only support /v1/chat/completions.", status_code=400)
+        if PLUGIN_NAME in request.middleware_names:
+            _require_chat_completions(request.path)
 
     async def process_request(
         self,
@@ -507,6 +509,8 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         response: InferenceResponse,
         middleware_config: GuardrailConfigSource,
     ) -> InferenceResponse:
+        # Output rails may have been enabled after the request passed its access check.
+        _require_chat_completions(ctx.original_request.path)
         # ``ctx.original_request`` is the request as IGW received it, before any
         # request middleware ran. Output rails operate against that snapshot so
         # later middleware can't hide content from us by mutating the body.
