@@ -1300,11 +1300,24 @@ jobs:
       - name: Run auth-idp static tests
         run: |
           set -euo pipefail
+          # The authentik and zitadel charts download from GitHub Releases, which intermittently
+          # fails to serve an asset, so retry those builds instead of failing the job.
+          retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              if [ "${attempt}" -lt 3 ]; then
+                echo "::warning::'$*' failed on attempt ${attempt} of 3; retrying"
+                sleep $((attempt * 15))
+              fi
+            done
+            return 1
+          }
           docker pull docker.io/envoyproxy/envoy:v1.37.0
           docker pull envoyproxy/envoy:v1.36.2
           helm dependency build k8s/helm
-          helm dependency build contrib/auth/authentik/helm
-          helm dependency build contrib/auth/zitadel/helm
+          retry helm dependency build contrib/auth/authentik/helm
+          retry helm dependency build contrib/auth/zitadel/helm
           uv run --frozen --group auth-idp-e2e pytest tests/auth_idp/static -v
         env:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
