@@ -758,7 +758,23 @@ def test_user_limits_client_quotes_email_style_user_id() -> None:
         client = NemoClient(base_url="http://nemo.test", http_client=http_client)
         JobsClient.from_client(client).delete_user_concurrency_limit(user_id="a+b@x.com?#").data()
 
-    # Reserved characters must not leak into the URL as a query or fragment.
-    assert len(seen) == 1
-    assert seen[0].startswith("/apis/jobs/v2/user-concurrency-limits/a")
-    assert "?" not in seen[0] and "#" not in seen[0]
+    # Reserved characters must be percent-encoded, leaving no query or fragment.
+    assert seen == ["/apis/jobs/v2/user-concurrency-limits/a%2Bb%40x.com%3F%23"]
+
+
+def test_user_limits_code_output_sends_no_request() -> None:
+    jobs_client = MagicMock()
+    client = MagicMock()
+
+    with patch("nemo_helix_ext.cli.commands.jobs.JobsClient.from_client", return_value=jobs_client):
+        for args in (
+            ["user-limits", "create", "alice", "--max-concurrent-jobs", "7", "-f", "code"],
+            ["user-limits", "update", "alice", "--max-concurrent-jobs", "9", "-f", "code"],
+        ):
+            result = CliRunner().invoke(app, args, obj=CLIContext(_client=client))
+            assert result.exit_code == 0, result.output
+            assert "JobsClient" in result.output
+
+    jobs_client.create_user_concurrency_limit.assert_not_called()
+    jobs_client.update_user_concurrency_limit.assert_not_called()
+    jobs_client.delete_user_concurrency_limit.assert_not_called()

@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal, cast
 
 import click
 import typer
+from nemo_helix_plugin.cli_codegen import handle_code_generation as handle_client_code_generation
 from nemo_helix_plugin.cli_list_jobs import JobsSort, job_status_filter, resolve_job_types, run_list_jobs
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.types import RetryPolicy
@@ -2179,14 +2180,18 @@ def create_user_limit(
 ) -> None:
     """Give a user a non-default concurrency limit."""
     state: CLIContext = ctx.obj
+    resolved_output_format = state.get_output_format(output_format)
+    body = CreateUserConcurrencyLimitRequest(user_id=user_id, max_concurrent_jobs=max_concurrent_jobs)
+    if handle_client_code_generation(
+        JobsClient, "create_user_concurrency_limit", {"body": body}, resolved_output_format, state
+    ):
+        return
     _, jobs_client = _jobs_client_from_state(state)
-    result = jobs_client.create_user_concurrency_limit(
-        body=CreateUserConcurrencyLimitRequest(user_id=user_id, max_concurrent_jobs=max_concurrent_jobs)
-    ).data()
+    result = jobs_client.create_user_concurrency_limit(body=body).data()
     format_output(
         result,
         is_list=False,
-        output_format=state.get_output_format(output_format),
+        output_format=resolved_output_format,
         no_truncate=state.get_no_truncate(),
         timestamp_format=state.get_timestamp_format(),
     )
@@ -2256,14 +2261,22 @@ def update_user_limit(
 ) -> None:
     """Change a user's concurrency limit override."""
     state: CLIContext = ctx.obj
+    resolved_output_format = state.get_output_format(output_format)
+    body = UpdateUserConcurrencyLimitRequest(max_concurrent_jobs=max_concurrent_jobs)
+    if handle_client_code_generation(
+        JobsClient,
+        "update_user_concurrency_limit",
+        {"user_id": user_id, "body": body},
+        resolved_output_format,
+        state,
+    ):
+        return
     _, jobs_client = _jobs_client_from_state(state)
-    result = jobs_client.update_user_concurrency_limit(
-        user_id=user_id, body=UpdateUserConcurrencyLimitRequest(max_concurrent_jobs=max_concurrent_jobs)
-    ).data()
+    result = jobs_client.update_user_concurrency_limit(user_id=user_id, body=body).data()
     format_output(
         result,
         is_list=False,
-        output_format=state.get_output_format(output_format),
+        output_format=resolved_output_format,
         no_truncate=state.get_no_truncate(),
         timestamp_format=state.get_timestamp_format(),
     )
@@ -2278,6 +2291,15 @@ def delete_user_limit(
 ) -> None:
     """Remove a user's override so they fall back to the default limit."""
     state: CLIContext = ctx.obj
+    if handle_client_code_generation(
+        JobsClient,
+        "delete_user_concurrency_limit",
+        {"user_id": user_id},
+        state.get_output_format(None),
+        state,
+        result="none",
+    ):
+        return
     _, jobs_client = _jobs_client_from_state(state)
     jobs_client.delete_user_concurrency_limit(user_id=user_id).data()
     typer.echo("✓ Deleted successfully")
