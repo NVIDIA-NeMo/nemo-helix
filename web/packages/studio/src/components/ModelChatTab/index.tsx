@@ -17,9 +17,8 @@ export interface ModelChatTabProps {
 
 /** Chat with a model or adapter, or explain what has to be deployed before you can. */
 export const ModelChatTab: FC<ModelChatTabProps> = ({ model, adapter }) => {
-  const { modelChatStatus, isLoading, isAdapterUnserved } = useModelChatAvailability(model, {
-    adapter,
-  });
+  const { modelChatStatus, unavailableReason, isLoading, isAdapterUnserved } =
+    useModelChatAvailability(model, { adapter });
   const workspace = model.workspace;
 
   if (isLoading) {
@@ -45,6 +44,7 @@ export const ModelChatTab: FC<ModelChatTabProps> = ({ model, adapter }) => {
       workspace={workspace}
       promptData={model.prompt}
       modelChatStatus={modelChatStatus}
+      unavailableReason={unavailableReason}
       // `model` is the base model in both branches. Deploying it is what makes
       // an adapter servable, so the adapter case links to the same wizard —
       // only the copy changes, since "this model" would name the wrong entity.
