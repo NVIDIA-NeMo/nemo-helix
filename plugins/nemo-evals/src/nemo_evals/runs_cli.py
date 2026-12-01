@@ -615,8 +615,8 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
         no_build_images: bool = typer.Option(
             False,
             "--no-build-images",
-            help="Don't request or wait for image builds here; the run builds any image that isn't built yet, "
-            "unless --require-built-images.",
+            help="Submit without building the images first. The run then builds any that aren't built yet, or, "
+            "with --require-built-images, submit refuses the run.",
         ),
         require_built_images: bool = typer.Option(
             False,
