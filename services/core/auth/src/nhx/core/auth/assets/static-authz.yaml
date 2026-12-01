@@ -1527,6 +1527,18 @@ authz:
         scopes:
         - intake:write
         - platform:write
+    /apis/intake/v2/workspaces/{workspace}/evaluations/compare:
+      get:
+        direct:
+          actor_perms:
+          - intake.evaluations.read
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - intake.evaluations.read
+        scopes:
+        - intake:read
+        - platform:read
     /apis/intake/v2/workspaces/{workspace}/evaluations/{name}:
       delete:
         direct:
