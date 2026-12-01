@@ -109,6 +109,13 @@ RUN --mount=from=golang:1.27.4,source=/usr/local/go,target=/usr/local/go,readonl
     --mount=type=bind,source=docker/scripts/collect-go-module-sources.py,target=/tmp/collect-go-module-sources.py,readonly \
     GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py
 
+# Top-level aiohttp pins do not update Ray's bundled copy. Refresh every
+# prefetched environment and any cached Ray wheels before copying to runtime.
+RUN --mount=type=bind,source=docker/scripts/refresh-shadowed-python-package.py,target=/tmp/refresh-shadowed-python-package.py,readonly \
+    /opt/gym-host-venv/bin/python /tmp/refresh-shadowed-python-package.py \
+        --package aiohttp --ray-root /opt/gym-host-venv \
+        --ray-root /opt/gym_venvs --ray-root /home/ubuntu/.cache/uv
+
 FROM ${NHX_PYTHON_IMAGE} AS runtime
 
 RUN apt-get update \
