@@ -1,5 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+"""Manual-only checks for included-package refresh; no Docker builds or pulls.
+
+The filename deliberately does not match pytest's automatic discovery patterns.
+Run explicitly from the repository root:
+
+    uv run --no-project --with pytest pytest -c /dev/null \
+        --confcutdir=docker/scripts/tests \
+        docker/scripts/tests/manual_included_python_packages.py -q
+"""
 
 import importlib.util
 import sys
