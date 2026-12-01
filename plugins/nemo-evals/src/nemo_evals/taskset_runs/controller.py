@@ -711,7 +711,12 @@ class TasksetRunReconciler:
         """Record ``member``'s built images: it waits for the agent layer started on them, or is queued."""
         assert preparation.environment is not None
         layers = plan.agent_layers
-        if layers is not None and layers.wait_seconds is not None and _task_revision(plan, member.task_index):
+        if (
+            layers is not None
+            and layers.wait_seconds is not None
+            and _task_revision(plan, member.task_index)
+            and self._clock() < _utc(state.run.execution_deadline_at)
+        ):
             started = await builds.start_layer(plan, member.task_index, preparation.environment.agent, now)
             if started is not None:
                 wait_until = _utc(started) + timedelta(seconds=layers.wait_seconds)

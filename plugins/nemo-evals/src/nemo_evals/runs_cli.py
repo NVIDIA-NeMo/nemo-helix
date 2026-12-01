@@ -573,7 +573,7 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
             None,
             "--taskset",
             help="Stored taskset, workspace/name#digest (from `nemo evals tasksets create`): uploads no tasks and "
-            "requests no image builds; submit refuses a task whose image isn't built.",
+            "requests no image builds; the run builds any image that isn't built yet.",
         ),
         spec_file: Path | None = typer.Option(
             None,

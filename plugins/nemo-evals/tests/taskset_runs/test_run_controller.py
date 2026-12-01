@@ -2427,6 +2427,30 @@ async def test_no_build_step_starts_past_the_runs_execution_deadline(harness, ha
     assert harness.builds.calls == []
 
 
+async def test_no_agent_layer_starts_past_the_runs_execution_deadline(harness, harbor_plan, jobs):
+    """A build step that began before the deadline may finish after it; its task keeps its images but no layer."""
+    plan = unbuilt(harbor_plan, 0).model_copy(
+        update={"agent_layers": PlannedAgentLayers(key="k", wait_until=WAIT_UNTIL, wait_seconds=600)}
+    )
+    ready = built(plan, 0)
+    harness.builds.steps = {0: [ready]}
+    harness.builds.layer_starts = {0: T0}
+    run = await harness.submit(plan, name="run-a")
+    deadline = (await harness.run(run)).execution_deadline_at
+    harness.clock.now = deadline - timedelta(seconds=1)
+    prepare = harness.builds.prepare
+
+    async def slow_prepare(plan: TasksetRunPlan, index: int, recorded: TaskPreparation | None) -> TaskPreparation:
+        harness.clock.now = deadline
+        return await prepare(plan, index, recorded)
+
+    harness.builds.prepare = slow_prepare
+    await harness.reconciler.reconcile()
+    assert harness.builds.calls and harness.builds.layers_started == []
+    member = (await harness.members(run))[0]
+    assert member.preparation == ready and member.layer_wait_until is None
+
+
 async def test_a_run_stopped_while_its_tasks_build_settles_them_without_another_step(harness, harbor_plan, jobs):
     plan = unbuilt(harbor_plan, 0, 1)
     harness.builds.steps = {0: [building()], 1: [building()]}

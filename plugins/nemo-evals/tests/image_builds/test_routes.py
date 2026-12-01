@@ -32,6 +32,7 @@ class _Jobs:
     def __init__(self) -> None:
         self.created: dict[str, CreateHelixJobRequest] = {}
         self.statuses: dict[str, str] = {}
+        self.stalled: set[str] = set()
         self.refuse: Exception | None = None
 
     async def create(self, request: CreateHelixJobRequest) -> None:
@@ -45,7 +46,11 @@ class _Jobs:
     async def get(self, name: str) -> BuildJob | None:
         if name not in self.created:
             return None
-        return BuildJob(status=self.statuses.get(name, "active"), custom_fields=self.created[name].custom_fields)
+        return BuildJob(
+            status=self.statuses.get(name, "active"),
+            custom_fields=self.created[name].custom_fields,
+            stalled=name in self.stalled,
+        )
 
 
 @pytest.fixture
@@ -198,6 +203,22 @@ def test_a_build_whose_job_ended_without_a_result_is_failed_and_retried(client, 
     abandoned = client.get(f"{_BASE}/{digest}/image-builds/1").json()
     assert abandoned["status"] == "failed"
     assert abandoned["error"] == f"task-builder job {first['job']} ended (error) without a result"
+
+
+def test_a_build_whose_job_was_saved_without_a_step_is_failed_and_retried(
+    client, store_task, entity_store, jobs
+) -> None:
+    """Jobs never schedules a Job whose create failed before saving its first step; it stays ``created`` forever."""
+    digest = _store(store_task)
+    first = client.post(f"{_BASE}/{digest}/image-builds").json()
+    jobs.statuses[first["job"]] = "created"
+    jobs.stalled.add(first["job"])
+
+    retry = client.post(f"{_BASE}/{digest}/image-builds").json()
+
+    assert retry["id"] == "2"
+    abandoned = client.get(f"{_BASE}/{digest}/image-builds/1").json()
+    assert abandoned["error"] == f"task-builder job {first['job']} was saved without its first step and will never run"
 
 
 def test_a_lost_job_is_created_again_on_the_next_request(client, store_task, jobs) -> None:
