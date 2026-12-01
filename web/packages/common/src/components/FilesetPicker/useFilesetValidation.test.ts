@@ -115,6 +115,34 @@ describe('useFilesetValidation', () => {
     expect(result.current.isValid).toBe(false);
   });
 
+  it('settles a dependency cycle as not checked, even when a prerequisite is awaited first', async () => {
+    const run = vi.fn(() => true);
+    const { result } = setup({
+      checks: [
+        check('prefix'),
+        check('a', run, { dependsOn: ['prefix', 'b'] }),
+        check('b', run, { dependsOn: ['a'] }),
+        check('independent'),
+        check('after-cycle', run, { dependsOn: ['a'] }),
+        check('self', run, { dependsOn: ['self'] }),
+      ],
+      fileset: fileset('one'),
+      files: [],
+    });
+
+    await waitFor(() => expect(result.current.status).toBe('settled'));
+    expect(run).not.toHaveBeenCalled();
+    expect(states(result)).toEqual({
+      prefix: 'passed',
+      a: 'not-checked',
+      b: 'not-checked',
+      independent: 'passed',
+      'after-cycle': 'not-checked',
+      self: 'not-checked',
+    });
+    expect(result.current.isValid).toBe(false);
+  });
+
   it('does not let a slow earlier run overwrite a newer selection', async () => {
     const first = deferred();
     const checks = [
@@ -227,6 +255,27 @@ describe('useFilesetValidation', () => {
       uploading: false,
     });
 
+    await waitFor(() => expect(result.current.isValid).toBe(true));
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks once when an upload ends even if no path or size changed', async () => {
+    const run = vi.fn(() => true);
+    const checks = [check('a', run)];
+    const files = [file('a.jsonl')];
+    const { result, rerender } = setup({ checks, fileset: fileset('one'), files });
+    await waitFor(() => expect(result.current.isValid).toBe(true));
+    expect(run).toHaveBeenCalledTimes(1);
+
+    rerender({ checks, fileset: fileset('one'), files, uploading: true });
+    expect(result.current.isValid).toBe(false);
+
+    // Same path and size as before, so only the end of the upload says the content may differ.
+    rerender({ checks, fileset: fileset('one'), files: [file('a.jsonl')], uploading: false });
+
+    // The earlier pass must not be reported as current while the recheck runs.
+    expect(result.current.isValid).toBe(false);
+    expect(result.current.status).toBe('checking');
     await waitFor(() => expect(result.current.isValid).toBe(true));
     expect(run).toHaveBeenCalledTimes(2);
   });

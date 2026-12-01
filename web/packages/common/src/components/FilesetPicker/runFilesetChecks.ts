@@ -10,6 +10,26 @@ import type {
 const unmetState = (check: FilesetValidationCheck): FilesetCheckState =>
   check.optional ? 'optional-not-met' : 'failed';
 
+/** Ids of the checks that can reach themselves through `dependsOn`, including a check that names itself. */
+const findCyclicIds = (byId: ReadonlyMap<string, FilesetValidationCheck>): Set<string> => {
+  const cyclic = new Set<string>();
+  for (const start of byId.keys()) {
+    const seen = new Set<string>();
+    const pending = [...(byId.get(start)?.dependsOn ?? [])];
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+      if (id === start) {
+        cyclic.add(start);
+        break;
+      }
+      if (!seen.has(id)) {
+        seen.add(id);
+        pending.push(...(byId.get(id)?.dependsOn ?? []));
+      }
+    }
+  }
+  return cyclic;
+};
+
 /**
  * Runs every applicable check and resolves once all have finished, so results can be shown together.
  *
@@ -21,26 +41,22 @@ export const runFilesetChecks = (
   context: FilesetValidationContext
 ): Promise<FilesetCheckState[]> => {
   const byId = new Map(checks.map((check) => [check.id, check]));
+  // Found up front, so no check ever waits on a pending promise that is waiting on it.
+  const cyclicIds = findCyclicIds(byId);
   const memo = new Map<string, Promise<FilesetCheckState>>();
 
-  const resolve = (
-    check: FilesetValidationCheck,
-    trail: readonly string[]
-  ): Promise<FilesetCheckState> => {
+  const resolve = (check: FilesetValidationCheck): Promise<FilesetCheckState> => {
     const cached = memo.get(check.id);
     if (cached) {
       return cached;
     }
     const result = (async (): Promise<FilesetCheckState> => {
-      if (check.scope === 'file' && !context.file) {
+      if (cyclicIds.has(check.id) || (check.scope === 'file' && !context.file)) {
         return 'not-checked';
       }
       for (const dependencyId of check.dependsOn ?? []) {
         const dependency = byId.get(dependencyId);
-        if (!dependency || trail.includes(dependencyId) || dependencyId === check.id) {
-          return 'not-checked';
-        }
-        if ((await resolve(dependency, [...trail, check.id])) !== 'passed') {
+        if (!dependency || (await resolve(dependency)) !== 'passed') {
           return 'not-checked';
         }
       }
@@ -57,5 +73,5 @@ export const runFilesetChecks = (
     return result;
   };
 
-  return Promise.all(checks.map((check) => resolve(check, [])));
+  return Promise.all(checks.map((check) => resolve(check)));
 };

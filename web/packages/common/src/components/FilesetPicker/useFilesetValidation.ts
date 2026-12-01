@@ -54,10 +54,23 @@ export const useFilesetValidation = ({
     latest.current = { checks, fileset, files, file, readSample };
   });
 
+  // An upload can change a file's content without changing its path or size, so the end of every
+  // upload counts as a change. That guarantees the one recheck. It is bumped while rendering so it
+  // lands in the same commit as the new file listing, and the recheck runs once.
+  const [uploadRevision, setUploadRevision] = useState(0);
+  const [wasUploading, setWasUploading] = useState(uploading);
+  if (wasUploading !== uploading) {
+    setWasUploading(uploading);
+    if (!uploading) {
+      setUploadRevision((revision) => revision + 1);
+    }
+  }
+
   // Identifies what a run would check. Anything that changes the outcome has to change this key.
   const liveKey =
     fileset && files
       ? JSON.stringify([
+          uploadRevision,
           fileset.workspace,
           fileset.name,
           file?.path ?? null,
