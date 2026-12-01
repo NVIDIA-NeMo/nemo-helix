@@ -3,7 +3,7 @@
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
-import { OPTIMIZER_ENABLED } from '@studio/constants/environment';
+import { AGENT_INSIGHTS_TAB_ENABLED, OPTIMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { gateOptimizerRoutes, getOptimizerRoute } from '@studio/routes/utils';
@@ -29,11 +29,16 @@ const OptimizerInsightRoute =
 export const optimizerRoutes: RouteObject[] = gateOptimizerRoutes(
   OptimizerRoute && OptimizerInsightRoute
     ? [
-        {
-          path: ROUTES.workspace.optimizer,
-          element: <OptimizerRoute />,
-          errorElement: <RouteErrorPanel title="Insights" />,
-        },
+        // Insights are agent-scoped (agent detail tab) when the flag is on: no workspace-wide list.
+        ...(AGENT_INSIGHTS_TAB_ENABLED
+          ? []
+          : [
+              {
+                path: ROUTES.workspace.optimizer,
+                element: <OptimizerRoute />,
+                errorElement: <RouteErrorPanel title="Insights" />,
+              },
+            ]),
         {
           path: ROUTES.workspace.optimizerInsight,
           element: <OptimizerInsightRoute />,
@@ -46,7 +51,7 @@ export const optimizerRoutes: RouteObject[] = gateOptimizerRoutes(
 const NavIcon = ENTITY_ICONS.optimizerInsights;
 
 export const getOptimizerSideNavItems = (workspace: string) =>
-  OPTIMIZER_ENABLED
+  OPTIMIZER_ENABLED && !AGENT_INSIGHTS_TAB_ENABLED
     ? [
         {
           id: 'optimizer',
