@@ -124,6 +124,9 @@ def is_green(needs: Mapping[str, Mapping[str, Any]]) -> bool:
 
 def failure_stage(needs: Mapping[str, Mapping[str, Any]], junit: str) -> str:
     """The job that failed before the test, or the ``[stage]`` the test's own failure message names."""
+    # A failed plan skips every job after it; name it, not the first skipped one.
+    if "plan" in needs and needs["plan"].get("result") != "success":
+        return "plan"
     if "find-images" in needs and needs["find-images"].get("result") != "success":
         return "find-images"
     if not images_ready(needs):

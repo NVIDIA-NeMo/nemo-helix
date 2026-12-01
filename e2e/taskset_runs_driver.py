@@ -170,6 +170,7 @@ class BuildView:
     status: str
     error: str | None
     images: tuple[str, ...]
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -458,7 +459,7 @@ class RunDriver:
             parsed = parse_submit(exc.stdout, exc.stderr)
             self._resolve(key, parsed.get("run_id"))
             self.evidence.record(step, phase="timed_out", **parsed)
-            if failure := self.build_failure(step, since):
+            if failure := self.build_failure(step, since, self.taskset_builds(parsed.get("taskset_ref"))):
                 raise AssertionError(failure) from exc
             raise
         parsed = parse_submit(out.stdout, out.stderr)
@@ -469,7 +470,9 @@ class RunDriver:
             durations_s={"submit": round(self._clock() - started)},
             **parsed,
         )
-        if out.returncode != 0 and (failure := self.build_failure(step, since)):
+        if out.returncode != 0 and (
+            failure := self.build_failure(step, since, self.taskset_builds(parsed.get("taskset_ref")))
+        ):
             raise AssertionError(failure)
         assert out.returncode == 0 and parsed.get("run_id"), (
             f"[submit] `runs submit` exited {out.returncode} without a run ID: {out.stderr.strip()}"
@@ -597,6 +600,7 @@ class RunDriver:
                     status=_value(build.status),
                     error=build.error,
                     images=tuple(sorted(image.image_ref or "" for image in build.images)),
+                    created_at=build.created_at,
                 )
         return snapshot
 
@@ -647,17 +651,30 @@ class RunDriver:
             thread.join(timeout=15)
             self._sample_job_pods()
 
-    def build_failure(self, step: str, since: datetime) -> str | None:
-        """Why an image build started at or after ``since`` failed, when one did: ``[image-build] <job>: <error>``.
+    def taskset_builds(self, taskset_ref: str | None) -> set[str]:
+        """The image-build Jobs of a taskset's tasks: each task's newest build. Empty without a ref, or on error."""
+        if not taskset_ref:
+            return set()
+        try:
+            return {build.job for build in self.snapshot(taskset_ref).values() if build.job}
+        except Exception:  # noqa: BLE001 - only narrows a diagnostic
+            return set()
 
-        Only builds the failed call started count: in a reused workspace (``NHX_E2E_WORKSPACE``) an older failed
-        build must not stand in for an unrelated failure. Each failure records the pods matched to its own Job.
+    def build_failure(self, step: str, since: datetime, builds: Collection[str]) -> str | None:
+        """Why one of ``builds``, the image-build Jobs the failed call started, failed at or after ``since``, when
+        one did: ``[image-build] <job>: <error>``.
+
+        Only the call's own builds count: another submission's failed build, or an older one in a reused workspace
+        (``NHX_E2E_WORKSPACE``), must not stand in for an unrelated failure; with no builds known, the call's own
+        error stands. Each failure records the pods matched to its own Job.
 
         A failed image-build Job leaves its build "building" until ``JOB_GRACE`` ends, so ``runs submit`` and
         ``build-images --wait`` fail late, by timeout or exit code, without the cause. This reads it from the
         Jobs API and, with a kube context, the Job pod's log, and records it with who the pods ran as. Never raises:
         it only adds a cause to a failure already under way.
         """
+        if not builds:
+            return None
         try:
             page = JobsClient.from_client(self.sdk()).list_jobs(
                 workspace=self.workspace,
@@ -665,7 +682,11 @@ class RunDriver:
             )
             after = since - _CLOCK_SKEW
             failed = [
-                job for job in page.page().items if _value(job.status) == "error" and _aware(job.created_at) >= after
+                job
+                for job in page.page().items
+                if _value(job.status) == "error"
+                and _aware(job.created_at) >= after
+                and (job.name in builds or job.id in builds)
             ]
             if not failed:
                 return None
@@ -996,6 +1017,16 @@ def check_workload_identity(
             f"workload token {'mounted' if pod.workload_token else 'missing'}, "
             f"NHX_PRINCIPAL {'set to ' + repr(pod.principal_id) if pod.has_principal else 'absent'}"
         )
+
+
+def builds_since(snapshot: Snapshot, since: datetime) -> set[str]:
+    """The image-build Jobs of builds created at or after ``since``: the ones a submit started, not cache hits."""
+    after = since - _CLOCK_SKEW
+    return {
+        build.job
+        for build in snapshot.values()
+        if build.job and build.created_at is not None and _aware(build.created_at) >= after
+    }
 
 
 def acts_for(pod: JobPod, submitter: str) -> bool:

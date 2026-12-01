@@ -246,7 +246,9 @@ def pytest_configure(config: pytest.Config) -> None:
 
     access_token = config.getoption("--access-token", default=None) or os.environ.get("NHX_E2E_ACCESS_TOKEN")
     if access_token:
-        os.environ.setdefault("NHX_ACCESS_TOKEN", access_token)
+        # An explicit e2e token wins over one the shell inherited: the CLI, the SDK and the tests that check who
+        # submitted must all see the same credential.
+        os.environ["NHX_ACCESS_TOKEN"] = access_token
     registry = config.getoption("--registry", default=None) or os.environ.get("NHX_E2E_REGISTRY")
     if registry:
         os.environ.setdefault("NHX_E2E_IMAGE_REGISTRY", registry)

@@ -18,7 +18,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +48,7 @@ from e2e.taskset_runs_driver import (
     JobView,
     RunDriver,
     Snapshot,
+    builds_since,
     check_bundle,
     check_cancelled_while_queued,
     check_foreign_job_cancel,
@@ -1154,12 +1155,17 @@ def test_last_exception_finds_the_last_error_in_a_json_log() -> None:
     assert last_exception("all good\n") is None
 
 
+PUBLISHED = "Published taskset ws/ts#abc (1 tasks)\n"
+
+
 @pytest.mark.parametrize("path", ["timeout", "exit"])
-def test_submit_fails_with_the_failed_image_builds_cause(tmp_path: Path, path: str) -> None:
+def test_submit_fails_with_the_failed_image_builds_cause(
+    tmp_path: Path, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def respond(args: tuple[str, ...], timeout: int | None) -> subprocess.CompletedProcess[str]:
         if path == "timeout":
-            raise subprocess.TimeoutExpired(["nemo"], timeout or 0, output=b"", stderr=b"")
-        return done("", returncode=1, stderr="Image build failed")
+            raise subprocess.TimeoutExpired(["nemo"], timeout or 0, output=PUBLISHED.encode(), stderr=b"")
+        return done(PUBLISHED, returncode=1, stderr="Image build failed")
 
     driver, _ = make_driver(
         tmp_path,
@@ -1168,6 +1174,9 @@ def test_submit_fails_with_the_failed_image_builds_cause(tmp_path: Path, path: s
         client=jobs_api(job_body("task-image-build-abc-1", "error", "job-1"), job_body("other", "completed", "job-2")),
         kube_context="kind-e2e",
         kubectl=job_kubectl(pod_body("p1", "job-1"), log=DENIED_LOG),
+    )
+    monkeypatch.setattr(
+        driver, "taskset_builds", lambda ref: {"task-image-build-abc-1"} if ref == "ws/ts#abc" else set()
     )
 
     with pytest.raises(
@@ -1180,6 +1189,41 @@ def test_submit_fails_with_the_failed_image_builds_cause(tmp_path: Path, path: s
         {"job": "task-image-build-abc-1", "status": "error", "error": _DENIED, "pods": ["p1"]}
     ]
     assert test_1["job_pods"][0]["service_account"] == WORKLOAD_SERVICE_ACCOUNT
+
+
+@pytest.mark.parametrize("stdout", [PUBLISHED, ""])
+def test_submit_keeps_its_own_error_when_the_failed_build_is_not_its_own(
+    tmp_path: Path, stdout: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another submission's failed build, or none known (no taskset printed, as with --taskset), leaves the error."""
+
+    def respond(args: tuple[str, ...], timeout: int | None) -> subprocess.CompletedProcess[str]:
+        return done(stdout, returncode=1, stderr="Image build failed")
+
+    driver, _ = make_driver(
+        tmp_path, respond, Clock(), client=jobs_api(job_body("task-image-build-other-1", "error", "job-9"))
+    )
+    monkeypatch.setattr(driver, "taskset_builds", lambda ref: {"task-image-build-abc-1"} if ref else set())
+
+    with pytest.raises(AssertionError, match=r"^\[submit\] `runs submit` exited 1 without a run ID"):
+        driver.submit("test_1", "--harbor-dir", "d", cap=240)
+    assert "image_build_failures" not in evidence_file(driver)["test_1"]
+
+
+def build_view(job: str | None, created_at: datetime | None) -> BuildView:
+    return BuildView(id="b", job=job, status="ready", error=None, images=(), created_at=created_at)
+
+
+def test_builds_since_keeps_the_builds_a_submit_started_and_exempts_cache_hits() -> None:
+    snapshot = {
+        "new": build_view("build-new", SINCE),
+        "skewed": build_view("build-skewed", SINCE - timedelta(seconds=5)),
+        "cached": build_view("build-old", SINCE - timedelta(hours=1)),
+        "undated": build_view("build-undated", None),
+        "jobless": build_view(None, SINCE),
+    }
+
+    assert builds_since(snapshot, SINCE) == {"build-new", "build-skewed"}
 
 
 def test_submit_timeout_without_a_failed_build_raises_the_timeout(tmp_path: Path) -> None:
@@ -1203,7 +1247,7 @@ def test_build_failure_never_masks_the_failure_it_explains(tmp_path: Path) -> No
     )
     driver, _ = make_driver(tmp_path, lambda args, timeout: done(), Clock(), client=client)
 
-    assert driver.build_failure("test_1", SINCE) is None
+    assert driver.build_failure("test_1", SINCE, {"task-image-build-abc-1"}) is None
     assert "gateway down" in evidence_file(driver)["test_1"]["image_build_failures_error"]
 
 
@@ -1211,7 +1255,10 @@ def test_build_failure_without_a_kube_context_uses_the_jobs_error_details(tmp_pa
     job = {**job_body("task-image-build-abc-1", "error", "j"), "error_details": {"message": "exit code 1"}}
     driver, _ = make_driver(tmp_path, lambda args, timeout: done(), Clock(), client=jobs_api(job))
 
-    assert driver.build_failure("build", SINCE) == "[image-build] task-image-build-abc-1: {'message': 'exit code 1'}"
+    assert (
+        driver.build_failure("build", SINCE, {"task-image-build-abc-1"})
+        == "[image-build] task-image-build-abc-1: {'message': 'exit code 1'}"
+    )
 
 
 def test_build_failure_ignores_a_failed_build_from_before_the_call(tmp_path: Path) -> None:
@@ -1219,7 +1266,7 @@ def test_build_failure_ignores_a_failed_build_from_before_the_call(tmp_path: Pat
     old = job_body("task-image-build-old-1", "error", "j", created_at="2025-12-31T23:00:00Z")
     driver, _ = make_driver(tmp_path, lambda args, timeout: done(), Clock(), client=jobs_api(old))
 
-    assert driver.build_failure("build", SINCE) is None
+    assert driver.build_failure("build", SINCE, {"task-image-build-old-1"}) is None
     assert "build" not in driver.evidence.data
 
 
@@ -1229,7 +1276,7 @@ def test_build_failure_accepts_a_job_at_the_clock_skew_limit(tmp_path: Path) -> 
     recent = job_body("task-image-build-new", "error", "new", created_at="2025-12-31T23:59:55")
     driver, _ = make_driver(tmp_path, lambda args, timeout: done(), Clock(), client=jobs_api(expired, recent))
 
-    failure = driver.build_failure("build", SINCE)
+    failure = driver.build_failure("build", SINCE, {"task-image-build-old", "task-image-build-new"})
     assert failure is not None and failure.startswith("[image-build] task-image-build-new: ")
     assert [failure["job"] for failure in evidence_file(driver)["build"]["image_build_failures"]] == [
         "task-image-build-new"
@@ -1267,7 +1314,10 @@ def test_build_failure_attributes_pod_logs_to_their_own_jobs(tmp_path: Path) -> 
         kubectl=kubectl,
     )
 
-    assert driver.build_failure("build", SINCE) == "[image-build] task-image-build-first: BuildError: first failed"
+    builds = {"task-image-build-first", "task-image-build-second"}
+    assert (
+        driver.build_failure("build", SINCE, builds) == "[image-build] task-image-build-first: BuildError: first failed"
+    )
     assert evidence_file(driver)["build"]["image_build_failures"] == [
         {"job": "task-image-build-first", "status": "error", "error": logs["first"], "pods": ["first"]},
         {"job": "task-image-build-second", "status": "error", "error": logs["second"], "pods": ["second"]},

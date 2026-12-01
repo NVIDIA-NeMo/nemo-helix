@@ -139,6 +139,15 @@ def test_a_failed_image_lookup_is_its_own_stage() -> None:
     assert report_module.failure_stage(needs, "") == "find-images"
 
 
+def test_a_failed_plan_is_its_own_stage_not_the_lookup_it_skipped() -> None:
+    skipped = {"result": "skipped"}
+    needs = {"plan": {"result": "failure"}, "find-images": skipped, "build-images": skipped}
+
+    assert not report_module.is_green(needs)
+    assert report_module.failure_stage(needs, "") == "plan"
+    assert report_module.failure_stage({**RED_TEST, "plan": {"result": "success"}}, JUNIT_DISPATCH) == "dispatch"
+
+
 def test_slow_steps_flags_steps_over_half_their_cap() -> None:
     evidence = [{"test_1": {"durations_s": {"submit": 100, "run": 600}, "caps_s": {"submit": 900, "run": 900}}}]
 

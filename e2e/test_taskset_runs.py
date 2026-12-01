@@ -53,6 +53,7 @@ from e2e.taskset_runs_driver import (
     PYTEST_TIMEOUT,
     Evidence,
     RunDriver,
+    builds_since,
     check_bundle,
     check_cancelled_while_queued,
     check_foreign_job_cancel,
@@ -150,7 +151,6 @@ def test_taskset_run_on_kubernetes(
     subtests: pytest.Subtests,
     tmp_path: Path,
     record_property: Callable[[str, object], None],
-    pytestconfig: pytest.Config,
 ) -> None:
     fresh = driver.evidence.data["fresh_workspace"]
     exchange = {"true": True, "false": False}.get(os.environ.get("NHX_E2E_WORKLOAD_TOKEN_EXCHANGE", ""))
@@ -163,6 +163,7 @@ def test_taskset_run_on_kubernetes(
     driver.evidence.record("test_2", caps_s={"submit": TEST_2_CAP, "run": TEST_2_CAP})
     # The identity check needs every Job's pods, but a succeeded step's pods go with its Job: sample from before the
     # submit, which waits out the image builds, until the run is done.
+    submitted_at = datetime.now(UTC)  # image builds created from here on are this submit's, not cache hits
     with driver.sampling_job_pods() if exchange is not None else nullcontext():
         run_id = driver.submit("test_1", "--harbor-dir", str(DATASET), "--agent", "oracle", cap=TEST_1_SUBMIT_CAP)
         record_property("run_id", run_id)
@@ -183,13 +184,13 @@ def test_taskset_run_on_kubernetes(
             pods = driver.job_pods()  # every Job pod sampled since before the submit
             driver.evidence.record("test_1", job_pods=pods)
             assert os.environ.get("NHX_E2E_KUBE_CONTEXT"), "[identity] needs NHX_E2E_KUBE_CONTEXT"
-            # The token the e2e fixtures resolved for this run, not an inherited NHX_ACCESS_TOKEN.
-            token = pytestconfig.getoption("--access-token", default=None) or os.environ.get("NHX_E2E_ACCESS_TOKEN")
+            # The credential the CLI and SDK submitted with: the e2e fixtures resolve it into NHX_ACCESS_TOKEN.
+            token = os.environ.get("NHX_ACCESS_TOKEN")
             submitter = token_subject(token) if token else None
-            # The run's own Jobs: its task Jobs, and in a fresh workspace the image builds its submit started.
-            jobs = {job for job in task_jobs.values() if job}
-            if fresh:
-                jobs |= {build.job for build in before.values() if build.job}
+            # The run's own Jobs: its task Jobs, its bundle Job, and the image builds its submit started.
+            jobs = {job for job in task_jobs.values() if job} | builds_since(before, submitted_at)
+            if status.bundle is not None:
+                jobs.add(status.bundle.job)
             driver.evidence.record("test_1", submitter=submitter, identity_jobs=sorted(jobs))
             check_workload_identity(pods, exchange=exchange, jobs=jobs, submitter=submitter)
 
@@ -243,10 +244,10 @@ def _created_ref(driver: RunDriver, dataset: Path, tasks: str) -> str:
     try:
         built = driver.cli("evals", "tasksets", "build-images", ref, "--wait", cap=900)
     except subprocess.TimeoutExpired as exc:  # a failed build Job can leave the wait hanging; name it if there is one
-        if failure := driver.build_failure("build", since):
+        if failure := driver.build_failure("build", since, driver.taskset_builds(ref)):
             raise AssertionError(failure) from exc
         raise
-    if built.returncode != 0 and (failure := driver.build_failure("build", since)):
+    if built.returncode != 0 and (failure := driver.build_failure("build", since, driver.taskset_builds(ref))):
         raise AssertionError(failure)
     assert built.returncode == 0, f"[build] `build-images {ref}` exited {built.returncode}: {built.stdout[-2000:]}"
     return ref
