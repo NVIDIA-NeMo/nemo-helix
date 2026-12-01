@@ -45,12 +45,8 @@ const baseRestrictedSyntax = [
     message: "Omit the explicit '={true}'; use shorthand boolean JSX attribute instead.",
   },
   {
-    selector: "JSXAttribute[name.name='css']",
-    message: "Avoid the 'css' prop; use styled components or CSS modules.",
-  },
-  {
     selector: "JSXAttribute[name.name='style']",
-    message: "Avoid inline 'style'; use styled components or CSS modules.",
+    message: "Avoid inline 'style'; use Tailwind utility classes or KUI component props.",
   },
 ];
 
