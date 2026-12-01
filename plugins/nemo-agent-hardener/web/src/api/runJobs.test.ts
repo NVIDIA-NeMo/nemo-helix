@@ -139,6 +139,14 @@ describe('waitForJobRun', () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
+  it('finds a run that more than a page of newer runs pushed back', async () => {
+    request
+      .mockResolvedValueOnce({ ...runs({ name: 'newer', job_id: 'other-job' }), pagination: { total_pages: 2 } })
+      .mockResolvedValueOnce({ ...runs({ name: 'r1', job_id: job }), pagination: { total_pages: 2 } });
+    await expect(waitForJobRun('default', job, { attempts: 1, intervalMs: 0 })).resolves.toBe('r1');
+    expect(request.mock.calls.map(([config]) => config.params.page)).toEqual([1, 2]);
+  });
+
   it('stops polling as soon as the caller says to', async () => {
     request.mockResolvedValue(runs());
     const stop = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
