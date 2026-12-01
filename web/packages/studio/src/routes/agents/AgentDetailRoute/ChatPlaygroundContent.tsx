@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describeChatError } from '@nemo/common/src/components/AssistantChat/describeChatError';
+import type { AgentConfig } from '@nemo/common/src/utils/agents';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { Banner, Block, Stack } from '@nvidia/foundations-react-core';
 import { useMcpStatus } from '@studio/api/agents/useMcpStatus';
 import { ModelChat } from '@studio/components/ModelChat';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import {
   NO_HEALTHY_DEPLOYMENTS_MESSAGE,
   NoHealthyDeploymentsBanner,
@@ -28,6 +30,9 @@ interface ChatPlaygroundContentProps {
   isAgentPending?: boolean;
 }
 
+const chatEmptyState = (message: string | undefined) =>
+  message ? { slotHeading: 'Chat Unavailable', slotSubheading: message } : undefined;
+
 export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
   workspace,
   agentName,
@@ -46,6 +51,11 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
     deployment && hasHealthyDeployments
       ? `${deployment.name} is ${deployment.status ?? 'unavailable'}. Switch to a running deployment to chat.`
       : NO_HEALTHY_DEPLOYMENTS_MESSAGE;
+  const modelsChat = useAgentModelsChatStatus(chatDeployment?.config as AgentConfig | undefined);
+  const modelUnavailableMessage =
+    chatDeployment && modelsChat.status !== 'enabled'
+      ? (modelsChat.reason ?? 'The provider serving its model is still starting.')
+      : undefined;
   const { data: mcpStatus } = useMcpStatus(workspace, chatDeployment?.name);
   const downServers = mcpStatus?.servers.filter(
     ({ state }) => state === 'failed' || state === 'unresolved'
@@ -81,12 +91,8 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
               ? `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/${workspace}/deployments/${chatDeployment.name}/-/v1`
               : undefined
           }
-          disabled={isDeploymentsLoading || !chatDeployment}
-          emptyState={
-            showBanner
-              ? { slotHeading: 'Chat Unavailable', slotSubheading: unavailableMessage }
-              : undefined
-          }
+          disabled={isDeploymentsLoading || !chatDeployment || Boolean(modelUnavailableMessage)}
+          emptyState={chatEmptyState(showBanner ? unavailableMessage : modelUnavailableMessage)}
           describeError={describeChatError}
         />
       </Block>

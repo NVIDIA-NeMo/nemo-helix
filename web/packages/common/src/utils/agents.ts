@@ -8,6 +8,7 @@ export const FABRIC_CONFIG_FORMAT = 'nemo-agents-spec-v1';
 export interface AgentSpecModel {
   provider?: string;
   model?: string;
+  base_url?: string;
   api_key_env?: string;
   temperature?: number;
   settings?: Record<string, unknown>;
@@ -56,4 +57,33 @@ export const getAgentModelNames = (config: AgentConfig | undefined): string[] =>
     if (harness?.model?.model) seen.add(harness.model.model);
   }
   return [...seen];
+};
+
+const GATEWAY_MODEL_ROUTE =
+  /^\/apis\/inference-gateway\/v2\/workspaces\/([^/]+)\/(?:model\/([^/]+)\/-|openai\/-)(?:\/|$)/;
+
+const urlPath = (url: string): string | undefined => {
+  try {
+    return new URL(url, 'http://localhost').pathname;
+  } catch {
+    return undefined;
+  }
+};
+
+const gatewayModelRef = (model: AgentSpecModel): string | undefined => {
+  const legacyBaseUrl = model.settings?.base_url;
+  const baseUrl = model.base_url || (typeof legacyBaseUrl === 'string' ? legacyBaseUrl : '');
+  const route = GATEWAY_MODEL_ROUTE.exec(urlPath(baseUrl) ?? '');
+  const name = route && (route[2] ?? model.model);
+  if (!route || !name) return undefined;
+  return name.includes('/') ? name : `${route[1]}/${name}`;
+};
+
+export const getAgentGatewayModels = (config: AgentConfig | undefined): string[] => {
+  const models = [
+    ...Object.values(config?.models ?? {}),
+    ...Object.values(config?.harnesses ?? {}).map((harness) => harness?.model),
+  ];
+  const refs = models.map((model) => (model ? gatewayModelRef(model) : undefined));
+  return [...new Set(refs.filter((ref): ref is string => Boolean(ref)))];
 };

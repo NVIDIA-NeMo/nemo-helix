@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { getPartsFromReference } from '@nemo/common/src/namedEntity';
+import { getAgentGatewayModels, type AgentConfig } from '@nemo/common/src/utils/agents';
+import {
+  getProviderChatStatus,
+  toInferenceModelEntityId,
+  type ProviderChatStatus,
+} from '@nemo/common/src/utils/models';
+import { getModelsGetModelQueryKey, modelsGetModel } from '@nemo/sdk/generated/platform/models';
+import {
+  getGetVirtualModelQueryKey,
+  getVirtualModel,
+} from '@nemo/sdk/generated/platform/virtual-models';
+import { providerQueryOptions } from '@studio/hooks/useServedModel';
+import { useQueries } from '@tanstack/react-query';
+import { useMemo } from 'react';
+
+const isNotFound = (error: unknown): boolean =>
+  (error as { response?: { status?: number } } | null)?.response?.status === 404;
+
+const queryRef = (ref: string) => {
+  const { workspace, name } = getPartsFromReference(ref);
+  return { workspace, name };
+};
+
+export function useAgentModelsChatStatus(config: AgentConfig | undefined): ProviderChatStatus {
+  const refs = useMemo(() => getAgentGatewayModels(config), [config]);
+
+  const virtualModels = useQueries({
+    queries: refs.map((ref) => {
+      const { workspace, name } = queryRef(ref);
+      return {
+        queryKey: getGetVirtualModelQueryKey(workspace, name),
+        queryFn: () => getVirtualModel(workspace, name),
+        retry: false,
+      };
+    }),
+  });
+  const entityRefs = virtualModels.flatMap(({ data }) =>
+    data?.default_model_entity && !data.request_middleware?.length
+      ? [data.default_model_entity]
+      : []
+  );
+
+  const entities = useQueries({
+    queries: entityRefs.map((ref) => {
+      const { workspace, name } = queryRef(ref);
+      return {
+        queryKey: getModelsGetModelQueryKey(workspace, name),
+        queryFn: () => modelsGetModel(workspace, name),
+        retry: false,
+      };
+    }),
+  });
+  const providerRefs = [...new Set(entities.flatMap(({ data }) => data?.model_providers ?? []))];
+
+  const entityIds = entities.flatMap(({ data }) => (data ? [toInferenceModelEntityId(data)] : []));
+  const providers = useQueries({
+    queries: providerRefs.map((ref) => providerQueryOptions(ref, entityIds)),
+  });
+
+  const missing = refs.find((_, index) => isNotFound(virtualModels[index]?.error));
+  if (missing) {
+    return { status: 'disabled', reason: `Model ${missing} does not exist.` };
+  }
+  const statuses = entities.flatMap(({ data: entity }) => {
+    if (!entity) return [];
+    const entityId = toInferenceModelEntityId(entity);
+    const provider = (entity.model_providers ?? [])
+      .map((ref) => providers[providerRefs.indexOf(ref)]?.data)
+      .find((candidate) =>
+        candidate?.served_models?.some(({ model_entity_id }) => model_entity_id === entityId)
+      );
+    return provider ? [getProviderChatStatus(provider)] : [];
+  });
+  return (
+    statuses.find(({ status }) => status === 'disabled') ??
+    statuses.find(({ status }) => status === 'pending') ?? { status: 'enabled' }
+  );
+}
