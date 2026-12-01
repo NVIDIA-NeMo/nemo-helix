@@ -245,6 +245,15 @@ def test_submit_sends_an_explicit_key_unchanged(make_runs):
     assert json.loads(handler.requests[0].content)["idempotency_key"] == "mine"
 
 
+@pytest.mark.parametrize(("build_missing_images", "sent"), [(True, None), (False, False)])
+def test_submit_sends_build_missing_images_only_when_false(make_runs, build_missing_images, sent):
+    """Servers from before the field forbid unknown fields: the default must not reach them."""
+    handler = Sequence(ok_submit())
+    request = harbor_request().model_copy(update={"build_missing_images": build_missing_images})
+    make_runs(handler).submit(request)
+    assert json.loads(handler.requests[0].content).get("build_missing_images") == sent
+
+
 @pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.RemoteProtocolError])
 def test_submit_never_resends_a_body_that_may_have_arrived(make_runs, error):
     handler = Sequence(fail(error))

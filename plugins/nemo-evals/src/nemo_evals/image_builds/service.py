@@ -8,7 +8,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from urllib.parse import quote
 
@@ -39,8 +38,6 @@ from nemo_helix_plugin.schema import Page, PaginationData
 logger = logging.getLogger(__name__)
 
 _ENDED_JOB_STATUSES = frozenset({"completed", "error", "cancelled"})
-#: A build Job still ``created`` without a step this long after it was saved will never run.
-_STALLED_CREATE = timedelta(seconds=60)
 #: Builds read per page when looking one up.
 _LOOKUP_PAGE_SIZE = 100
 
@@ -80,12 +77,6 @@ def builder_authorizer(authorize: RequestAuthorizer) -> AuthorizeBuilds:
 class BuildJob:
     status: str
     custom_fields: dict | None
-    stalled: bool = False
-    """Saved without its first step long enough ago that it never will be: Jobs will never schedule it."""
-
-    @property
-    def ended(self) -> bool:
-        return self.status in _ENDED_JOB_STATUSES or self.stalled
 
 
 class BuildJobs(Protocol):
@@ -111,19 +102,7 @@ class JobsServiceBuildJobs:
             job = (await self._jobs.get_job(workspace=self._workspace, name=name)).data()
         except NotFoundError:
             return None
-        status = job.status.value
-        stalled = (
-            status == "created"
-            and datetime.now(UTC) - _utc(job.created_at) >= _STALLED_CREATE
-            and (job.attempt_id is None or not await self._has_steps(job.id, job.attempt_id))
-        )
-        return BuildJob(status=status, custom_fields=job.custom_fields, stalled=stalled)
-
-    async def _has_steps(self, job: str, attempt: str) -> bool:
-        steps = await self._jobs.list_attempt_steps(
-            workspace=self._workspace, job=job, attempt=attempt, query_params={"page_size": 1}
-        )
-        return bool(steps.page().items)
+        return BuildJob(status=job.status.value, custom_fields=job.custom_fields)
 
 
 class ImageBuildService:
@@ -171,14 +150,10 @@ class ImageBuildService:
             return ImageBuild.from_entity(newest)
         if newest is not None and newest.status not in ("ready", "failed"):
             job = await self.jobs.get(newest.job)
-            if job is None or not job.ended:
+            if job is None or job.status not in _ENDED_JOB_STATUSES:
                 await self._ensure_job(newest)
                 return ImageBuild.from_entity(newest)
-            if job.stalled:
-                how = "was saved without its first step and will never run"
-            else:
-                how = f"ended ({job.status}) without a result"
-            newest = await self._fail_abandoned(newest, how)
+            newest = await self._fail_abandoned(newest, job.status)
             if newest.status != "failed":
                 return ImageBuild.from_entity(newest)
 
@@ -254,9 +229,9 @@ class ImageBuildService:
         return head, await get_revision(self.entity_client, TaskRevisionEntity, head, revision)
 
     async def job_ended(self, build: ImageBuild) -> bool:
-        """Whether ``build``'s Job is gone, ended or stalled; for a build still pending, it will never record a result."""
+        """Whether ``build``'s Job is gone or ended; for a build still pending, that Job will never record a result."""
         job = await self.jobs.get(build.job)
-        return job is None or job.ended
+        return job is None or job.status in _ENDED_JOB_STATUSES
 
     async def newest_build(
         self, workspace: str, name: str, revision: str, *, platform: str | None = None
@@ -295,10 +270,10 @@ class ImageBuildService:
             page_size=_LOOKUP_PAGE_SIZE,
         )
 
-    async def _fail_abandoned(self, build: TaskImageBuildEntity, how: str) -> TaskImageBuildEntity:
-        """Fail a build whose Job will never record a result, unless it just recorded one."""
+    async def _fail_abandoned(self, build: TaskImageBuildEntity, job_status: str) -> TaskImageBuildEntity:
+        """Fail a build whose Job ended without recording a result, unless it just recorded one."""
         build.status = "failed"
-        build.error = f"task-builder job {build.job} {how}"
+        build.error = f"task-builder job {build.job} ended ({job_status}) without a result"
         try:
             return await self.entity_client.update(build)
         except NemoEntityConflictError:
@@ -320,11 +295,6 @@ class ImageBuildService:
                 raise ImageBuildJobConflictError(f"Job {build.job} exists and does not run this build") from None
             return
         logger.info("Started image build %s of %s as job %s", build.name, build.task, build.job)
-
-
-def _utc(value: datetime) -> datetime:
-    """Jobs returns naive timestamps; they are UTC."""
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 def _builds_of(head: TaskEntity, revision_digest: str) -> LogicalOperation:

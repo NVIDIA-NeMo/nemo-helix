@@ -615,13 +615,15 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
         no_build_images: bool = typer.Option(
             False,
             "--no-build-images",
-            help="Don't request or wait for image builds here; the run builds any image that isn't built yet.",
+            help="Don't request or wait for image builds here; the run builds any image that isn't built yet, "
+            "unless --require-built-images.",
         ),
         require_built_images: bool = typer.Option(
             False,
             "--require-built-images",
-            help="Refuse the run if any task's images aren't built, instead of the run building them "
-            "(sets build_missing_images false).",
+            help="The run doesn't build missing images: submit refuses it if any task's images aren't built "
+            "(sets build_missing_images false). With --harbor-dir, --harbor-hub or --harbor-git this command still "
+            "builds them first, unless --no-build-images.",
         ),
         idempotency_key: str | None = typer.Option(
             None,
