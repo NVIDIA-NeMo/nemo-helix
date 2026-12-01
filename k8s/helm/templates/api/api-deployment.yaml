@@ -48,6 +48,10 @@ spec:
         {{- include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.api.podSecurityContext "globalIds" true) | nindent 8 }}
       {{- if and .Values.api.fixVolumeOwnership (eq ( include "nhx-core.localStorageEnabled" . ) "true") }}
       {{- $podSecurityContext := include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.api.podSecurityContext "globalIds" true) | fromYaml }}
+      {{- /* The API container's own runAsUser/runAsGroup win over the pod's, so the files must be owned by those. */}}
+      {{- $containerSecurityContext := include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext) | fromYaml }}
+      {{- $ownerUser := ternary $podSecurityContext.runAsUser $containerSecurityContext.runAsUser (kindIs "invalid" $containerSecurityContext.runAsUser) }}
+      {{- $ownerGroup := ternary $podSecurityContext.runAsGroup $containerSecurityContext.runAsGroup (kindIs "invalid" $containerSecurityContext.runAsGroup) }}
       initContainers:
         - name: fix-volume-ownership
           image: {{ .Values.core.storage.volumePermissionsImage | quote }}
@@ -55,7 +59,7 @@ spec:
           command:
             - chown
             - -R
-            - {{ printf "%v:%v" (required "api.fixVolumeOwnership needs runAsUser and runAsGroup on the API pod security context" $podSecurityContext.runAsUser) (required "api.fixVolumeOwnership needs runAsUser and runAsGroup on the API pod security context" $podSecurityContext.runAsGroup) | quote }}
+            - {{ printf "%v:%v" (required "api.fixVolumeOwnership needs runAsUser and runAsGroup on the API pod or container security context" $ownerUser) (required "api.fixVolumeOwnership needs runAsUser and runAsGroup on the API pod or container security context" $ownerGroup) | quote }}
             - {{ include "nhx-core.localStoragePath" . | quote }}
           securityContext:
             runAsUser: 0

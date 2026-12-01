@@ -55,7 +55,6 @@ export const useStageVictimContext = (workspace: string, manifestName: string): 
 
   const create = useAgentHardenerCreateVictimContextJob({
     mutation: {
-      onSuccess: (job) => setJobName(job.name),
       onError: toastApiError(toast, 'Failed to start staging the victim build context'),
     },
   });
@@ -85,8 +84,17 @@ export const useStageVictimContext = (workspace: string, manifestName: string): 
   }, [build, status, jobName, toast, queryClient, workspace, manifestName]);
 
   const submit = (withBuild: boolean): void => {
-    setBuild(withBuild);
-    create.mutate({ workspace, data: { spec: { manifest_id: manifestName, build: withBuild } } });
+    // `build` changes only with the accepted job: set earlier, the effect above would read the previous
+    // (completed, staging-only) job as a finished build, and a rejected submit would still say "built".
+    create.mutate(
+      { workspace, data: { spec: { manifest_id: manifestName, build: withBuild } } },
+      {
+        onSuccess: (accepted) => {
+          setBuild(withBuild);
+          setJobName(accepted.name);
+        },
+      }
+    );
   };
   const staging = create.isPending || (Boolean(jobName) && !terminal);
 

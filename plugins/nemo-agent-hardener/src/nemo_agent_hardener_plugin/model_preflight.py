@@ -15,6 +15,7 @@ The same helper backs both the interactive Studio "Test connection" and the laun
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -32,6 +33,11 @@ _MAX_RETRY_AFTER_S = 5.0
 #: Hosts where plaintext http:// carries the credential no further than this machine, so sending it
 #: is safe. Anything else over http:// would put the key on the wire in the clear.
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# A 400/422 that rejects the model itself, as opposed to the probe's shape. Narrow on purpose: a shape
+# refusal can mention the model too ("'max_tokens' is not supported with this model").
+_MODEL_REJECTED = re.compile(
+    r"invalid model name|unknown model|model\b[^.]{0,120}\b(?:not found|does not exist)", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -142,10 +148,24 @@ def _probe_chat(
     if status == 404:
         return Validation(ok=False, reason="unknown_model", detail=detail)
     if status in (400, 422):
+        if _rejects_model(resp):
+            return Validation(ok=False, reason="unknown_model", detail=detail)
         # The key and model got past auth; only the probe's shape was refused (e.g. a reasoning model
         # that wants more than one token), which says nothing against the choice.
         return Validation(ok=True, detail=f"probe request refused, key accepted ({detail})")
     return Validation(ok=False, reason="provider_error", detail=detail)
+
+
+def _rejects_model(resp: httpx.Response) -> bool:
+    """Whether a 400/422 names the model as unknown (LiteLLM, for one, answers an unknown model with 400)."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict) and error.get("code") == "model_not_found":
+        return True
+    return bool(_MODEL_REJECTED.search(_server_message(resp)))
 
 
 def _server_message(resp: httpx.Response) -> str:

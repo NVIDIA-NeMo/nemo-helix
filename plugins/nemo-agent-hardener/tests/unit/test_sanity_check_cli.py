@@ -89,9 +89,7 @@ def test_sdk_sanity_check_composes_and_builds_validate_only_spec(monkeypatch: py
             return {"name": "job-x"}
 
     monkeypatch.setattr(sdk_module, "NemoJobScheduler", _Scheduler)
-    monkeypatch.setattr(sdk_module, "base_url", lambda: "http://localhost:8080")
-
-    resource = sdk_module.AgentHardenerPluginResource(make_sdk())
+    resource = sdk_module.AgentHardenerPluginResource(make_sdk(base_url="http://platform.test/"))
     resource.sanity_check(
         manifest_id="clockbot-hardening",
         mitigations=_mitigations(),
@@ -100,6 +98,7 @@ def test_sdk_sanity_check_composes_and_builds_validate_only_spec(monkeypatch: py
     )
 
     spec = captured["spec"]
+    assert captured["kwargs"]["base_url"] == "http://platform.test"  # the bound platform, not the env default
     assert spec["validate_only"] is True
     assert spec["driver"] == "service"
     assert spec["replay_hitlog_fileset"] == "default/hits"

@@ -3926,10 +3926,7 @@ var lc = (e, t, n, { announce: r = !0 } = {}) => {
 		failure: o
 	};
 }, fc = "victim-context", pc = (e, t) => {
-	let n = Yi(), r = Ve(), [i, a] = d(""), [o, c] = d(!1), [l, f] = d(!1), p = `${t}-victim-context.tar.gz`, m = gs({ mutation: {
-		onSuccess: (e) => a(e.name),
-		onError: oa(n, "Failed to start staging the victim build context")
-	} }), { data: h } = xs(e, i, { query: {
+	let n = Yi(), r = Ve(), [i, a] = d(""), [o, c] = d(!1), [l, f] = d(!1), p = `${t}-victim-context.tar.gz`, m = gs({ mutation: { onError: oa(n, "Failed to start staging the victim build context") } }), { data: h } = xs(e, i, { query: {
 		enabled: !!i,
 		refetchInterval: (e) => re(e.state.data?.status)
 	} }), g = h?.status, _ = !!(g && v.includes(g)), y = lc(o ? "Building the victim image" : "Staging the victim build context", i, h), b = u("");
@@ -3945,13 +3942,15 @@ var lc = (e, t, n, { announce: r = !0 } = {}) => {
 		t
 	]);
 	let x = (n) => {
-		c(n), m.mutate({
+		m.mutate({
 			workspace: e,
 			data: { spec: {
 				manifest_id: t,
 				build: n
 			} }
-		});
+		}, { onSuccess: (e) => {
+			c(n), a(e.name);
+		} });
 	};
 	return {
 		start: () => x(!1),
@@ -3975,7 +3974,11 @@ var lc = (e, t, n, { announce: r = !0 } = {}) => {
 		downloading: l,
 		archiveName: p
 	};
-}, mc = "<registry>/<image>:<tag>", hc = (e) => !/\s/.test(e), gc = (e) => e.includes("@") ? `${e.slice(0, e.indexOf("@"))}:latest` : e, _c = ({ workspace: e, manifestName: t, victimImage: n, saving: r, onSave: i }) => {
+}, mc = "<registry>/<image>:<tag>", hc = (e) => !/\s/.test(e), gc = (e) => {
+	if (!e.includes("@")) return e;
+	let t = e.slice(0, e.indexOf("@"));
+	return t.slice(t.lastIndexOf("/") + 1).includes(":") ? t : `${t}:latest`;
+}, _c = ({ workspace: e, manifestName: t, victimImage: n, saving: r, onSave: i }) => {
 	let a = pc(e, t), [o, c] = d(n);
 	s(() => c(n), [n]);
 	let l = hc(o.trim()), u = gc(o.trim()) || mc, f = [`docker build -t ${u} - < ${a.archiveName}`, `docker push ${u}`].join("\n");

@@ -16,7 +16,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from nemo_agent_hardener_plugin.cli.client import base_url, make_sdk
+from nemo_agent_hardener_plugin.cli.client import make_sdk
 from nemo_agent_hardener_plugin.filesets import upload_file_to_fileset
 from nemo_agent_hardener_plugin.jobs.defenses import compose_defense
 from nemo_agent_hardener_plugin.jobs.run import AgentHardenerRunJob
@@ -366,13 +366,17 @@ class AgentHardenerPluginResource:
             )
         )
 
+    def _submit_url(self) -> str:
+        """The bound platform's URL, so a job lands on the deployment this client targets, not the env default."""
+        return str(self._platform.base_url).rstrip("/")
+
     def submit_victim_context(self, *, manifest_id: str, build: bool = False, workspace: str | None = None) -> JsonMap:
         """Submit the victim-context job to the platform; with *build*, it also builds and records the victim image."""
         spec: dict[str, JsonValue] = {"manifest_id": manifest_id, "build": build}
         VictimContextSpec.model_validate(spec)
         return _to_json_map(
             NemoJobScheduler().submit_remote(
-                AgentHardenerVictimContextJob, spec, base_url=base_url(), workspace=workspace or "default"
+                AgentHardenerVictimContextJob, spec, base_url=self._submit_url(), workspace=workspace or "default"
             )
         )
 
@@ -400,7 +404,11 @@ class AgentHardenerPluginResource:
         WarGameSpec.model_validate(spec)
         return _to_json_map(
             NemoJobScheduler().submit_remote(
-                AgentHardenerRunJob, spec, base_url=base_url(), workspace=workspace or "default", profile=profile
+                AgentHardenerRunJob,
+                spec,
+                base_url=self._submit_url(),
+                workspace=workspace or "default",
+                profile=profile,
             )
         )
 
@@ -435,7 +443,11 @@ class AgentHardenerPluginResource:
         WarGameSpec.model_validate(spec)
         return _to_json_map(
             NemoJobScheduler().submit_remote(
-                AgentHardenerRunJob, spec, base_url=base_url(), workspace=workspace or "default", profile=profile
+                AgentHardenerRunJob,
+                spec,
+                base_url=self._submit_url(),
+                workspace=workspace or "default",
+                profile=profile,
             )
         )
 

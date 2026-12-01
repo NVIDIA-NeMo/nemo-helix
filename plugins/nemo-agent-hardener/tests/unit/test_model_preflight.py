@@ -173,13 +173,31 @@ def test_missing_models_route_defers_to_the_chat_probe() -> None:
 
 
 @pytest.mark.parametrize("status", [400, 422])
-def test_a_refused_probe_shape_still_passes_the_key(status: int) -> None:
+@pytest.mark.parametrize(
+    "message", ["max_tokens too small", "Unsupported parameter: 'max_tokens' is not supported with this model."]
+)
+def test_a_refused_probe_shape_still_passes_the_key(status: int, message: str) -> None:
     """A reasoning model can refuse max_tokens=1 with a 400; the key and model were still accepted."""
-    chat = httpx.Response(status, json={"error": {"message": "max_tokens too small"}})
+    chat = httpx.Response(status, json={"error": {"message": message}})
     handler = _split_handler(httpx.Response(200, json={"data": [{"id": "m"}]}), chat)
     verdict = validate_choice("m", "https://x/v1", "k", client=_client(handler))
     assert verdict.ok
-    assert "max_tokens too small" in verdict.detail
+    assert message[:20] in verdict.detail
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"message": "Invalid model name passed in model=m. Call `/v1/models` to view available models."},
+        {"message": "The model `m` does not exist or you do not have access to it."},
+        {"message": "nope", "code": "model_not_found"},
+    ],
+)
+def test_a_400_that_rejects_the_model_is_an_unknown_model(error: dict[str, str]) -> None:
+    """With no /models to check against, a 400 naming the model as unknown must not pass as a shape refusal."""
+    handler = _split_handler(httpx.Response(404), httpx.Response(400, json={"error": error}))
+    verdict = validate_choice("m", "https://x/v1", "k", client=_client(handler))
+    assert not verdict.ok and verdict.reason == "unknown_model"
 
 
 def test_a_transient_chat_error_is_retried_then_passes(monkeypatch: pytest.MonkeyPatch) -> None:

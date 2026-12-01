@@ -29,9 +29,15 @@ const IMAGE_PLACEHOLDER = '<registry>/<image>:<tag>';
 /** Image reference syntax only — the registry is never contacted from here. Empty clears the image. */
 const isValidImageRef = (value: string): boolean => !/\s/.test(value);
 
-/** A digest-pinned reference (`repo@sha256:...`) cannot be a build tag, so the recipe tags its repository `latest`. */
-export const buildTag = (image: string): string =>
-  image.includes('@') ? `${image.slice(0, image.indexOf('@'))}:latest` : image;
+/**
+ * A digest-pinned reference cannot be a build tag, so the recipe drops the digest: `repo:v2@sha256:...`
+ * keeps its tag, and `repo@sha256:...` is tagged `latest`. A colon before the last `/` is a registry port.
+ */
+export const buildTag = (image: string): string => {
+  if (!image.includes('@')) return image;
+  const name = image.slice(0, image.indexOf('@'));
+  return name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : `${name}:latest`;
+};
 
 /**
  * The victim image a containerized war-game runs, and the steps to produce it.
