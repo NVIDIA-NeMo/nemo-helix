@@ -103,6 +103,12 @@ The steps below cover prerequisites install, service startup, provider registrat
 
 Before running `make bootstrap`, install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer, GNU Make, and a C compiler. On macOS, Homebrew GNU Make is available as `gmake`. If you already have the tools listed by `make toolchain-versions`, use `make TOOLCHAIN=system bootstrap`.
 
+Bootstrap checks the Mise version before installing tools. Older versions can
+miss the project configuration: `mise config ls` appears empty, and a named
+tool install can request `latest` instead of the repository pin. For an existing
+Homebrew installation, run `brew update` followed by `brew upgrade mise`, then
+check `mise --version` and `mise config ls` from the checkout before retrying.
+
 === "Interactive"
 
 ```bash

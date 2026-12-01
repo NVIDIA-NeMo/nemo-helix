@@ -30,6 +30,7 @@ UV_VERSION := 0.13.4
 NODE_VERSION := 22.23.4
 PNPM_VERSION := 10.34.5
 GO_VERSION := 1.26.10
+MISE_MIN_VERSION = $(shell awk -F '"' '/^min_version = / { print $$2; exit }' mise.toml)
 BOOTSTRAP_CREATE_VENV ?= 1
 BOOTSTRAP_SHELL ?= 1
 
@@ -274,17 +275,27 @@ NODE_EXEC := $(TOOLCHAIN_EXEC)
 PNPM := $(NODE_EXEC) pnpm
 
 .PHONY: bootstrap-tools
-bootstrap-tools: ## Install the full locked developer toolchain
+bootstrap-tools: verify-toolchain ## Install the full locked developer toolchain
 ifeq ($(TOOLCHAIN),mise)
 	mise install --locked
-else
-	@$(MAKE) verify-toolchain
 endif
 
 .PHONY: verify-toolchain
 verify-toolchain: ## Verify Mise or the system toolchain is available
 ifeq ($(TOOLCHAIN),mise)
 	@command -v mise >/dev/null || { echo "Install Mise or use TOOLCHAIN=system." >&2; exit 1; }
+	@version=$$(mise --version | awk '$$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$$/ { print $$1; exit }'); \
+	if ! awk -v actual="$$version" -v required="$(MISE_MIN_VERSION)" 'BEGIN { \
+		if (split(actual, a, ".") != 3 || split(required, r, ".") != 3) exit 1; \
+		for (i = 1; i <= 3; i++) { \
+			if (a[i] + 0 > r[i] + 0) exit 0; \
+			if (a[i] + 0 < r[i] + 0) exit 1; \
+		} \
+	}'; then \
+		echo "Mise $(MISE_MIN_VERSION) or newer is required; found $${version:-an unrecognized version}." >&2; \
+		echo "Upgrade Mise before bootstrap (Homebrew: brew update, then brew upgrade mise)." >&2; \
+		exit 1; \
+	fi
 else
 	@bash script/verify-system-toolchain.sh
 endif
