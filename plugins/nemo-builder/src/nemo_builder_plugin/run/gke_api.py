@@ -117,17 +117,24 @@ class Storage:
         self._token = token
         self._client = httpx.Client(base_url=STORAGE, timeout=UPLOAD_TIMEOUT, transport=transport)
 
-    def create(self, bucket: str, name: str, path: Path, *, within: float, clock: Callable[[], float]) -> None:
-        """Upload ``path`` as ``name`` unless an object of that name exists already (412). Gives up, for good,
-        ``within`` seconds after it starts."""
-        deadline = clock() + within
+    def create(self, bucket: str, name: str, path: Path, *, deadline: float, clock: Callable[[], float]) -> None:
+        """Upload ``path`` as ``name`` unless an object of that name exists already. Gives up, for good, when
+        ``clock()`` reaches ``deadline``."""
+        # Looked up first: writing over an existing name needs more than objectCreator, even when the precondition
+        # below would refuse it.
+        what = "looking up the context"
+        url = f"/storage/v1/b/{quote(bucket, safe='')}/o/{quote(name, safe='')}"
+        lookup = self._client.build_request("GET", url, params={"fields": "name"})
+        if _authorized(self._client, self._token, what, lookup, (200, 404)).status_code == 200:
+            return
 
         def chunks(body: Any) -> Iterator[bytes]:
             while chunk := body.read(UPLOAD_CHUNK):
                 if clock() >= deadline:
-                    raise PermanentError(f"uploading the context: not done within {within:.0f}s")
+                    raise PermanentError("uploading the context: not done by the build's deadline")
                 yield chunk
 
+        # 412: another upload stored it since the lookup.
         with path.open("rb") as body:
             request = self._client.build_request(
                 "POST",

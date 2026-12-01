@@ -54,8 +54,20 @@ PINNED_IMAGE = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
 DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
 BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
 PREFIX = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
-QUANTITY = re.compile(r"[0-9]+(\.[0-9]+)?(m|Ki|Mi|Gi)?")
-KNOWN = {"bucket", "prefix", "namespace", "service_account", "cluster_endpoint", "builder_image", "cpu", "memory"}
+CPU = re.compile(r"[0-9]+(\.[0-9]+)?m?")
+#: A unit is required: a bare number is bytes, never what was meant.
+SIZE = re.compile(r"[0-9]+(Ki|Mi|Gi|Ti)")
+KNOWN = {
+    "bucket",
+    "prefix",
+    "namespace",
+    "service_account",
+    "cluster_endpoint",
+    "builder_image",
+    "cpu",
+    "memory",
+    "ephemeral_storage",
+}
 
 
 class SettingsError(ValueError):
@@ -76,9 +88,11 @@ class Settings:
     #: ``https://<host>`` of the cluster's DNS endpoint, under ``.gke.goog``. Unset: the cluster the step runs in.
     cluster_endpoint: str | None = None
     builder_image: str = BUILDER_IMAGE
-    #: The build pod's requests, and its limits too.
+    #: The build pod's requests, and its limits too. Kaniko unpacks the base image and its layers onto ephemeral
+    #: storage.
     cpu: str = "1"
     memory: str = "2Gi"
+    ephemeral_storage: str = "20Gi"
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, str]) -> Settings:
@@ -109,10 +123,14 @@ class Settings:
             optional["prefix"] = values["prefix"].strip("/")
             if not PREFIX.fullmatch(optional["prefix"]) or ".." in optional["prefix"].split("/"):
                 raise SettingsError("settings.prefix must be a plain object path, such as nhx-build-contexts")
-        for name in ("cpu", "memory"):
+        for name, pattern, example in [
+            ("cpu", CPU, "2 or 500m"),
+            ("memory", SIZE, "4Gi"),
+            ("ephemeral_storage", SIZE, "20Gi"),
+        ]:
             if name in values:
-                if not QUANTITY.fullmatch(values[name]):
-                    raise SettingsError(f"settings.{name} must be a Kubernetes quantity, such as 2 or 4Gi")
+                if not pattern.fullmatch(values[name]) or not re.search(r"[1-9]", values[name]):
+                    raise SettingsError(f"settings.{name} must be a quantity above zero, such as {example}")
                 optional[name] = values[name]
         if "builder_image" in values:
             if not PINNED_IMAGE.fullmatch(values["builder_image"]):
@@ -149,6 +167,25 @@ def _terminated(pod: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _newest(pods: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # A disrupted pod's replacement is the one that counts.
+    return sorted(pods, key=lambda p: p.get("metadata", {}).get("creationTimestamp", ""), reverse=True)
+
+
+def _same_build(job: dict[str, Any], expected: dict[str, Any]) -> bool:
+    """Whether ``job`` builds what ``expected`` would: same target, service account, image and arguments, and no
+    command or init container that could change what runs."""
+    pod, want = job.get("spec", {}).get("template", {}).get("spec", {}), expected["spec"]["template"]["spec"]
+    return (
+        (job["metadata"].get("annotations") or {}).get(TARGET_ANNOTATION)
+        == expected["metadata"]["annotations"][TARGET_ANNOTATION]
+        and pod.get("serviceAccountName") == want["serviceAccountName"]
+        and not pod.get("initContainers")
+        and [(c.get("image"), c.get("args"), c.get("command")) for c in pod.get("containers") or []]
+        == [(c["image"], c["args"], None) for c in want["containers"]]
+    )
+
+
 class GkeBuildService:
     def __init__(
         self,
@@ -158,14 +195,17 @@ class GkeBuildService:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._settings, self._storage, self._kubernetes, self._clock = settings, storage, kubernetes, clock
+        #: When each build's first upload began: a retry gets only the time left, not a new window.
+        self._upload_started: dict[str, float] = {}
 
     def upload_context(self, build: RemoteBuild) -> str:
         # Named by content: a repeat, or a rerun with the same context, finds the object already there.
         name = f"{self._settings.prefix}/{_sha256(build.context)}.tar.gz"
         # No longer than the build may take: the driver starts no build after that.
-        self._storage.create(
-            self._settings.bucket, name, build.context, within=build.timeout_seconds, clock=self._clock
-        )
+        deadline = self._upload_started.setdefault(build.key, self._clock()) + build.timeout_seconds
+        if self._clock() >= deadline:
+            raise PermanentError(f"uploading the context: not done within {build.timeout_seconds}s")
+        self._storage.create(self._settings.bucket, name, build.context, deadline=deadline, clock=self._clock)
         return f"gs://{self._settings.bucket}/{name}"
 
     def start(self, build: RemoteBuild, context: str) -> str:
@@ -174,10 +214,17 @@ class GkeBuildService:
         # A label value holds at most 63 characters, and the driver's key need not be one: so a hash of it.
         key = hashlib.sha256(build.key.encode()).hexdigest()[:40]
         jobs = self._kubernetes.list_jobs(f"{KEY_LABEL}={key}")
+        # Only a job this client would have made for this build is rejoined: not one that merely has the label.
+        expected = self._job("", key, build, context)
         for job in sorted(jobs, key=lambda j: j["metadata"].get("creationTimestamp", "")):
-            if job["metadata"].get("deletionTimestamp") is None and not isinstance(self._outcome(job), Failed):
+            if (
+                job["metadata"].get("deletionTimestamp") is None
+                and _same_build(job, expected)
+                and not isinstance(self._outcome(job), Failed)
+            ):
                 return job["metadata"]["name"]
-        # Every earlier job with this key failed or was cancelled: a rerun builds again, under the next name.
+        # Every earlier job with this key failed, was cancelled or is not this build's: a rerun builds again, under
+        # the next name.
         attempts = [int(n) for j in jobs if (n := j["metadata"]["name"].rpartition("-")[2]).isdigit()]
         name = f"nhx-build-{key[:32]}-{max(attempts, default=-1) + 1}"
         try:
@@ -193,7 +240,11 @@ class GkeBuildService:
     def _job(self, name: str, key: str, build: RemoteBuild, context: str) -> dict[str, Any]:
         # The variant, as in linux/arm64/v8, is no node label: Kaniko alone is given it.
         operating_system, architecture, *_ = build.platform.split("/")
-        resources = {"cpu": self._settings.cpu, "memory": self._settings.memory}
+        resources = {
+            "cpu": self._settings.cpu,
+            "memory": self._settings.memory,
+            "ephemeral-storage": self._settings.ephemeral_storage,
+        }
         labels = {KEY_LABEL: key, "app.kubernetes.io/managed-by": "nhx-build"}
         return {
             "apiVersion": "batch/v1",
@@ -201,6 +252,10 @@ class GkeBuildService:
             "metadata": {"name": name, "labels": labels, "annotations": {TARGET_ANNOTATION: build.target}},
             "spec": {
                 "backoffLimit": 0,
+                # A pod lost to a node drain or preemption is replaced; the deadline still bounds the build.
+                "podFailurePolicy": {
+                    "rules": [{"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}]
+                },
                 "activeDeadlineSeconds": build.timeout_seconds,
                 # Long enough for the driver's last read; Kubernetes then deletes it and its pod. A rerun after
                 # that no longer finds a succeeded build, and builds again.
@@ -225,7 +280,8 @@ class GkeBuildService:
                                     f"--custom-platform={build.platform}",
                                     "--digest-file=/dev/termination-log",
                                 ],
-                                # A failed build's message is the end of its log.
+                                # A failed build's message is the end of its log; but Kaniko writes the digest
+                                # before it pushes, so a failed push's message is the digest.
                                 "terminationMessagePolicy": "FallbackToLogsOnError",
                                 "resources": {"requests": resources, "limits": resources},
                             }
@@ -249,10 +305,16 @@ class GkeBuildService:
         failed = _condition(job, "Failed")
         if _condition(job, "Complete") is None and failed is None:
             return None
-        pods = self._kubernetes.job_pods(job["metadata"]["uid"])
+        pods = _newest(self._kubernetes.job_pods(job["metadata"]["uid"]))
+        if failed is None:
+            # Only the pod that succeeded pushed; a disrupted one may have written a digest it never pushed.
+            pods = [p for p in pods if _terminated(p).get("exitCode") == 0]
         message = next((m for p in pods if (m := (_terminated(p).get("message") or "").strip())), "")
         if failed is not None:
-            said = (message.splitlines() or [""])[-1][:200]
+            if DIGEST.fullmatch(message):
+                said = f"the push failed after the build ({message}); see the build pod's log"
+            else:
+                said = (message.splitlines() or [""])[-1][:200]
             return Failed(f"{failed.get('reason')}: {failed.get('message')}; {said}"[:300])
         if not DIGEST.fullmatch(message):
             return Failed("the build job completed without writing a digest")
@@ -260,7 +322,7 @@ class GkeBuildService:
         return Succeeded(reference=f"{repository}@{message}", attributes={"job": job["metadata"]["name"]})
 
     def _pod_detail(self, job: dict[str, Any]) -> str:
-        pods = self._kubernetes.job_pods(job["metadata"]["uid"])
+        pods = _newest(self._kubernetes.job_pods(job["metadata"]["uid"]))
         if not pods:
             return "no pod yet"
         pod = pods[0]

@@ -23,6 +23,7 @@ from nemo_builder_plugin.run import gke, remote
 from nemo_builder_plugin.run.gke import (
     BUILDER_IMAGE,
     KEY_LABEL,
+    TARGET_ANNOTATION,
     GkeBuildService,
     Settings,
     SettingsError,
@@ -74,6 +75,9 @@ class FakeGke:
                 raise failure
             return failure
         path, query = request.url.path, request.url.params
+        if path.startswith("/storage/v1/b/my-bucket/o/"):
+            name = path.removeprefix("/storage/v1/b/my-bucket/o/")
+            return httpx.Response(200, json={"name": name}) if name in self.objects else httpx.Response(404, json={})
         if path.startswith("/upload/storage/v1/b/"):
             name = query["name"]
             if name in self.objects:
@@ -113,10 +117,11 @@ class FakeGke:
         self.pods.append(
             {
                 "metadata": {
+                    "creationTimestamp": f"2026-12-01T00:01:{len(self.pods):02d}Z",
                     "labels": {
                         "job-name": name,
                         "batch.kubernetes.io/controller-uid": self.jobs[name]["metadata"]["uid"],
-                    }
+                    },
                 },
                 "status": {"phase": phase, "containerStatuses": [{"name": "build", "state": state}]},
             }
@@ -181,17 +186,40 @@ def test_the_context_is_stored_once_under_its_own_hash(tmp_path: Path) -> None:
     sha = hashlib.sha256(one.context.read_bytes()).hexdigest()
     assert handle == f"gs://my-bucket/ctx/{sha}.tar.gz"
     assert fake.objects == {f"ctx/{sha}.tar.gz": one.context.read_bytes()}
-    [first, _] = fake.sent("POST", "/upload/storage/v1/b/my-bucket/o")
+    # The second finds it by a lookup and uploads nothing.
+    assert [r.url.params["fields"] for r in fake.sent("GET", f"/storage/v1/b/my-bucket/o/ctx/{sha}")] == ["name"] * 2
+    [first] = fake.sent("POST", "/upload/storage/v1/b/my-bucket/o")
     assert first.url.params["ifGenerationMatch"] == "0" and first.url.params["uploadType"] == "media"
+    assert first.headers["Content-Length"] == str(one.context.stat().st_size)
+    assert "Transfer-Encoding" not in first.headers
     assert all(r.headers["Authorization"] == f"Bearer {TOKEN}" for r in fake.requests)
+
+
+def test_an_upload_that_another_stored_after_the_lookup_counts_as_done(tmp_path: Path) -> None:
+    fake, one = FakeGke(), build(tmp_path)
+    fake.fail = [httpx.Response(404, json={}), httpx.Response(412, json={})]
+    assert make_service(fake).upload_context(one).startswith("gs://my-bucket/ctx/")
 
 
 def test_an_upload_stops_at_the_builds_deadline(tmp_path: Path) -> None:
     fake, one = FakeGke(), build(tmp_path)
-    now = iter([0.0, 600.0])
-    with pytest.raises(PermanentError, match="not done within 600s"):
+    now = iter([0.0, 0.0, 600.0])
+    with pytest.raises(PermanentError, match="not done by the build's deadline"):
         make_service(fake, clock=lambda: next(now)).upload_context(one)
     assert fake.objects == {}
+
+
+def test_an_upload_retry_gets_only_the_time_left(tmp_path: Path) -> None:
+    fake, one, now = FakeGke(), build(tmp_path), [0.0]
+    service = make_service(fake, clock=lambda: now[0])
+    fake.fail = [httpx.Response(503)]
+    with pytest.raises(RetryableError):
+        service.upload_context(one)
+    now[0] = 600.0
+    sent = len(fake.requests)
+    with pytest.raises(PermanentError, match="not done within 600s"):
+        service.upload_context(one)
+    assert len(fake.requests) == sent and fake.objects == {}
 
 
 def test_start_creates_one_kaniko_job_and_a_repeat_rejoins_it(tmp_path: Path) -> None:
@@ -207,6 +235,9 @@ def test_start_creates_one_kaniko_job_and_a_repeat_rejoins_it(tmp_path: Path) ->
     pod = job["spec"]["template"]["spec"]
     assert job["metadata"]["labels"][KEY_LABEL] == key
     assert job["spec"]["backoffLimit"] == 0 and job["spec"]["activeDeadlineSeconds"] == 600
+    assert job["spec"]["podFailurePolicy"] == {
+        "rules": [{"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}]
+    }
     assert pod["serviceAccountName"] == "builder" and pod["automountServiceAccountToken"] is False
     assert pod["nodeSelector"] == {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
     [container] = pod["containers"]
@@ -218,7 +249,8 @@ def test_start_creates_one_kaniko_job_and_a_repeat_rejoins_it(tmp_path: Path) ->
         "--custom-platform=linux/amd64",
         "--digest-file=/dev/termination-log",
     ]
-    assert container["resources"]["limits"] == {"cpu": "1", "memory": "2Gi"}
+    assert container["resources"]["requests"] == container["resources"]["limits"]
+    assert container["resources"]["limits"] == {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "20Gi"}
 
 
 def test_a_platform_variant_goes_to_kaniko_not_the_node_selector(tmp_path: Path) -> None:
@@ -253,6 +285,37 @@ def test_a_rerun_after_a_failure_or_cancel_builds_again_under_the_next_name(tmp_
     assert service.start(one, context) == third
 
 
+def test_a_job_being_deleted_is_not_rejoined(tmp_path: Path) -> None:
+    fake = FakeGke()
+    one, first = started(tmp_path, fake)
+    fake.finish(first, "Complete", DIGEST)
+    fake.jobs[first]["metadata"]["deletionTimestamp"] = "2026-12-01T01:00:00Z"
+    service = make_service(fake)
+    assert service.start(one, service.upload_context(one)).endswith("-1")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda job: job["metadata"]["annotations"].update({TARGET_ANNOTATION: f"{DESTINATION}:other"}),
+        lambda job: job["spec"]["template"]["spec"].update(serviceAccountName="someone-else"),
+        lambda job: job["spec"]["template"]["spec"]["containers"][0].update(image="other@sha256:" + "0" * 64),
+        lambda job: job["spec"]["template"]["spec"]["containers"][0]["args"].append("--insecure"),
+        lambda job: job["spec"]["template"]["spec"]["containers"][0].update(command=["/kaniko/executor"]),
+        lambda job: job["spec"]["template"]["spec"].update(initContainers=[{"name": "x", "image": "busybox"}]),
+    ],
+)
+def test_a_job_with_the_key_but_not_this_build_is_not_rejoined(
+    tmp_path: Path, change: Callable[[dict[str, Any]], None]
+) -> None:
+    fake = FakeGke()
+    one, first = started(tmp_path, fake)
+    fake.finish(first, "Complete", DIGEST)
+    change(fake.jobs[first])
+    service = make_service(fake)
+    assert service.start(one, service.upload_context(one)).endswith("-1")
+
+
 def test_a_completed_job_without_a_digest_is_built_again(tmp_path: Path) -> None:
     fake = FakeGke()
     service = make_service(fake)
@@ -260,6 +323,16 @@ def test_a_completed_job_without_a_digest_is_built_again(tmp_path: Path) -> None
     fake.finish(first, "Complete", "")
     second = service.start(one, service.upload_context(one))
     assert second.endswith("-1") and len(fake.jobs) == 2
+
+
+def test_a_disrupted_pods_digest_is_not_taken_for_its_replacements(tmp_path: Path) -> None:
+    fake = FakeGke()
+    service = make_service(fake)
+    one, first = started(tmp_path, fake)
+    # Evicted after Kaniko wrote the digest file but before the push.
+    fake.pod(first, "Failed", {"terminated": {"exitCode": 137, "message": "sha256:" + "1" * 64}})
+    fake.finish(first, "Complete", DIGEST)
+    assert service.status(first) == Succeeded(reference=f"{DESTINATION}@{DIGEST}", attributes={"job": first})
 
 
 def test_a_deleted_jobs_pod_is_not_read_for_its_successor(tmp_path: Path) -> None:
@@ -314,6 +387,15 @@ def test_status_reports_why_a_build_failed(tmp_path: Path) -> None:
     status = make_service(fake).status(name)
     assert isinstance(status, Failed)
     assert status.reason == "BackoffLimitExceeded: Job has reached the limit; error building image: RUN exit 1"
+
+
+def test_a_push_that_failed_after_the_build_says_so(tmp_path: Path) -> None:
+    fake = FakeGke()
+    _, name = started(tmp_path, fake)
+    fake.finish(name, "Failed", DIGEST)
+    status = make_service(fake).status(name)
+    assert isinstance(status, Failed)
+    assert status.reason.endswith(f"the push failed after the build ({DIGEST}); see the build pod's log")
 
 
 @pytest.mark.parametrize("message", ["", "sha256:abc", "not a digest"])
@@ -381,9 +463,19 @@ def test_settings_are_read_and_checked() -> None:
     assert Settings.from_settings(base) == dataclasses.replace(SETTINGS, prefix="nhx-build-contexts")
     pinned = "some-fork/executor@sha256:" + "ab" * 32
     full = Settings.from_settings(
-        {**base, "prefix": "/a/b/", "cluster_endpoint": f"{API}/", "cpu": "2", "memory": "4Gi", "builder_image": pinned}
+        {
+            **base,
+            "prefix": "/a/b/",
+            "cluster_endpoint": f"{API}/",
+            "cpu": "1.5",
+            "memory": "4Gi",
+            "ephemeral_storage": "1Ti",
+            "builder_image": pinned,
+        }
     )
-    assert (full.prefix, full.cluster_endpoint, full.cpu, full.memory) == ("a/b", API, "2", "4Gi")
+    assert (full.prefix, full.cluster_endpoint, full.cpu, full.memory) == ("a/b", API, "1.5", "4Gi")
+    assert full.ephemeral_storage == "1Ti"
+    assert Settings.from_settings({**base, "cpu": "500m"}).cpu == "500m"
     assert full.builder_image == pinned
     for bad, match in [
         ({"namespace": "builds", "service_account": "b"}, "settings.bucket is not set"),
@@ -395,6 +487,11 @@ def test_settings_are_read_and_checked() -> None:
         ({**base, "builder_image": "some-fork/executor:latest"}, "pinned by digest"),
         ({**base, "prefix": "a/../b"}, "settings.prefix"),
         ({**base, "memory": "lots"}, "settings.memory"),
+        ({**base, "memory": "500m"}, "settings.memory"),
+        ({**base, "memory": "4"}, "settings.memory"),
+        ({**base, "cpu": "2Gi"}, "settings.cpu"),
+        ({**base, "cpu": "0"}, "settings.cpu must be a quantity above zero"),
+        ({**base, "ephemeral_storage": "0Gi"}, "settings.ephemeral_storage"),
         ({**base, "projct": "typo"}, "unknown builder.remote.settings: projct"),
     ]:
         with pytest.raises(SettingsError, match=match):
@@ -414,6 +511,8 @@ class TestMetadataToken:
         assert token() == "google-2"
         assert [str(r.url) for r in fake.requests] == [METADATA_TOKEN, METADATA_TOKEN]
         assert all(r.headers["Metadata-Flavor"] == "Google" for r in fake.requests)
+        # Never through a proxy from the environment: the response holds the token.
+        assert token._client._trust_env is False
 
     @pytest.mark.parametrize(
         ("answer", "error"),

@@ -838,14 +838,18 @@ builder:
       builder_image: <image>@sha256:<digest>   # optional, pinned by digest; default Kaniko v1.24.0
       cpu: "1"                          # optional; the build pod's requests and limits
       memory: 2Gi                       # optional
+      ephemeral_storage: 20Gi           # optional; disk for the base image and layers Kaniko unpacks
 ```
 
 Unknown `settings` keys are refused. Two identities, both through Workload Identity:
 
-- The step pod (the Kubernetes service account of the `build-remote` profile): `roles/storage.objectCreator`
-  on the bucket, and a Role in `namespace` for `create`, `get`, `list`, `delete` on `jobs.batch` and `list` on
-  `pods`. With `cluster_endpoint` set, give its Google service account `roles/container.clusterViewer` on the
-  project, which only lets it sign in, and bind that Role to the Google service account's email.
+- The step pod (the Kubernetes service account of the `build-remote` profile): `roles/storage.objectViewer`
+  and `roles/storage.objectCreator` on the bucket (or a custom role with `storage.objects.get` and
+  `storage.objects.create`: it looks a context up before uploading it), and a Role in `namespace` for `create`,
+  `get`, `list`, `delete` on `jobs.batch` and `list` on `pods`. With `cluster_endpoint` set, give its Google
+  service account `roles/container.clusterViewer` on the project, which lets it list and read the project's
+  clusters and connect to their endpoints (or a custom role with `container.clusters.get` and
+  `container.clusters.connect`), and bind that Role to the Google service account's email.
 - The build pod (`service_account` in `namespace`): `roles/storage.objectViewer` on the bucket and
   `roles/artifactregistry.writer` on the repository.
 
