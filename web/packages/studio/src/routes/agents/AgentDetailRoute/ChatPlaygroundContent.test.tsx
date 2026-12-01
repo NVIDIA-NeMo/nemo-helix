@@ -67,5 +67,6 @@ describe('ChatPlaygroundContent', () => {
     expect(
       screen.getByText('Provider default/build is ERROR: 401 Unauthorized')
     ).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /Task prompt/i })).toBeDisabled();
   });
 });

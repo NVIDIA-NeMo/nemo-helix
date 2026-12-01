@@ -93,6 +93,7 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
           }
           disabled={isDeploymentsLoading || !chatDeployment || Boolean(modelUnavailableMessage)}
           emptyState={chatEmptyState(showBanner ? unavailableMessage : modelUnavailableMessage)}
+          unavailableReason={modelUnavailableMessage}
           describeError={describeChatError}
         />
       </Block>
