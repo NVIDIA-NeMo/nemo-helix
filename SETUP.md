@@ -130,7 +130,7 @@ Use these targets for individual steps:
 | --- | --- |
 | `make bootstrap-tools` | Installs the complete toolchain from `mise.lock` |
 | `make install-hooks` | Installs Git hooks after Python bootstrap |
-| `make dev-shell` | Opens Fish with Mise activation hooks, or prepares a subshell for other shells |
+| `make dev-shell` | Opens Bash, Zsh, or Fish with Mise activation hooks |
 | `make bootstrap-python` | Creates `.venv` and runs `uv sync` (Python deps + workspace packages) |
 | `make bootstrap-studio` | Installs web deps via `pnpm` and builds Studio assets for FastAPI |
 
@@ -140,19 +140,29 @@ Use these targets for individual steps:
 
 Mise supplies the exact tools declared in `mise.toml` and `mise.lock`. Bootstrap targets install tools explicitly.
 
-For daily work in Fish, activate Mise in your current shell:
+For daily work in Bash or Zsh, activate Mise in your current shell:
+
+```bash
+eval "$(mise activate)"
+```
+
+Add this command to `~/.bashrc` or `~/.zshrc` for future interactive
+sessions. If your Bash login profile does not source `~/.bashrc`, also add
+activation there inside an interactive shell check.
+
+For Fish:
 
 ```fish
 mise activate | source
 ```
 
-The entry hook checks the worktree's Python dependencies, synchronizes them when needed, installs missing Git hooks, and displays a welcome. Entry preparation and the Fish prompt label run only in interactive shells, so SSH `Match exec` commands do not launch development setup. Changes to `uv.lock` or workspace `pyproject.toml` files trigger another dependency check at the next prompt. Fish activates the worktree venv and shows its prompt label. Leaving the checkout restores the previous shell environment. Sync uses `--inexact` to preserve additional locally installed packages.
+The entry hook checks the worktree's Python dependencies, synchronizes them when needed, installs missing Git hooks, and displays a welcome. Entry preparation runs only in interactive shells, so SSH `Match exec` commands do not launch development setup. Changes to `uv.lock` or workspace `pyproject.toml` files trigger another dependency check at the next prompt. Mise activates the worktree venv in Bash, Zsh, and Fish; Fish also adds a project prompt label. Leaving the checkout restores the previous shell environment. Sync uses `--inexact` to preserve additional locally installed packages.
 
 If you add activation to `~/.config/fish/config.fish`, wrap it in
 `if status is-interactive` / `end` so noninteractive commands avoid shell
 integration overhead.
 
-`make dev-shell` opens a child Fish shell with this same activation. Other shells use a prepared subshell with `mise en`; use Mise's shell integration for ongoing directory and file-change hooks. Plain `mise en` loads tool paths and the venv but requires activation to run those hooks.
+`make dev-shell` opens your configured `$SHELL` with this same activation for Bash, Zsh, and Fish. It loads your interactive startup configuration without editing it and keeps directory and file-change hooks active. Other shells use a prepared subshell with `mise en`. Plain `mise en` loads tool paths and the venv but requires activation to run those hooks.
 
 `.miserc.toml` stops Mise config discovery at the parent of the current checkout, including nested worktrees. Make and Git hooks use `mise exec`. Each checkout has its own uv workspace, lockfile and `.venv`.
 

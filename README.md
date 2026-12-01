@@ -55,7 +55,13 @@ nemo setup
 and opens a development shell when run interactively. Use `make dev-shell` to
 reopen it or `make BOOTSTRAP_SHELL=0 bootstrap` for setup only.
 
-For daily work in Fish, enable Mise in the current shell:
+For daily work in Bash or Zsh, enable Mise in your current shell:
+
+```bash
+eval "$(mise activate)"
+```
+
+Fish uses a pipe to `source` instead:
 
 ```fish
 mise activate | source

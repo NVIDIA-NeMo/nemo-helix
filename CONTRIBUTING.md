@@ -40,13 +40,19 @@ Studio, and opens your shell when run interactively. On Linux, use `make`
 for the commands above. The full lint target needs Bash 4 or newer on `PATH`.
 Gum is optional and styles the welcome when available.
 
-For daily work, enable Mise in Fish:
+For daily work in Bash or Zsh, enable Mise in your current shell:
 
-```fish
-mise activate | source
+```bash
+eval "$(mise activate)"
 ```
 
-For future sessions, add this to `~/.config/fish/config.fish`:
+For future sessions, add this command to `~/.bashrc` or `~/.zshrc`.
+Keep activation in interactive startup configuration. If your Bash login
+profile does not source `~/.bashrc`, add it there too inside an interactive
+shell check (`case $- in *i*) ... ;; esac`).
+
+Fish uses `mise activate | source`. To enable it for future sessions,
+add this to `~/.config/fish/config.fish`:
 
 ```fish
 if status is-interactive
@@ -59,7 +65,9 @@ and installs missing Git hooks. A watcher checks Python dependencies after
 `uv.lock` or workspace manifests change. The Fish prompt shows
 `(NeMo Helix)` while the environment is active. Hooks run at shell prompts.
 
-Use `make dev-shell` to open a child shell, `exit` to leave it, or
+Use `make dev-shell` to open an activated Bash, Zsh, or Fish child shell,
+with ongoing directory and dependency-file hooks. It loads your normal
+interactive startup configuration without modifying it. Use `exit` to leave it, or
 `mise deactivate` to disable Mise in the current shell. To provision without
 opening a shell, run `make BOOTSTRAP_SHELL=0 bootstrap`.
 From an unactivated shell, use `script/uv` for Python or
@@ -115,7 +123,7 @@ worktrees can select different tool versions without reinstalling matching
 versions.
 
 After creating a worktree from the converted branch, run `mise install --locked`
-there if it needs tools you have not installed. In an activated Fish shell,
+there if it needs tools you have not installed. In an activated Bash, Zsh, or Fish shell,
 entering the worktree creates and syncs its Python environment. Use
 `make bootstrap-studio` in that worktree when you need Studio assets.
 Automatic tool installation is disabled. Update a tool pin with `mise lock`

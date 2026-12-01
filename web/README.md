@@ -9,14 +9,16 @@ NeMo Studio is a UI built on the NeMo Helix, which is aimed at improving agents 
 
 1. Install Mise 2026.11.15 or newer and run `make bootstrap-studio` from the
    repository root to install pinned Node.js, pnpm, and web dependencies and
-   build the Studio assets. Enable Mise in Fish to use Node.js and pnpm
+   build the Studio assets. Enable Mise in Bash or Zsh to use Node.js and pnpm
    directly:
 
-   ```fish
-   mise activate | source
+   ```bash
+   eval "$(mise activate)"
    cd web
    pnpm --version
    ```
+
+   Fish uses `mise activate | source` for activation.
 
    From an unactivated shell in `web/`, use `mise exec -- pnpm <command>`.
    To use preinstalled tools, match `make toolchain-versions` and run

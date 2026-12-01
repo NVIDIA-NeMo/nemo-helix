@@ -77,13 +77,24 @@ The `make bootstrap` target creates the Python environment, syncs Python depende
 
 ### Daily development
 
-In Fish, enable Mise in the current shell:
+In Bash or Zsh, enable Mise in your current shell:
+
+```bash
+eval "$(mise activate)"
+```
+
+Add this command to `~/.bashrc` or `~/.zshrc` for future interactive
+sessions. If your Bash login profile does not source `~/.bashrc`, also add
+activation there inside an interactive shell check.
+
+Fish uses a pipe to `source`:
 
 ```fish
 mise activate | source
 ```
 
-Add that line to `~/.config/fish/config.fish` to enable it for future sessions.
+For future Fish sessions, add that line to `~/.config/fish/config.fish`
+inside `if status is-interactive` / `end`.
 Entering a checkout checks and syncs the Python dependencies from its
 `uv.lock`, creates its `.venv` when needed, and installs missing Git hooks.
 Changes to Python dependency manifests or the lockfile trigger another check
@@ -97,7 +108,9 @@ dependency manifests or `web/pnpm-lock.yaml`, run
 
 Use `mise deactivate` to disable activation in the current shell. Leaving
 the checkout restores the previous environment; `exit` leaves a shell
-opened by `make dev-shell`. Plain `mise en` provides a subshell with the
+opened by `make dev-shell`. That target activates Mise in Bash, Zsh, and Fish
+after loading your interactive startup configuration without modifying it.
+Plain `mise en` provides a subshell with the
 tools and venv, while activation enables the directory and dependency hooks.
 
 ### Worktrees and tool updates
