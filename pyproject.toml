@@ -70,23 +70,15 @@ version = "0.0.0"
 [dependency-groups]
 compass = ["nemo-compass-plugin"]
 typecheck = ["transformers>=5.5.0,<5.9.0"]
-# The scaled-evals plugin is opt-in: it is a path dependency rather than a workspace
-# member, so neither `enabled-plugins` nor `uv sync --all-packages` installs it. It needs
-# external config (e.g. its own Postgres) and would otherwise fail readiness.
-# CI still has to see it, so the lint and pytest entry points ask for this group by name;
-# without it the plugin is not importable there.
-scaled-evals = [
-  "nemo-scaled-evals-plugin",
-]
 # The OpenSandbox server that nhx-sandbox's server extension (packages/nhx_sandbox/opensandbox_ext) is
-# tested and type-checked against; match the server image in k8s/helm/examples/opensandbox. Opt-in like
-# scaled-evals, so the server and its Kubernetes client stay out of the regular install.
+# tested and type-checked against; match the server image in k8s/helm/examples/opensandbox. Opt-in, so
+# the server and its Kubernetes client stay out of the regular install.
 opensandbox-ext = [
   "opensandbox-server==0.2.1",
 ]
 # The automodel service loads checkpoint configs with transformers only inside its training image.
-# Its tests load them for real with this opt-in group; without it they use a stand-in. Opt-in like
-# scaled-evals, so the regular install does not carry transformers.
+# Its tests load them for real with this opt-in group; without it they use a stand-in. Opt-in, so the
+# regular install does not carry transformers.
 automodel-tests = ["transformers>=5.5.0,<5.9.0"]
 # Third-party Tavily plugin, published to PyPI by Tavily.
 tavily = ["nemo-helix-tavily-plugin"]
@@ -279,7 +271,7 @@ cpu-tasks = [
   # Compass Fabric adapter, compass.analyst agent type and compass.save-insights post-run action.
   { include-group = "compass" },
   "nemo-evals-plugin",
-  # nemo-evals' bind_task_image rewrites task.toml with it; scaled-evals pins the same version.
+  # nemo-evals' bind_task_image rewrites task.toml with it.
   "tomlkit>=0.15.0,<0.15.1",
   "nemo-sandboxed-gym[server,opensandbox]",
   "nemo-anonymizer-plugin",
@@ -481,7 +473,6 @@ nemo-helix-plugin = { workspace = true }
 nemo-compass-plugin = { workspace = true }
 
 nemo-evals-plugin = { workspace = true }
-nemo-scaled-evals-plugin = { path = "plugins/_temporary-scaled-evals", editable = true }
 strands-harness-optimizer-plugin = { path = "plugins/strands-harness-optimizer", editable = true }
 nemo-guardrails-plugin = { workspace = true }
 nemo-garak-plugin = { workspace = true }
@@ -756,11 +747,6 @@ exclude = [
   # diagnostics against strict Switchyard and test typings. Keep excluded from
   # root `ty` until that cleanup lands in a focused follow-up.
   "plugins/nemo-switchyard/",
-
-  # Temporary staging copy, mid-migration into nemo-evals and deleted once that lands.
-  # Its type errors are not being fixed, so it stays out of the check rather than
-  # holding CI's rules back for the rest of the repo.
-  "plugins/_temporary-scaled-evals/",
 
   "docs/",
 
