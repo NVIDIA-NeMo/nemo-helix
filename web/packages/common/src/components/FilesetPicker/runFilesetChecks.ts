@@ -10,6 +10,10 @@ import type {
 const unmetState = (check: FilesetValidationCheck): FilesetCheckState =>
   check.optional ? 'optional-not-met' : 'failed';
 
+/** An unmet optional check counts as passed, so it must not hold back the checks that depend on it. */
+const isSatisfied = (state: FilesetCheckState): boolean =>
+  state === 'passed' || state === 'optional-not-met';
+
 /** Ids of the checks that can reach themselves through `dependsOn`, including a check that names itself. */
 const findCyclicIds = (byId: ReadonlyMap<string, FilesetValidationCheck>): Set<string> => {
   const cyclic = new Set<string>();
@@ -34,7 +38,7 @@ const findCyclicIds = (byId: ReadonlyMap<string, FilesetValidationCheck>): Set<s
  * Runs every applicable check and resolves once all have finished, so results can be shown together.
  *
  * A check is left `not-checked` (and never run) when it needs a file and none is chosen, when a
- * dependency did not pass, or when its `dependsOn` names an unknown id or forms a cycle.
+ * dependency neither passed nor was an unmet optional check, or when its `dependsOn` names an unknown id or forms a cycle.
  */
 export const runFilesetChecks = (
   checks: readonly FilesetValidationCheck[],
@@ -56,7 +60,7 @@ export const runFilesetChecks = (
       }
       for (const dependencyId of check.dependsOn ?? []) {
         const dependency = byId.get(dependencyId);
-        if (!dependency || (await resolve(dependency)) !== 'passed') {
+        if (!dependency || !isSatisfied(await resolve(dependency))) {
           return 'not-checked';
         }
       }

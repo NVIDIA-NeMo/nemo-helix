@@ -115,6 +115,44 @@ describe('useFilesetValidation', () => {
     expect(result.current.isValid).toBe(false);
   });
 
+  it('runs a check whose optional dependency is unmet, so the optional check never blocks validity', async () => {
+    const content = vi.fn(() => true);
+    const { result } = setup({
+      checks: [
+        check('nice', () => false, { optional: true }),
+        check('content', content, { dependsOn: ['nice'] }),
+        check('broken', () => false),
+        check('after-broken', content, { dependsOn: ['broken'] }),
+      ],
+      fileset: fileset('one'),
+      files: [],
+    });
+
+    await waitFor(() => expect(result.current.status).toBe('settled'));
+    // The unmet optional check lets its dependent run; a failed one still holds its dependent back.
+    expect(content).toHaveBeenCalledTimes(1);
+    expect(states(result)).toEqual({
+      nice: 'optional-not-met',
+      content: 'passed',
+      broken: 'failed',
+      'after-broken': 'not-checked',
+    });
+  });
+
+  it('is valid when the only unmet check is optional and something depends on it', async () => {
+    const { result } = setup({
+      checks: [
+        check('nice', () => false, { optional: true }),
+        check('content', () => true, { dependsOn: ['nice'] }),
+      ],
+      fileset: fileset('one'),
+      files: [],
+    });
+
+    await waitFor(() => expect(result.current.isValid).toBe(true));
+    expect(states(result)).toEqual({ nice: 'optional-not-met', content: 'passed' });
+  });
+
   it('settles a dependency cycle as not checked, even when a prerequisite is awaited first', async () => {
     const run = vi.fn(() => true);
     const { result } = setup({

@@ -35,7 +35,8 @@ export interface FilesetValidationCheck {
   /** An unmet optional check is informational. It counts as passed and never blocks validity. */
   optional?: boolean;
   /**
-   * Ids of checks that must pass first. If any did not pass, this check is not run and stays
+   * Ids of checks that must pass first. An unmet optional check counts as passed, so it does not
+   * hold this check back. If any other result is not a pass, this check is not run and stays
    * "not checked yet", because the earlier check already reports the cause.
    */
   dependsOn?: readonly string[];
