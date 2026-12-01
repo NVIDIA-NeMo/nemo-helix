@@ -10,7 +10,7 @@ import { isAcceptedFileType } from '@nemo/common/src/utils/file';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import { Text, Upload } from '@nvidia/foundations-react-core';
 import { useQueryClient } from '@tanstack/react-query';
-import { type ComponentProps, type FC, useState } from 'react';
+import { type ComponentProps, type FC, useEffect, useState } from 'react';
 
 type UploadItem = NonNullable<
   Extract<ComponentProps<typeof Upload>, { multiple?: false }>['value']
@@ -49,6 +49,14 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
 }) => {
   const queryClient = useQueryClient();
   const [upload, setUpload] = useState<UploadState | null>(null);
+
+  // Unmounting has no event handler, so abort a running upload here; it then never selects a file.
+  const uploadController = upload?.controller;
+  useEffect(() => {
+    return () => {
+      uploadController?.abort();
+    };
+  }, [uploadController]);
 
   const uploadCard = selectedPath === (upload?.path ?? null) ? upload : null;
   if (selectedPath && !uploadCard) {

@@ -361,6 +361,30 @@ describe('FilesetFilePickerCore uploads', () => {
     expect(onValue).not.toHaveBeenCalledWith({ filesetRef: 'default/eval-a', filePath: 'new.csv' });
   });
 
+  it('abandons a running upload when the picker unmounts', async () => {
+    const onValue = vi.fn();
+    let uploadSignal: AbortSignal | undefined;
+    let finish: () => void = () => {};
+    uploadFile.mockImplementation((_workspace, _name, path, _body, signal) => {
+      uploadSignal = signal;
+      return new Promise((resolve) => {
+        finish = () => resolve(file(path));
+      });
+    });
+    const { unmount } = render(
+      withQueryClient(<Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />)
+    );
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+    await waitFor(() => expect(uploadFile).toHaveBeenCalled());
+
+    unmount();
+    expect(uploadSignal?.aborted).toBe(true);
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onValue).not.toHaveBeenCalledWith({ filesetRef: 'default/eval-a', filePath: 'new.csv' });
+  });
+
   it('refreshes the listing when a running upload is cancelled', async () => {
     uploadFile.mockImplementation(
       (_workspace, _name, _path, _body, signal) =>
