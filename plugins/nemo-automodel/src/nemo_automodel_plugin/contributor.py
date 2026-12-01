@@ -24,7 +24,7 @@ from nemo_helix_plugin.jobs.routes import add_job_routes
 from nemo_helix_plugin.scheduler import NemoJobScheduler
 from nemo_helix_plugin.service import RouterSpec
 from nhx.customization_common.cli.renderer import CustomizationSubmitRenderer
-from nhx.customization_common.contributor.base import BaseContributor
+from nhx.customization_common.contributor.base import MERGE_JOB_DISCRIMINATOR, BaseContributor
 from nhx.customization_common.contributor.config import generate_job_id
 from nhx.customization_common.service.platform_client import CUSTOMIZATION_JOB_SOURCE
 
@@ -93,6 +93,7 @@ class AutomodelContributor(BaseContributor):
             route_options=[JobRouteOption.CORE, JobRouteOption.RERUN, JobRouteOption.DRY_RUN],
             default_profile=self._get_config().default_training_execution_profile,
             authz=AuthzScope("customization").child(self.name, "merge-jobs"),
+            job_discriminator=MERGE_JOB_DISCRIMINATOR,  # shares its job source with training jobs
         )
         routers.append(
             RouterSpec(

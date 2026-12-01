@@ -39,6 +39,7 @@ _AUTH_PROXY_PORT_ENVVAR = "NHX_AUTH_PROXY_PORT"
 _AUTH_PROXY_STATE_HOME_ENVVAR = "XDG_STATE_HOME"
 _AUTH_PROXY_DATA_DIR_ENVVAR = "NHX_DATA_DIR"
 _AUTH_PROXY_COMMAND = ["nemo", "services", "run", "--sidecars", "auth-proxy"]
+_WORKLOAD_TLS_ENVVARS = frozenset({"NHX_CLIENT_SSL_CERT_FILE", "SSL_CERT_FILE"})
 
 
 def auth_proxy_port() -> int:
@@ -112,6 +113,16 @@ def build_auth_proxy_container(
     ]
     env.append(EnvVar(name=_AUTH_PROXY_ON_BEHALF_OF_ENVVAR, value=on_behalf_of))
     env.append(EnvVar(name=_AUTH_PROXY_AUTH_CONTEXT_ENVVAR, value=auth_context.model_dump_json()))
+
+    # Token exchange uses the same gateway and mounted CA files as the primary
+    # workload. Copy only its CA paths, never its credentials or identity knobs.
+    # Trusted-header delegation uses platform trust rather than workload input.
+    if config.workload_identity is not None and config.workload_identity.enabled and config.containers:
+        env.extend(
+            item.model_copy()
+            for item in config.containers[0].env
+            if item.name in _WORKLOAD_TLS_ENVVARS and item.value is not None
+        )
 
     return Container(
         name=AUTH_PROXY_CONTAINER_NAME,
