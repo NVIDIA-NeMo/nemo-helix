@@ -989,9 +989,8 @@ def _probe_model_entity(gateway: InferenceGatewayClient, workspace: str, entity_
 def _response_called_a_tool(response: object) -> bool | None:
     """Return whether one chat response shows a tool call, or ``None`` when unreadable.
 
-    The gateway forwards upstream provider payloads, so the shape is dynamic.
-    ``None`` lets a caller keep a model it cannot judge rather than excluding it
-    on a parse miss.
+    The gateway forwards upstream provider payloads, so the shape is dynamic. Only
+    ``True`` is evidence of tool support; ``None`` means the reply could not be read.
     """
     data = getattr(response, "data", None)
     payload = data() if callable(data) else response
@@ -1019,10 +1018,11 @@ _TOOL_PROBE_TOOL = {
 
 
 def _probe_tool_calling(gateway: InferenceGatewayClient, workspace: str, entity_id: str) -> bool:
-    """Return False when a model answers a tool-only request without calling the tool.
+    """Return True only when the model answers a tool-only request with a tool call.
 
     A model whose chat template never presents tools cannot be an agent default,
-    however well it answers a chat probe.
+    however well it answers a chat probe. Every failure returns False rather than
+    raising, so an unverifiable candidate never costs the caller a verified one.
     """
     try:
         response = gateway.openai_post(
@@ -1048,10 +1048,12 @@ def _probe_tool_calling(gateway: InferenceGatewayClient, workspace: str, entity_
             ),
         )
     except NemoTransportError as exc:
-        if not isinstance(exc.error, httpx.TimeoutException):
-            raise
-        logger.debug("Tool probe for '%s' timed out", entity_id, exc_info=True)
-        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} (tool probe timed out)")
+        # Never raise out of the tool probe. The caller wraps both candidate passes,
+        # and an exception there discards a pair whose default already passed, so the
+        # fast-model fallback would never get the chance to reuse it.
+        detail = "timed out" if isinstance(exc.error, httpx.TimeoutException) else f"failed: {exc}"
+        logger.debug("Tool probe for '%s' %s", entity_id, detail, exc_info=True)
+        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} (tool probe {detail})")
         return False
     except NemoHTTPError as exc:
         # A provider that rejects the tools field outright cannot serve an agent.
@@ -1062,8 +1064,12 @@ def _probe_tool_calling(gateway: InferenceGatewayClient, workspace: str, entity_
         console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} (tool probe failed: {exc})")
         return False
 
-    if _response_called_a_tool(response) is False:
-        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} (answered without calling a tool)")
+    called = _response_called_a_tool(response)
+    if called is not True:
+        # Only a positive tool call qualifies a candidate. An unreadable reply counts
+        # against it: a wrong default breaks every user, a skipped one does not.
+        reason = "answered without calling a tool" if called is False else "reply could not be read"
+        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} ({reason})")
         return False
     return True
 

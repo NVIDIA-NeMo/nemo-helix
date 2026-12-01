@@ -108,9 +108,15 @@ class TestProbeToolCalling:
         gateway = _Gateway(tool=NemoTransportError(timeout))
         assert _probe_tool_calling(cast(InferenceGatewayClient, gateway), "default", "default/model") is False
 
-    def test_keeps_a_model_whose_payload_cannot_be_read(self):
+    def test_rejects_a_model_whose_payload_cannot_be_read(self):
+        """Only a positive tool call qualifies a candidate."""
         gateway = _Gateway(tool=_Response("upstream text"))
-        assert _probe_tool_calling(cast(InferenceGatewayClient, gateway), "default", "default/model") is True
+        assert _probe_tool_calling(cast(InferenceGatewayClient, gateway), "default", "default/model") is False
+
+    def test_does_not_raise_on_a_transport_error(self):
+        """An exception here would discard a pair whose default already passed."""
+        gateway = _Gateway(tool=NemoTransportError(httpx.ConnectError("refused", request=httpx.Request("POST", PROBE_URL))))
+        assert _probe_tool_calling(cast(InferenceGatewayClient, gateway), "default", "default/model") is False
 
     def test_asks_with_a_tool_only_question(self):
         gateway = _Gateway()
@@ -140,6 +146,25 @@ class TestSelectionSkipsModelsWithoutToolSupport:
         pair = _select_usable_model_pair(_clients(_PerModelGateway()), "default", [largest, smaller])
 
         assert pair == ModelPair(default=smaller, fast=smaller)
+
+    def test_keeps_the_verified_default_when_the_fast_probe_fails(self):
+        """A transport error on the second pass reuses the default instead of discarding the pair."""
+        large = "default/nvidia-model-70b-instruct"
+        small = "default/nvidia-model-8b-instruct"
+
+        class _FlakyFastGateway(_Gateway):
+            def openai_post(self, *, trailing_uri: str, workspace: str, body: JsonBody) -> object:
+                payload = body.root
+                self.bodies.append(dict(payload))
+                if "tools" not in payload:
+                    return _Response({"choices": [{"message": {"content": "OK"}}]})
+                if payload["model"] == small:
+                    raise NemoTransportError(httpx.ConnectError("refused", request=httpx.Request("POST", PROBE_URL)))
+                return _Response({"choices": [{"message": {"tool_calls": [{"id": "1"}]}}]})
+
+        pair = _select_usable_model_pair(_clients(_FlakyFastGateway()), "default", [large, small])
+
+        assert pair == ModelPair(default=large, fast=large)
 
     def test_saves_nothing_when_no_model_can_call_a_tool(self):
         gateway = _Gateway(tool=_Response({"choices": [{"message": {"content": "no tools here"}}]}))
