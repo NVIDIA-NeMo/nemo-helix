@@ -51,8 +51,14 @@ const SIDE_MARKERS: Record<DiffSide, string> = { after: '+', before: '−' };
 // Tinted with the feedback colours so the rows follow the theme; the tint sits behind the
 // syntax colours, which keep the line readable.
 const SIDE_TINTS: Record<DiffSide, string> = {
-  after: 'bg-feedback-success/15',
-  before: 'bg-feedback-danger/15',
+  // The dark theme's success background is near black, so tint from its brighter text colour.
+  after: 'bg-feedback-success/15 dark:bg-(color:--text-color-feedback-success)/15',
+  before: 'bg-feedback-danger/15 dark:bg-feedback-danger/30',
+};
+
+const SIDE_MARKER_COLORS: Record<DiffSide, string> = {
+  after: 'text-feedback-success',
+  before: 'text-feedback-danger',
 };
 
 const parseHighlightedLines = (html: string): readonly string[] => {
@@ -170,7 +176,12 @@ const DiffRowView = ({
       data-kind={row.kind}
       data-testid="assistant-work-edit-diff-row"
     >
-      <span className="w-density-lg shrink-0 select-none text-center text-subtle">
+      <span
+        className={cn(
+          'w-density-lg shrink-0 select-none text-center',
+          changed ? SIDE_MARKER_COLORS[side] : 'text-subtle'
+        )}
+      >
         {changed ? SIDE_MARKERS[side] : ' '}
       </span>
       <DiffCell highlightedLines={highlightedLines} line={line} />

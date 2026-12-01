@@ -42,6 +42,8 @@ describe('EditDiff', () => {
     expect(removed).toHaveTextContent('−let a = 1;');
     expect(added).toHaveClass('bg-feedback-success/15');
     expect(added).toHaveTextContent('+let a = 2;');
+    expect(within(removed).getByText('−')).toHaveClass('text-feedback-danger');
+    expect(within(added).getByText('+')).toHaveClass('text-feedback-success');
   });
 
   it('shows unchanged lines in both panels without a tint', async () => {
