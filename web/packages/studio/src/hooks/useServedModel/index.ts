@@ -11,8 +11,11 @@ import type {
   ModelProvider,
   ServedModelMapping,
 } from '@nemo/sdk/generated/platform/schema';
+import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
+
+const NOT_READY_REFETCH_MS = 15_000;
 
 export interface UseServedModelResult {
   /**
@@ -67,6 +70,8 @@ export function useServedModel(
         enabled,
         retry: false,
         staleTime: 5 * 60 * 1000,
+        refetchInterval: ({ state }: { state: { data?: ModelProvider } }) =>
+          state.data?.status === ModelProviderStatus.READY ? false : NOT_READY_REFETCH_MS,
       };
     }),
   });

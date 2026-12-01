@@ -20,9 +20,8 @@ export interface ChatTabProps {
  * chatted with, explains what has to be deployed instead.
  */
 export const ChatTab: FC<ChatTabProps> = ({ model, adapter }) => {
-  const { modelChatStatus, isLoading, isAdapterUnserved } = useModelChatAvailability(model, {
-    adapter,
-  });
+  const { modelChatStatus, unavailableReason, isLoading, isAdapterUnserved } =
+    useModelChatAvailability(model, { adapter });
   const { models, addModel, removeModel, setModel } = useCompareModels([
     {
       modelURN: `${model.workspace}/${model.name}`,
@@ -44,6 +43,7 @@ export const ChatTab: FC<ChatTabProps> = ({ model, adapter }) => {
           isAdapterUnserved={isAdapterUnserved}
           deployModelRef={`${model.workspace}/${model.name}`}
           deployModelLabel={adapter ? 'Deploy base model' : undefined}
+          reason={unavailableReason}
         />
       </Stack>
     );

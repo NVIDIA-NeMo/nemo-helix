@@ -91,6 +91,22 @@ describe('ModelChat', () => {
     expect(screen.getByRole('button', { name: 'Deploy this model' })).toBeInTheDocument();
   });
 
+  it('shows the unavailable reason instead of the deploy CTA', async () => {
+    renderRoute(
+      <ModelChat
+        model={modelName}
+        modelChatStatus="disabled"
+        unavailableReason="Provider default/build is ERROR: 401 Unauthorized"
+        deployModelRef="default/my-model"
+      />
+    );
+
+    expect(
+      await screen.findByText('Provider default/build is ERROR: 401 Unauthorized')
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Deploy/ })).not.toBeInTheDocument();
+  });
+
   it('omits the deploy CTA when no model ref is given', async () => {
     renderRoute(<ModelChat model={modelName} modelChatStatus="disabled" />);
 

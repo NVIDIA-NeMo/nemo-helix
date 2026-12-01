@@ -45,6 +45,7 @@ interface ModelChatProps extends Pick<
    * precedence.
    */
   modelChatStatus?: ModelChatStatus;
+  unavailableReason?: string;
   /** When set, renders the suggestion-chip strip above the composer when there
    *  are no messages yet. Clicking a chip seeds the composer (using the
    *  AssistantChat composer set-input API via a small DOM bridge). */
@@ -71,6 +72,7 @@ interface ModelChatProps extends Pick<
 export const ModelChat: FC<ModelChatProps> = ({
   model,
   modelChatStatus,
+  unavailableReason,
   disabled,
   assistantName,
   emptyState,
@@ -90,7 +92,7 @@ export const ModelChat: FC<ModelChatProps> = ({
   const resolvedDisabled = disabled ?? (modelChatStatus ? modelChatStatus !== 'enabled' : false);
   const statusDerivedEmptyState =
     disabled === undefined && modelChatStatus && modelChatStatus !== 'enabled'
-      ? statusEmptyState(modelChatStatus, deployModelRef, deployModelLabel)
+      ? statusEmptyState(modelChatStatus, deployModelRef, deployModelLabel, unavailableReason)
       : undefined;
   // In broadcast-all mode the page-level composer is the affordance, so the
   // per-panel subhead "Prompt your model to get started." is redundant.
