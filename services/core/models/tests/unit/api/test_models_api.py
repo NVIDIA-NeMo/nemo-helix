@@ -518,6 +518,56 @@ async def test_model_spec_job_transport_failure_does_not_fail_persisted_model(sa
     jobs.create_job.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("principal_id", "on_behalf_of", "expected"),
+    [
+        # A direct user call: the Job acts for that user.
+        ("user@example.com", None, "user@example.com"),
+        # A service acting for a user: the Job acts for the user, not the service.
+        ("service:evals", "user@example.com", "user@example.com"),
+    ],
+)
+async def test_model_spec_job_runs_on_behalf_of_caller(sample_model_entity, principal_id, on_behalf_of, expected):
+    """The model-spec Job must carry the caller's identity, never the bare models service.
+
+    Under workload token exchange this scopes the Job's exchanged token to the requester's
+    permissions rather than the service's own.
+    """
+    jobs = MagicMock()
+    jobs.create_job = AsyncMock(return_value=MagicMock(data=MagicMock(return_value=MagicMock(name="job"))))
+    context = MagicMock(principal_id=principal_id, principal_on_behalf_of=on_behalf_of)
+    factory = MagicMock(return_value=AsyncMock())
+
+    with (
+        patch("nhx.core.models.api.v2.models.platform_auth_enabled", return_value=True),
+        patch("nhx.core.models.api.v2.models.current_auth_context", return_value=context),
+        patch("nhx.core.models.api.v2.models.get_async_nemo_client", factory),
+        patch("nhx.core.models.api.v2.models.AsyncJobsClient.from_client", return_value=jobs),
+    ):
+        await start_update_model_spec_job(sample_model_entity)
+
+    assert factory.call_args.kwargs["on_behalf_of"] == expected
+    jobs.create_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_model_spec_job_no_on_behalf_of_when_auth_disabled(sample_model_entity):
+    """With platform auth off there is no exchange and no principal to carry."""
+    jobs = MagicMock()
+    jobs.create_job = AsyncMock(return_value=MagicMock(data=MagicMock(return_value=MagicMock(name="job"))))
+    factory = MagicMock(return_value=AsyncMock())
+
+    with (
+        patch("nhx.core.models.api.v2.models.platform_auth_enabled", return_value=False),
+        patch("nhx.core.models.api.v2.models.get_async_nemo_client", factory),
+        patch("nhx.core.models.api.v2.models.AsyncJobsClient.from_client", return_value=jobs),
+    ):
+        await start_update_model_spec_job(sample_model_entity)
+
+    assert factory.call_args.kwargs["on_behalf_of"] is None
+
+
 def test_update_model_entity_validation_error_returns_422(client, mock_model_entity_service, sample_model_entity):
     """Test that entity store validation errors during model update return 422."""
     mock_model_entity_service.entity_client.get.return_value = Mock()

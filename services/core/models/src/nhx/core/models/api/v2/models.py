@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.auth import current_auth_context, platform_auth_enabled
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.entities import CLIENT_ERRORS
 from nemo_helix_plugin.entities.types import EntityWriteValidationErrorResponse
@@ -281,8 +282,28 @@ async def get_model(
     return model_entity
 
 
+def _model_spec_job_on_behalf_of() -> str | None:
+    """The principal the model-spec Job should run on behalf of.
+
+    The Job carries the identity of whoever triggered the model write rather than the
+    ``models`` service itself, so that under workload token exchange its exchanged token
+    is scoped to that requester's permissions instead of the service's own, matching how
+    other services submit work on behalf of their caller. The effective principal is the
+    on-behalf-of user when the caller is itself delegated, otherwise the caller.
+
+    Returns ``None`` when platform auth is disabled (trusted-header/dev mode, where there
+    is no exchange and no principal to carry).
+    """
+    if not platform_auth_enabled():
+        return None
+    context = current_auth_context()
+    if context is None:
+        return None
+    return context.principal_on_behalf_of or context.principal_id
+
+
 async def start_update_model_spec_job(model_entity: ModelEntity):
-    client = get_async_nemo_client(as_service="models", internal=True)
+    client = get_async_nemo_client(as_service="models", internal=True, on_behalf_of=_model_spec_job_on_behalf_of())
     model_spec_task_config = ModelSpecTaskConfig(workspace=model_entity.workspace, name=model_entity.name)
     task_spec = HelixJobSpec(
         steps=[
