@@ -108,6 +108,7 @@ async def test_workload_subject_token_resolves_with_configured_subject_issuer(tm
             "iss": "https://sso.example.test/application/o/nemo-workload/",
             "sub": "svc-nemo",
             "email": "svc-nemo@example.test",
+            "email_verified": True,
             "groups": "nemo-workloads",
             "scope": "openid email groups",
             "aud": "nemo-helix-workload",
@@ -151,3 +152,53 @@ async def test_workload_subject_token_resolves_with_configured_subject_issuer(tm
     assert resolved.principal.email == "svc-nemo@example.test"
     assert resolved.principal.groups == ["nemo-workloads"]
     assert resolved.scopes == ["openid", "email", "groups"]
+
+
+@pytest.mark.asyncio
+async def test_workload_subject_token_rejects_unverified_email_used_as_subject(tmp_path: Path) -> None:
+    private_key = _new_private_key()
+    now = datetime.now(tz=UTC)
+    token = jwt.encode(
+        {
+            "iss": "https://sso.example.test/application/o/nemo-workload/",
+            "sub": "svc-nemo",
+            "email": "admin@example.test",
+            "mail": "other@example.test",
+            "aud": "nemo-helix-workload",
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(minutes=5)).timestamp()),
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "subject-key"},
+    )
+    workload_private_key_file = tmp_path / "workload-private.pem"
+    _write_private_key(workload_private_key_file)
+    config = AuthConfig(
+        enabled=True,
+        token_signing=TokenSigningConfig(
+            key_id="test-workload",
+            private_key_file=str(workload_private_key_file),
+        ),
+        oidc=OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            issuer="https://sso.example.test/application/o/nemo/",
+            subject_claim="email",
+            email_claim="mail",
+            workload=OIDCWorkloadConfig(
+                client_id="nemo-helix-workload",
+                subject_jwks_uri="https://sso.example.test/application/o/nemo-workload/jwks/",
+                subject_issuers=["https://sso.example.test/application/o/nemo-workload/"],
+            ),
+        ),
+    )
+
+    with patch("nhx.common.auth.workload_tokens.AsyncJWKSClient") as client_cls:
+        client_cls.return_value.get_signing_key_from_jwt = AsyncMock(
+            return_value=SimpleNamespace(key=private_key.public_key())
+        )
+
+        resolved = await resolve_workload_subject_token(config, token)
+
+    assert resolved is None

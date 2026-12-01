@@ -338,6 +338,14 @@ class OIDCConfig(BaseSettings):
         "Set explicitly for your IdP.",
     )
 
+    require_verified_email: bool = Field(
+        default=True,
+        description="Trust the email claim (principal email and role-binding alias) only when the token also "
+        "carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the "
+        "email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not "
+        "emit `email_verified`.",
+    )
+
     groups_claim: str = Field(
         default="groups",
         description="JWT claim containing user groups. "

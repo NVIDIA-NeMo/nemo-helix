@@ -19,6 +19,8 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
 from nhx.core.entities.app.repository import AccountCredentialRecord, AccountCredentialStore
 
 WEB_SESSION_COOKIE = "nhx_session"
+# Bump when a change must invalidate existing sessions (they sign in again; old rows expire).
+WEB_SESSION_VERSION = 1
 WEB_SESSION_CSRF_HEADER = "x-source"
 WEB_SESSION_CSRF_VALUE = "NeMo Studio"
 _WEB_SESSION_ACCESS_TOKEN_TTL_SECONDS = 60
@@ -45,6 +47,8 @@ def _principal_from_record(record: AccountCredentialRecord) -> Principal | None:
         or not isinstance(aliases, list)
         or not all(isinstance(alias, str) for alias in aliases)
     ):
+        return None
+    if record.public_metadata.get("session_version") != WEB_SESSION_VERSION:
         return None
     return Principal(
         id=principal_id,

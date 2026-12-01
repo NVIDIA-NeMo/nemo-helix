@@ -121,6 +121,8 @@ auth:
     additional_audiences: []
     # JWT claim containing the principal email (maps to X-NHX-Principal-Email). Set explicitly for your IdP. | default: 'email'
     email_claim: email
+    # Trust the email claim (principal email and role-binding alias) only when the token also carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not emit `email_verified`. | default: True
+    require_verified_email: true
     # JWT claim containing user groups. Supports 'groups' (standard) and 'cognito:groups' (AWS Cognito). | default: 'groups'
     groups_claim: groups
     # JWT claim to use as principal ID (maps to X-NHX-Principal-Id). Set explicitly for your IdP. | default: 'sub'
