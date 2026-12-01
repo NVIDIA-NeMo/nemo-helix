@@ -725,6 +725,78 @@ def test_annotations_create_label_from_input_data(intake_cli) -> None:
     assert json.loads(recorder.last.content) == payload
 
 
+def test_annotations_create_numeric_label_from_flags_sends_number(intake_cli) -> None:
+    result, recorder = intake_cli.run(
+        [
+            "annotations",
+            "create",
+            "helpfulness",
+            "--kind",
+            "label",
+            "--session-id",
+            "sess-1",
+            "--value-type",
+            "numeric",
+            "--value",
+            "4",
+        ],
+        [httpx.Response(201, json=ANNOTATION)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(recorder.last.content) == {
+        "kind": "label",
+        "session_id": "sess-1",
+        "value_type": "numeric",
+        "value": 4.0,
+        "name": "helpfulness",
+    }
+
+
+def test_annotations_create_numeric_label_flag_overrides_input_data_value(intake_cli) -> None:
+    payload = {"kind": "label", "session_id": "sess-1", "value_type": "numeric", "value": 1, "name": "helpfulness"}
+    result, recorder = intake_cli.run(
+        ["annotations", "create", "--input-data", json.dumps(payload), "--value", "2.5"],
+        [httpx.Response(201, json=ANNOTATION)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(recorder.last.content)["value"] == 2.5
+
+
+@pytest.mark.parametrize("bad_value", ["abc", "nan", "inf", ""])
+def test_annotations_create_numeric_label_rejects_non_numeric_value(intake_cli, bad_value: str) -> None:
+    result, recorder = intake_cli.run(
+        [
+            "annotations",
+            "create",
+            "helpfulness",
+            "--kind",
+            "label",
+            "--session-id",
+            "sess-1",
+            "--value-type",
+            "numeric",
+            "--value",
+            bad_value,
+        ]
+    )
+
+    assert result.exit_code == 2
+    assert "--value" in result.stderr
+    assert recorder.requests == []
+
+
+def test_annotations_create_feedback_value_is_not_coerced(intake_cli) -> None:
+    result, recorder = intake_cli.run(
+        ["annotations", "create", "--kind", "feedback", "--session-id", "sess-1", "--value", "positive"],
+        [httpx.Response(201, json=ANNOTATION)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(recorder.last.content)["value"] == "positive"
+
+
 def test_annotations_create_positional_name_and_exist_ok(intake_cli) -> None:
     result, recorder = intake_cli.run(
         [

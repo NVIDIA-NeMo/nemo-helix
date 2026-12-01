@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Annotated, Literal, cast
 
 import typer
@@ -831,6 +832,15 @@ def create_annotations(
         input_payload["name"] = name
     if exist_ok is not None:
         input_payload["exist_ok"] = exist_ok
+    # --value arrives as a string; numeric labels need a JSON number.
+    if input_payload.get("value_type") == "numeric" and isinstance(input_payload.get("value"), str):
+        try:
+            numeric_value = float(input_payload["value"])
+        except ValueError:
+            numeric_value = math.nan
+        if not math.isfinite(numeric_value):
+            raise typer.BadParameter("must be a finite number when --value-type is numeric", param_hint="--value")
+        input_payload["value"] = numeric_value
     # Validate required fields are present after merging
     validate_required_fields(
         input_payload,
