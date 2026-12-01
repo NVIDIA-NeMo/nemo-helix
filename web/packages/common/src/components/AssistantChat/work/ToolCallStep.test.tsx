@@ -17,6 +17,9 @@ const renderStep = async (props: ComponentProps<typeof ToolCallStep>) => {
     for (const code of screen.queryAllByTestId('nv-code-snippet-code')) {
       expect(code).not.toHaveClass('nv-code-snippet-code--loading');
     }
+    for (const diff of screen.queryAllByTestId('assistant-work-edit-diff')) {
+      expect(diff).not.toHaveAttribute('data-highlight', 'loading');
+    }
   });
 };
 

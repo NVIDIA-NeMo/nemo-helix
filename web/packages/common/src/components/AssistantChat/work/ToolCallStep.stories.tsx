@@ -106,33 +106,116 @@ export const AliasedFileChanges: Story = {
   ),
 };
 
-/** An Edit shows its replaced and replacement text; a MultiEdit shows one numbered pair per edit. */
+const EDIT_STEPS: readonly ToolCallStepProps[] = [
+  {
+    toolName: 'Edit',
+    defaultOpen: true,
+    args: {
+      file_path: 'src/config.ts',
+      old_string: 'const retries = 1;\n',
+      new_string: 'const retries = 3;\nconst backoffMs = 500;\n',
+    },
+  },
+  {
+    toolName: 'MultiEdit',
+    defaultOpen: true,
+    args: {
+      file_path: 'src/limits.ts',
+      edits: [
+        { old_string: 'const max = 10;', new_string: 'const max = 20;' },
+        { old_string: 'const min = 1;', new_string: 'const min = 0;' },
+      ],
+    },
+  },
+];
+
+/**
+ * An Edit shows what it replaced and what it put there as a side-by-side diff; a MultiEdit shows
+ * one numbered diff per edit. The wide container matches the full-page assistant thread.
+ */
 export const EditBeforeAfter: Story = {
   render: () => (
-    <LabeledSteps
-      steps={[
-        {
-          toolName: 'Edit',
-          defaultOpen: true,
-          args: {
-            file_path: 'src/config.ts',
-            old_string: 'const retries = 1;\n',
-            new_string: 'const retries = 3;\nconst backoffMs = 500;\n',
+    <div className="w-[680px]">
+      <LabeledSteps steps={EDIT_STEPS} />
+    </div>
+  ),
+};
+
+/** Below the container's `@xl` width the panels stack, as in the compact assistant chat. */
+export const EditBeforeAfterNarrow: Story = {
+  render: () => (
+    <div className="w-[360px]">
+      <LabeledSteps steps={EDIT_STEPS} />
+    </div>
+  ),
+};
+
+const LONG_FUNCTION_BEFORE = [
+  'export const formatDuration = (ms: number): string => {',
+  '  const seconds = Math.floor(ms / 1000);',
+  '  const minutes = Math.floor(seconds / 60);',
+  '  const hours = Math.floor(minutes / 60);',
+  '  const days = Math.floor(hours / 24);',
+  '  const label = `${seconds} seconds elapsed since the request was first accepted by the gateway`;',
+  '  if (days > 0) {',
+  '    return `${days}d ${hours % 24}h`;',
+  '  }',
+  '  if (hours > 0) {',
+  '    return `${hours}h ${minutes % 60}m`;',
+  '  }',
+  '  return `${minutes}m ${seconds % 60}s`;',
+  '};',
+].join('\n');
+
+const LONG_FUNCTION_AFTER = LONG_FUNCTION_BEFORE.replace(
+  '    return `${days}d ${hours % 24}h`;',
+  '    return `${days}d ${hours % 24}h ${minutes % 60}m`;'
+)
+  .replace('  if (hours > 0) {', '  if (hours > 0 || days > 0) {')
+  .replace(
+    '  return `${minutes}m ${seconds % 60}s`;',
+    '  if (minutes > 0) {\n    return `${minutes}m ${seconds % 60}s`;\n  }\n  return `${seconds}s`;'
+  );
+
+/**
+ * A larger edit: only a few unchanged lines stay around each change (the rest fold into a gap row),
+ * long lines scroll inside their panel, and an addition or a deletion shows a single panel.
+ */
+export const EditDiffLargeEdit: Story = {
+  render: () => (
+    <div className="w-[680px]">
+      <LabeledSteps
+        steps={[
+          {
+            toolName: 'Edit',
+            defaultOpen: true,
+            args: {
+              file_path: 'src/formatDuration.ts',
+              old_string: LONG_FUNCTION_BEFORE,
+              new_string: LONG_FUNCTION_AFTER,
+            },
           },
-        },
-        {
-          toolName: 'MultiEdit',
-          defaultOpen: true,
-          args: {
-            file_path: 'src/limits.ts',
-            edits: [
-              { old_string: 'const max = 10;', new_string: 'const max = 20;' },
-              { old_string: 'const min = 1;', new_string: 'const min = 0;' },
-            ],
+          {
+            toolName: 'edit_file',
+            defaultOpen: true,
+            args: {
+              file_path: 'src/added.ts',
+              old_string: '',
+              new_string: 'export const added = true;\nexport const alsoAdded = 1;\n',
+            },
           },
-        },
-      ]}
-    />
+          {
+            toolName: 'str_replace',
+            defaultOpen: true,
+            args: {
+              file_path: 'src/removed.ts',
+              old_string: 'export const removed = true;\n',
+              new_string: '',
+            },
+          },
+        ]}
+      />
+    </div>
   ),
 };
 

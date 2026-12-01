@@ -22,13 +22,13 @@ import {
   type AssistantToolArgs,
   toAssistantToolArgs,
 } from '@nemo/common/src/components/AssistantChat/toolParts';
+import { EditDiff } from '@nemo/common/src/components/AssistantChat/work/EditDiff';
 import { WorkCodeSnippet } from '@nemo/common/src/components/AssistantChat/work/WorkCodeSnippet';
 import { formatToolPayload } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { WORK_ICON_SIZE, WorkStep } from '@nemo/common/src/components/AssistantChat/work/WorkStep';
 import { getLanguageFromFilePath } from '@nemo/common/src/utils/codeSnippet';
 import { DocumentNew, Pencil } from '@nemo/icons/icons';
 import { Stack, Text } from '@nvidia/foundations-react-core';
-import { Fragment } from 'react';
 
 const DETAIL_CLASS =
   'text-subtle group-hover/step:text-secondary group-data-[state=open]/step:text-secondary';
@@ -102,42 +102,27 @@ const getStepIcon = (toolName: string, fileChange: FileChangeSummary | undefined
   return fileChange.action === 'Wrote' ? DocumentNew : Pencil;
 };
 
-/** The replaced and replacement text of each edit, numbered when there is more than one. */
-const EditSnippets = ({
+/** A side-by-side diff of each edit, numbered when there is more than one. */
+const EditDiffs = ({
   edits,
   path,
 }: {
   readonly edits: readonly FileEditText[];
   readonly path: string;
-}) => {
-  const language = getLanguageFromFilePath(path) ?? 'text';
-  return (
-    <>
-      {edits.map((edit, index) => {
-        const suffix = edits.length > 1 ? ` (${index + 1}/${edits.length})` : '';
-        return (
-          // Edits have no id and never reorder, so the index is a stable key.
-          <Fragment key={index}>
-            {edit.before ? (
-              <WorkCodeSnippet
-                label={`${path} · before${suffix}`}
-                language={language}
-                value={edit.before}
-              />
-            ) : null}
-            {edit.after ? (
-              <WorkCodeSnippet
-                label={`${path} · after${suffix}`}
-                language={language}
-                value={edit.after}
-              />
-            ) : null}
-          </Fragment>
-        );
-      })}
-    </>
-  );
-};
+}) => (
+  <>
+    {edits.map((edit, index) => (
+      <EditDiff
+        // Edits have no id and never reorder, so the index is a stable key.
+        key={index}
+        after={edit.after}
+        before={edit.before}
+        path={path}
+        suffix={edits.length > 1 ? ` (${index + 1}/${edits.length})` : ''}
+      />
+    ))}
+  </>
+);
 
 export const ToolCallStep = ({
   args,
@@ -199,7 +184,7 @@ export const ToolCallStep = ({
       {fileChange ? (
         <Stack gap="density-md">
           {fileChange.edits ? (
-            <EditSnippets edits={fileChange.edits} path={fileChange.path} />
+            <EditDiffs edits={fileChange.edits} path={fileChange.path} />
           ) : (
             <WorkCodeSnippet
               label={fileChange.path}
