@@ -86,6 +86,17 @@ describe('useAgentModelsChatStatus', () => {
     );
   });
 
+  it('disables chat for a failing provider that omits the model from served_models', async () => {
+    vi.mocked(modelsGetProvider).mockResolvedValue({
+      ...provider(ModelProviderStatus.ERROR, '401 Unauthorized'),
+      served_models: [],
+    });
+
+    const { result } = render();
+
+    await waitFor(() => expect(result.current.status).toBe('disabled'));
+  });
+
   it('disables chat when a model it calls does not exist', async () => {
     vi.mocked(getVirtualModel).mockRejectedValue({ response: { status: 404 } });
 

@@ -68,12 +68,14 @@ export function useAgentModelsChatStatus(config: AgentConfig | undefined): Provi
   const statuses = entities.flatMap(({ data: entity }) => {
     if (!entity) return [];
     const entityId = toInferenceModelEntityId(entity);
-    const provider = (entity.model_providers ?? [])
-      .map((ref) => providers[providerRefs.indexOf(ref)]?.data)
-      .find((candidate) =>
-        candidate?.served_models?.some(({ model_entity_id }) => model_entity_id === entityId)
-      );
-    return provider ? [getProviderChatStatus(provider)] : [];
+    const referenced = (entity.model_providers ?? []).flatMap((ref) => {
+      const data = providers[providerRefs.indexOf(ref)]?.data;
+      return data ? [data] : [];
+    });
+    const serving = referenced.find((candidate) =>
+      candidate.served_models?.some(({ model_entity_id }) => model_entity_id === entityId)
+    );
+    return (serving ? [serving] : referenced).map(getProviderChatStatus);
   });
   return (
     statuses.find(({ status }) => status === 'disabled') ??
