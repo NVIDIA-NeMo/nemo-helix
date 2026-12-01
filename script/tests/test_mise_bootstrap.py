@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Reject unsupported Mise or missing config before bootstrap installs tools."""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize(
+    ("version", "config_loaded", "accepted"),
+    [
+        ("2026.2.20", True, False),
+        ("2026.11.14", True, False),
+        ("unknown", True, False),
+        ("2026.11.15", True, True),
+        ("2026.12.0", True, True),
+        ("2027.1.1", True, True),
+        ("2026.12.0", False, False),
+    ],
+)
+def test_bootstrap_checks_mise_version_and_config_before_install(
+    tmp_path: Path, version: str, config_loaded: bool, accepted: bool
+) -> None:
+    make = shutil.which("gmake") or shutil.which("make")
+    assert make
+    shutil.copy2(REPO_ROOT / "Makefile", tmp_path)
+    shutil.copy2(REPO_ROOT / "mise.toml", tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    mise = bin_dir / "mise"
+    mise.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = --version ]; then\n'
+        '  echo "mise banner"\n'
+        '  echo "$MISE_TEST_VERSION macos-arm64 (1980-01-01)"\n'
+        'elif [ "$1" = config ]; then\n'
+        '  if [ "$MISE_TEST_CONFIG_LOADED" = True ]; then\n'
+        '    printf \'[{"path": "%s/mise.toml"}]\\n\' "$(pwd -P)"\n'
+        "  else\n"
+        '    echo "[]"\n'
+        "  fi\n"
+        "else\n"
+        '  echo "$*" >> "$MISE_TEST_INSTALL_LOG"\n'
+        "fi\n"
+    )
+    mise.chmod(0o755)
+    install_log = tmp_path / "installs.log"
+    env = dict(
+        os.environ,
+        PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+        MISE_TEST_VERSION=version,
+        MISE_TEST_INSTALL_LOG=str(install_log),
+        MISE_TEST_CONFIG_LOADED=str(config_loaded),
+    )
+    result = subprocess.run(
+        [make, "--no-print-directory", "TOOLCHAIN=mise", "bootstrap-tools"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if accepted:
+        assert result.returncode == 0, result.stderr
+        assert install_log.read_text().strip() == "install --locked"
+    else:
+        assert result.returncode != 0
+        if config_loaded:
+            assert "or newer is required" in result.stderr
+            assert "Upgrade Mise before bootstrap" in result.stderr
+        else:
+            assert "Mise did not load" in result.stderr
+            assert "Run mise doctor" in result.stderr
+        assert not install_log.exists()
+
+
+def test_bootstrap_refuses_a_real_ignored_project_config(tmp_path: Path) -> None:
+    mise = shutil.which("mise")
+    make = shutil.which("gmake") or shutil.which("make")
+    if not mise or not make:
+        pytest.skip("mise and make are required for bootstrap integration tests")
+    project = tmp_path / "checkout with spaces"
+    project.mkdir()
+    for filename in ["Makefile", "mise.toml", ".miserc.toml"]:
+        shutil.copy2(REPO_ROOT / filename, project)
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("MISE_", "__MISE_"))}
+    env.update(
+        MISE_CONFIG_DIR=str(tmp_path / "config"),
+        MISE_DATA_DIR=str(tmp_path / "data"),
+        MISE_CACHE_DIR=str(tmp_path / "cache"),
+        MISE_STATE_DIR=str(tmp_path / "state"),
+        MISE_IGNORED_CONFIG_PATHS=str(project),
+    )
+    config = subprocess.run(
+        [mise, "config", "ls", "--json"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert json.loads(config.stdout) == []
+    result = subprocess.run(
+        [make, "--no-print-directory", "TOOLCHAIN=mise", "bootstrap"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert "Mise did not load" in result.stderr
+    assert not (tmp_path / "data" / "installs").exists()

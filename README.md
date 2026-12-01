@@ -42,6 +42,7 @@ git clone https://github.com/NVIDIA-NeMo/nemo-helix.git
 cd nemo-helix
 
 # Install Mise first: https://mise.jdx.dev/installing-mise.html
+mise trust
 make bootstrap
 ```
 

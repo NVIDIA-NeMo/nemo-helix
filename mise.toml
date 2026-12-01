@@ -22,6 +22,8 @@ UV_PYTHON = "3.13"
 
 [settings]
 auto_install = false
+# Keep pinned tools ahead of host PATH entries, including in nested commands.
+activate_aggressive = true
 lockfile_platforms = ["macos-arm64", "linux-x64", "linux-arm64"]
 python.uv_venv_auto = "source"
 
@@ -88,14 +90,19 @@ script = '''
 if status is-interactive; and test -x "$MISE_PROJECT_ROOT/.venv/bin/python"; and test "$VIRTUAL_ENV" != "$MISE_PROJECT_ROOT/.venv"
   mise env --shell fish | source
 end
-if status is-interactive; and not functions -q __nemo_helix_fish_prompt
-  functions -c fish_prompt __nemo_helix_fish_prompt
-  function fish_prompt
-    set -l prompt (__nemo_helix_fish_prompt)
-    if set -q VIRTUAL_ENV
-      printf '(NeMo Helix) '
+# Prompt frameworks can replace fish_prompt after early startup activation.
+if status is-interactive; and not functions -q __nemo_helix_update_prompt
+  function __nemo_helix_update_prompt --on-event fish_prompt
+    if not functions -q __nemo_helix_fish_prompt
+      functions -c fish_prompt __nemo_helix_fish_prompt
+      function fish_prompt
+        set -l prompt (__nemo_helix_fish_prompt)
+        if set -q VIRTUAL_ENV
+          printf '(NeMo Helix) '
+        end
+        string join -- \n $prompt
+      end
     end
-    string join -- \n $prompt
   end
 end
 '''
@@ -103,6 +110,7 @@ end
 [[hooks.leave]]
 shell = "fish"
 script = '''
+functions -e __nemo_helix_update_prompt
 if functions -q __nemo_helix_fish_prompt
   functions -e fish_prompt
   functions -c __nemo_helix_fish_prompt fish_prompt

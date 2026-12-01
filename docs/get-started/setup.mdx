@@ -70,10 +70,16 @@ Install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer, G
 ```bash
 git clone https://github.com/NVIDIA-NeMo/nemo-helix.git
 cd nemo-helix
+mise trust
 make bootstrap
 ```
 
 The `make bootstrap` target creates the Python environment, syncs Python dependencies, builds Studio assets, and opens a development shell in an interactive terminal. Run `make dev-shell` to reopen it. Use `make BOOTSTRAP_SHELL=0 bootstrap` for setup only or `script/uv run --frozen nemo` to run the CLI from an unactivated shell.
+
+Trust is local to your Mise state directory. A new machine, separate clone,
+or cleared state requires running `mise trust` again. Trusting the main checkout
+also covers linked worktrees. Git hooks run noninteractively and cannot prompt
+for this approval.
 
 ### Daily development
 

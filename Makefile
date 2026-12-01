@@ -296,6 +296,12 @@ ifeq ($(TOOLCHAIN),mise)
 		echo "Upgrade Mise before bootstrap (Homebrew: brew update, then brew upgrade mise)." >&2; \
 		exit 1; \
 	fi
+	@project_config="$$(pwd -P)/mise.toml"; \
+	if ! mise config ls --json | grep -Fq "\"$$project_config\""; then \
+		echo "Mise did not load $$project_config; refusing to install unconfigured tools." >&2; \
+		echo "Run mise doctor and check ignored configs, MISE_* overrides, and the checkout path." >&2; \
+		exit 1; \
+	fi
 else
 	@bash script/verify-system-toolchain.sh
 endif
@@ -422,11 +428,11 @@ dev-shell: ## Sync the Python environment and open the development shell
 	fi; \
 	case "$$shell" in \
 		fish|*/fish) \
-			init='mise activate fish | source'; \
+			init='if not functions -q __mise_env_eval; mise activate fish | source; end'; \
 			if [ "$(TOOLCHAIN)" = "mise" ]; then \
-				exec "$$shell" --init-command="$$init"; \
+				exec "$$shell" --interactive --init-command="$$init"; \
 			fi; \
-			exec "$$shell" --init-command='source .venv/bin/activate.fish'; \
+			exec "$$shell" --interactive --init-command='source .venv/bin/activate.fish'; \
 			;; \
 	esac; \
 	export VIRTUAL_ENV="$(CURDIR)/.venv"; \

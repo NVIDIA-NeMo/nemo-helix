@@ -103,17 +103,25 @@ The steps below cover prerequisites install, service startup, provider registrat
 
 Before running `make bootstrap`, install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer, GNU Make, and a C compiler. On macOS, Homebrew GNU Make is available as `gmake`. If you already have the tools listed by `make toolchain-versions`, use `make TOOLCHAIN=system bootstrap`.
 
-Bootstrap checks the Mise version before installing tools. Older versions can
-miss the project configuration: `mise config ls` appears empty, and a named
-tool install can request `latest` instead of the repository pin. For an existing
-Homebrew installation, run `brew update` followed by `brew upgrade mise`, then
-check `mise --version` and `mise config ls` from the checkout before retrying.
+Bootstrap checks both the Mise version and that Mise loaded this checkout's
+`mise.toml` before installing tools. If `mise config ls` is empty, a named tool
+install can request `latest` instead of the repository pin. Run `mise doctor`
+and check ignored configs, `MISE_*` overrides, and the checkout path. For an
+outdated Homebrew installation, run `brew update` followed by `brew upgrade mise`,
+then check `mise --version` and `mise config ls` before retrying. Upgrading alone
+does not fix other configuration-discovery problems.
 
 === "Interactive"
 
 ```bash
+mise trust
 make bootstrap
 ```
+
+Run `mise trust` from the checkout before first use. Trust records live in
+Mise's state directory (`MISE_STATE_DIR` if overridden). A new machine,
+separate clone, or cleared state requires trusting again. Trusting the main
+checkout also covers linked worktrees. Git hooks cannot prompt for trust.
 
 Run the setup wizard inside the development shell:
 
@@ -144,7 +152,7 @@ Use these targets for individual steps:
 
 ### Toolchain: uv, Node.js, pnpm
 
-Mise supplies the exact tools declared in `mise.toml` and `mise.lock`. Bootstrap targets install tools explicitly.
+Mise supplies the exact tools declared in `mise.toml` and `mise.lock`. Bootstrap targets install tools explicitly. The project's `activate_aggressive` setting places pinned tools ahead of inherited host PATH entries, including in nested build commands.
 
 For daily work in Bash or Zsh, activate Mise in your current shell:
 

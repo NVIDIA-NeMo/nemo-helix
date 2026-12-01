@@ -33,6 +33,42 @@ def mise_test_env(tmp_path: Path) -> dict[str, str]:
     return env
 
 
+def test_nested_commands_use_pinned_tools_ahead_of_host_path(tmp_path: Path) -> None:
+    mise = shutil.which("mise")
+    bash = shutil.which("bash")
+    if not mise or not bash:
+        pytest.skip("mise and bash are required for shell integration tests")
+    config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
+    version = config["tools"]["node"]
+    aggressive = str(config["settings"]["activate_aggressive"]).lower()
+    (tmp_path / "mise.toml").write_text(
+        f'[tools]\nnode = "{version}"\n[settings]\nauto_install = false\nactivate_aggressive = {aggressive}\n'
+    )
+    shutil.copy2(REPO_ROOT / ".miserc.toml", tmp_path)
+    pinned_bin = tmp_path / "data" / "installs" / "node" / version / "bin"
+    host_bin = tmp_path / "host-bin"
+    shims = tmp_path / "data" / "shims"
+    for bin_dir, output in [(pinned_bin, "pinned"), (host_bin, "host")]:
+        bin_dir.mkdir(parents=True)
+        node = bin_dir / "node"
+        node.write_text(f"#!/bin/sh\necho {output}\n")
+        node.chmod(0o755)
+    shims.mkdir(parents=True)
+    env = mise_test_env(tmp_path)
+    env["PATH"] = os.pathsep.join([str(host_bin), str(shims), env["PATH"]])
+    result = subprocess.run(
+        [mise, "exec", "--", bash, "--noprofile", "--norc", "-c", "node"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "pinned", result.stderr
+
+
 @pytest.mark.parametrize("shell", ["fish", "bash", "zsh"])
 @pytest.mark.parametrize("interactive", [False, True])
 def test_entry_prepares_only_interactive_shells(tmp_path: Path, shell: str, interactive: bool) -> None:
@@ -72,7 +108,10 @@ def test_entry_prepares_only_interactive_shells(tmp_path: Path, shell: str, inte
         assert not marker.exists(), result.stderr
 
 
-@pytest.mark.parametrize(("shell", "startup_activation"), [("bash", False), ("zsh", False), ("zsh", True)])
+@pytest.mark.parametrize(
+    ("shell", "startup_activation"),
+    [("bash", False), ("zsh", False), ("zsh", True), ("fish", False), ("fish", True)],
+)
 def test_make_dev_shell_keeps_directory_and_dependency_hooks(
     tmp_path: Path, shell: str, startup_activation: bool
 ) -> None:
@@ -108,6 +147,14 @@ def test_make_dev_shell_keeps_directory_and_dependency_hooks(
     env["TOOLCHAIN"] = "mise"
     env["MISE_SHELL"] = "fish"
     env["TMPDIR"] = str(tmp_path)
+    if shell == "fish":
+        fish_config = tmp_path / "config-home" / "fish"
+        fish_config.mkdir(parents=True)
+        (fish_config / "config.fish").write_text(
+            ("mise activate fish | source\n" if startup_activation else "")
+            + 'function fish_prompt\n  printf "USER_PROMPT> "\nend\n'
+        )
+        env["XDG_CONFIG_HOME"] = str(fish_config.parent)
     if shell == "zsh":
         startup = tmp_path / "zsh startup"
         redirected = tmp_path / "zsh redirected"
@@ -119,22 +166,34 @@ def test_make_dev_shell_keeps_directory_and_dependency_hooks(
         )
         env["ZDOTDIR"] = str(startup)
         env["NHX_TEST_ZSHRC_DIR"] = str(redirected)
+    outside_checks = (
+        "set -q NHX_SHELL_TEST; or echo OUTSIDE=unset\nset -q VIRTUAL_ENV; or echo OUTSIDE_VENV=unset\n"
+        if shell == "fish"
+        else 'echo OUTSIDE="${NHX_SHELL_TEST-unset}"\necho OUTSIDE_VENV="${VIRTUAL_ENV-unset}"\n'
+    )
+    # Fish does not render prompts for piped input, even with --interactive.
+    prompt_hook = "emit fish_prompt >/dev/null\n" if shell == "fish" else ""
+    show_prompt = "fish_prompt\necho\n" if shell == "fish" else ""
     result = subprocess.run(
         [make, "--no-print-directory", "dev-shell"],
         cwd=project,
         env=env,
-        input=(
-            "echo INITIAL=$NHX_SHELL_TEST\n"
-            'echo INITIAL_VENV="$VIRTUAL_ENV"\n'
-            'echo STARTUP="$NHX_TEST_ZSHENV:$NHX_TEST_ZSHRC:$ZDOTDIR"\n'
-            "sleep 1\n"
-            "echo changed >> uv.lock\n"
-            "cd ..\n"
-            'echo OUTSIDE="${NHX_SHELL_TEST-unset}"\n'
-            'echo OUTSIDE_VENV="${VIRTUAL_ENV-unset}"\n'
-            'cd "checkout with spaces"\n'
-            "echo REENTER=$NHX_SHELL_TEST\n"
-            "exit\n"
+        input="".join(
+            [
+                "echo INITIAL=$NHX_SHELL_TEST\n",
+                'echo INITIAL_VENV="$VIRTUAL_ENV"\n',
+                'echo STARTUP="$NHX_TEST_ZSHENV:$NHX_TEST_ZSHRC:$ZDOTDIR"\n',
+                prompt_hook,
+                show_prompt,
+                "sleep 1\necho changed >> uv.lock\n",
+                prompt_hook,
+                "cd ..\n",
+                outside_checks,
+                'cd "checkout with spaces"\n',
+                prompt_hook,
+                show_prompt,
+                "echo REENTER=$NHX_SHELL_TEST\nexit\n",
+            ]
         ),
         capture_output=True,
         text=True,
@@ -150,5 +209,7 @@ def test_make_dev_shell_keeps_directory_and_dependency_hooks(
     assert (project / "prepared.log").read_text().splitlines() == ["prepared", "prepared"], result.stderr
     assert len((project / "sync.log").read_text().splitlines()) >= 3, result.stderr
     assert not list(tmp_path.glob("nemo-dev-shell.*"))
+    if shell == "fish":
+        assert result.stdout.count("(NeMo Helix) USER_PROMPT> ") == 2, result.stdout
     if shell == "zsh":
         assert f"STARTUP=loaded:loaded:{redirected}" in result.stdout, result.stderr

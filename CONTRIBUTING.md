@@ -32,6 +32,7 @@ run bootstrap from the repository root:
 # macOS with Homebrew
 brew install mise make bash
 
+mise trust
 gmake bootstrap
 ```
 
@@ -39,6 +40,11 @@ gmake bootstrap
 Studio, and opens your shell when run interactively. On Linux, use `make`
 for the commands above. The full lint target needs Bash 4 or newer on `PATH`.
 Gum is optional and styles the welcome when available.
+
+Run `mise trust` from the checkout before first use. Trust is local to your
+Mise state directory; a new machine, separate clone, or reset state needs a
+new grant. Trusting the main checkout also covers its linked worktrees.
+Git hooks run noninteractively and require that trust to exist already.
 
 For daily work in Bash or Zsh, enable Mise in your current shell:
 
