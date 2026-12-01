@@ -58,10 +58,24 @@ An Automodel job is configured with the following top-level sections: `model`, `
 | `training.training_type` | `sft`, `distillation` | Training method | `sft` |
 | `training.finetuning_type` | `lora`, `lora_merged`, `all_weights` | Adapter regime. `lora` trains an adapter; `lora_merged` merges it into the base weights; `all_weights` performs full-weight training | `lora` |
 | `training.lora` | `{ rank, alpha, merge, target_modules }` | LoRA configuration (auto-filled with defaults when `finetuning_type` is a LoRA variant) | *(see below)* |
-| `training.max_seq_length` | integer | Maximum token sequence length. With a pixel ceiling, this must be larger than the tokens one image can use, plus room for the text in each row. The model spec records that patch size; a cap at or below the image tokens is rejected so those examples are not dropped | `2048` |
-| `training.image_size` | `{longest_edge, shortest_edge}` | Pixel-area bounds for a vision-language processor. Both edges are required, and `shortest_edge` must be less than `longest_edge`. `longest_edge` is the maximum pixel count. One image token covers `vision_patch_size` squared pixels, from the model spec. Set this or `training.max_pixels`, not both | `null` |
+| `training.max_seq_length` | integer | Maximum token sequence length. The recipe truncates longer samples. For a vision-language model each image's tokens count toward it, so it must exceed the tokens one image uses plus the text in the row | `2048` |
+| `training.processor_arguments` | object | Keyword arguments passed as-is to the vision-language processor. Use it to bound image size; each processor reads different keys (see below). A key the model's processor config does not set is rejected instead of silently ignored, except `use_fast`. A model whose spec records no processor config keys is not checked, so a misspelled key is ignored there. Set it in a spec file; there is no CLI flag. Vision-language checkpoints only | `null` |
 | `training.tokenizer_backend` | `nemo_auto`, `nemo_wrapped_auto`, `transformers_auto`, `tokenizers` | How Automodel loads the tokenizer. Leave it unset unless the tokenizer fails to load. Unset, `bi_encoder` and `cross_encoder` use `nemo_wrapped_auto` (the checkpoint's Hugging Face `tokenizer.json`), and other recipes use Automodel's default, `nemo_auto`, which prefers a tokenizer Automodel registers for the model type (for example Mistral's `tekken.json`). Not supported for vision-language models | `null` |
+| `training.activation_checkpointing` | boolean | Recompute activations in the backward pass instead of storing them. Lowers memory for a modest slowdown. Commonly enabled for large mixture-of-experts models | `false` |
+| `training.backend` | object | Kernel selection for the model's components: `attn`, `linear`, `rms_norm`, `rope`, `experts`, `dispatcher`, `rope_fusion`, `fake_balanced_gate` and `enable_hf_state_dict_adapter`. Unset fields are left to Automodel. For a mixture-of-experts model the compiler sets `dispatcher` to `torch` unless you set it. `hybridep` needs a library the training image does not include, so a job that sets it fails after the model download. `deepep` needs the DeepEP library on the node | `null` |
 | `training.mask_generation_prompt` | boolean | Chat (messages) data only. Leaves out of the loss the tokens the chat template writes before each assistant reply: the role header and any empty reasoning block such as `<think></think>` | `false` |
+
+Each processor bounds image size through its own keys, so there is no single pixel limit. Set the keys your model's processor reads in `training.processor_arguments`:
+
+| Model | Keys | Example |
+|-------|------|---------|
+| Qwen3-VL | `size` (`longest_edge`, `shortest_edge`; pixel areas) | `{"size": {"longest_edge": 2621440, "shortest_edge": 65536}}` |
+| Qwen2.5-VL | `min_pixels`, `max_pixels` | `{"min_pixels": 65536, "max_pixels": 2621440}` |
+| Nemotron Omni, including Super VL | `min_num_patches`, `max_num_patches` (one patch is 16 by 16 pixels) | `{"min_num_patches": 256, "max_num_patches": 2304}` |
+
+Other processors use a fixed size or soft-token count (Gemma 3, Gemma 4), tile the image (Llama 3.2 Vision, Nemotron Nano VL, Phi-4), or take a token limit (Kimi-VL).
+
+A processor drops a key it does not read, so the platform rejects any key outside the model's processor config and lists the keys it does set. `use_fast` is also accepted. Models registered before the model spec recorded these keys are not checked, so a misspelled key is silently ignored for them.
 
 <Note>
 
@@ -83,7 +97,19 @@ LoRA parameters (`training.lora`):
 | `rank` | LoRA rank (low-rank dimension). Higher = more capacity and memory | `16` |
 | `alpha` | LoRA scaling factor | `32` |
 | `merge` | Merge the adapter into the base model at the end of training | `false` |
-| `target_modules` | List of module patterns to adapt; `null` applies LoRA to all linear layers | `null` |
+| `target_modules` | List of module patterns to adapt; `null` applies LoRA to all linear layers. Cannot be combined with `exclude_modules`. A job that sets it does not get the compiler's vision-tower excludes | `null` |
+
+On a NemotronH checkpoint, such as Nemotron 3.5 Super VL, a job that leaves `target_modules` unset also has `*.out_proj` excluded, so the Mamba `out_proj` modules are not adapted. Name them in `target_modules` to adapt them. [Reference Recipe: Nemotron 3.5 Super VL](#reference-recipe-nemotron-35-super-vl) does that.
+
+### Merge an Existing Adapter
+
+To merge an adapter you already trained, run a merge job. It merges the adapter into the base model, uploads the 16-bit result to a new fileset, and registers a Model Entity with `finetuning_type: lora_merged`. The base model and adapter are unchanged.
+
+```bash
+nemo customization automodel merge --model default/my-base --adapter default/my-lora --output.name my-merged
+```
+
+From Python, use `customization.automodel.merge_jobs.create(spec={...}, workspace="default")` with the same `model`, `adapter` and `output` fields. The merge runs on the CPU and needs no GPU. It reads the base checkpoint one safetensors shard at a time and writes each back with the adapter's weights added, so its memory does not grow with the model: the default `memory` of `16Gi` is enough when the shards are a few GiB, as they are for a 120B model. PEFT does the arithmetic for each adapted weight, so rsLoRA, DoRA and per-module rank or alpha merge this way too. An adapter it cannot merge that way (a module that is not a single tensor in the checkpoint, such as experts fused on load, or `modules_to_save` or `lora_bias`) is merged through PEFT, which loads the whole model in bf16; the job log says so. For those, set `memory` to about 1.5 times the checkpoint's size, for example `"400Gi"` for a 120B model. The merged checkpoint keeps the base's tensor names, config, tokenizer and remote code. The adapter must be a LoRA adapter trained on `model`, and `output.name` cannot be the name of either. Embedding and ranking models are not supported.
 
 ### Schedule
 
@@ -93,6 +119,7 @@ LoRA parameters (`training.lora`):
 | `schedule.max_steps` | Optional cap on training steps. When set, training stops at this many steps even if `epochs` is not reached | `null` |
 | `schedule.val_check_interval` | Validation cadence. Use a fractional value (e.g. `0.5` for twice per epoch); avoid integer step counts that may not divide evenly | `null` |
 | `schedule.validation_split` | Share of the training rows held out for validation when the dataset has no validation file | `0.1` |
+| `schedule.checkpoint_selection` | Checkpoint to publish: `best` (lowest validation loss), `last`, or `both`. Validation runs at each `val_check_interval`, and a checkpoint is saved at each | `best` |
 | `schedule.seed` | Random seed | `null` |
 
 ### Batch
@@ -109,6 +136,9 @@ LoRA parameters (`training.lora`):
 |-----------|-------------|---------|
 | `optimizer.learning_rate` | Step size for weight updates. Left unset, it depends on `finetuning_type` | `5e-5` (LoRA), `5e-6` (`all_weights`) |
 | `optimizer.weight_decay` | L2 regularization strength | `0.01` |
+| `optimizer.optimizer` | `auto`, `Adam`, `AdamW` or `FusedAdam`. `auto` uses Transformer Engine FusedAdam for retrieval recipes and torch Adam for SFT | `auto` |
+| `optimizer.adam_beta1`, `optimizer.adam_beta2` | Adam moment decay rates | `0.9`, `0.999` |
+| `optimizer.lr_decay_style` | `cosine`, `linear` or `constant` | `cosine` |
 | `optimizer.warmup_steps` | Linear warmup steps before the main schedule | `0` |
 
 Retrieval recipes replace the batch and optimizer defaults above. When `training.recipe` resolves to `bi_encoder` or `cross_encoder`, either set explicitly or chosen by `auto` from the checkpoint head, each of these fields you leave unset takes the recipe's value:
@@ -147,6 +177,53 @@ The `parallelism` block scales Automodel training across GPUs and nodes.
 - For MoE models, when `expert_parallel_size` is set: the number of experts must be divisible by `expert_parallel_size`, `(data_parallel_size × context_parallel_size)` must be divisible by `expert_parallel_size`, and `tensor_parallel_size` must be `1` when `expert_parallel_size > 1`.
 
 </Note>
+
+<a id="reference-recipe-nemotron-35-super-vl"></a>
+### Reference Recipe: Nemotron 3.5 Super VL
+
+This spec reproduces the upstream Automodel CORD-v2 LoRA recipe on one node of 8 GPUs. It trains 177,012,736 parameters, the same count upstream reports, and 400 steps took about 18 minutes on 8x B200. Scores and the walkthrough that builds it are on [Nemotron Vision-Language Models](/documentation/customizer-reference/models/nemotron-vl#measured-uplift) and [Vision LoRA on CORD-v2](/documentation/customizer-reference/tutorials/cord-v2-vision-lora).
+
+```json
+{
+  "model": "default/nemotron-3-5-super-vl-120b-a12b-bf16",
+  "dataset": {"training": "default/cord-v2"},
+  "training": {
+    "training_type": "sft",
+    "finetuning_type": "lora",
+    "lora": {
+      "rank": 64,
+      "alpha": 128,
+      "target_modules": [
+        "*.mixer.in_proj", "*.mixer.out_proj",
+        "*.mixer.q_proj", "*.mixer.k_proj", "*.mixer.v_proj", "*.mixer.o_proj",
+        "*.mixer.fc1_latent_proj", "*.mixer.fc2_latent_proj",
+        "*.mixer.shared_experts.up_proj", "*.mixer.shared_experts.down_proj"
+      ]
+    },
+    "max_seq_length": 4096,
+    "activation_checkpointing": true,
+    "backend": {
+      "attn": "te", "linear": "te", "rms_norm": "torch_fp32",
+      "rope_fusion": false, "fake_balanced_gate": false,
+      "enable_hf_state_dict_adapter": true
+    }
+  },
+  "schedule": {"epochs": 4, "val_check_interval": 100, "checkpoint_selection": "best", "seed": 42},
+  "batch": {"global_batch_size": 8, "micro_batch_size": 1},
+  "optimizer": {
+    "optimizer": "FusedAdam", "learning_rate": 2e-4, "weight_decay": 0.01,
+    "adam_beta1": 0.9, "adam_beta2": 0.95, "warmup_steps": 0, "lr_decay_style": "constant"
+  },
+  "parallelism": {"num_nodes": 1, "num_gpus_per_node": 8, "tensor_parallel_size": 1, "expert_parallel_size": 8}
+}
+```
+
+Why each setting is there:
+
+- **`target_modules`.** Names all 272 modules the upstream recipe adapts: Mamba `in_proj` and `out_proj`, attention `q_proj`, `k_proj`, `v_proj` and `o_proj`, the mixture-of-experts latent projections, and the shared experts. Left unset, the platform excludes the Mamba `out_proj` and adapts 232. None of the patterns match the vision tower.
+- **`dispatcher`.** Upstream uses `hybridep`. The platform's training image does not include it, so the spec leaves `dispatcher` unset and the compiler uses `torch`. It changes how tokens are routed between expert-parallel ranks, not the model's math.
+- **`optimizer`.** Upstream also sets FusedAdam `master_weights`, `store_param_remainders` and bf16 moments. The job spec has no fields for them, so they are not matched.
+- **`parallelism`.** `expert_parallel_size` 8 divides the 8 GPUs and stays on one node. Tensor parallel stays at 1, as the mixture-of-experts rule requires.
 
 ### Distillation
 
