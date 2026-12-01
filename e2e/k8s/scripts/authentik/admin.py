@@ -7,8 +7,8 @@ Reads ``AUTHENTIK_API`` (the server's base URL) and ``AUTHENTIK_BOOTSTRAP_TOKEN`
 ``authentik.env``) from the environment.
 
 Usage:
-  authentik_admin.py app-password <username> <out-file>   mint an app password; write its key to out-file (0600)
-  authentik_admin.py set-email <username> <email>          set a user's email (idempotent)
+  admin.py app-password <username> <out-file>   mint an app password; write its key to out-file (0600)
+  admin.py set-email <username> <email>          set a user's email (idempotent)
 """
 
 import json

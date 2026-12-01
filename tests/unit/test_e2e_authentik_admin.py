@@ -16,7 +16,7 @@ from uuid import UUID
 
 import pytest
 
-from e2e.k8s.scripts import authentik_admin
+from e2e.k8s.scripts.authentik import admin as authentik_admin
 
 BOOTSTRAP_TOKEN = "fake-bootstrap-token"
 APP_PASSWORD = "fake-app-password"

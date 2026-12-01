@@ -74,6 +74,9 @@ entries:
         - password
       sub_mode: user_username
       include_claims_in_id_token: true
+      # E2E setup and user tokens: one token covers a whole test session, such as the taskset-run E2E's two tests
+      # (up to 84 min within their budgets), rather than Authentik's 1 h default.
+      access_token_validity: "hours=3"
       redirect_uris: []
       authorization_flow:
         !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]

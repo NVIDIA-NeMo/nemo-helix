@@ -17,7 +17,7 @@
 #
 # Inputs:
 #   NHX_E2E_IMAGE_REGISTRY, NHX_E2E_IMAGE_TAG   the platform images (nhx-api, -tasks, -builder-tasks, -kaniko)
-#   KIND_CLUSTER_NAME, NHX_E2E_STATE_DIR        see authentik_lib.sh
+#   KIND_CLUSTER_NAME, NHX_E2E_STATE_DIR        see lib.sh
 #   NHX_E2E_LOAD_IMAGES=1                       load the images from the local Docker (local builds). CI instead
 #                                               pre-creates the cluster with its ghcr-pull secret and sets
 #                                               NHX_AUTHENTIK_K8S_REUSE_CLUSTER, _IMAGE_PULL_SECRET, _SKIP_IMAGE_LOAD
@@ -30,8 +30,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=authentik_lib.sh
-source "${SCRIPT_DIR}/authentik_lib.sh"
+# shellcheck source=lib.sh
+source "${SCRIPT_DIR}/lib.sh"
 
 : "${NHX_E2E_IMAGE_REGISTRY:?}" "${NHX_E2E_IMAGE_TAG:?}"
 image() { printf '%s/%s:%s' "${NHX_E2E_IMAGE_REGISTRY}" "$1" "${NHX_E2E_IMAGE_TAG}"; }
@@ -58,10 +58,22 @@ if [[ "${NHX_E2E_LOAD_IMAGES:-0}" == "1" ]]; then
 fi
 
 # 3. OpenSandbox.
-kubectl -n "${NAMESPACE}" create secret docker-registry builder-registry-pull \
-    --docker-server="nemo-helix-builder-registry.${NAMESPACE}.svc.cluster.local:5000" \
-    --docker-username=builder --docker-password="$(cat "${password_file}")" \
-    --dry-run=client -o yaml | kubectl -n "${NAMESPACE}" apply -f - >/dev/null
+# The pull secret goes to kubectl on stdin: `create secret docker-registry --docker-password` would put the password
+# on a command line, which `ps` shows to every local user.
+REGISTRY="nemo-helix-builder-registry.${NAMESPACE}.svc.cluster.local:5000" PASSWORD_FILE="${password_file}" python3 -c '
+import base64, json, os
+with open(os.environ["PASSWORD_FILE"]) as f:
+    password = f.read().rstrip("\n")
+auth = base64.b64encode(f"builder:{password}".encode()).decode()
+config = {"auths": {os.environ["REGISTRY"]: {"username": "builder", "password": password, "auth": auth}}}
+print(json.dumps({
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {"name": "builder-registry-pull"},
+    "type": "kubernetes.io/dockerconfigjson",
+    "data": {".dockerconfigjson": base64.b64encode(json.dumps(config).encode()).decode()},
+}))
+' | kubectl -n "${NAMESPACE}" apply -f - >/dev/null
 # Always: the installer is idempotent, and a server another setup left may point at another namespace or lack the
 # pull secret and API key this one needs.
 log "installing OpenSandbox"
@@ -90,7 +102,7 @@ done
 authentik_admin set-email nemo-setup "${PLATFORM_ADMIN_EMAIL}"
 key="${STATE_DIR}/builder-signing-key.pem"
 [[ -s "${key}" ]] || (umask 077; openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "${key}")
-"${SCRIPT_DIR}/authentik_user_token.sh" nemo-setup "${STATE_DIR}/nemo-setup.token"
+"${SCRIPT_DIR}/user_token.sh" nemo-setup "${STATE_DIR}/nemo-setup.token"
 (
     export NHX_BASE_URL="${GATEWAY_URL}" NHX_CLIENT_SSL_CERT_FILE="${CLUSTER_DIR}/ca.crt" _TYPER_FORCE_DISABLE_TERMINAL=1
     NHX_ACCESS_TOKEN="$(cat "${STATE_DIR}/nemo-setup.token")"

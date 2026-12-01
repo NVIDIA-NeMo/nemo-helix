@@ -2,14 +2,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Shared settings for setup_authentik_taskset_runs.sh and authentik_user_token.sh. Sourced, not run.
+# Shared settings and helpers for the Authentik demo on kind; see README.md. Sourced, not run.
 #
 #   KIND_CLUSTER_NAME   the kind cluster (default nhx-authentik-reuse, run.sh's reusable cluster)
 #   NHX_E2E_STATE_DIR   secrets that must outlive one step: registry password, signing key, app passwords, tokens
 #                       (default ~/.cache/nhx-e2e/<cluster>, 0700; never printed)
 
 # shellcheck disable=SC2034  # used by the scripts that source this
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 CLUSTER="${KIND_CLUSTER_NAME:-nhx-authentik-reuse}"
 NAMESPACE="${NHX_AUTHENTIK_K8S_NAMESPACE:-nemo-authentik}"
 RELEASE="${NHX_AUTHENTIK_K8S_HELM_RELEASE:-authentik-demo}"
@@ -27,7 +27,7 @@ PLATFORM_ADMIN_EMAIL="admin@example.com"
 log() { printf '[authentik-e2e] %s\n' "$*" >&2; }
 die() { printf '[authentik-e2e] error: %s\n' "$*" >&2; exit 1; }
 
-# authentik_admin <command> <args...>: authentik_admin.py through a short-lived port-forward to the Authentik
+# authentik_admin <command> <args...>: admin.py through a short-lived port-forward to the Authentik
 # server. The bootstrap token comes from run.sh's generated authentik.env and never reaches the log. kubectl picks a
 # free loopback port and reports it once bound, so the token only ever goes to this forward, never to whatever else
 # may listen on a fixed port.
@@ -55,7 +55,7 @@ authentik_admin() {
         # shellcheck disable=SC1091
         source "${GENERATED_DIR}/authentik.env"
         set +a
-        AUTHENTIK_API="http://127.0.0.1:${port}" python3 "${REPO_ROOT}/e2e/k8s/scripts/authentik_admin.py" "$@"
+        AUTHENTIK_API="http://127.0.0.1:${port}" python3 "${REPO_ROOT}/e2e/k8s/scripts/authentik/admin.py" "$@"
     ) || status=$?
     kill "${forward}" 2>/dev/null || true
     rm -f "${out}"

@@ -7,6 +7,8 @@ The nightly taskset-run E2E's `auth-on-exchange-true` row (`.github/workflows/ni
 your machine. It runs `e2e/test_taskset_runs.py` on the Authentik demo (`contrib/auth/authentik`) with workload token
 exchange, so every Job runs as the `nemo-helix-jobs` ServiceAccount on behalf of the submitter. Use it to
 reproduce a Job-identity bug, such as a Job's 403 on the Entity Store (NVBug 7083853), or to test its fix.
+To reuse the Authentik scripts for another test, see
+[`e2e/k8s/scripts/authentik/README.md`](scripts/authentik/README.md).
 
 Auth on without token exchange doesn't reach these bugs: there, Jobs act as the submitter. The nightly covers
 that in its `auth-on-exchange-false` row, on the platform chart rather than this demo: the demo's own services
@@ -54,7 +56,7 @@ The platform images must match your node's architecture:
 ## 2. Set up the cluster
 
 ```bash
-e2e/k8s/scripts/setup_authentik_taskset_runs.sh   # uses the image variables exported in section 1
+e2e/k8s/scripts/authentik/setup_taskset_runs.sh   # uses the image variables exported in section 1
 ```
 
 On an existing cluster this takes about 3 minutes; a new one takes longer. The setup creates the kind cluster
@@ -72,7 +74,7 @@ These are the builder registry's password, the signing key, app passwords and to
 ```bash
 state="${NHX_E2E_STATE_DIR:-${HOME}/.cache/nhx-e2e/${KIND_CLUSTER_NAME:-nhx-authentik-reuse}}"
 set -a; source "${state}/env"; set +a   # cluster name, KUBECONFIG, kube context, gateway URL, gateway CA
-e2e/k8s/scripts/authentik_user_token.sh nemo-user "${state}/nemo-user.token"
+e2e/k8s/scripts/authentik/user_token.sh nemo-user "${state}/nemo-user.token"
 token="$(cat "${state}/nemo-user.token")"
 NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}" NHX_ACCESS_TOKEN="${token}" NHX_E2E_ACCESS_TOKEN="${token}" \
     NHX_E2E_WORKLOAD_TOKEN_EXCHANGE=true \
@@ -87,7 +89,7 @@ NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}" NHX_ACCESS_TOKEN="${token}" NHX_E2E_ACCESS
 - **Run time:** about 5 minutes when the image build fails; 10–15 minutes when the run completes.
 - **The cancel test:** the command runs it too, as the nightly does. It builds its own images and adds up to 15
   minutes; drop `taskset_runs_cancel_e2e` from `-m` to skip it.
-- **The token:** it expires after 1 hour, so mint a new one for each run.
+- **The token:** it expires after 3 hours, so mint a new one for each run.
 - **The platform and the user:** the command sets `NHX_BASE_URL` and `NHX_ACCESS_TOKEN` itself. The E2E fixtures
   keep any your shell already exports, which would run the test on another platform or as another user.
 
@@ -108,7 +110,7 @@ The evidence JSON in `E2E_SERVICES_LOG_DIR` records each step. These are the out
 ## 5. Tear down
 
 ```bash
-(source e2e/k8s/scripts/authentik_lib.sh && gateway_stop)   # stops only the gateway's port-forwards
+(source e2e/k8s/scripts/authentik/lib.sh && gateway_stop)   # stops only the gateway's port-forwards
 kind delete cluster --name "${KIND_CLUSTER_NAME:-nhx-authentik-reuse}"
 ```
 

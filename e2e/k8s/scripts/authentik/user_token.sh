@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Usage: authentik_user_token.sh <user> <out-file>
+# Usage: user_token.sh <user> <out-file>
 #
-# Write a 1 h OIDC access token for an Authentik demo user to out-file (0600), through the gateway. Prints nothing
-# secret. Run after setup_authentik_taskset_runs.sh, with the same KIND_CLUSTER_NAME and NHX_E2E_STATE_DIR.
+# Write a 3 h OIDC access token for an Authentik demo user to out-file (0600), through the gateway. Prints nothing
+# secret. Run after setup_taskset_runs.sh, with the same KIND_CLUSTER_NAME and NHX_E2E_STATE_DIR.
 #   nemo-setup  the demo's setup user, with its generated password (the platform admin once the setup has run)
 #   any other   an app password, minted through the Authentik API and kept in NHX_E2E_STATE_DIR (minted again when
 #               refused): the password grant rejects a user's own password
@@ -13,10 +13,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=authentik_lib.sh
-source "${SCRIPT_DIR}/authentik_lib.sh"
+# shellcheck source=lib.sh
+source "${SCRIPT_DIR}/lib.sh"
 
-[[ $# -eq 2 ]] || die "usage: authentik_user_token.sh <user> <out-file>"
+[[ $# -eq 2 ]] || die "usage: user_token.sh <user> <out-file>"
 user="$1" out="$2"
 mkdir -p "${STATE_DIR}" && chmod 700 "${STATE_DIR}"
 
@@ -29,20 +29,43 @@ if [[ "${user}" != "nemo-setup" ]]; then
     fi
 fi
 
+# The password and client secret reach Python through its environment and the password file, never a command line:
+# `ps` shows every process's arguments to every local user.
 request_token() {
     (
         set -a
         # shellcheck disable=SC1091
         source "${GENERATED_DIR}/auth-idp-e2e.env"
         set +a
-        if [[ -n "${password_file}" ]]; then password="$(cat "${password_file}")"; else password="${AUTHENTIK_SETUP_PASSWORD}"; fi
-        curl -sS --cacert "${CLUSTER_DIR}/ca.crt" "${GATEWAY_URL}/application/o/token/" \
-            -d grant_type=password -d client_id=nemo-helix \
-            --data-urlencode "client_secret=${AUTHENTIK_SETUP_CLIENT_SECRET}" \
-            -d username="${user}" --data-urlencode "password=${password}" -d scope="openid email groups"
-    ) | python3 -c '
-import json, os, sys
-body = json.load(sys.stdin)
+        TOKEN_URL="${GATEWAY_URL}/application/o/token/" CA_FILE="${CLUSTER_DIR}/ca.crt" TOKEN_USER="${user}" \
+            PASSWORD_FILE="${password_file}" python3 -c '
+import json, os, ssl, sys, urllib.error, urllib.parse, urllib.request
+env = os.environ
+if env["PASSWORD_FILE"]:
+    with open(env["PASSWORD_FILE"]) as f:
+        password = f.read().rstrip("\n")
+else:
+    password = env["AUTHENTIK_SETUP_PASSWORD"]
+form = {
+    "grant_type": "password",
+    "client_id": "nemo-helix",
+    "client_secret": env["AUTHENTIK_SETUP_CLIENT_SECRET"],
+    "username": env["TOKEN_USER"],
+    "password": password,
+    "scope": "openid email groups",
+}
+request = urllib.request.Request(env["TOKEN_URL"], data=urllib.parse.urlencode(form).encode())
+try:
+    with urllib.request.urlopen(request, context=ssl.create_default_context(cafile=env["CA_FILE"]), timeout=30) as r:
+        raw = r.read()
+except urllib.error.HTTPError as exc:  # Authentik answers a refused grant with 400 and a JSON error
+    raw = exc.read()
+except urllib.error.URLError as exc:
+    sys.exit(f"token request failed: {exc.reason}")
+try:
+    body = json.loads(raw)
+except ValueError:
+    sys.exit(f"token request failed: not JSON: {raw[:200]!r}")
 token = body.get("access_token")
 if not token:
     print("token request failed: " + json.dumps({k: v for k, v in body.items() if "token" not in k}), file=sys.stderr)
@@ -51,6 +74,7 @@ fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 os.fchmod(fd, 0o600)  # the O_CREAT mode applies only to a new file
 os.fdopen(fd, "w").write(token)
 ' "${out}"
+    )
 }
 
 # A cached app password dies with its cluster: a cluster recreated under the same name has a new Authentik. Mint
