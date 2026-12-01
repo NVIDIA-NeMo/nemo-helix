@@ -75,6 +75,10 @@ from nhx.core.models.controllers.backends.vllm_compiler import (
 _WEIGHTS_MOUNT = "/model-store"
 _SCRATCH_MOUNT = "/scratch"
 _LORA_MOUNT = "/scratch/loras"
+# The adapters sidecar stages each download in ``.lora-staging`` next to NIM_PEFT_SOURCE, so a startup
+# scan of the serving directory never sees a partial one. Create it with the serving directory: a volume
+# that is writable below /scratch but not at its root would otherwise fail every adapter refresh.
+_LORA_STAGING = f"{_SCRATCH_MOUNT}/.lora-staging"
 # The adapters sidecar writes under the XDG base dirs: $XDG_STATE_HOME (default
 # ~/.local/state), $XDG_DATA_HOME (default ~/.local/share, via nhx_user_data_dir()),
 # and $XDG_CONFIG_HOME (default ~/.config). The pod runs it as the vLLM uid (2000),
@@ -427,12 +431,16 @@ def compile_model_deployment(
         )
         mounts.append(VolumeMount(name=names.scratch, mountPath=_SCRATCH_MOUNT))
     if lora_enabled:
-        # Ensure the LoRA cache dir exists before the server/sidecar start.
+        # Ensure the LoRA cache and staging dirs exist before the server/sidecar start.
         init_containers.append(
             Container(
                 name="lora-cache-init",
                 image=_busybox_image(config),
-                command=["sh", "-c", f"mkdir -p {_LORA_MOUNT} && chmod -R 777 {_LORA_MOUNT}"],
+                command=[
+                    "sh",
+                    "-c",
+                    f"mkdir -p {_LORA_MOUNT} {_LORA_STAGING} && chmod -R 777 {_LORA_MOUNT} {_LORA_STAGING}",
+                ],
                 volumeMounts=[VolumeMount(name=names.scratch, mountPath=_SCRATCH_MOUNT)],
             )
         )
