@@ -155,7 +155,7 @@ VirtualModelsClient.from_client(client).create_virtual_model(
 </Tabs>
 ## Inference Endpoint
 
-Inference requests go to the standard IGW OpenAI-compatible endpoint:
+Guarded models support only Chat Completions. Other endpoints, including `/v1/responses`, return HTTP 400.
 
 ```
 /apis/inference-gateway/v2/workspaces/{workspace}/openai/-/v1/chat/completions
