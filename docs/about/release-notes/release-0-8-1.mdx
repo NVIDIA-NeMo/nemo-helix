@@ -15,12 +15,6 @@ NeMo Helix v0.8.1 is a patch release for the 0.8 release line with security upda
 - **Certificate trust and dependency security.** Container builds update system and Python certificate trust stores and embedded TLS clients. LiteLLM is pinned to `1.95.1` for security fixes while preserving the 0.8 release line's garak version.
 - **RL image hardening.** RL image builds exclude unused Mooncake transfer-engine wheels and clean up wheel-cache references across uv cache versions.
 
-<Note>
-The checkout instructions below describe this release's toolchain. For a
-checkout using Mise, follow the current
-[Setup guide](/documentation/get-started/setup).
-</Note>
-
 ## Upgrade from v0.8.0
 
 When using uv to install or update NeMo Helix, use **uv 0.13.4 or later**. Source-checkout users should refresh their toolchain with Flox, or install the versions reported by `make toolchain-versions` when using the system-toolchain path. See [Setup](/documentation/get-started/setup).
