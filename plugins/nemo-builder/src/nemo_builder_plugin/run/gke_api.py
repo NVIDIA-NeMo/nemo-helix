@@ -1,19 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The few metadata server, Cloud Storage and Kubernetes calls the GKE client makes, and how their failures map
+"""The few metadata server, Cloud Storage and Cloud Build calls the GKE client makes, and how their failures map
 onto the driver's.
 
 Transport errors, 429 and 5xx are retryable; other 4xx, and a body that is not what the call expects, are
 permanent. A message holds the call and the status, never a token.
-
-Kubernetes is called through httpx rather than the ``kubernetes`` package: one stack for Cloud Storage and
-Kubernetes maps their errors the same way, and the tests serve both from one ``httpx.MockTransport``.
 """
 
 from __future__ import annotations
 
-import ssl
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -24,6 +20,7 @@ import httpx
 from nemo_builder_plugin.run.remote import PermanentError, RetryableError
 
 STORAGE = "https://storage.googleapis.com"
+CLOUD_BUILD = "https://cloudbuild.googleapis.com"
 METADATA_TOKEN = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
 #: A cached Google token is refreshed this long before it expires.
 REFRESH_MARGIN_SECONDS = 300.0
@@ -66,16 +63,6 @@ def _json(response: httpx.Response, what: str) -> dict[str, Any]:
     return body
 
 
-def _items(response: httpx.Response, what: str) -> list[dict[str, Any]]:
-    """A list's ``items``: none when the API leaves them out."""
-    items = _json(response, what).get("items")
-    if items is None:
-        return []
-    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-        raise PermanentError(f"{what}: unexpected response")
-    return items
-
-
 def _authorized(
     client: httpx.Client, token: Token, what: str, request: httpx.Request, ok: tuple[int, ...]
 ) -> httpx.Response:
@@ -114,18 +101,6 @@ class MetadataToken:
         return token
 
 
-def file_token(path: Path) -> Token:
-    """Read on every call: the kubelet rotates a projected token in place."""
-
-    def token() -> str:
-        try:
-            return path.read_text().strip()
-        except OSError as exc:
-            raise PermanentError(f"reading the pod's service account token: {type(exc).__name__}") from None
-
-    return token
-
-
 class Storage:
     def __init__(self, token: Token, transport: httpx.BaseTransport | None = None) -> None:
         self._token = token
@@ -160,47 +135,44 @@ class Storage:
             _authorized(self._client, self._token, "uploading the context", request, (200, 412))
 
 
-class Kubernetes:
-    def __init__(
-        self,
-        base_url: str,
-        namespace: str,
-        token: Token,
-        *,
-        verify: ssl.SSLContext | bool = True,
-        transport: httpx.BaseTransport | None = None,
-    ) -> None:
+class CloudBuild:
+    """Builds in one project, through the global endpoint or, with ``region``, that region's."""
+
+    def __init__(self, project: str, region: str | None, token: Token, transport: httpx.BaseTransport | None = None):
         self._token = token
-        self._jobs = f"/apis/batch/v1/namespaces/{namespace}/jobs"
-        self._pods = f"/api/v1/namespaces/{namespace}/pods"
-        self._client = httpx.Client(base_url=base_url, timeout=TIMEOUT, verify=verify, transport=transport)
+        location = f"/locations/{region}" if region else ""
+        self._builds = f"/v1/projects/{project}{location}/builds"
+        self._client = httpx.Client(base_url=CLOUD_BUILD, timeout=TIMEOUT, transport=transport)
 
     def _call(self, what: str, method: str, url: str, ok: tuple[int, ...] = (200,), **kwargs: Any) -> httpx.Response:
         return _authorized(self._client, self._token, what, self._client.build_request(method, url, **kwargs), ok)
 
-    def list_jobs(self, selector: str) -> list[dict[str, Any]]:
-        what = "listing build jobs"
-        return _items(self._call(what, "GET", self._jobs, params={"labelSelector": selector}), what)
+    def list_tagged(self, tag: str) -> list[dict[str, Any]]:
+        """The builds with this tag, newest first: none when the API leaves them out."""
+        what = "listing builds"
+        response = self._call(what, "GET", self._builds, params={"filter": f'tags="{tag}"', "pageSize": "50"})
+        builds = _json(response, what).get("builds")
+        if builds is None:
+            return []
+        if not isinstance(builds, list) or not all(isinstance(found, dict) for found in builds):
+            raise PermanentError(f"{what}: unexpected response")
+        return builds
 
-    def create_job(self, job: dict[str, Any]) -> None:
-        self._call("creating the build job", "POST", self._jobs, (201,), json=job)
+    def create(self, body: dict[str, Any]) -> str:
+        """The new build's ID, from the operation the API returns."""
+        what = "creating the build"
+        operation = _json(self._call(what, "POST", self._builds, json=body), what)
+        metadata = operation.get("metadata")
+        build = metadata.get("build") if isinstance(metadata, dict) else None
+        build_id = build.get("id") if isinstance(build, dict) else None
+        if not isinstance(build_id, str) or not build_id:
+            raise PermanentError(f"{what}: unexpected response")
+        return build_id
 
-    def get_job(self, name: str) -> dict[str, Any]:
-        what = "reading the build job"
-        return _json(self._call(what, "GET", f"{self._jobs}/{name}"), what)
+    def get(self, build_id: str) -> dict[str, Any]:
+        what = "reading the build"
+        return _json(self._call(what, "GET", f"{self._builds}/{quote(build_id, safe='')}"), what)
 
-    def delete_job(self, name: str) -> None:
-        """Deletes the job and, in the background, its pods. A job already gone counts as deleted."""
-        self._call(
-            "deleting the build job",
-            "DELETE",
-            f"{self._jobs}/{name}",
-            (200, 202, 404),
-            params={"propagationPolicy": "Background"},
-        )
-
-    def job_pods(self, uid: str) -> list[dict[str, Any]]:
-        """The pods of the job with this UID: not of an earlier, deleted job of the same name."""
-        what = "reading the build pod"
-        selector = f"batch.kubernetes.io/controller-uid={uid}"
-        return _items(self._call(what, "GET", self._pods, params={"labelSelector": selector}), what)
+    def cancel(self, build_id: str) -> None:
+        """A build that already ended answers 400: :class:`HttpError`, for the caller to look the build up."""
+        self._call("cancelling the build", "POST", f"{self._builds}/{quote(build_id, safe='')}:cancel")

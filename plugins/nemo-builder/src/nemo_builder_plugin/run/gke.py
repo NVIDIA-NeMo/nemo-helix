@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""``nhx-build remote-gke``: a :class:`~nemo_builder_plugin.run.remote.RemoteBuildService` on GKE.
+"""``nhx-build remote-gke``: a :class:`~nemo_builder_plugin.run.remote.RemoteBuildService` on Google Cloud Build.
 
-``upload_context`` stores the driver's tar in Cloud Storage under its own hash; ``start`` creates a Kubernetes Job
-that runs Kaniko on it and pushes to the target; ``status`` reads the Job, and the digest Kaniko writes to its
-termination message; ``cancel`` deletes the Job. Labels are ignored: GKE runs no checks a helper image would skip.
+``upload_context`` stores the driver's tar in Cloud Storage under its own hash; ``start`` creates a Cloud Build
+build that runs ``docker build`` on it and pushes to the target, in Artifact Registry; ``status`` reads the build,
+and the digest it pushed; ``cancel`` cancels it. Labels are ignored: Cloud Build runs no checks a helper image would
+skip.
 
 The client uses the step pod's own Google identity (Workload Identity) and never a key:
 ``builder.remote.credential_secret`` must be null.
@@ -20,17 +21,14 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from ssl import create_default_context
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
-from nemo_builder_plugin.run.gke_api import HttpError, Kubernetes, MetadataToken, Storage, Token, file_token
+from nemo_builder_plugin.run.gke_api import CloudBuild, HttpError, MetadataToken, Storage, Token
 from nemo_builder_plugin.run.remote import (
     Failed,
     PermanentError,
     RemoteBuild,
-    RetryableError,
     Running,
     Status,
     Succeeded,
@@ -40,41 +38,22 @@ from nemo_builder_plugin.steps import RemoteBuildStepConfig
 
 logger = logging.getLogger(__name__)
 
-#: Kaniko v1.24.0 by digest. Kaniko is archived upstream: point ``builder_image`` at a fork that takes its flags.
-BUILDER_IMAGE = (
-    "gcr.io/kaniko-project/executor:v1.24.0@sha256:4e7a52dd1f14872430652bb3b027405b8dfd17c4538751c620ac005741ef9698"
-)
-#: Where Kubernetes mounts the pod's own service account token, rotated in place, and the cluster's CA.
-IN_CLUSTER = Path("/var/run/secrets/kubernetes.io/serviceaccount")
-IN_CLUSTER_URL = "https://kubernetes.default.svc"
-KEY_LABEL = "nhx-build/key"
-TARGET_ANNOTATION = "nhx-build/target"
+DOCKER = "gcr.io/cloud-builders/docker"
+#: The statuses a build ends in without success. Any other, STATUS_UNKNOWN or none included, may still run.
+ENDED = ("FAILURE", "INTERNAL_ERROR", "TIMEOUT", "CANCELLED", "EXPIRED")
+#: The only platform built: Cloud Build's workers are amd64, and the build sets up no emulation.
+PLATFORM = "linux/amd64"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-PINNED_IMAGE = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
-DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
-#: A Kubernetes service account name; at most 253 characters, which ``from_settings`` checks.
-DNS_SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*")
-#: A host under .gke.goog, with at least one label before it.
-GKE_HOST = re.compile(r"([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+gke\.goog")
+PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
 BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
 PREFIX = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
-CPU = re.compile(r"[0-9]+m|[0-9]+(\.[0-9]+)?")
-#: A unit is required: a bare number is bytes, never what was meant.
-SIZE = re.compile(r"[0-9]+(Ki|Mi|Gi|Ti)")
-#: What Kaniko needs of the container runtime's default capabilities: the list ``supervise.py`` gives its Kaniko
-#: pod, copied so this client doesn't import the ``kubernetes`` package.
-KANIKO_CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
-KNOWN = {
-    "bucket",
-    "prefix",
-    "namespace",
-    "service_account",
-    "cluster_endpoint",
-    "builder_image",
-    "cpu",
-    "memory",
-    "ephemeral_storage",
-}
+SERVICE_ACCOUNT = re.compile(r"[a-z0-9][a-z0-9-]*@[a-z][a-z0-9-]*\.iam\.gserviceaccount\.com")
+REGION = re.compile(r"[a-z]+(-[a-z]+)+[0-9]+")
+MACHINE_TYPE = re.compile(r"[A-Z0-9_]+")
+#: Cloud Build's own bounds on a build's disk and its timeout.
+MAX_DISK_GB = 4000
+MAX_TIMEOUT_SECONDS = 24 * 60 * 60
+KNOWN = {"project", "bucket", "prefix", "service_account", "region", "machine_type", "disk_size_gb"}
 
 
 class SettingsError(ValueError):
@@ -85,21 +64,18 @@ class SettingsError(ValueError):
 class Settings:
     """What the client reads from ``builder.remote.settings``."""
 
+    #: The Google Cloud project that runs the builds.
+    project: str
     #: Where contexts are uploaded, as ``gs://<bucket>/<prefix>/<sha256>.tar.gz``.
     bucket: str
-    #: Where build Jobs run, and the Kubernetes service account they run as: bound by Workload Identity to a
-    #: Google service account that may read the bucket and push to the repository.
-    namespace: str
-    service_account: str
     prefix: str = "nhx-build-contexts"
-    #: ``https://<host>`` of the cluster's DNS endpoint, under ``.gke.goog``. Unset: the cluster the step runs in.
-    cluster_endpoint: str | None = None
-    builder_image: str = BUILDER_IMAGE
-    #: The build pod's requests, and its limits too. Kaniko unpacks the base image and its layers onto ephemeral
-    #: storage.
-    cpu: str = "1"
-    memory: str = "2Gi"
-    ephemeral_storage: str = "20Gi"
+    #: The Google service account email builds run as. Unset: the project's default Cloud Build account.
+    service_account: str | None = None
+    #: Cloud Build's regional endpoint, as ``us-central1``. Unset: the global one.
+    region: str | None = None
+    #: Cloud Build's ``options.machineType``, as ``E2_HIGHCPU_8``, and ``options.diskSizeGb``.
+    machine_type: str | None = None
+    disk_size_gb: int | None = None
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, str]) -> Settings:
@@ -108,60 +84,36 @@ class Settings:
             raise SettingsError(f"unknown builder.remote.settings: {', '.join(unknown)}")
         values = {name: value.strip() for name, value in settings.items() if value.strip()}
 
-        def required(name: str, pattern: re.Pattern[str], what: str) -> str:
+        def checked(name: str, pattern: re.Pattern[str], what: str) -> str | None:
             value = values.get(name)
-            if value is None:
-                raise SettingsError(f"settings.{name} is not set")
-            if not pattern.fullmatch(value):
+            if value is not None and not pattern.fullmatch(value):
                 raise SettingsError(f"settings.{name} must be {what}")
             return value
 
-        endpoint = values.get("cluster_endpoint")
-        if endpoint is not None:
-            endpoint = endpoint.rstrip("/")
-            parts = urlsplit(endpoint)
-            try:
-                parts.port
-            except ValueError:
-                raise SettingsError("settings.cluster_endpoint has an invalid port") from None
-            if (
-                parts.scheme != "https"
-                or not parts.hostname
-                or "@" in parts.netloc
-                or parts.path
-                or parts.query
-                or parts.fragment
-            ):
-                raise SettingsError("settings.cluster_endpoint must be https://<host>[:<port>], with nothing after it")
-            # The client sends it a Google token: only a GKE DNS endpoint may have one.
-            if not GKE_HOST.fullmatch(parts.hostname):
-                raise SettingsError("settings.cluster_endpoint must be a GKE DNS endpoint, under .gke.goog")
-        optional: dict[str, str] = {}
+        def required(name: str, pattern: re.Pattern[str], what: str) -> str:
+            value = checked(name, pattern, what)
+            if value is None:
+                raise SettingsError(f"settings.{name} is not set")
+            return value
+
+        optional: dict[str, Any] = {}
         if "prefix" in values:
             optional["prefix"] = values["prefix"].strip("/")
             if not PREFIX.fullmatch(optional["prefix"]) or {".", ".."} & set(optional["prefix"].split("/")):
                 raise SettingsError("settings.prefix must be a plain object path, such as nhx-build-contexts")
-        for name, pattern, example in [
-            ("cpu", CPU, "2 or 500m"),
-            ("memory", SIZE, "4Gi"),
-            ("ephemeral_storage", SIZE, "20Gi"),
-        ]:
-            if name in values:
-                if not pattern.fullmatch(values[name]) or not re.search(r"[1-9]", values[name]):
-                    raise SettingsError(f"settings.{name} must be a quantity above zero, such as {example}")
-                optional[name] = values[name]
-        if "builder_image" in values:
-            if not PINNED_IMAGE.fullmatch(values["builder_image"]):
-                raise SettingsError("settings.builder_image must be pinned by digest: <image>@sha256:<hex>")
-            optional["builder_image"] = values["builder_image"]
-        service_account = required("service_account", DNS_SUBDOMAIN, "a Kubernetes service account name")
-        if len(service_account) > 253:
-            raise SettingsError("settings.service_account must be a Kubernetes service account name")
+        if "disk_size_gb" in values:
+            disk = values["disk_size_gb"]
+            if not re.fullmatch(r"[0-9]+", disk) or not 0 < int(disk) <= MAX_DISK_GB:
+                raise SettingsError(f"settings.disk_size_gb must be a whole number from 1 to {MAX_DISK_GB}")
+            optional["disk_size_gb"] = int(disk)
         return cls(
+            project=required("project", PROJECT, "a Google Cloud project ID"),
             bucket=required("bucket", BUCKET, "a Cloud Storage bucket name"),
-            namespace=required("namespace", DNS_LABEL, "a Kubernetes namespace"),
-            service_account=service_account,
-            cluster_endpoint=endpoint,
+            service_account=checked(
+                "service_account", SERVICE_ACCOUNT, "a service account email, under .iam.gserviceaccount.com"
+            ),
+            region=checked("region", REGION, "a Cloud Build region, such as us-central1"),
+            machine_type=checked("machine_type", MACHINE_TYPE, "a Cloud Build machine type, such as E2_HIGHCPU_8"),
             **optional,
         )
 
@@ -174,56 +126,34 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _condition(job: dict[str, Any], kind: str) -> dict[str, Any] | None:
-    for condition in job.get("status", {}).get("conditions") or []:
-        if condition.get("type") == kind and condition.get("status") == "True":
-            return condition
-    return None
+def build_tag(key: str) -> str:
+    """The tag that finds a build again. A tag is short and lowercase, and the driver's key need not be: so a hash."""
+    return "nhx-" + hashlib.sha256(key.encode()).hexdigest()[:40]
 
 
-def _terminated(pod: dict[str, Any]) -> dict[str, Any]:
-    for status in pod.get("status", {}).get("containerStatuses") or []:
-        if status.get("name") == "build":
-            return status.get("state", {}).get("terminated") or {}
-    return {}
-
-
-def _newest(pods: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # A disrupted pod's replacement is the one that counts.
-    return sorted(pods, key=lambda p: p.get("metadata", {}).get("creationTimestamp", ""), reverse=True)
-
-
-def _same_build(job: dict[str, Any], expected: dict[str, Any]) -> bool:
-    """Whether ``job`` builds what ``expected`` would: same target, service account, image and arguments, and no
-    command or init container that could change what runs."""
-    pod, want = job.get("spec", {}).get("template", {}).get("spec", {}), expected["spec"]["template"]["spec"]
-    return (
-        (job["metadata"].get("annotations") or {}).get(TARGET_ANNOTATION)
-        == expected["metadata"]["annotations"][TARGET_ANNOTATION]
-        and pod.get("serviceAccountName") == want["serviceAccountName"]
-        and not pod.get("initContainers")
-        and [(c.get("image"), c.get("args"), c.get("command") or None) for c in pod.get("containers") or []]
-        == [(c["image"], c["args"], None) for c in want["containers"]]
-    )
-
-
-def _failure(failed: dict[str, Any], terminated: dict[str, Any]) -> str:
-    """Why a job failed: its Failed condition, and what its newest pod said. A disrupted pod's replacement is the
-    one that counts."""
-    message = (terminated.get("message") or "").strip()
-    if DIGEST.fullmatch(message):
-        said = f"the push failed after the build ({message}); see the build pod's log"
-    elif message:
-        said = message.splitlines()[-1][:200]
-    elif terminated.get("reason"):
-        # Such as OOMKilled, which leaves no message.
-        said = str(terminated["reason"])
-    elif terminated.get("exitCode") is not None:
-        said = f"exit code {terminated['exitCode']}"
-    else:
-        said = ""
-    condition = ": ".join(str(failed[k]) for k in ("reason", "message") if failed.get(k))
-    return "; ".join(part for part in (condition, said) if part)[:300] or "the build job failed"
+def _outcome(found: dict[str, Any]) -> Status:
+    """How a build stands. ``start`` and ``status`` both judge a build by this."""
+    state = found.get("status")
+    if state in ENDED:
+        detail = found.get("statusDetail")
+        return Failed(": ".join(str(part) for part in (state, detail) if part)[:300])
+    if state != "SUCCESS":
+        # Unknown is not ended: the driver's deadline bounds a build that never reports more.
+        return Running(str(state) if state else "STATUS_UNKNOWN")
+    targets = found.get("images")
+    if not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], str):
+        return Failed("the build names no single image")
+    [target] = targets
+    results = found.get("results")
+    pushed = results.get("images") if isinstance(results, dict) else None
+    if not isinstance(pushed, list):
+        pushed = []
+    digests = {image.get("digest") for image in pushed if isinstance(image, dict) and image.get("name") == target}
+    digest = digests.pop() if len(digests) == 1 else None
+    if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+        return Failed(f"the build succeeded without reporting a digest for {target}")
+    repository = target.rpartition(":")[0]
+    return Succeeded(reference=f"{repository}@{digest}", attributes={"build": str(found.get("id"))})
 
 
 class GkeBuildService:
@@ -231,14 +161,16 @@ class GkeBuildService:
         self,
         settings: Settings,
         storage: Storage,
-        kubernetes: Kubernetes,
+        cloud_build: CloudBuild,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._settings, self._storage, self._kubernetes, self._clock = settings, storage, kubernetes, clock
+        self._settings, self._storage, self._cloud_build, self._clock = settings, storage, cloud_build, clock
         #: When each build's first upload began: a retry gets only the time left, not a new window.
         self._upload_started: dict[str, float] = {}
 
     def upload_context(self, build: RemoteBuild) -> str:
+        if build.platform != PLATFORM:
+            raise PermanentError(f"only {PLATFORM} is built, not {build.platform}")
         # Named by content: a repeat, or a rerun with the same context, finds the object already there.
         name = f"{self._settings.prefix}/{_sha256(build.context)}.tar.gz"
         # No longer than the build may take: the driver starts no build after that.
@@ -249,141 +181,60 @@ class GkeBuildService:
         return f"gs://{self._settings.bucket}/{name}"
 
     def start(self, build: RemoteBuild, context: str) -> str:
-        if not context.startswith(f"gs://{self._settings.bucket}/{self._settings.prefix}/"):
+        root = f"gs://{self._settings.bucket}/"
+        if not context.startswith(f"{root}{self._settings.prefix}/"):
             raise PermanentError("the context is not in the configured bucket and prefix")
-        # A label value holds at most 63 characters, and the driver's key need not be one: so a hash of it.
-        key = hashlib.sha256(build.key.encode()).hexdigest()[:40]
-        jobs = self._kubernetes.list_jobs(f"{KEY_LABEL}={key}")
-        # Only a job this client would have made for this build is rejoined: not one that merely has the label.
-        expected = self._job("", key, build, context)
-        for job in sorted(jobs, key=lambda j: j["metadata"].get("creationTimestamp", "")):
-            if (
-                job["metadata"].get("deletionTimestamp") is None
-                and _same_build(job, expected)
-                # A failed job is not rejoined: no need to read its pods to say why.
-                and _condition(job, "Failed") is None
-                and not isinstance(self._outcome(job), Failed)
-            ):
-                return job["metadata"]["name"]
-        # Every earlier job with this key failed, was cancelled or is not this build's: a rerun builds again, under
-        # the next name.
-        attempts = [int(n) for j in jobs if (n := j["metadata"]["name"].rpartition("-")[2]).isdigit()]
-        name = f"nhx-build-{key[:32]}-{max(attempts, default=-1) + 1}"
-        try:
-            self._kubernetes.create_job(self._job(name, key, build, context))
-        except HttpError as exc:
-            if exc.status == 409:
-                # Another start made it first; a retry lists it.
-                raise RetryableError(f"build job {name} already exists") from None
-            raise
-        logger.info("created build job %s for %s", name, build.target)
-        return name
+        tag = build_tag(build.key)
+        # A build whose create answer was lost is found here when the driver retries start, a few seconds later.
+        # That assumes Cloud Build lists it by then: create takes no request ID. If it does not, a second build
+        # runs too, of the same context to the same tag, and only the second is followed and cancelled.
+        for found in self._cloud_build.list_tagged(tag):
+            build_id = found.get("id")
+            if isinstance(build_id, str) and found.get("images") == [build.target]:
+                if not isinstance(_outcome(found), Failed):
+                    return build_id
+        # None, or each failed, was cancelled, timed out or expired: a rerun builds again.
+        build_id = self._cloud_build.create(self._body(build, tag, context.removeprefix(root)))
+        logger.info("created build %s for %s", build_id, build.target)
+        return build_id
 
-    def _job(self, name: str, key: str, build: RemoteBuild, context: str) -> dict[str, Any]:
-        # The variant, as in linux/arm64/v8, is no node label: Kaniko alone is given it.
-        operating_system, architecture, *_ = build.platform.split("/")
-        resources = {
-            "cpu": self._settings.cpu,
-            "memory": self._settings.memory,
-            "ephemeral-storage": self._settings.ephemeral_storage,
+    def _body(self, build: RemoteBuild, tag: str, context: str) -> dict[str, Any]:
+        options: dict[str, Any] = {"logging": "CLOUD_LOGGING_ONLY"}
+        if self._settings.machine_type:
+            options["machineType"] = self._settings.machine_type
+        if self._settings.disk_size_gb:
+            options["diskSizeGb"] = str(self._settings.disk_size_gb)
+        body: dict[str, Any] = {
+            "source": {"storageSource": {"bucket": self._settings.bucket, "object": context}},
+            "steps": [{"name": DOCKER, "args": ["build", "--platform", build.platform, "-t", build.target, "."]}],
+            "images": [build.target],
+            "timeout": f"{build.timeout_seconds}s",
+            "tags": [tag],
+            "options": options,
         }
-        labels = {KEY_LABEL: key, "app.kubernetes.io/managed-by": "nhx-build"}
-        return {
-            "apiVersion": "batch/v1",
-            "kind": "Job",
-            "metadata": {"name": name, "labels": labels, "annotations": {TARGET_ANNOTATION: build.target}},
-            "spec": {
-                "backoffLimit": 0,
-                # A pod lost to a node drain or preemption is replaced; the deadline still bounds the build.
-                "podFailurePolicy": {
-                    "rules": [{"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]}]
-                },
-                "activeDeadlineSeconds": build.timeout_seconds,
-                # Long enough for the driver's last read; Kubernetes then deletes it and its pod. A rerun after
-                # that no longer finds a succeeded build, and builds again.
-                "ttlSecondsAfterFinished": 3600,
-                "template": {
-                    "metadata": {"labels": labels},
-                    "spec": {
-                        "restartPolicy": "Never",
-                        "serviceAccountName": self._settings.service_account,
-                        # Workload Identity serves Google tokens from the metadata server: no Kubernetes token needed.
-                        "automountServiceAccountToken": False,
-                        # Otherwise the kubelet injects env vars naming every Service in the namespace.
-                        "enableServiceLinks": False,
-                        # Kaniko builds for the node it runs on.
-                        "nodeSelector": {"kubernetes.io/os": operating_system, "kubernetes.io/arch": architecture},
-                        "containers": [
-                            {
-                                "name": "build",
-                                "image": self._settings.builder_image,
-                                "args": [
-                                    f"--context={context}",
-                                    "--dockerfile=Dockerfile",
-                                    f"--destination={build.target}",
-                                    f"--custom-platform={build.platform}",
-                                    "--digest-file=/dev/termination-log",
-                                ],
-                                # A failed build's message is the end of its log; but Kaniko writes the digest
-                                # before it pushes, so a failed push's message is the digest.
-                                "terminationMessagePolicy": "FallbackToLogsOnError",
-                                # As the in-cluster Kaniko pod: root, but no escalation and only the capabilities
-                                # Kaniko needs.
-                                "securityContext": {
-                                    # Kaniko unpacks layers owned by many users, even with a non-root builder_image.
-                                    "runAsUser": 0,
-                                    "allowPrivilegeEscalation": False,
-                                    "seccompProfile": {"type": "RuntimeDefault"},
-                                    "capabilities": {"drop": ["ALL"], "add": KANIKO_CAPABILITIES},
-                                },
-                                "resources": {"requests": resources, "limits": resources},
-                            }
-                        ],
-                    },
-                },
-            },
-        }
+        if self._settings.service_account:
+            body["serviceAccount"] = (
+                f"projects/{self._settings.project}/serviceAccounts/{self._settings.service_account}"
+            )
+        return body
 
     def status(self, build_id: str) -> Status:
         try:
-            job = self._kubernetes.get_job(build_id)
+            found = self._cloud_build.get(build_id)
         except HttpError as exc:
             if exc.status == 404:
-                return Failed(f"build job {build_id} is gone")
+                return Failed(f"build {build_id} is not found")
             raise
-        return self._outcome(job) or Running(self._pod_detail(job))
-
-    def _outcome(self, job: dict[str, Any]) -> Failed | Succeeded | None:
-        """How the job ended, or None while it runs. ``start`` and ``status`` both judge a job by this."""
-        failed = _condition(job, "Failed")
-        if _condition(job, "Complete") is None and failed is None:
-            return None
-        pods = _newest(self._kubernetes.job_pods(job["metadata"]["uid"]))
-        if failed is not None:
-            return Failed(_failure(failed, _terminated(pods[0]) if pods else {}))
-        # Only the pod that succeeded pushed; a disrupted one may have written a digest it never pushed.
-        pods = [p for p in pods if _terminated(p).get("exitCode") == 0]
-        message = next((m for p in pods if (m := (_terminated(p).get("message") or "").strip())), "")
-        if not DIGEST.fullmatch(message):
-            return Failed("the build job completed without writing a digest")
-        target = (job["metadata"].get("annotations") or {}).get(TARGET_ANNOTATION)
-        if not isinstance(target, str):
-            return Failed("the build job is missing its target annotation")
-        repository = target.rpartition(":")[0]
-        return Succeeded(reference=f"{repository}@{message}", attributes={"job": job["metadata"]["name"]})
-
-    def _pod_detail(self, job: dict[str, Any]) -> str:
-        pods = _newest(self._kubernetes.job_pods(job["metadata"]["uid"]))
-        if not pods:
-            return "no pod yet"
-        pod = pods[0]
-        for status in pod.get("status", {}).get("containerStatuses") or []:
-            if waiting := status.get("state", {}).get("waiting"):
-                return str(waiting.get("reason"))
-        return str(pod.get("status", {}).get("phase"))
+        return _outcome(found)
 
     def cancel(self, build_id: str) -> None:
-        self._kubernetes.delete_job(build_id)
+        try:
+            self._cloud_build.cancel(build_id)
+        except HttpError as exc:
+            # Cloud Build refuses to cancel a build that has ended, but a malformed request is refused alike: done
+            # only if the build is found, ended.
+            if exc.status != 400 or isinstance(_outcome(self._cloud_build.get(build_id)), Running):
+                raise
 
 
 def build_service(
@@ -391,25 +242,20 @@ def build_service(
     credential: str | None,
     *,
     token: Token | None = None,
-    in_cluster: Path = IN_CLUSTER,
     transport: httpx.BaseTransport | None = None,
 ) -> GkeBuildService:
     if config.uses_credential or credential is not None:
         raise SettingsError("set builder.remote.credential_secret to null: the client uses Workload Identity")
+    if config.build_timeout_seconds > MAX_TIMEOUT_SECONDS:
+        raise SettingsError(
+            f"builder.remote.build_timeout_seconds is {config.build_timeout_seconds}; Cloud Build allows at most "
+            f"{MAX_TIMEOUT_SECONDS}"
+        )
     settings = Settings.from_settings(config.settings)
     google = token if token is not None else MetadataToken(transport)
-    if settings.cluster_endpoint is not None:
-        # GKE takes a Google token; a DNS endpoint's certificate is publicly trusted.
-        kubernetes = Kubernetes(settings.cluster_endpoint, settings.namespace, google, transport=transport)
-    else:
-        kubernetes = Kubernetes(
-            IN_CLUSTER_URL,
-            settings.namespace,
-            file_token(in_cluster / "token"),
-            verify=create_default_context(cafile=in_cluster / "ca.crt"),
-            transport=transport,
-        )
-    return GkeBuildService(settings, Storage(google, transport), kubernetes)
+    return GkeBuildService(
+        settings, Storage(google, transport), CloudBuild(settings.project, settings.region, google, transport)
+    )
 
 
 def main() -> int:

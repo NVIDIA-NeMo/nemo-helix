@@ -813,10 +813,12 @@ files and directories with `Dockerfile` at the root. If the service takes its ow
 Ignore labels you don't know.
 
 **The GKE client.** `nhx-build remote-gke`, in the builder's own `nhx-builder-tasks` image, builds
-on GKE: it uploads each context to `gs://<bucket>/<prefix>/<sha256>.tar.gz` (only if absent), runs a
-Kaniko Job in `namespace` that pushes to Artifact Registry, reads the digest from the pod's
-termination message, and deletes the Job on cancel. It authenticates as the step pod's Google
-service account (Workload Identity), never a key.
+with Google Cloud Build and publishes to Artifact Registry. It uploads each context to
+`gs://<bucket>/<prefix>/<sha256>.tar.gz` (only if absent), creates a build that runs `docker build`
+on it and pushes the target, reads the digest the build reports, and cancels the build when the
+driver gives up on it. Each build is tagged with a hash of its key, so a retried or rerun step
+rejoins a build still running or succeeded rather than start another. It authenticates as the step
+pod's Google service account (Workload Identity), never a key.
 
 ```yaml
 builder:
@@ -830,49 +832,40 @@ builder:
     credential_secret: null             # must be null: the client uses Workload Identity
     platforms: [linux/amd64]
     settings:
+      project: my-project               # the project that runs the builds
       bucket: my-bucket                 # where contexts are uploaded
-      namespace: builds                 # where build Jobs run
-      service_account: kaniko           # the build pods' Kubernetes service account
       prefix: nhx-build-contexts        # optional
-      cluster_endpoint: https://<cluster DNS endpoint>   # optional, under .gke.goog; unset: the cluster the step runs in
-      builder_image: <image>@sha256:<digest>   # optional, pinned by digest; default Kaniko v1.24.0
-      cpu: "1"                          # optional; the build pod's requests and limits
-      memory: 2Gi                       # optional
-      ephemeral_storage: 20Gi           # optional; disk for the base image and layers Kaniko unpacks
+      service_account: builds@my-project.iam.gserviceaccount.com   # optional; the account builds run as
+      region: us-central1               # optional; Cloud Build's regional endpoint, else the global one
+      machine_type: E2_HIGHCPU_8        # optional; Cloud Build's machine type
+      disk_size_gb: "200"               # optional, up to 4000; disk for the base image and layers
 ```
 
-Unknown `settings` keys are refused. `namespace` must be a DNS label and `service_account` a DNS
-subdomain; `cluster_endpoint` is `https://<host>[:<port>]` with a host under `.gke.goog` and nothing after
-it; `prefix` is a plain object path, with no `.` or `..` segment; `cpu` is a whole number of millicores
-(`500m`) or a number of cores (`1.5`). The build pod runs as the in-cluster Kaniko pod does: no privilege
-escalation, the `RuntimeDefault` seccomp profile, every capability dropped but the few Kaniko needs, and
-no Service links. Two identities, both through Workload Identity:
+Unknown `settings` keys are refused; `prefix` is a plain object path, with no `.` or `..` segment.
+Two identities:
 
-- The step pod (the Kubernetes service account of the `build-remote` profile): `roles/storage.objectViewer`
-  and `roles/storage.objectCreator` on the bucket (or a custom role with `storage.objects.get` and
-  `storage.objects.create`: it looks a context up before uploading it), and a Role in `namespace` for `create`,
-  `get`, `list`, `delete` on `jobs.batch` and `list` on `pods`. With `cluster_endpoint` set, give its Google
-  service account `roles/container.clusterViewer` on the project, which lets it list and read the project's
-  clusters and connect to their endpoints (or a custom role with `container.clusters.get` and
-  `container.clusters.connect`), and bind that Role to the Google service account's email.
-- The build pod (`service_account` in `namespace`): `roles/storage.objectViewer` on the bucket and
-  `roles/artifactregistry.writer` on the repository.
+- The step pod's Google service account, through Workload Identity: `roles/storage.objectCreator` and
+  `roles/storage.objectViewer` on the bucket (or a custom role with `storage.objects.create` and
+  `storage.objects.get`: it looks a context up before uploading it), `roles/cloudbuild.builds.editor` on
+  the project, and, with `service_account` set, `roles/iam.serviceAccountUser` on that account.
+- The build's service account, `service_account`: `roles/storage.objectViewer` on the bucket,
+  `roles/artifactregistry.writer` on the repository, and `roles/logging.logWriter` on the project.
+  Set it to an account of its own: unset, builds run as the project's default build account (the
+  legacy Cloud Build account or the Compute Engine default account), which usually holds broad rights
+  across the project.
 
-Every build's `RUN` steps hold the build pod's Google service account: any Dockerfile can read every
-context in the bucket and push to any tag in the repository. `per_workspace` does not isolate
-workspaces here. Use one bucket, repository and build service account per group of users who trust
-each other. Let only the step's service account create objects under `prefix`: a context is found by
-its hash, and an object already there is not checked.
+The build runs a plain `docker build`, without `--network=cloudbuild`, so its `RUN` steps aren't
+given the build account's token; the push of `images` is Cloud Build's own. The build account itself
+can still read every context in the bucket and push to any tag in the repository, so `per_workspace`
+does not isolate workspaces here. Use one bucket, repository and build service account per group of
+users who trust each other. Let only the step's service account create objects under `prefix`: a
+context is found by its hash, and an object already there is not checked. Set a lifecycle rule on the
+bucket to delete old contexts.
 
-Kaniko runs as root in its pod, so give `namespace` to builds alone, on a node pool of its own if the
-cluster runs other work, and label it `pod-security.kubernetes.io/enforce=baseline`: whoever holds the
-step's identity can create Jobs there. Set a lifecycle rule on the bucket to delete old contexts.
-Finished Jobs delete themselves an hour after they end; a rerun after that builds again.
-
-Not handled: emulation (the pod runs on a node of the target's architecture), `.dockerignore`, and
-a pod that can't start (`ImagePullBackOff`, unschedulable), which shows as running until the
-build's deadline. Kaniko is archived upstream; `builder_image` can point at a fork that takes the
-same flags.
+`build_timeout_seconds` may be at most 86400, Cloud Build's limit. Only `linux/amd64` is built:
+Cloud Build's workers are amd64 and the build sets up no emulation, so an image for another platform
+fails before its upload. The build applies the context's `.dockerignore`, but ignored files are still
+uploaded.
 
 **What the driver does.** For each image still `queued` or `pending`, it uploads the context,
 starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels
@@ -1041,6 +1034,6 @@ lists what it needs to run against another cluster.
 | `entities.py` | `ContainerImage` |
 | `identity.py` | Registry hosts, repository paths and tags, and the system tag |
 | `config.py` | `BuilderConfig` |
-| `run/` | The programs: `fetch.py`, `supervise.py` and `push.py`; `remote.py`, the remote backend's driver; `gke.py` and `gke_api.py`, its GKE client (`nhx-build remote-gke`); `main.py`, the `nhx-build` entry point; `utils.py`, what the steps share; and `tools.py`, which runs crane for `push` |
+| `run/` | The programs: `fetch.py`, `supervise.py` and `push.py`; `remote.py`, the remote backend's driver; `gke.py` and `gke_api.py`, its Cloud Build client for GKE (`nhx-build remote-gke`); `main.py`, the `nhx-build` entry point; `utils.py`, what the steps share; and `tools.py`, which runs crane for `push` |
 | `docker/builder/`, at the repository root | The `nhx-builder-tasks` and `nhx-kaniko` images |
 | `config/` | The chart values for the minikube quickstart |
