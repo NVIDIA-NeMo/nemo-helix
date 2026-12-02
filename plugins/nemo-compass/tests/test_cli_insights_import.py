@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import typer
 import yaml
-from nemo_compass_plugin.insights_cli import InsightsCLI
+from nemo_compass_plugin.cli import CompassCLI
 from nemo_compass_plugin.schema import CreateInsightRequest, UpdateInsightRequest
 from nemo_compass_plugin.testing.cli import FakeCompassAPI, WireState, page_json
 from typer.testing import CliRunner
@@ -40,8 +40,8 @@ def invoke(tmp_path: Path, api: FakeCompassAPI, document: object, *options: str)
     def root(ctx: typer.Context) -> None:
         ctx.obj = WireState(api)
 
-    parent.add_typer(InsightsCLI().get_cli(), name="insights")
-    return runner.invoke(parent, ["insights", "import", str(path), "--agent", "demo-agent", *options])
+    parent.add_typer(CompassCLI().get_cli(), name="compass")
+    return runner.invoke(parent, ["compass", "import-insights", str(path), "--agent", "demo-agent", *options])
 
 
 @pytest.mark.parametrize("mapping", [False, True])
@@ -272,7 +272,9 @@ def test_unreadable_or_malformed_file_has_usage_error(
     path = tmp_path / "invalid.yaml"
     if content is not None:
         path.write_bytes(content)
-    result = runner.invoke(InsightsCLI().get_cli(), ["import", str(path), "--agent", "demo-agent"], obj=WireState(api))
+    result = runner.invoke(
+        CompassCLI().get_cli(), ["import-insights", str(path), "--agent", "demo-agent"], obj=WireState(api)
+    )
     assert result.exit_code == 2
     assert "insights file" in result.output
     assert api.requests == []
@@ -360,6 +362,18 @@ def test_planned_title_dependency_must_keep_same_reimport_target(
     assert result.exit_code == 2, result.output
     assert "Unstable insight" in result.output
     assert [request.method for request in api.requests] == ["GET"]
+
+
+def test_import_insights_is_a_compass_command(app: typer.Typer, api: FakeCompassAPI) -> None:
+    result = runner.invoke(app, ["compass", "import-insights", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "PATH" in result.output
+    assert "--agent" in result.output
+    group_help = runner.invoke(app, ["compass", "--help"])
+    assert "import-insights" in group_help.output
+    assert "analyze" in group_help.output
+    assert "analysis" in group_help.output
+    assert api.requests == []
 
 
 def test_compass_id_is_optional_nullable_and_not_patchable() -> None:

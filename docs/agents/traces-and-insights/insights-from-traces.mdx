@@ -165,12 +165,12 @@ If you ran Compass outside Helix, publish its local findings without running
 another analysis:
 
 ```bash
-nemo insights import insights.yml --agent my-agent
-# Choose a workspace explicitly, or use the active CLI context:
-nemo insights import insights.yml --agent my-agent --workspace default -f json
+nemo compass import-insights insights.yml --agent my-agent
+# Use the active CLI context (above), or choose a workspace explicitly:
+nemo compass import-insights insights.yml --agent my-agent --workspace default -f json
 ```
 
-The file can be a standalone Compass list or a mapping with an `insights` list:
+Standalone Compass writes `insights.yml` as a YAML list of findings:
 
 ```yaml
 - id: compass-finding-123
@@ -181,8 +181,15 @@ The file can be a standalone Compass list or a mapping with an `insights` list:
     - trace_id: trace-123
 ```
 
-For the mapping form, put that list under `insights:`. `name` becomes `title`;
-if a record already has `title`, it takes precedence. `description` is required.
+Compass calls a finding's heading `name`; the importer copies it to the
+persisted Helix Insight's `title`. This is a field mapping, not a difference
+between YAML list and mapping roots. A record can also supply `title` directly;
+if both fields are present, `title` takes precedence. `description` is required.
+
+The importer also accepts Helix's mirrored Insights files, which wrap the list
+under an `insights:` key. Both root forms accept the same record fields and use
+the same field mapping, so neither export needs to be edited before importing.
+
 Optional `severity` and `confidence` accept `low`, `med`, `high`, or null.
 Evidence retains trace IDs, URLs, and spans; legacy `trace_refs` are accepted
 when `evidence` is absent. Extra Compass metadata is ignored. The command's

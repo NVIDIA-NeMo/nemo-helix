@@ -742,7 +742,6 @@ _DOCUMENTED_PLUGIN_CLIS = (
     "experiments",
     "guardrail",
     "compass",
-    "insights",
     "intake",
     "safe-synthesizer",
 )
