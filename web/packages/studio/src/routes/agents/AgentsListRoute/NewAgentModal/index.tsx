@@ -247,9 +247,14 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }
   const tracedAgentsToRegister =
     needsTracedName && canonicalNewTracedName ? [canonicalNewTracedName] : validNewNamedAgents;
+  const invalidNameBlocksAdd =
+    existingNamedAgents.length > 0 &&
+    invalidNamedAgents.length > 0 &&
+    importTarget === ImportTarget.Existing;
   const tracesReady =
     traceImport.canImport &&
     namedLookup.allAnswered &&
+    !invalidNameBlocksAdd &&
     (!needsTracedName ||
       (!!canonicalNewTracedName &&
         !newTracedNameError &&
@@ -500,21 +505,23 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   };
 
   const registerFromTraceFiles = async () => {
-    const toRegister = tracedAgentsToRegister;
-    const outcome = await traceImport.runImport(
-      needsTracedName && canonicalNewTracedName ? { agent: canonicalNewTracedName } : undefined
-    );
+    const override = needsTracedName ? canonicalNewTracedName : undefined;
+    const outcome = await traceImport.runImport(override ? { agent: override } : undefined);
     if (!outcome || outcome.succeeded === 0) {
       return;
     }
+    const toRegister = override
+      ? [override]
+      : tracedAgentsToRegister.filter((name) => outcome.agents.includes(name));
     if (toRegister.length > 0) {
       await registerTracedAgents(toRegister);
       return;
     }
     const [existing] = existingNamedAgents;
-    if (existing) {
-      await deployOnCreate.openCreatedAgent(workspace, existing, null);
+    if (!existing) {
+      return;
     }
+    await deployOnCreate.openCreatedAgent(workspace, existing, null);
     resetAndClose();
   };
 

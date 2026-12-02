@@ -1391,6 +1391,60 @@ describe('NewAgentModal imported traces tab', () => {
       expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
     });
 
+    it('registers only the agents whose traces imported', async () => {
+      const user = userEvent.setup();
+      const { created } = mockHelix();
+      mockTraces([]);
+      server.use(
+        http.post(INGEST_ATIF_URL, async ({ request }) => {
+          const body = (await request.json()) as { agent?: { name?: string } };
+          if (body.agent?.name === 'research-agent') {
+            return HttpResponse.json({ detail: 'rejected' }, { status: 422 });
+          }
+          return HttpResponse.json({});
+        })
+      );
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      selectFiles(
+        dialog,
+        atifFile('a.json', 'billing-agent'),
+        atifFile('b.json', 'research-agent')
+      );
+      await within(dialog).findByTestId('traced-agents-to-register');
+      await clickWhenEnabled(dialog, user, 'Register');
+
+      expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
+      expect(created.map(({ name }) => name)).toEqual(['billing-agent']);
+    });
+
+    it('holds Add to the existing agent while another file names an invalid agent', async () => {
+      const user = userEvent.setup();
+      mockHelix();
+      mockTraces([], ['billing-agent']);
+
+      renderModal();
+      const dialog = await screen.findByRole('dialog');
+      await openTracesTab(dialog, user);
+      selectFiles(dialog, atifFile('a.json', 'billing-agent'), atifFile('b.json', ' Odd Name '));
+
+      const choice = await within(dialog).findByTestId('existing-agent-choice');
+      expect(
+        await within(choice).findByText(/" Odd Name " isn't a valid agent name/)
+      ).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Import traces' })).toBeDisabled();
+
+      await user.click(within(choice).getByRole('radio', { name: 'Register as a new agent' }));
+      const nameInput = within(choice).getByRole('textbox', { name: 'New agent name' });
+      await user.clear(nameInput);
+      await user.type(nameInput, 'odd-name');
+      await waitFor(() =>
+        expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
+      );
+    });
+
     it('waits for the registration check before enabling Register', async () => {
       const user = userEvent.setup();
       mockHelix();

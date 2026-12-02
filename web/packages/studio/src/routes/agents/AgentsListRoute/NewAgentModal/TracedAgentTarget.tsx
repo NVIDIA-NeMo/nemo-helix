@@ -82,8 +82,15 @@ export const TracedAgentTarget: FC<TracedAgentTargetProps> = ({
           slotLabel={label}
           labelable={false}
           slotHelp={
-            newAgents.length > 0 && target === ImportTarget.Existing
-              ? `${quoteList(newAgents)} will be registered as new.`
+            target === ImportTarget.Existing
+              ? joinSentences(
+                  newAgents.length > 0
+                    ? `${quoteList(newAgents)} will be registered as new.`
+                    : undefined,
+                  invalidAgents.length > 0
+                    ? `${quoteList(invalidAgents)} ${invalidAgents.length === 1 ? "isn't a valid agent name" : "aren't valid agent names"}; register as a new agent to name these records.`
+                    : undefined
+                )
               : undefined
           }
         >
