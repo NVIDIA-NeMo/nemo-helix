@@ -1239,12 +1239,14 @@ jobs:
       # while other workers keep the daemon busy; that create has timed out. Pull it before the tests.
       # The reference comes from Intake's config, so a version bump needs no edit here. `uv run` syncs
       # the same environment the tests use, so this moves the sync instead of adding one.
+      # Best effort and bounded: if the lookup or pull fails or stalls, the tests still run, and the ones
+      # that need ClickHouse pull the image themselves.
       - name: Pull Intake ClickHouse image
+        continue-on-error: true
+        timeout-minutes: 5
         run: |
           image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
-          # Best effort: if this pull fails, the tests that need ClickHouse pull it themselves, and the
-          # other tests still run.
-          docker pull "${image}" || echo "::warning::Could not pre-pull ${image}; ClickHouse tests will pull it."
+          docker pull "${image}"
         shell: bash
       - name: Run integration tests
         run: make test-integration-ci
@@ -1337,12 +1339,14 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       # test_publish_to_intake starts ClickHouse; pull its image first, as python-integration-test does.
+      # Best effort and bounded: if the lookup or pull fails or stalls, the tests still run, and the ones
+      # that need ClickHouse pull the image themselves.
       - name: Pull Intake ClickHouse image
+        continue-on-error: true
+        timeout-minutes: 5
         run: |
           image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
-          # Best effort: if this pull fails, the tests that need ClickHouse pull it themselves, and the
-          # other tests still run.
-          docker pull "${image}" || echo "::warning::Could not pre-pull ${image}; ClickHouse tests will pull it."
+          docker pull "${image}"
         shell: bash
       - name: Run evaluator integration tests
         run: >-
