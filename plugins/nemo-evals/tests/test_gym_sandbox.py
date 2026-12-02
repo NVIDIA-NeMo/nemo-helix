@@ -127,14 +127,35 @@ def test_binding_is_omitted_for_self_contained_agents() -> None:
     assert "simple_agent" not in gym_global_config(target(bind_resources_server=False))
 
 
-def test_an_explicit_override_wins_over_the_derived_binding() -> None:
-    # Same precedence as the CLI, where hydra_params are appended after the derived override.
+@pytest.mark.parametrize("agent_instance", ["simple_agent", "renamed_agent"])
+def test_nested_agent_options_preserve_the_derived_resources_binding(agent_instance: str) -> None:
     config = gym_global_config(
-        target(hydra_params={"simple_agent": {"responses_api_agents": {"simple_agent": {"extra": 1}}}})
+        target(
+            agent_ref_name=agent_instance,
+            hydra_params={agent_instance: {"responses_api_agents": {"simple_agent": {"timeout": 120}}}},
+        )
+    )
+
+    agent = config[agent_instance]["responses_api_agents"]["simple_agent"]
+    assert agent["resources_server"]["name"] == "mcqa"
+    assert agent["timeout"] == 120
+
+
+def test_an_explicit_override_wins_over_the_derived_binding() -> None:
+    # Match the CLI's leaf override precedence without replacing unrelated agent options.
+    config = gym_global_config(
+        target(
+            hydra_params={
+                "simple_agent": {
+                    "responses_api_agents": {"simple_agent": {"resources_server": {"name": "custom"}, "timeout": 120}}
+                }
+            }
+        )
     )
 
     agent = config["simple_agent"]["responses_api_agents"]["simple_agent"]
-    assert agent == {"extra": 1}, "the caller's value replaces the derived one at the same key"
+    assert agent["resources_server"]["name"] == "custom"
+    assert agent["timeout"] == 120
 
 
 def test_custom_environment_carries_component_selection_for_host_composition() -> None:
