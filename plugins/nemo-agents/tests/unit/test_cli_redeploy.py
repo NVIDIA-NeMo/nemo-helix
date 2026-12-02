@@ -271,6 +271,16 @@ def test_redeploy_deletion_timeout_preserves_agent(tmp_path: Path, make_cli_stat
     assert rec.ordered_ops() == ["undeploy"]
 
 
+def test_redeploy_interrupted_during_deletion_releases_lock(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running"}])
+    with patch(f"{_PATCH_PREFIX}.AgentsClient.get_deployment", side_effect=KeyboardInterrupt):
+        result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1")
+
+    assert result.exit_code != 0
+    assert rec.ordered_ops() == ["undeploy"]
+    assert not rec.locked
+
+
 def test_redeploy_rejects_failed_named_deployment_before_teardown(tmp_path: Path, make_cli_state) -> None:
     rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "failed"}])
     result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--no-wait")

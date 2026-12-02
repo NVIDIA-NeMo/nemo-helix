@@ -227,7 +227,7 @@ nemo agents deploy --agent research-agent --gateway-read-timeout-seconds 900
 
 The API and Python SDK accept the field in positive whole seconds.
 When unset, the gateway uses `NEMO_AGENTS_GATEWAY_READ_TIMEOUT` (default 300 seconds).
-`nemo agents redeploy` keeps the current setting. `--timeout` controls the CLI's startup wait.
+`nemo agents redeploy` keeps the current setting.
 
 Clients and evaluators can cancel sooner. The gateway does not retry timed-out requests.
 
@@ -380,17 +380,21 @@ read authorization as the deployment and are also included in its `startup_logs`
 
 ## Update a Deployed Agent
 
-Agent configs are immutable, so `redeploy` replaces the agent in one step: it validates the new config,
-undeploys, recreates the agent from the new config, and deploys it again with the previous runtime
-flags:
+`redeploy` validates the new config before replacing the agent. It keeps the previous runtime flags
+and [labels](/documentation/agents/register-agents#label-agents). Use `--label` to replace labels or `--clear-labels` to remove them.
 
 ```bash
-nemo agents redeploy --agent calculator-agent --agent-config ./calculator-agent/agent.yaml
+nemo agents redeploy --agent calculator-agent --agent-config ./calculator-agent/agent.yaml \
+  --name calculator-agent-deployment
 ```
 
-The agent keeps its [labels](/documentation/agents/register-agents#label-agents) unless you pass `--label`,
-which replaces them, or `--clear-labels`, which removes them. An invalid config leaves everything untouched. If a later step fails, re-run the
-command it prints to finish.
+Omit `--name` to generate a new name. To reuse a name, the CLI waits for the old deployment to disappear.
+`--timeout` applies separately to deletion and startup (300 seconds each by default). `--no-wait` skips
+only the startup wait. If deletion times out, the agent stays registered. Retry once the deployment is gone.
+
+Run one redeploy per agent per workspace. Servers with locking reject overlapping redeploys before teardown.
+If the CLI crashes, its lock expires after 60 seconds without renewal. For failures after teardown,
+follow the recovery command the CLI prints.
 
 ## Clean Up
 
