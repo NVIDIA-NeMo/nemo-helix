@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import tempfile
 import threading
 import time
@@ -71,10 +72,10 @@ CONFIRMATION_TTL_SECONDS = 600.0
 CONFIRMATION_DIR_ENV = "ASSISTANT_CONFIRMATION_DIR"
 
 _clients: dict[str, NemoClient] = {}
-# REVIEW: the failure counters below live in this process's memory. Fabric starts a new MCP server process
-# for each tool call, so in a terminal deployment they reset every call and the error and validation lockouts
-# never trip. Move them to the confirmation directory's file store, or derive them from the platform, before
-# relying on them in a terminal.
+# REVIEW: the failure counters, preflight cache, and deployment results below live in this process's memory.
+# Fabric starts a new MCP server process for each tool call, so they reset on every call: the error and
+# validation lockouts never trip, and Studio's duplicate-deployment guard cannot fire. Move them to the
+# confirmation directory's file store, or derive them from the platform, before relying on them.
 _api_error_streaks: dict[str, int] = {}
 _guardrail_check_failures: dict[str, int] = {}
 _guardrail_check_failed_at: dict[str, float] = {}
@@ -107,12 +108,18 @@ def approval_mode() -> str:
     return mode
 
 
+def _parsed_params(params: Any) -> Any:
+    """Return ``params`` as the object the call will use: JSON-string params parsed, anything else unchanged."""
+    if isinstance(params, str):
+        return json.loads(params) if params.strip() else None
+    return params
+
+
 def _operation_fingerprint(tool_name: str, tool_input: dict[str, Any]) -> str:
     """Hash the operation a write would perform, with JSON-string params canonicalized."""
     canonical = dict(tool_input)
-    params = canonical.get("params")
-    if isinstance(params, str):
-        canonical["params"] = json.loads(params) if params.strip() else None
+    if isinstance(canonical.get("params"), str):
+        canonical["params"] = _parsed_params(canonical["params"])
     payload = json.dumps({"tool": tool_name, "input": canonical}, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -120,17 +127,20 @@ def _operation_fingerprint(tool_name: str, tool_input: dict[str, Any]) -> str:
 def _describe_terminal_operation(tool_name: str, tool_input: dict[str, Any]) -> str:
     if tool_name == "deploy_guardrail":
         workspace = tool_input["workspace"]
+        description = tool_input.get("description")
         return (
             f"Create guardrail config {workspace}/{tool_input['config_name']} "
             f"(create: {tool_input['create_config']}) and VirtualModel {workspace}/{tool_input['virtual_model_name']} "
             f"(create: {tool_input['create_virtual_model']}) on backend model {tool_input['backend_model']}, "
-            f"blocking policy: {tool_input['policy']}"
+            f"blocking policy: {tool_input['policy']}" + (f", description: {description}" if description else "")
         )
-    params = tool_input.get("params")
-    params_text = params if isinstance(params, str) else json.dumps(params, sort_keys=True, default=str)
+    # Show the parsed params, which are what the fingerprint covers and the call uses: with a duplicate JSON
+    # key the raw text would show a value that does not run.
+    params = _parsed_params(tool_input.get("params"))
+    params_text = json.dumps(params, sort_keys=True, default=str) if params is not None else "{}"
     return (
         f"{tool_input['action']} {tool_input['resource']} in workspace {tool_input['workspace']}"
-        f" with params {params_text or '{}'}"
+        f" with params {params_text}"
     )
 
 
@@ -142,11 +152,14 @@ def _confirmation_dir() -> Path:
     """
     root = Path(os.environ.get(CONFIRMATION_DIR_ENV) or tempfile.gettempdir()) / "nemo-studio-assistant-confirmations"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # The default location is a predictable path in a shared temp directory, so refuse a directory that
-    # another user created or that others can write to: they could delete pending confirmations.
-    status = root.stat()
-    if status.st_uid != geteuid() or status.st_mode & 0o077:
-        raise RuntimeError(f"confirmation directory {root} must be owned by this user and not accessible to others")
+    # The default location is a predictable path in a shared temp directory, so refuse a symlink, a directory
+    # another user created, or one that others can write to: they could delete pending confirmations.
+    status = root.lstat()
+    if not stat.S_ISDIR(status.st_mode) or status.st_uid != geteuid() or status.st_mode & 0o077:
+        raise RuntimeError(
+            f"confirmation directory {root} must be a real directory owned by this user and not accessible to "
+            f"others; remove it or set {CONFIRMATION_DIR_ENV} to a private location"
+        )
     return root
 
 
@@ -155,12 +168,21 @@ def _confirmation_path(directory: Path, token: str) -> Path:
     return directory / hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _confirmation_expired(path: Path, now: float) -> bool:
+    try:
+        return bool(json.loads(path.read_text())["expires_at"] <= now)
+    except (ValueError, KeyError, TypeError):
+        # Not a readable confirmation, for example a crash between creating the file and writing it: expire it
+        # by age so it cannot accumulate or be re-read on every call.
+        return path.stat().st_mtime + CONFIRMATION_TTL_SECONDS <= now
+
+
 def _prune_expired_confirmations(directory: Path, now: float) -> None:
     for path in directory.iterdir():
         try:
-            if json.loads(path.read_text())["expires_at"] <= now:
+            if _confirmation_expired(path, now):
                 path.unlink(missing_ok=True)
-        except (OSError, ValueError, KeyError):
+        except OSError:
             continue  # Claimed or removed by another process while scanning.
 
 
@@ -170,10 +192,11 @@ def _store_confirmation(directory: Path, token: str, fingerprint: str, expires_a
         json.dump({"fingerprint": fingerprint, "expires_at": expires_at}, handle)
 
 
-def _redeem_confirmation(directory: Path, token: str) -> str | None:
+def _redeem_confirmation(directory: Path, token: str, now: float) -> str | None:
     """Claim a pending confirmation and return its operation fingerprint, or ``None`` if there is none.
 
-    The claim is an atomic rename, so exactly one caller wins even across processes.
+    The claim is an atomic rename, so exactly one caller wins even across processes. Expiry is judged on the
+    claimed file, so an expired token is rejected even if the prune that normally removes it did not run.
     """
     path = _confirmation_path(directory, token)
     claimed = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.claimed")
@@ -182,8 +205,11 @@ def _redeem_confirmation(directory: Path, token: str) -> str | None:
     except FileNotFoundError:
         return None
     try:
-        return str(json.loads(claimed.read_text())["fingerprint"])
-    except (OSError, ValueError, KeyError):
+        pending = json.loads(claimed.read_text())
+        if pending["expires_at"] <= now:
+            return None
+        return str(pending["fingerprint"])
+    except (OSError, ValueError, KeyError, TypeError):
         # An expired claim pruned by another process, or a file that is not one of ours: nothing to redeem.
         return None
     finally:
@@ -207,7 +233,7 @@ def _terminal_confirmation(
         now = time.time()
         _prune_expired_confirmations(directory, now)
         if confirmation_token is not None:
-            pending_fingerprint = _redeem_confirmation(directory, confirmation_token)
+            pending_fingerprint = _redeem_confirmation(directory, confirmation_token, now)
             if pending_fingerprint is None:
                 return json.dumps(
                     {
@@ -926,6 +952,8 @@ def _request_mutation_approval(
     confirmation_token: str | None = None,
 ) -> dict[str, Any] | str:
     """Return the approved input for a write, or a string the agent should report instead of running it."""
+    # A model that fills an optional field with "" has not supplied a token.
+    confirmation_token = (confirmation_token or "").strip() or None
     if approval_mode() == APPROVAL_MODE_CHAT:
         return _terminal_confirmation(tool_name, tool_input, confirmation_token)
     if confirmation_token is not None:
