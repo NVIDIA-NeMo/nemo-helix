@@ -12,6 +12,11 @@ import re
 from typing import Dict, List, Literal, Optional, Self
 from urllib.parse import quote
 
+from nemo_helix_plugin.auth.access_keys.types import (
+    ACCESS_KEY_JTI_PATTERN,
+    aliases_with_access_key,
+    split_access_key_alias,
+)
 from pydantic import BaseModel, Field, ValidationError
 
 from .exceptions import InvalidPrincipalHeader
@@ -36,6 +41,7 @@ MAX_AUTHZ_ALIAS_LENGTH = 256
 MAX_AUTHZ_ALIASES_COUNT = 100
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+$")
+ACCESS_KEY_JTI_RE = re.compile(ACCESS_KEY_JTI_PATTERN)
 
 CallerKind = Literal["principal", "service_principal"]
 
@@ -107,6 +113,14 @@ def _optional_principal_id_from_headers(headers: Dict[str, str], header_key: str
     return value
 
 
+def _split_access_key_alias(aliases: list[str], header_label: str) -> tuple[list[str], str | None]:
+    """Separate the access key ID that travels in an alias header from the real aliases."""
+    aliases, jti = split_access_key_alias(aliases)
+    if jti is not None and not ACCESS_KEY_JTI_RE.match(jti):
+        raise InvalidPrincipalHeader(f"{header_label} has an access key alias that is not a valid access key ID")
+    return aliases, jti
+
+
 def _principal_aliases_from_headers(headers: Dict[str, str], header_key: str, header_label: str) -> list[str]:
     aliases_header = headers.get(header_key, "")
     if not aliases_header:
@@ -174,6 +188,14 @@ class Principal(BaseModel):
         default_factory=list,
         description="Alternate trusted identifiers for the on-behalf-of principal",
     )
+    access_key_jti: Optional[str] = Field(
+        None,
+        description="ID (jti) of the Scoped Access Key that authenticated this principal",
+    )
+    on_behalf_of_access_key_jti: Optional[str] = Field(
+        None,
+        description="ID (jti) of the Scoped Access Key that authenticated the on-behalf-of principal",
+    )
 
     @property
     def caller_kind(self) -> CallerKind:
@@ -216,6 +238,13 @@ class Principal(BaseModel):
         return list(self.authz_aliases)
 
     @property
+    def effective_access_key_jti(self) -> Optional[str]:
+        """The acting user's Scoped Access Key ID, when it authenticated with one."""
+        if self.on_behalf_of:
+            return self.on_behalf_of_access_key_jti
+        return self.access_key_jti
+
+    @property
     def effective_principal(self) -> Principal:
         """The acting user's principal: on_behalf_of principal if delegated, otherwise the principal's own principal."""
         return Principal(
@@ -224,6 +253,7 @@ class Principal(BaseModel):
             email=self.effective_email,
             account_id=self.effective_account_id,
             authz_aliases=self.effective_authz_aliases,
+            access_key_jti=self.effective_access_key_jti,
         )
 
     @property
@@ -275,10 +305,12 @@ class Principal(BaseModel):
             "x-nhx-actor-aliases",
             "X-NHX-Actor-Aliases",
         )
+        authz_aliases, access_key_jti = _split_access_key_alias(authz_aliases, "X-NHX-Actor-Aliases")
         on_behalf_of_groups: Optional[List[str]] = None
         on_behalf_of_email: Optional[str] = None
         on_behalf_of_account_id: Optional[str] = None
         on_behalf_of_authz_aliases: List[str] = []
+        on_behalf_of_access_key_jti: Optional[str] = None
 
         on_behalf_of = headers.get("x-nhx-principal-on-behalf-of")
         if on_behalf_of is not None:
@@ -308,6 +340,9 @@ class Principal(BaseModel):
                 "x-nhx-subject-aliases",
                 "X-NHX-Subject-Aliases",
             )
+            on_behalf_of_authz_aliases, on_behalf_of_access_key_jti = _split_access_key_alias(
+                on_behalf_of_authz_aliases, "X-NHX-Subject-Aliases"
+            )
         if on_behalf_of is None and (headers.get("x-nhx-subject-account-id") or headers.get("x-nhx-subject-aliases")):
             raise InvalidPrincipalHeader(
                 "X-NHX-Principal-On-Behalf-Of is required when delegated account headers are present"
@@ -324,6 +359,8 @@ class Principal(BaseModel):
             on_behalf_of_email=on_behalf_of_email,
             on_behalf_of_account_id=on_behalf_of_account_id,
             on_behalf_of_authz_aliases=on_behalf_of_authz_aliases,
+            access_key_jti=access_key_jti,
+            on_behalf_of_access_key_jti=on_behalf_of_access_key_jti,
         )
 
     def get_headers(self) -> Dict[str, str]:
@@ -343,8 +380,8 @@ class Principal(BaseModel):
         if self.groups:
             headers["X-NHX-Principal-Groups"] = ",".join(self.groups)
 
-        if self.authz_aliases:
-            headers["X-NHX-Actor-Aliases"] = ",".join(self.authz_aliases)
+        if actor_aliases := aliases_with_access_key(self.authz_aliases, self.access_key_jti):
+            headers["X-NHX-Actor-Aliases"] = ",".join(actor_aliases)
 
         if self.on_behalf_of:
             headers["X-NHX-Principal-On-Behalf-Of"] = self.on_behalf_of
@@ -358,8 +395,10 @@ class Principal(BaseModel):
         if self.on_behalf_of_account_id:
             headers["X-NHX-Subject-Account-Id"] = self.on_behalf_of_account_id
 
-        if self.on_behalf_of_authz_aliases:
-            headers["X-NHX-Subject-Aliases"] = ",".join(self.on_behalf_of_authz_aliases)
+        if subject_aliases := aliases_with_access_key(
+            self.on_behalf_of_authz_aliases, self.on_behalf_of_access_key_jti if self.on_behalf_of else None
+        ):
+            headers["X-NHX-Subject-Aliases"] = ",".join(subject_aliases)
 
         return headers
 
@@ -378,6 +417,7 @@ class Principal(BaseModel):
             email=self.on_behalf_of_email,
             account_id=self.on_behalf_of_account_id,
             authz_aliases=list(self.on_behalf_of_authz_aliases),
+            access_key_jti=self.on_behalf_of_access_key_jti,
         )
 
     def get_env_var(self, env_var_name: str = NHX_PRINCIPAL_ENVVAR) -> Dict[str, str]:
