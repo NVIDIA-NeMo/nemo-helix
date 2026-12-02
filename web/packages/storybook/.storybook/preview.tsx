@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { type Theme, ThemeProvider } from '@nvidia/foundations-react-core';
 import type { Preview } from '@storybook/react';
 import type { RequestHandler } from 'msw';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { setupWorker } from 'msw/browser';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import '../../studio/src/index.css';
 
@@ -36,30 +37,22 @@ const preview: Preview = {
       return <Story />;
     },
     (Story, context) => {
-      const theme = context.globals.theme ?? 'dark';
-      const themeClass = theme === 'dark' ? 'nv-dark' : 'nv-light';
+      const theme: Theme = context.globals.theme === 'light' ? 'light' : 'dark';
       const [queryClient] = useState(
         () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
       );
-
-      useEffect(() => {
-        document.documentElement.classList.remove('nv-dark', 'nv-light');
-        document.documentElement.classList.add(themeClass);
-        return () => {
-          document.documentElement.classList.remove(themeClass);
-        };
-      }, [themeClass]);
-
       const initialPath = (context.parameters?.router?.initialPath as string) ?? '/';
 
       return (
-        <MemoryRouter initialEntries={[initialPath]}>
-          <QueryClientProvider client={queryClient}>
-            <div id="app" className={themeClass} style={{ minHeight: '100vh', padding: '1rem' }}>
-              <Story />
-            </div>
-          </QueryClientProvider>
-        </MemoryRouter>
+        <ThemeProvider global density="standard" theme={theme}>
+          <MemoryRouter initialEntries={[initialPath]}>
+            <QueryClientProvider client={queryClient}>
+              <div id="app" style={{ minHeight: '100vh', padding: '1rem' }}>
+                <Story />
+              </div>
+            </QueryClientProvider>
+          </MemoryRouter>
+        </ThemeProvider>
       );
     },
   ],
