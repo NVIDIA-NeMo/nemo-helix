@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type {
+  SampleRow,
+  FieldMapping,
+} from '@nemo/common/src/components/FilesetPicker/fieldMapping';
 import { runFilesetChecks } from '@nemo/common/src/components/FilesetPicker/runFilesetChecks';
 import type {
   FilesetCheckResult,
@@ -22,6 +26,17 @@ export interface UseFilesetValidationOptions {
   file?: FilesetFileOutput;
   /** While true, existing results stay and no rerun starts. One recheck follows when it ends. */
   uploading?: boolean;
+  /**
+   * The chosen file's sample rows, with a stable identity per read. Leave undefined while they
+   * haven't loaded: with a file chosen and a column check present, nothing runs until they do. A new
+   * array restarts the run.
+   */
+  rows?: readonly SampleRow[];
+  /**
+   * The effective required-to-source column pairs, auto-selected ones included. A fresh object with
+   * the same pairs does not restart the run; different pairs do.
+   */
+  mapping?: FieldMapping;
   readSample?: (path: string, signal: AbortSignal) => Promise<string>;
 }
 
@@ -47,12 +62,14 @@ export const useFilesetValidation = ({
   files,
   file,
   uploading = false,
+  rows,
+  mapping,
   readSample,
 }: UseFilesetValidationOptions): UseFilesetValidationResult => {
   // The run effect reads these through a ref so it restarts only when the selection changes.
-  const latest = useRef({ checks, fileset, files, file, readSample });
+  const latest = useRef({ checks, fileset, files, file, rows, mapping, readSample });
   useEffect(() => {
-    latest.current = { checks, fileset, files, file, readSample };
+    latest.current = { checks, fileset, files, file, rows, mapping, readSample };
   });
 
   // An upload can change content without changing path or size, so the end of every upload counts
@@ -66,11 +83,25 @@ export const useFilesetValidation = ({
     }
   }
 
+  // A new rows array is new content, so it counts as a change. Bumped while rendering, like the
+  // upload revision, so a pass for earlier rows is never reported as current for the new ones.
+  const [rowsRevision, setRowsRevision] = useState(0);
+  const [seenRows, setSeenRows] = useState(rows);
+  if (seenRows !== rows) {
+    setSeenRows(rows);
+    setRowsRevision((revision) => revision + 1);
+  }
+
   // Identifies what a run would check. Anything that changes the outcome has to change this key.
+  // It is null (idle) without a listing, and while a chosen file's rows are needed by a column check
+  // but haven't loaded.
+  const waitingForRows = !!file && rows === undefined && checks.some((check) => check.column);
   const liveKey =
-    fileset && files
+    fileset && files && !waitingForRows
       ? JSON.stringify([
           uploadRevision,
+          rowsRevision,
+          Object.entries(mapping ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
           fileset.workspace,
           fileset.name,
           file?.path ?? null,
@@ -95,6 +126,7 @@ export const useFilesetValidation = ({
       fileset: runFileset,
       files: runFiles,
       file: runFile,
+      rows: runRows,
     } = latest.current;
     if (runKey === null || !runFileset || !runFiles) {
       setOutcome(null);
@@ -106,6 +138,8 @@ export const useFilesetValidation = ({
       fileset: runFileset,
       files: runFiles,
       file: runFile,
+      rows: runRows ?? [],
+      resolveColumn: (column) => latest.current.mapping?.[column],
       signal: controller.signal,
       readSample: (path) => {
         let sample = samples.get(path);
