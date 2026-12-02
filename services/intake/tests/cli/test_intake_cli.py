@@ -787,6 +787,15 @@ def test_annotations_create_numeric_label_rejects_non_numeric_value(intake_cli, 
     assert recorder.requests == []
 
 
+def test_annotations_create_numeric_label_rejects_non_finite_input_data_value(intake_cli) -> None:
+    payload = "kind: label\nsession_id: sess-1\nvalue_type: numeric\nvalue: .inf\nname: helpfulness\n"
+    result, recorder = intake_cli.run(["annotations", "create", "--input-data", payload])
+
+    assert result.exit_code == 2
+    assert "--value" in result.stderr
+    assert recorder.requests == []
+
+
 def test_annotations_create_feedback_value_is_not_coerced(intake_cli) -> None:
     result, recorder = intake_cli.run(
         ["annotations", "create", "--kind", "feedback", "--session-id", "sess-1", "--value", "positive"],
