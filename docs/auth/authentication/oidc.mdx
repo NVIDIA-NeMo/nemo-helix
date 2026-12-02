@@ -162,6 +162,7 @@ nemo workspaces list
 | `audience` | string | Expected `aud` claim. Required when `enabled` is true. If several applications share this audience at your IdP, restrict which clients can get tokens for it. |
 | `additional_audiences` | list of strings | Other accepted `aud` values, for IdPs that set `aud` to each client's ID. Default: empty. |
 | `email_claim` | string | JWT claim for email (default: `email`). |
+| `require_verified_email` | bool | Trust the email only when the token has `email_verified: true` (default: `true`). |
 | `subject_claim` | string | JWT claim for subject (default: `sub`). |
 | `groups_claim` | string | JWT claim for groups (default: `groups`). |
 | `jwks_uri` | string | Override JWKS URI. |
@@ -195,7 +196,9 @@ translate them at runtime.
 | `workload_audience`, `workload_scope` | `workload.audience`, `workload.scope` |
 | `workload_token_issuer`, `workload_token_ttl_seconds`, `workload_token_key_id`, `workload_token_private_key_file` | The corresponding `workload.token_*` field |
 | `workload_allowed_audiences`, `workload_subject_jwks_uri`, `workload_subject_issuers`, `workload_subject_jwks_cache_ttl_seconds` | The corresponding `workload` subject-validation field |
-| `workload_kubernetes_token_review_enabled` | `workload.kubernetes_token_review_enabled` |
+
+On Kubernetes, TokenReview is automatic when `auth.oidc.workload` is configured;
+no separate toggle is required.
 
 Auth discovery now exposes interactive clients only through structured
 `oidc.clients` entries. Removed top-level client IDs, endpoints, scopes,
@@ -245,6 +248,12 @@ NeMo Helix maps JWT claims to [trusted identity headers](/documentation/access-c
 | Subject (Principal ID) | `subject_claim` | `sub` | `X-NHX-Principal-Id` |
 | Email | `email_claim` | `email` | `X-NHX-Principal-Email` |
 | Groups | `groups_claim` | `groups` | `X-NHX-Principal-Groups` |
+
+<Warning>
+Role bindings can name an email address, so NeMo Helix only treats the email claim as an identity when the token also carries `email_verified: true`. An unverified email is dropped from the principal, and a token whose `subject_claim` is the email claim is rejected when the email is unverified. If your IdP does not emit `email_verified` but guarantees that emails are directory-managed and immutable, set `require_verified_email: false`. Never set it for an IdP where users can edit their own email or where an address can be reassigned to another user, such as Azure AD `upn`. For Azure AD, bind roles to an immutable identifier such as `oid`, or to groups.
+
+Browser sessions issued before this check are not accepted, so users sign in again once. Access keys issued before it carry no verified-email marker: NeMo Helix ignores their email, and rejects a key whose principal ID is that email until it is reissued. Bindings on a stable subject are unaffected.
+</Warning>
 
 <Note>
 

@@ -4,7 +4,7 @@
 # reproducibility; deep transitives resolve normally and cannot self-conflict.
 # Regenerate with: tools/wheel-constraints/compile-wheel-constraints.sh <dir-with-built-wheels>
 #
-aioboto3==15.5.0
+aiobotocore==3.9.0
 aiofiles==25.1.0
 aiohttp==3.14.5
 aiosqlite==0.22.1
@@ -13,8 +13,8 @@ anthropic==2.1.0
 anyio==4.15.1
 asyncpg==0.32.0
 base58==2.1.1
-boto3==1.40.61
-botocore==1.40.61
+boto3==1.43.46
+botocore==1.43.46
 certifi==2026.10.19
 clickhouse-connect==1.11.0
 cloudpickle==3.1.2
@@ -48,16 +48,17 @@ matplotlib==3.11.2
 mcp==1.30.0
 nemo-anonymizer==0.4.0
 nemo-compass==0.2.0
-nemo-fabric-adapter-contract==0.6.0
-nemo-fabric-adapters-claude==0.6.0
-nemo-fabric-adapters-codex==0.6.0
-nemo-fabric-adapters-common==0.6.0
-nemo-fabric-adapters-deepagents==0.6.0
-nemo-fabric-adapters-hermes==0.6.0
-nemo-fabric-adapters-mini-swe-agent==0.6.0
-nemo-fabric-adapters-nooa==0.6.0
-nemo-fabric-adapters-remote-agent==0.6.0
-nemo-fabric==0.6.0
+nemo-fabric-adapter-catalog==0.7.0
+nemo-fabric-adapter-contract==0.7.0
+nemo-fabric-adapters-claude==0.7.0
+nemo-fabric-adapters-codex==0.7.0
+nemo-fabric-adapters-common==0.7.0
+nemo-fabric-adapters-deepagents==0.7.0
+nemo-fabric-adapters-hermes==0.7.0
+nemo-fabric-adapters-mini-swe-agent==0.7.0
+nemo-fabric-adapters-nooa==0.7.0
+nemo-fabric-adapters-remote-agent==0.7.0
+nemo-fabric==0.7.0
 nemo-relay==0.11.0
 nemo-safe-synthesizer==0.1.17
 nemo-sandboxed-gym==0.2.0
@@ -119,7 +120,7 @@ streaming-form-data==2.1.0
 structlog==26.1.0
 tenacity==9.2.1
 typer==0.25.1
-types-aioboto3==15.5.0
+types-aiobotocore==3.9.0
 tzdata==2026.2
 urllib3==2.8.0
 uvicorn==0.54.0

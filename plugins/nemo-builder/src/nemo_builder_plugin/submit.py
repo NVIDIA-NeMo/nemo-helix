@@ -108,6 +108,7 @@ def _rows_for(plan: BuildPlan, digest: str) -> list[ContainerImage]:
                 request_digest=digest,
                 upstream=_upstream_image(image),
             ),
+            labels=dict(image.spec.labels),
         )
         for image in plan.images
     ]

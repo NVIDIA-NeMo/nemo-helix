@@ -45,6 +45,7 @@ from .token_claims import TokenClaims, groups_from_claim, scopes_from_claim
 ACCESS_KEY_TOKEN_TYPE = "access_key"
 ACCESS_KEY_TOKEN_TYPE_CLAIM = "nhx_token_type"
 ACCESS_KEY_METADATA_CLAIM = "nhx_access_key"
+ACCESS_KEY_EMAIL_VERIFIED_CLAIM = "nhx_email_verified"
 ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM = "nhx_service_attributes"
 # Keys travel in an Authorization header; 7 KiB leaves room under the 8 KiB header line many proxies allow by default.
 ACCESS_KEY_TOKEN_MAX_BYTES = 7 * 1024
@@ -421,6 +422,8 @@ def _build_access_key_token_payload(
         "jti": jti,
         ACCESS_KEY_TOKEN_TYPE_CLAIM: ACCESS_KEY_TOKEN_TYPE,
         ACCESS_KEY_METADATA_CLAIM: access_key_metadata,
+        # Marks keys issued after the verified-email check; the principal's email, if any, was verified.
+        ACCESS_KEY_EMAIL_VERIFIED_CLAIM: True,
     }
     resolved_scope = list(dict.fromkeys(service.strip() for service in (scope or []) if service.strip()))
     if resolved_scope:
@@ -553,9 +556,18 @@ async def validate_access_key_token(
 
         groups = groups_from_claim(claims.get("groups", []))
         scope_claim = claims.get("scope") or claims.get("scp")
+        email_claim = claims.get("email")
+        email = email_claim if isinstance(email_claim, str) else None
+        if claims.get(ACCESS_KEY_EMAIL_VERIFIED_CLAIM) is not True:
+            # Keys issued before email verification was enforced carry no marker. Their email is not
+            # trusted, and a key whose principal ID is an email must be reissued.
+            if "@" in subject or subject == email:
+                logger.warning("Access key principal is an unverified email; reissue the key")
+                return None
+            email = None
         return TokenClaims(
             subject=subject,
-            email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+            email=email,
             groups=groups,
             scopes=scopes_from_claim(scope_claim),
             raw_claims=claims,

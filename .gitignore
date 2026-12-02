@@ -175,10 +175,5 @@ crash-dumps/
 # Locally built nemo-helix wheels for Dockerfile.fabric-local builds
 agents/*/wheelhouse/
 
-# Names a specific cloud project (bucket, service accounts, registry paths), so
-# it stays local. plugins/_temporary-scaled-evals/deploy/k8s/local.env.example is the
-# committed template.
-plugins/_temporary-scaled-evals/deploy/k8s/local.env
-
 # Renames
 services/core/auth/src/nmp/

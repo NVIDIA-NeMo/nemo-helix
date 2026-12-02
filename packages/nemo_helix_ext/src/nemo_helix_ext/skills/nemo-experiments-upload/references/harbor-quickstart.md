@@ -63,9 +63,3 @@ See the shared `../../nemo-intake/references/ingest-formats.md` reference for th
 - **`test_case_name` is identical** across all trials of the same task, and **differs** between tasks —
   this is what lets the platform group a task's k attempts.
 - Give each trial a distinct `session_id` (one session = one run in the rollup's `run_count`).
-
-## Reference: the scaled-evals integration
-
-`scaled-evals` already does exactly this (raw HTTP to `/ingest/atif`, canonical `evaluation_context`,
-`str`-only metadata). If you're wiring a new Harbor-based producer, mirror its intake module
-(`src/scaled_evals/intake/`) rather than reinventing the payload.

@@ -12,7 +12,7 @@ import httpx
 import pytest
 from nemo_builder_plugin.backend import BackendRejectedError
 from nemo_builder_plugin.config import BuilderConfig
-from nemo_builder_plugin.entities import ContainerImage
+from nemo_builder_plugin.entities import ContainerImage, Provenance
 from nemo_builder_plugin.execution import ExecutionBackend
 from nemo_builder_plugin.identity import ImageReference, compose_system_tag
 from nemo_builder_plugin.schema import BuildOutput, BuildSet, BuildSpec, FileSetSource, ImageSource
@@ -178,6 +178,44 @@ class TestOrdering:
         result = await _submit(client)
         provenance = result.images[0].provenance
         assert (provenance.job, provenance.spec) == ("default/builder-demo-1", "img0")
+
+    @pytest.mark.asyncio
+    async def test_every_row_records_its_specs_labels(self) -> None:
+        """So a reader can tell an image built as a helper from one built as a main image, the default."""
+        client = FakeEntityClient()
+        labels = {"side": {"role": "helper", "team": "evals"}, "main": {"role": "main"}, "plain": {}}
+        specs = [
+            BuildSpec(
+                name=name,
+                source=FileSetSource(fileset="fs-a"),
+                output=BuildOutput(repository=f"team/{name}", tag="v1"),
+                labels=spec_labels,
+            )
+            for name, spec_labels in labels.items()
+        ]
+
+        result = await _submit(client, build_set=BuildSet(name="demo", revision=1, build_specs=specs))
+
+        assert {image.provenance.spec: image.labels for image in result.images} == {
+            "side": {"role": "helper", "team": "evals"},
+            "main": {},
+            "plain": {},
+        }
+        assert client.rows["demo-1.side"].labels == {"role": "helper", "team": "evals"}
+
+    def test_a_row_written_before_labels_were_recorded_has_none(self) -> None:
+        stored = ContainerImage(
+            name="demo-1",
+            workspace="default",
+            registry="reg.example.com",
+            repository="team/demo",
+            provenance=Provenance(
+                build_set="demo", revision=1, job="default/builder-demo-1", request_digest="sha256:" + "a" * 64
+            ),
+        ).model_dump(mode="json")
+        del stored["labels"]
+
+        assert ContainerImage.model_validate(stored).labels == {}
 
 
 class TestResubmission:

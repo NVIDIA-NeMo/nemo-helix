@@ -87,8 +87,11 @@ export const CustomizationJobDetailsRoute: FC = () => {
     query: { enabled: showChat, retry: false },
   });
 
-  const { modelChatStatus, isLoading: isChatStatusLoading } =
-    useModelChatAvailability(outputModelEntity);
+  const {
+    modelChatStatus,
+    unavailableReason,
+    isLoading: isChatStatusLoading,
+  } = useModelChatAvailability(outputModelEntity);
 
   const metadata = [
     getFormattedTrainingType(getFinetuningType(job)),
@@ -184,6 +187,7 @@ export const CustomizationJobDetailsRoute: FC = () => {
                     model={output_model}
                     workspace={workspace}
                     modelChatStatus={modelChatStatus}
+                    unavailableReason={unavailableReason}
                     deployModelRef={`${workspace}/${output_model}`}
                   />
                 </Stack>

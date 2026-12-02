@@ -5,11 +5,10 @@
 name = "nemo-example-plugin"
 description = "Example reference plugin that validates the NeMo Helix plugin system end-to-end."
 requires-python = ">=3.11,<3.15"
-dependencies = ["nemo-helix-plugin", "nemo-helix", "pydantic>=2.0.0"]
+dependencies = ["nemo-helix-plugin", "pydantic>=2.0.0"]
 version = "0.0.0"
 
 [tool.uv.sources]
-nemo-helix = { path = "../../packages/nemo_helix", editable = true }
 nemo-helix-plugin = { path = "../../packages/nemo_helix_plugin", editable = true }
 
 

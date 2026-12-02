@@ -221,10 +221,10 @@ harnesses:
       api_key_env: <credential-env-var-if-needed>
       base_url: <provider-base-url-if-needed>
       temperature: 0.0
-      max_tokens: 512
     settings:
+      max_tokens: 1024
       reasoning_config:
-        effort: none
+        effort: medium
 ```
 
 If `base_url` is needed, put it directly in the model block, not under

@@ -10,11 +10,11 @@ import type { AssistantMessageCompletion } from '@nemo/common/src/components/Ass
 import type { ResourceRef } from '@nemo/common/src/types';
 import { handleGenericError } from '@nemo/common/src/utils/logger';
 import type { ModelChatStatus } from '@nemo/common/src/utils/models';
+import { Banner } from '@nvidia/foundations-react-core';
 import { DEFAULT_SEED_QUESTIONS } from '@studio/components/chat/defaultSeedQuestions';
 import { SeedQuestions } from '@studio/components/chat/SeedQuestions';
 import { StatsBadge, type ChatMetrics } from '@studio/components/chat/StatsBadge';
-import { DeployModelCta } from '@studio/components/ModelChat/DeployModelCta';
-import { AssistantToolCallPart } from '@studio/routes/agents/AssistantChatRoute/AssistantToolCallPart';
+import { statusEmptyState } from '@studio/components/ModelChat/statusEmptyState';
 import type { ComposerSeed } from '@studio/routes/ModelCompareRoute/types';
 import { type ReactNode, useEffect, useRef, useState, type FC } from 'react';
 
@@ -46,6 +46,7 @@ interface ModelChatProps extends Pick<
    * precedence.
    */
   modelChatStatus?: ModelChatStatus;
+  unavailableReason?: string;
   /** When set, renders the suggestion-chip strip above the composer when there
    *  are no messages yet. Clicking a chip seeds the composer (using the
    *  AssistantChat composer set-input API via a small DOM bridge). */
@@ -69,30 +70,10 @@ interface ModelChatProps extends Pick<
   deployModelLabel?: string;
 }
 
-function statusEmptyState(
-  status: Exclude<ModelChatStatus, 'enabled'>,
-  deployModelRef?: ResourceRef,
-  deployModelLabel?: string
-): NonNullable<AssistantChatProps['emptyState']> {
-  if (status === 'pending') {
-    return {
-      slotHeading: 'Model Deployment in Progress',
-      slotSubheading: 'Check back in a few minutes to chat with this model.',
-    };
-  }
-  return {
-    slotHeading: 'Chat Unavailable',
-    slotSubheading: 'This model does not have an active deployment.',
-    // Only `disabled` gets the CTA: `pending` already has a deployment coming up.
-    slotAction: deployModelRef ? (
-      <DeployModelCta modelRef={deployModelRef} label={deployModelLabel} />
-    ) : undefined,
-  };
-}
-
 export const ModelChat: FC<ModelChatProps> = ({
   model,
   modelChatStatus,
+  unavailableReason,
   disabled,
   assistantName,
   emptyState,
@@ -112,7 +93,7 @@ export const ModelChat: FC<ModelChatProps> = ({
   const resolvedDisabled = disabled ?? (modelChatStatus ? modelChatStatus !== 'enabled' : false);
   const statusDerivedEmptyState =
     disabled === undefined && modelChatStatus && modelChatStatus !== 'enabled'
-      ? statusEmptyState(modelChatStatus, deployModelRef, deployModelLabel)
+      ? statusEmptyState(modelChatStatus, deployModelRef, deployModelLabel, unavailableReason)
       : undefined;
   // In broadcast-all mode the page-level composer is the affordance, so the
   // per-panel subhead "Prompt your model to get started." is redundant.
@@ -204,6 +185,15 @@ export const ModelChat: FC<ModelChatProps> = ({
 
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col">
+      {resolvedDisabled && unavailableReason && !isEmpty && (
+        <Banner
+          kind="inline"
+          status="error"
+          className="mb-2 max-h-32 shrink-0 overflow-y-auto [overflow-wrap:anywhere]"
+        >
+          {unavailableReason}
+        </Banner>
+      )}
       <div className="min-h-0 flex-1">
         <AssistantChat
           model={model}
@@ -215,7 +205,6 @@ export const ModelChat: FC<ModelChatProps> = ({
           promptData={promptData}
           onMessageComplete={handleMessageComplete}
           onEmptyChange={handleEmptyChange}
-          toolCallPartComponent={AssistantToolCallPart}
           {...rest}
           slotComposerStart={chatSeedSlot}
         />

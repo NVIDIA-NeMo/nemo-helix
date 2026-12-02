@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from enum import Enum
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from nemo_helix_plugin.integrations import IntegrationsSpec
 from nhx.automodel.app.constants import (
@@ -93,6 +93,13 @@ class PipelineConfig(BaseModel):
     patch_causal_lm_model: Optional[bool] = None
 
 
+class ModuleSelectorConfig(BaseModel):
+    """Exactly one of an exact module path or a glob, matched recursively by Automodel."""
+
+    path: Optional[str] = None
+    glob: Optional[str] = None
+
+
 class MTPConfig(BaseModel):
     """Multi-Token Prediction settings for checkpoints trained with MTP heads."""
 
@@ -112,6 +119,10 @@ class ModelConfig(BaseModel):
     max_seq_length: int = Field(
         default=2048,
         description="Maximum token sequence length for training; longer sequences are truncated",
+    )
+    processor_kwargs: dict[str, Any] | None = Field(
+        default=None,
+        description="Keyword arguments for AutoProcessor.from_pretrained, such as the keys that bound image size.",
     )
 
     # Model loading options
@@ -205,11 +216,6 @@ class ExportConfig(BaseModel):
         default="eager",
         description="Attention backend for the traced model. The exporter cannot trace SDPA/GQA.",
     )
-    pooling: Literal["avg", "cls", "last"] = Field(
-        default="avg",
-        description="Embedding pooling over hidden states. Ignored for cross_encoder.",
-    )
-    normalize: bool = Field(default=True, description="L2-normalize pooled embeddings. Ignored for cross_encoder.")
     dimensions: bool = Field(
         default=False,
         description="Add a Matryoshka 'dimensions' input that truncates and renormalizes embeddings.",
@@ -249,6 +255,19 @@ class RetrievalConfig(BaseModel):
     do_distributed_inbatch_negative: bool = Field(
         default=False,
         description=("Use other queries' passages in the global batch as extra negatives. Ignored for cross_encoder."),
+    )
+
+    # Embedding pooling
+    pooling: Optional[Literal["avg", "cls", "last"]] = Field(
+        default=None,
+        description=(
+            "How a bi_encoder turns token vectors into one embedding: 'avg' (mean), 'cls' (first token), "
+            "or 'last' (last token). Unset uses the base checkpoint's pooling. Ignored for cross_encoder."
+        ),
+    )
+    normalize: Optional[bool] = Field(
+        default=None,
+        description="L2-normalize bi_encoder embeddings. Unset uses the base checkpoint's choice. Ignored for cross_encoder.",
     )
 
     # Tokenization configuration
@@ -294,6 +313,8 @@ class TrainingStepConfig(BaseModel):
         activation_checkpointing: bool = False
         mtp: Optional[MTPConfig] = None
         backend: Optional[BackendConfig] = None
+        freeze_modules: Optional[list[ModuleSelectorConfig]] = None
+        unfreeze_modules: Optional[list[ModuleSelectorConfig]] = None
 
     class ScheduleConfig(BaseModel):
         epochs: int = 1
