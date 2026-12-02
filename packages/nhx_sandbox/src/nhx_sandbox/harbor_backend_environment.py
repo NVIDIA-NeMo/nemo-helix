@@ -1,0 +1,505 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""A Harbor environment that runs each trial in a sandbox from any registered ``SandboxBackend``.
+
+Harbor loads this class by import path, and its environment kwargs say which backend to use::
+
+    environment:
+      import_path: nhx_sandbox.harbor_backend_environment:SandboxBackendEnvironment
+      kwargs:
+        backend: <registered backend name>
+        backend_options: {...}
+
+The backend is created through ``nhx_sandbox.backends.registry``, so it can come from any installed
+package. This module never names a provider: it translates between Harbor's environment API and the
+``SandboxBackend`` interface, and leaves everything provider-specific to the backend.
+
+How a trial runs
+    ``start`` describes the sandbox the task needs as a ``SandboxSpec``: its image, CPU, memory and
+    disk caps, lifetime, network rules, and the paths Harbor will write to. It asks the backend's
+    ``check`` first, so a task the backend can't run fails before any sandbox exists, with the
+    backend's reason, rather than partway through, where it could look like a score of 0. ``exec``,
+    the file transfers and ``stop`` then map directly onto the backend's calls.
+
+Users
+    Harbor runs some of its own steps as ``root``, such as making scripts executable. On a backend
+    that never runs anything as root, those steps run as the sandbox's own user instead, with a
+    single warning, because refusing them would fail every trial; a step that genuinely needs root
+    then fails by itself. A request for any other user the backend can't switch to is refused.
+
+Network
+    A ``public`` task gets the platform's own rules on a backend that applies the same rules to
+    every sandbox, and a ``no-network`` task gets a deny-all policy on a backend that sets egress
+    per sandbox. Anything else is refused, since nothing here can enforce it yet.
+
+Secrets
+    The task's and the agent's environment variables are sent with each command and never put in
+    the spec, because specs can end up in records that other people can read.
+
+What isn't supported
+    Compose tasks (backends can't run helper containers yet), GPU types (backends take a GPU count
+    only), streamed output, and changing egress after the sandbox starts. Each is refused rather
+    than half-done.
+
+Every trial in a process shares one backend instance per configuration, so a backend's setup, such
+as reading a provider's catalog, runs once rather than once per trial. Works with Harbor 0.20 and
+0.24.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import shlex
+import stat
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, override
+
+from harbor.environments.base import BaseEnvironment, ExecResult
+from harbor.environments.capabilities import EnvironmentCapabilities, EnvironmentResourceCapabilities
+from harbor.models.task.config import EnvironmentConfig, NetworkMode
+from harbor.models.trial.config import ResourceMode
+from harbor.models.trial.paths import EnvironmentPaths, TrialPaths
+from nhx_sandbox.backends.registry import backend_names, create_backend
+from nhx_sandbox.core.archive import download_dir, upload_dir
+from nhx_sandbox.core.backend import (
+    ExecRequest,
+    PlatformEgress,
+    Resources,
+    SandboxBackend,
+    SandboxRef,
+    SandboxSpec,
+    WorkloadNeeds,
+)
+from nhx_sandbox.core.errors import UnsupportedOperation
+from nhx_sandbox.egress import EgressPolicy
+from nhx_sandbox.harbor_opensandbox_services import COMPOSE_FILENAMES
+from nhx_sandbox.harbor_sessions import sandbox_role
+
+__all__ = ["ENVIRONMENT_TYPE", "IMPORT_PATH", "SandboxBackendEnvironment"]
+
+LOGGER = logging.getLogger(__name__)
+
+# Harbor accepts any string as a custom environment's type.
+ENVIRONMENT_TYPE = "sandbox-backend"
+IMPORT_PATH = "nhx_sandbox.harbor_backend_environment:SandboxBackendEnvironment"
+# How long a new sandbox may take to become ready. Remote providers have taken over two minutes when busy.
+DEFAULT_READY_TIMEOUT_SEC = 900.0
+# Where Harbor installs agents. Harbor writes here, so it has to be writable like the log directories.
+INSTALLED_AGENT_DIR = "/installed-agent"
+# How long the one-off check of the sandbox's own user may take.
+USER_PROBE_TIMEOUT_SEC = 60
+# How long creating Harbor's log directories may take.
+LOG_DIRS_TIMEOUT_SEC = 120
+
+# The backend instances this process has created, keyed by backend name and options. They're shared by
+# every trial and never closed: the process exits when the Harbor run ends, and the OS closes their
+# connections then.
+_SHARED_BACKENDS: dict[tuple[str, str], SandboxBackend] = {}
+_SHARED_BACKENDS_LOCK = asyncio.Lock()
+
+
+async def _shared_backend(name: str, options: Mapping[str, Any]) -> SandboxBackend:
+    """Return this process's backend for ``name`` and ``options``, creating it for the first trial that asks.
+
+    The lock makes trials that start at the same moment wait for one creation instead of each making
+    their own. A creation that fails isn't stored, so the next trial tries again.
+    """
+    key = (name, json.dumps(dict(options), sort_keys=True))
+    async with _SHARED_BACKENDS_LOCK:
+        if key not in _SHARED_BACKENDS:
+            _SHARED_BACKENDS[key] = await create_backend(name, options)
+        return _SHARED_BACKENDS[key]
+
+
+class SandboxBackendEnvironment(BaseEnvironment):
+    """One sandbox per Harbor environment, from the backend named in the environment's kwargs.
+
+    Args:
+        backend: The backend's name in the ``nhx_sandbox.backends`` entry-point group.
+        backend_options: Options for the backend. Harbor copies its environment kwargs into each
+            trial's config, so these must not contain secrets; backends read credentials from files.
+        ready_timeout_sec: How long a new sandbox may take to become ready.
+        sandbox_timeout_sec: How long a sandbox may live. ``None`` leaves it to the backend's default,
+            which can be short on a managed service.
+        sandbox_expires_at: An ISO-8601 time no sandbox may outlive. A sandbox created late in the run,
+            such as a separate verifier's, gets only the time that's left.
+        metadata: Labels for every sandbox, such as the run that owns it.
+        enforce_disk_limit: Cap each sandbox's writable storage at the task's ``storage_mb``.
+        max_disk_mb: An upper bound on that cap.
+        image_env: Each image's ``ENV``, keyed by image reference, for backends that don't apply it.
+        image_workdirs: Each image's ``WORKDIR``, keyed by image reference, for backends that don't
+            start commands there.
+        extra_writable_paths: Paths the task writes to beyond Harbor's own.
+
+    Any other keyword arguments belong to Harbor and are passed on to ``BaseEnvironment``.
+    """
+
+    def __init__(
+        self,
+        environment_dir: Path,
+        environment_name: str,
+        session_id: str,
+        trial_paths: TrialPaths,
+        task_env_config: EnvironmentConfig,
+        *args: Any,
+        backend: str,
+        backend_options: dict[str, Any] | None = None,
+        ready_timeout_sec: float = DEFAULT_READY_TIMEOUT_SEC,
+        sandbox_timeout_sec: float | None = None,
+        sandbox_expires_at: str | None = None,
+        metadata: dict[str, str] | None = None,
+        enforce_disk_limit: bool = True,
+        max_disk_mb: int | None = None,
+        image_env: dict[str, dict[str, str]] | None = None,
+        image_workdirs: dict[str, str] | None = None,
+        extra_writable_paths: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Store the settings, then let ``BaseEnvironment`` check the task against them."""
+        # Checked here so a misspelt name fails before any trial is queued, not when the first one starts.
+        if backend not in backend_names():
+            installed = ", ".join(backend_names()) or "none"
+            raise ValueError(f"no sandbox backend named {backend!r} is installed (installed: {installed})")
+
+        # BaseEnvironment's constructor runs validators that read these, so they're set before it.
+        self._backend_name = backend
+        self._backend_options = dict(backend_options or {})
+        self._ready_timeout_sec = ready_timeout_sec
+        self._sandbox_timeout_sec = sandbox_timeout_sec
+        self._sandbox_expires_at = (
+            _with_timezone(datetime.fromisoformat(sandbox_expires_at)) if sandbox_expires_at else None
+        )
+        self._metadata = dict(metadata or {})
+        self._enforce_disk_limit = enforce_disk_limit
+        self._max_disk_mb = max_disk_mb
+        self._image_env = {image: dict(env) for image, env in (image_env or {}).items()}
+        self._image_workdirs = dict(image_workdirs or {})
+        self._extra_writable_paths = tuple(extra_writable_paths or ())
+
+        self._backend: SandboxBackend | None = None
+        self._ref: SandboxRef | None = None
+        self._sandbox_user: tuple[str, ...] | None = None
+        self._sandbox_user_lock = asyncio.Lock()
+        self._warned_root = False
+        super().__init__(environment_dir, environment_name, session_id, trial_paths, task_env_config, *args, **kwargs)
+
+    @staticmethod
+    @override
+    def type() -> str:
+        """Harbor accepts any string as a custom environment's type."""
+        return ENVIRONMENT_TYPE
+
+    @property
+    @override
+    def capabilities(self) -> EnvironmentCapabilities:
+        """What Harbor may ask of this environment, decided before any backend exists.
+
+        Harbor checks a task against these while it constructs the environment, which is before the
+        backend is created, so they can't come from the backend. GPUs and turning the network off are
+        allowed here and left to the backend's ``check``; allowlists, Compose, streaming and changing
+        egress after start are never supported. Fields the installed Harbor doesn't have are left out.
+        """
+        wanted = {
+            "gpus": True,
+            "disable_internet": True,
+            "mounted": False,
+            "docker_compose": False,
+            "stream": False,
+            "dynamic_network_policy": False,
+            "network_allowlist": False,
+        }
+        fields = EnvironmentCapabilities.model_fields
+        return EnvironmentCapabilities(**{name: value for name, value in wanted.items() if name in fields})
+
+    @classmethod
+    @override
+    def resource_capabilities(cls) -> EnvironmentResourceCapabilities:
+        """CPU and memory are sent as limits, because ``Resources`` holds caps rather than reservations."""
+        return EnvironmentResourceCapabilities(cpu_limit=True, memory_limit=True)
+
+    @override
+    def _validate_definition(self) -> None:
+        """Require a prebuilt image, and refuse what backends can't express yet: Compose tasks and GPU types."""
+        if any((self.environment_dir / name).exists() for name in COMPOSE_FILENAMES):
+            raise ValueError(
+                "SandboxBackendEnvironment runs single-container tasks only; this task has a Compose file, and "
+                "sandbox backends can't run helper containers yet."
+            )
+        if getattr(self.task_env_config, "gpu_types", None):
+            raise ValueError(
+                "SandboxBackendEnvironment can't honour a task's GPU types: sandbox backends take a GPU count only."
+            )
+        if not self.task_env_config.docker_image:
+            raise ValueError("SandboxBackendEnvironment requires a prebuilt image via task.environment.docker_image.")
+
+    def _egress_for(self, backend: SandboxBackend) -> EgressPolicy | PlatformEgress:
+        """The network rules for the task's sandbox, in the form this backend accepts.
+
+        A backend that applies one set of rules to every sandbox can run ``public`` tasks under those
+        rules. A backend that sets egress per sandbox can run ``no-network`` tasks with a deny-all
+        policy. Every other combination needs rules this environment can't express yet.
+
+        Raises:
+            UnsupportedOperation: The task's network mode can't be enforced on this backend.
+        """
+        mode = self._network_policy.network_mode
+        per_sandbox = backend.capabilities.egress_per_sandbox
+        if not per_sandbox and mode == NetworkMode.PUBLIC:
+            return PlatformEgress(
+                reason="the task's network mode is public, and the backend applies its platform's rules"
+            )
+        if per_sandbox and mode == NetworkMode.NO_NETWORK:
+            return EgressPolicy()
+
+        rules = "sets egress per sandbox" if per_sandbox else "applies its platform's network rules to every sandbox"
+        raise UnsupportedOperation(
+            f"This task can't run on the {self._backend_name} sandbox backend: its network mode is {mode.value}, "
+            f"and the backend {rules}, which this environment can't use for that mode yet"
+        )
+
+    @property
+    def _image(self) -> str:
+        """The task's prebuilt image, which ``_validate_definition`` makes sure exists."""
+        return str(self.task_env_config.docker_image)
+
+    @property
+    def _workdir(self) -> str | None:
+        """Where commands start: the task's workdir if it sets one, otherwise the image's, if the runner gave it."""
+        return self.task_env_config.workdir or self._image_workdirs.get(self._image) or None
+
+    def _log_dirs(self) -> list[str]:
+        """Harbor's log directories, which need to exist before the agent runs."""
+        return [
+            str(EnvironmentPaths.agent_dir),
+            str(EnvironmentPaths.verifier_dir),
+            str(EnvironmentPaths.artifacts_dir),
+        ]
+
+    def _writable_paths(self) -> tuple[str, ...]:
+        """Every path Harbor writes to, plus any the runner added.
+
+        That's the log directories, the tests and solution Harbor uploads, where it installs agents,
+        and the working directory. Backends that restrict the filesystem make these writable or refuse
+        the task.
+        """
+        paths = [
+            *self._log_dirs(),
+            str(EnvironmentPaths.tests_dir),
+            str(EnvironmentPaths.solution_dir),
+            INSTALLED_AGENT_DIR,
+        ]
+        if self._workdir and self._workdir != "/":
+            paths.append(self._workdir)
+        return tuple(dict.fromkeys([*paths, *self._extra_writable_paths]))
+
+    def _resources(self) -> Resources:
+        """The task's CPU, memory, GPU and disk limits.
+
+        When the task marks CPU or memory as a request rather than a limit, it's left out instead of
+        being turned into a hard cap.
+        """
+        cpu = self._resource_limit_value("cpu", auto_mode=ResourceMode.LIMIT)
+        memory = self._resource_limit_value("memory", auto_mode=ResourceMode.LIMIT)
+
+        disk: int | None = None
+        if self._enforce_disk_limit and self._effective_storage_mb is not None:
+            disk = self._effective_storage_mb
+            if self._max_disk_mb is not None:
+                disk = min(disk, self._max_disk_mb)
+
+        return Resources(
+            cpu=float(cpu) if cpu is not None else None,
+            memory_mib=int(memory) if memory is not None else None,
+            disk_mib=disk,
+            gpus=self._effective_gpus,
+        )
+
+    def _ttl_s(self) -> float | None:
+        """How long the sandbox may live: ``sandbox_timeout_sec``, shortened if the run's expiry comes sooner."""
+        if self._sandbox_expires_at is None:
+            return self._sandbox_timeout_sec
+
+        left = (self._sandbox_expires_at - datetime.now(UTC)).total_seconds()
+        if left <= 0:
+            raise RuntimeError(f"no sandbox is created after the run's expiry, {self._sandbox_expires_at.isoformat()}")
+        return min(self._sandbox_timeout_sec, left) if self._sandbox_timeout_sec is not None else left
+
+    def _spec(self, backend: SandboxBackend, ttl_s: float | None) -> SandboxSpec:
+        """The sandbox this trial needs, for the backend to create or refuse."""
+        role = sandbox_role(self.session_id, self.trial_paths.trial_dir.name)
+        return SandboxSpec(
+            image=self._image,
+            name_hint=f"harbor-{role}",
+            # Only the image's own ENV. The task's and agent's variables can hold keys, so they go with each command.
+            env=self._image_env.get(self._image, {}),
+            workdir=self._workdir,
+            resources=self._resources(),
+            egress=self._egress_for(backend),
+            labels=self._metadata,
+            ttl_s=ttl_s,
+            ready_timeout_s=self._ready_timeout_sec,
+            writable_paths=self._writable_paths(),
+        )
+
+    @override
+    async def start(self, force_build: bool) -> None:
+        """Check the task fits the backend, create its sandbox, then prepare Harbor's directories and files."""
+        if force_build:
+            self.logger.warning("SandboxBackendEnvironment ignores force_build; it runs prebuilt images only.")
+
+        backend = await _shared_backend(self._backend_name, self._backend_options)
+        ttl_s = self._ttl_s()
+        spec = self._spec(backend, ttl_s)
+
+        # Asked before create, so a task the backend can't run leaves nothing behind to clean up.
+        if reasons := await backend.check(spec, WorkloadNeeds(lifetime_s=ttl_s)):
+            raise UnsupportedOperation(
+                f"This task can't run on the {self._backend_name} sandbox backend: {'; '.join(reasons)}"
+            )
+
+        self._backend = backend
+        self._ref = await backend.create(spec)
+        await self._create_log_dirs()
+        await self._upload_environment_dir_after_start()
+
+    async def _create_log_dirs(self) -> None:
+        """Create Harbor's log directories, writable by everyone because the agent and verifier may run as
+        different users.
+
+        If they can't be created, the start fails here, so the problem isn't later mistaken for the agent's.
+        """
+        quoted = " ".join(shlex.quote(path) for path in self._log_dirs())
+        created = await self.exec(f"mkdir -p {quoted}", cwd="/", timeout_sec=LOG_DIRS_TIMEOUT_SEC, user="root")
+        if created.return_code != 0:
+            raise RuntimeError(
+                f"Could not create Harbor's log directories (exit {created.return_code}): "
+                f"{(created.stderr or created.stdout or '').strip()[-2000:]}"
+            )
+
+        opened = await self.exec(f"chmod 777 {quoted}", cwd="/", timeout_sec=LOG_DIRS_TIMEOUT_SEC, user="root")
+        if opened.return_code != 0:
+            self.logger.warning(
+                "Could not make Harbor's log directories writable by everyone (exit %s): %s",
+                opened.return_code,
+                opened.stderr or opened.stdout,
+            )
+
+    @override
+    async def stop(self, delete: bool) -> None:
+        """Delete the sandbox if ``delete`` is set; otherwise leave it for whoever asked to keep it.
+
+        The backend itself stays open, because other trials in this process share it.
+        """
+        backend, ref = self._backend, self._ref
+        self._backend, self._ref = None, None
+        if backend is not None and ref is not None and delete:
+            await backend.delete(ref)
+
+    def _require(self) -> tuple[SandboxBackend, SandboxRef]:
+        """The backend and sandbox, or an error if ``start`` hasn't created one or ``stop`` has released it."""
+        if self._backend is None or self._ref is None:
+            raise RuntimeError("Sandbox not found. Please start the environment first.")
+        return self._backend, self._ref
+
+    async def _own_user_names(self, backend: SandboxBackend, ref: SandboxRef) -> tuple[str, ...]:
+        """The uid and name of the sandbox's own user, read once.
+
+        A command that asks for that user needs no switch, so it can run on backends that can't switch users.
+        """
+        async with self._sandbox_user_lock:
+            if self._sandbox_user is None:
+                probe = await backend.exec(
+                    ref, ExecRequest(command="id -u; id -un", cwd="/", timeout_s=USER_PROBE_TIMEOUT_SEC)
+                )
+                self._sandbox_user = tuple(line.strip() for line in probe.stdout.splitlines() if line.strip())
+            return self._sandbox_user
+
+    async def _user_for(self, backend: SandboxBackend, ref: SandboxRef, user: str | int | None) -> str | int | None:
+        """The user to ask the backend for: the requested one, if the backend can switch to it.
+
+        A request for root on a backend that never runs as root becomes the sandbox's own user, with a
+        single warning, because Harbor asks for root for its own steps. Any other user the backend
+        can't switch to is refused.
+        """
+        resolved = self._resolve_user(user)
+        if resolved is None:
+            return None
+
+        is_root = str(resolved) in ("root", "0")
+        capabilities = backend.capabilities
+        if (is_root and capabilities.exec_as_root) or (not is_root and capabilities.exec_as_other_users):
+            return resolved
+        if str(resolved) in await self._own_user_names(backend, ref):
+            return None
+
+        if is_root:
+            if not self._warned_root:
+                self._warned_root = True
+                self.logger.warning(
+                    "The %s sandbox backend never runs commands as root, so they run as the sandbox's own user. "
+                    "Commands that really need root, such as package installs, will fail.",
+                    self._backend_name,
+                )
+            return None
+        raise UnsupportedOperation(
+            f"the {self._backend_name} sandbox backend runs every command as the sandbox's own user, so it can't "
+            f"run one as {resolved!r}"
+        )
+
+    @override
+    async def exec(
+        self,
+        command: str,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout_sec: int | None = None,
+        user: str | int | None = None,
+    ) -> ExecResult:
+        """Run a command in ``cwd``, or the working directory, with the task's and agent's environment variables."""
+        backend, ref = self._require()
+        request = ExecRequest(
+            command=command,
+            cwd=cwd or self._workdir,
+            env=self._merge_env(env) or {},
+            timeout_s=float(timeout_sec) if timeout_sec else None,
+            user=await self._user_for(backend, ref, user),
+        )
+        result = await backend.exec(ref, request)
+        return ExecResult(stdout=result.stdout, stderr=result.stderr, return_code=result.exit_code)
+
+    @override
+    async def upload_file(self, source_path: Path | str, target_path: str) -> None:
+        """Upload one file, keeping its permission bits so scripts stay executable."""
+        backend, ref = self._require()
+        source = Path(source_path)
+        await backend.write_file(ref, target_path, source.read_bytes(), mode=stat.S_IMODE(source.stat().st_mode))
+
+    @override
+    async def upload_dir(self, source_dir: Path | str, target_dir: str) -> None:
+        """Upload a directory tree as one archive, keeping modes, symlinks and empty directories."""
+        backend, ref = self._require()
+        await upload_dir(backend, ref, Path(source_dir), target_dir)
+
+    @override
+    async def download_file(self, source_path: str, target_path: Path | str) -> None:
+        """Download one file, creating its local parent directory."""
+        backend, ref = self._require()
+        target = Path(target_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(await backend.read_file(ref, source_path))
+
+    @override
+    async def download_dir(self, source_dir: str, target_dir: Path | str) -> None:
+        """Download a directory tree. Archive entries that would land outside ``target_dir`` are refused."""
+        backend, ref = self._require()
+        await download_dir(backend, ref, source_dir, Path(target_dir))
+
+
+def _with_timezone(moment: datetime) -> datetime:
+    """``moment`` with a time zone, reading a time given without one as UTC."""
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)

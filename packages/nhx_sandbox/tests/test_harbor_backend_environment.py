@@ -1,0 +1,513 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for SandboxBackendEnvironment, using an in-memory backend registered by name like an external package.
+
+Only uses Harbor APIs shared by 0.20 and 0.24, so the same tests run against both.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+from collections.abc import AsyncIterator, Callable, Mapping
+from datetime import UTC, datetime, timedelta
+from importlib.metadata import EntryPoint
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("harbor.environments.base")
+
+from harbor.environments.base import BaseEnvironment
+from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy
+from harbor.models.trial.paths import TrialPaths
+from nhx_sandbox import harbor_backend_environment as environment_module
+from nhx_sandbox.backends import registry
+from nhx_sandbox.backends.registry import ENTRY_POINT_GROUP
+from nhx_sandbox.core.archive import archive_bytes, pack_dir, unpack_into
+from nhx_sandbox.core.backend import (
+    Capabilities,
+    ExecRequest,
+    ExecResult,
+    Isolation,
+    PlatformEgress,
+    SandboxInfo,
+    SandboxPhase,
+    SandboxRef,
+    SandboxSpec,
+    WorkloadNeeds,
+    WorkloadUser,
+)
+from nhx_sandbox.core.errors import UnsupportedOperation
+from nhx_sandbox.egress import EgressPolicy
+from nhx_sandbox.harbor_backend_environment import SandboxBackendEnvironment
+
+TRIAL = "hello-world__abc"
+IMAGE = "registry.example/hello:1"
+
+#: A managed-service-like backend: no root, no user switching, platform-wide egress rules.
+MANAGED = Capabilities(
+    isolation=Isolation.VM,
+    exec_as_root=False,
+    exec_as_other_users=False,
+    workload_user=WorkloadUser.ASSIGNED,
+    server_ttl=True,
+    egress_live_update=False,
+    egress_readback=False,
+    egress_tld_wildcards=False,
+    gpus=False,
+    multi_container=False,
+    egress_per_sandbox=False,
+    concurrent_exec=False,
+)
+#: An OpenSandbox-like backend: per-sandbox egress and root.
+PER_SANDBOX = MANAGED.model_copy(update={"egress_per_sandbox": True, "exec_as_root": True})
+
+
+class FakeBackend:
+    """A fake backend that stores files under ``root`` and records every call.
+
+    Commands aren't run; ``answer`` returns each result, so tests control what the sandbox reports.
+    """
+
+    name = "fake"
+
+    def __init__(self, root: Path, capabilities: Capabilities) -> None:
+        """A backend with no sandboxes, keeping each one's files under ``root``."""
+        self.root = root
+        self.capabilities = capabilities
+        self.refusals: list[str] = []
+        self.checked: list[tuple[SandboxSpec, WorkloadNeeds]] = []
+        self.specs: list[SandboxSpec] = []
+        self.requests: list[ExecRequest] = []
+        self.deleted: list[SandboxRef] = []
+        self.phase = SandboxPhase.READY
+        self.answer: Callable[[ExecRequest], ExecResult] = self._default_answer
+
+    @staticmethod
+    def _default_answer(request: ExecRequest) -> ExecResult:
+        """Exit 0 for everything; the user probe reports uid 1000, named ``sandbox``."""
+        if request.command == "id -u; id -un":
+            return ExecResult(exit_code=0, stdout="1000\nsandbox\n", stderr="")
+        return ExecResult(exit_code=0, stdout="", stderr="")
+
+    def _path(self, path: str) -> Path:
+        """Where a sandbox path lives on this machine."""
+        return self.root / path.lstrip("/")
+
+    async def check(self, spec: SandboxSpec, needs: WorkloadNeeds = WorkloadNeeds()) -> list[str]:
+        self.checked.append((spec, needs))
+        return list(self.refusals)
+
+    async def create(self, spec: SandboxSpec) -> SandboxRef:
+        self.specs.append(spec)
+        return SandboxRef(backend=self.name, id=f"sb-{len(self.specs)}", name=f"{spec.name_hint}-{len(self.specs)}")
+
+    async def get(self, ref: SandboxRef) -> SandboxInfo:
+        return SandboxInfo(
+            ref=ref, phase=self.phase, detail="out of memory" if self.phase is SandboxPhase.ERROR else None
+        )
+
+    async def list_sandboxes(self, labels: Mapping[str, str]) -> list[SandboxInfo]:
+        return []
+
+    async def delete(self, ref: SandboxRef) -> None:
+        self.deleted.append(ref)
+
+    async def exec(self, ref: SandboxRef, request: ExecRequest) -> ExecResult:
+        self.requests.append(request)
+        return self.answer(request)
+
+    async def write_file(self, ref: SandboxRef, path: str, data: bytes, *, mode: int = 0o644) -> None:
+        target = self._path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        target.chmod(mode)
+
+    async def read_file(self, ref: SandboxRef, path: str) -> bytes:
+        return self._path(path).read_bytes()
+
+    async def upload_archive(self, ref: SandboxRef, path: str, archive: bytes | AsyncIterator[bytes]) -> None:
+        unpack_into(await archive_bytes(archive), self._path(path))
+
+    async def download_archive(self, ref: SandboxRef, path: str) -> bytes:
+        return pack_dir(self._path(path))
+
+    async def aclose(self) -> None:
+        pass
+
+
+#: The backend the ``fake`` factory returns in the current test.
+CURRENT: list[FakeBackend] = []
+#: The options of each call to the ``fake`` factory.
+CREATIONS: list[Mapping[str, Any]] = []
+
+
+async def create_fake_backend(options: Mapping[str, Any]) -> FakeBackend:
+    """The test factory, registered as ``fake``."""
+    CREATIONS.append(options)
+    return CURRENT[0]
+
+
+@pytest.fixture
+def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeBackend:
+    """Register a managed-service-like ``fake`` backend, and empty the environment's shared backends."""
+    fake = FakeBackend(tmp_path / "sandbox", MANAGED)
+    CURRENT[:] = [fake]
+    CREATIONS.clear()
+    found = [EntryPoint(name="fake", value=f"{__name__}:create_fake_backend", group=ENTRY_POINT_GROUP)]
+    monkeypatch.setattr(registry, "entry_points", lambda group: [ep for ep in found if ep.group == group])
+    monkeypatch.setattr(environment_module, "_SHARED_BACKENDS", {})
+    # A lock belongs to the event loop that first waits on it, and each test runs on a new loop.
+    monkeypatch.setattr(environment_module, "_SHARED_BACKENDS_LOCK", asyncio.Lock())
+    return fake
+
+
+def _environment(
+    tmp_path: Path,
+    mode: NetworkMode = NetworkMode.PUBLIC,
+    allowed_hosts: list[str] | None = None,
+    *,
+    task: dict[str, Any] | None = None,
+    session_id: str = TRIAL,
+    **kwargs: Any,
+) -> SandboxBackendEnvironment:
+    """A hello-world task's environment on the ``fake`` backend.
+
+    ``task`` sets fields of the task's ``[environment]``; ``kwargs`` are passed to the environment.
+    """
+    environment_dir = tmp_path / "environment"
+    environment_dir.mkdir(exist_ok=True)
+    settings: dict[str, Any] = {"backend": "fake", "backend_options": {"zone": "test"}, **kwargs}
+    # Built from a dict so a test can override the image, even with None.
+    task_config: dict[str, Any] = {"docker_image": IMAGE, **(task or {})}
+    return SandboxBackendEnvironment(
+        environment_dir=environment_dir,
+        environment_name="hello-world",
+        session_id=session_id,
+        trial_paths=TrialPaths(trial_dir=tmp_path / TRIAL),
+        task_env_config=EnvironmentConfig.model_validate(task_config),
+        network_policy=NetworkPolicy(network_mode=mode, allowed_hosts=allowed_hosts or []),
+        **settings,
+    )
+
+
+# -- what the task asks for becomes the spec ------------------------------------------------------------------------
+
+
+async def test_the_spec_carries_the_task_and_harbors_writable_paths(tmp_path: Path, backend: FakeBackend) -> None:
+    environment = _environment(
+        tmp_path,
+        task={"cpus": 2, "memory_mb": 4096, "storage_mb": 50_000, "workdir": "/app"},
+        metadata={"run": "run-1"},
+        max_disk_mb=20_000,
+        sandbox_timeout_sec=3600,
+        image_env={IMAGE: {"LANG": "C.UTF-8"}},
+        extra_writable_paths=["/data"],
+    )
+
+    await environment.start(force_build=False)
+
+    (spec,) = backend.specs
+    assert spec.image == IMAGE
+    assert spec.name_hint == "harbor-agent"
+    assert (spec.resources.cpu, spec.resources.memory_mib, spec.resources.disk_mib) == (2.0, 4096, 20_000)
+    assert spec.workdir == "/app"
+    assert spec.env == {"LANG": "C.UTF-8"}
+    assert spec.labels == {"run": "run-1"}
+    assert spec.ttl_s == 3600
+    assert spec.writable_paths == (
+        "/logs/agent",
+        "/logs/verifier",
+        "/logs/artifacts",
+        "/tests",
+        "/solution",
+        "/installed-agent",
+        "/app",
+        "/data",
+    )
+
+
+async def test_task_env_goes_with_each_command_never_into_the_spec(tmp_path: Path, backend: FakeBackend) -> None:
+    """Specs can end up in records others read, and task env vars may hold keys."""
+    environment = _environment(tmp_path, persistent_env={"OPENAI_API_KEY": "sk-secret"})
+
+    await environment.start(force_build=False)
+    await environment.exec("true", env={"AGENT_TOKEN": "t"})
+
+    assert "sk-secret" not in backend.specs[0].model_dump_json()
+    assert backend.requests[-1].env == {"OPENAI_API_KEY": "sk-secret", "AGENT_TOKEN": "t"}
+
+
+async def test_the_lifetime_is_cut_to_the_runs_expiry(tmp_path: Path, backend: FakeBackend) -> None:
+    expires_at = datetime.now(UTC) + timedelta(seconds=600)
+    environment = _environment(tmp_path, sandbox_timeout_sec=3600, sandbox_expires_at=expires_at.isoformat())
+
+    await environment.start(force_build=False)
+
+    ttl_s = backend.specs[0].ttl_s
+    assert ttl_s is not None and 590 < ttl_s <= 600
+    assert backend.checked[0][1] == WorkloadNeeds(lifetime_s=ttl_s)
+
+
+async def test_without_a_timeout_the_backends_default_lifetime_applies(tmp_path: Path, backend: FakeBackend) -> None:
+    await _environment(tmp_path).start(force_build=False)
+
+    assert backend.specs[0].ttl_s is None
+
+
+async def test_the_log_directories_are_created_and_opened_before_the_trial_runs(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    await _environment(tmp_path).start(force_build=False)
+
+    commands = [request.command for request in backend.requests]
+    assert "mkdir -p /logs/agent /logs/verifier /logs/artifacts" in commands
+    assert "chmod 777 /logs/agent /logs/verifier /logs/artifacts" in commands
+
+
+async def test_a_log_directory_that_cant_be_created_fails_the_start_with_the_backends_words(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    backend.answer = lambda request: (
+        ExecResult(exit_code=1, stdout="", stderr="mkdir: /logs: Read-only file system")
+        if request.command.startswith("mkdir")
+        else FakeBackend._default_answer(request)
+    )
+    environment = _environment(tmp_path)
+
+    with pytest.raises(RuntimeError, match="Read-only file system"):
+        await environment.start(force_build=False)
+    await environment.stop(delete=True)
+
+    assert backend.deleted, "the sandbox was left behind"
+
+
+# -- refusals -------------------------------------------------------------------------------------------------------
+
+
+async def test_a_task_the_backend_refuses_fails_before_any_sandbox_exists(tmp_path: Path, backend: FakeBackend) -> None:
+    backend.refusals = ["the image isn't prepared for this platform"]
+    environment = _environment(tmp_path)
+
+    with pytest.raises(UnsupportedOperation, match="isn't prepared"):
+        await environment.start(force_build=False)
+
+    assert backend.specs == []
+
+
+def test_a_task_naming_gpu_types_is_refused_at_construction(tmp_path: Path, backend: FakeBackend) -> None:
+    """Backends take a GPU count only, so the task's GPU type would be ignored."""
+    with pytest.raises(ValueError, match="GPU types"):
+        _environment(tmp_path, task={"gpus": 1, "gpu_types": ["H100"]})
+
+
+def test_a_task_without_a_prebuilt_image_is_refused_at_construction(tmp_path: Path, backend: FakeBackend) -> None:
+    with pytest.raises(ValueError, match="prebuilt image"):
+        _environment(tmp_path, task={"docker_image": None})
+
+
+def test_a_compose_task_is_refused_at_construction(tmp_path: Path, backend: FakeBackend) -> None:
+    (tmp_path / "environment").mkdir()
+    (tmp_path / "environment" / "docker-compose.yaml").write_text("services: {}\n")
+
+    with pytest.raises(ValueError, match="Compose"):
+        _environment(tmp_path)
+
+
+def test_an_unknown_backend_name_fails_at_construction(tmp_path: Path, backend: FakeBackend) -> None:
+    """It fails before any trial is queued, and lists what is installed."""
+    with pytest.raises(ValueError, match=r"'fkae'.*installed: fake"):
+        _environment(tmp_path, backend="fkae")
+
+
+def test_stream_mode_is_refused(tmp_path: Path, backend: FakeBackend) -> None:
+    """Harbor 0.24 can ask for streamed output; backends don't support streaming."""
+    if "stream" not in inspect.signature(BaseEnvironment.__init__).parameters:
+        pytest.skip("this Harbor release has no stream mode")
+
+    with pytest.raises(ValueError, match="stream"):
+        _environment(tmp_path, stream=True)
+
+
+# -- egress ---------------------------------------------------------------------------------------------------------
+
+
+async def test_a_public_task_accepts_the_platforms_rules_on_a_backend_without_per_sandbox_egress(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    await _environment(tmp_path).start(force_build=False)
+
+    assert isinstance(backend.specs[0].egress, PlatformEgress)
+
+
+async def test_a_no_network_task_gets_a_deny_all_policy_on_a_backend_with_per_sandbox_egress(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    backend.capabilities = PER_SANDBOX
+
+    await _environment(tmp_path, NetworkMode.NO_NETWORK).start(force_build=False)
+
+    assert backend.specs[0].egress == EgressPolicy()
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "mode"),
+    [(MANAGED, NetworkMode.NO_NETWORK), (PER_SANDBOX, NetworkMode.PUBLIC)],
+    ids=["no-network-on-platform-rules", "public-on-per-sandbox-egress"],
+)
+async def test_network_modes_the_backend_cant_enforce_are_refused_before_any_sandbox_exists(
+    tmp_path: Path, backend: FakeBackend, capabilities: Capabilities, mode: NetworkMode
+) -> None:
+    backend.capabilities = capabilities
+    environment = _environment(tmp_path, mode)
+
+    with pytest.raises(UnsupportedOperation, match=f"network mode is {mode.value}"):
+        await environment.start(force_build=False)
+
+    assert backend.specs == []
+
+
+def test_an_allowlist_task_is_refused_at_construction(tmp_path: Path, backend: FakeBackend) -> None:
+    """Harbor refuses it itself, because the environment doesn't claim allowlist support."""
+    with pytest.raises(ValueError, match="allowlist"):
+        _environment(tmp_path, NetworkMode.ALLOWLIST, ["api.example.com"])
+
+
+# -- commands -------------------------------------------------------------------------------------------------------
+
+
+async def test_commands_start_in_the_task_or_image_workdir_unless_told_otherwise(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    environment = _environment(tmp_path, image_workdirs={IMAGE: "/srv"})
+    await environment.start(force_build=False)
+
+    await environment.exec("ls")
+    await environment.exec("ls", cwd="/tmp", timeout_sec=30)
+
+    assert (backend.requests[-2].cwd, backend.requests[-2].timeout_s) == ("/srv", None)
+    assert (backend.requests[-1].cwd, backend.requests[-1].timeout_s) == ("/tmp", 30.0)
+
+
+async def test_root_runs_as_the_sandboxs_own_user_on_a_backend_without_root(
+    tmp_path: Path, backend: FakeBackend, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Harbor asks for root for its own steps, so refusing root would fail every trial."""
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    with caplog.at_level(logging.WARNING):
+        await environment.exec("chmod +x /tests/test.sh", user="root")
+        await environment.exec("true", user=0)
+
+    assert [request.user for request in backend.requests[-2:]] == [None, None]
+    assert sum("never runs commands as root" in record.message for record in caplog.records) == 1
+
+
+@pytest.mark.parametrize("user", ["sandbox", "1000", 1000])
+async def test_the_sandboxs_own_user_needs_no_switch(tmp_path: Path, backend: FakeBackend, user: str | int) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    await environment.exec("true", user=user)
+
+    assert backend.requests[-1].user is None
+
+
+async def test_another_user_the_backend_cant_switch_to_is_refused(tmp_path: Path, backend: FakeBackend) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    with pytest.raises(UnsupportedOperation, match="'grader'"):
+        await environment.exec("true", user="grader")
+
+
+async def test_root_is_passed_through_where_the_backend_runs_as_root(tmp_path: Path, backend: FakeBackend) -> None:
+    backend.capabilities = PER_SANDBOX
+    # No network, since that's the mode a per-sandbox-egress backend can run here.
+    environment = _environment(tmp_path, NetworkMode.NO_NETWORK)
+    await environment.start(force_build=False)
+
+    await environment.exec("true", user="root")
+
+    assert backend.requests[-1].user == "root"
+
+
+async def test_the_default_user_harbor_sets_is_applied(tmp_path: Path, backend: FakeBackend) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+    environment.default_user = "grader"
+
+    with pytest.raises(UnsupportedOperation, match="'grader'"):
+        await environment.exec("true")
+
+
+# -- files ----------------------------------------------------------------------------------------------------------
+
+
+async def test_files_and_directories_round_trip_with_their_modes(tmp_path: Path, backend: FakeBackend) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+    source = tmp_path / "solution"
+    (source / "lib").mkdir(parents=True)
+    (source / "solve.sh").write_text("echo hi\n")
+    (source / "solve.sh").chmod(0o755)
+    (source / "lib" / "data.txt").write_text("data")
+
+    await environment.upload_dir(source, "/solution")
+    await environment.upload_file(source / "solve.sh", "/tests/test.sh")
+    await environment.download_dir("/solution", tmp_path / "back")
+    await environment.download_file("/tests/test.sh", tmp_path / "single" / "test.sh")
+
+    assert (tmp_path / "back" / "lib" / "data.txt").read_text() == "data"
+    assert (tmp_path / "back" / "solve.sh").stat().st_mode & 0o777 == 0o755
+    assert (backend.root / "tests" / "test.sh").stat().st_mode & 0o777 == 0o755
+    assert (tmp_path / "single" / "test.sh").read_text() == "echo hi\n"
+
+
+async def test_operations_before_start_are_refused(tmp_path: Path, backend: FakeBackend) -> None:
+    with pytest.raises(RuntimeError, match="start the environment first"):
+        await _environment(tmp_path).exec("true")
+
+
+# -- stop and sharing -----------------------------------------------------------------------------------------------
+
+
+async def test_stop_deletes_the_sandbox_only_when_asked(tmp_path: Path, backend: FakeBackend) -> None:
+    kept, deleted = _environment(tmp_path), _environment(tmp_path)
+    await kept.start(force_build=False)
+    await deleted.start(force_build=False)
+
+    await kept.stop(delete=False)
+    await deleted.stop(delete=True)
+
+    assert [ref.id for ref in backend.deleted] == ["sb-2"]
+
+
+async def test_trials_that_start_together_share_one_backend(tmp_path: Path, backend: FakeBackend) -> None:
+    """The backend's setup runs once per process, however many trials start at the same moment."""
+    agent = _environment(tmp_path)
+    verifier = _environment(tmp_path, session_id=f"{TRIAL}__verifier__grade")
+
+    await asyncio.gather(agent.start(force_build=False), verifier.start(force_build=False))
+
+    assert CREATIONS == [{"zone": "test"}]
+    assert [spec.name_hint for spec in backend.specs] == ["harbor-agent", "harbor-verifier"]
+
+
+async def test_a_failed_backend_creation_is_retried_by_the_next_trial(tmp_path: Path, backend: FakeBackend) -> None:
+    """A brief failure while setting the backend up must not fail every later trial in the process."""
+    real = CURRENT[:]
+    CURRENT.clear()  # the factory raises IndexError while this is empty
+    with pytest.raises(IndexError):
+        await _environment(tmp_path).start(force_build=False)
+
+    CURRENT[:] = real
+    await _environment(tmp_path).start(force_build=False)
+
+    assert len(CREATIONS) == 2
+    assert len(backend.specs) == 1
