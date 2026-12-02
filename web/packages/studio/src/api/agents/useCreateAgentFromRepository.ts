@@ -156,7 +156,7 @@ const readFailureHint = async (error: unknown): Promise<string> => {
   return responseDetail(error);
 };
 
-const accessHint = (storage: RepositoryStorage): string => {
+export const accessHint = (storage: RepositoryStorage): string => {
   if ('ssh_key_secret' in storage) {
     return `Also check that the key in "${storage.ssh_key_secret}" can read this repository.`;
   }

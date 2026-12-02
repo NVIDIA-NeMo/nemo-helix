@@ -59,6 +59,7 @@ For a Git host other than GitHub, enter its SSH URL, such as `git@gitlab.example
 1. An administrator must first allow the host. Add `ssh://host`, or `ssh://host:port` for a port other than 22, to the files service's allowed external hosts (`files.allowed_external_hosts`).
 2. When you leave the **Repository URL** field, Studio shows the host's key fingerprint, or says that the host is not allowed. Compare the fingerprint with the one your Git host publishes, and trust the host only if they match.
 3. Choose an **SSH private key** secret. It must hold an unencrypted private key that can read the repository, such as a deploy key. Select **New Secret** to store one.
+4. Studio then looks for `agent.yaml` in the repository and lists the directories that contain one under **Agent directory**. Choose one. If none is found, add an `agent.yaml` or name another branch or tag, then select **Check again**.
 
 On the upload and Git tabs, turn on **Deploy after creating** to deploy the agent as soon as it is registered. Select **Register** to register the agent.
 

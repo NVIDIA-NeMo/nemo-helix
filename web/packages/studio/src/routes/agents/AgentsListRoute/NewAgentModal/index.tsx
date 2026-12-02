@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { getErrorMessage, isBadRequestError } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import { hasModelProvider } from '@nemo/common/src/utils/models';
+import { Refresh } from '@nemo/icons/icons';
 import {
   getAgentsListAgentsQueryKey,
   useAgentsRegisterAgent,
@@ -34,11 +35,16 @@ import {
 } from '@nvidia/foundations-react-core';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
 import {
+  accessHint,
   AgentConfigNotFoundError,
   useCreateAgentFromRepository,
 } from '@studio/api/agents/useCreateAgentFromRepository';
 import { useCreateAgentFromUpload } from '@studio/api/agents/useCreateAgentFromUpload';
 import { type DeployOnCreatePlan, useDeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
+import {
+  type GitAgentLookup,
+  useGitAgentDirectories,
+} from '@studio/api/files/useGitAgentDirectories';
 import { CodingAgentPromptEditor } from '@studio/components/CodingAgentPromptEditor';
 import { DeployOnCreateFields } from '@studio/components/DeployOnCreateFields';
 import { DEFAULT_MODEL, PLATFORM_BASE_URL } from '@studio/constants/environment';
@@ -90,6 +96,7 @@ import {
   resolveAgentConfig,
   pickedFromDataTransfer,
   pickedFromFileList,
+  retryCannotHelp,
   selectionRootName,
   tooManyPickedFiles,
   totalEntryBytes,
@@ -252,21 +259,91 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const secretField = isSsh ? 'sshKeySecret' : 'secretKey';
   const portHint = isSsh ? scpPortHint(watchedRepoUrl ?? '') : undefined;
   const liveSsh = repoSource?.kind === 'ssh' ? repoSource.source : undefined;
-  const sshCommitted = Boolean(committedSsh && liveSsh && committedSsh.url === liveSsh.url);
+  const sshCommitted = Boolean(
+    committedSsh && liveSsh && committedSsh.url === liveSsh.url && committedSsh.ref === liveSsh.ref
+  );
   const hostTrust = useSshHostTrust(workspace, open ? committedSsh?.url : undefined);
   const knownHosts = sshCommitted ? hostTrust.knownHosts : '';
 
+  const agentLookup: GitAgentLookup | undefined =
+    open && committedSsh && watchedSshKeySecret && knownHosts
+      ? {
+          url: committedSsh.url,
+          ref: committedSsh.ref,
+          sshKeySecret: watchedSshKeySecret,
+          knownHosts,
+        }
+      : undefined;
+  const { search: agentSearch, settled: agentSearchSettled } = useGitAgentDirectories(
+    workspace,
+    agentLookup
+  );
+  const searchingAgents =
+    isSsh && Boolean(watchedSshKeySecret && knownHosts) && !agentSearchSettled;
+  const foundAgentPaths =
+    isSsh && agentSearchSettled && agentSearch.isSuccess ? agentSearch.data : undefined;
+  const agentSearchError =
+    isSsh && agentSearchSettled && agentSearch.isError ? agentSearch.error : null;
   const repositoryWithoutPath = repoSource
     ? formatRepositorySource(withRepositoryPath(repoSource, ''))
     : undefined;
   const agentPaths =
-    discoveredAgents && discoveredAgents.repository === repositoryWithoutPath
+    foundAgentPaths ??
+    (discoveredAgents && discoveredAgents.repository === repositoryWithoutPath
       ? discoveredAgents.paths
-      : [];
+      : []);
   const currentPath = repoSource?.source.path ?? '';
+  const onlyAgentChosen = agentPaths.length === 1 && agentPaths[0] === currentPath;
+  const noAgentOnRef = foundAgentPaths?.length === 0;
+  const pathHasNoAgent = foundAgentPaths !== undefined && !foundAgentPaths.includes(currentPath);
+  const agentNotChosenYet = pathHasNoAgent && !noAgentOnRef && currentPath === '';
+
+  const agentSearchProblem = ((): string | undefined => {
+    if (agentSearchError) {
+      const reason = getErrorMessage(agentSearchError).replace(/\.+$/, '');
+      const message = `Could not look for agents: ${reason}.`;
+      if (!agentLookup || !isBadRequestError(agentSearchError)) {
+        return message;
+      }
+      const storage = gitStorageConfig(
+        { ...agentLookup, path: '' },
+        agentLookup.sshKeySecret,
+        agentLookup.knownHosts
+      );
+      return `${message} ${accessHint(storage)}`;
+    }
+    if (noAgentOnRef) {
+      return `No ${AGENT_CONFIG_FILENAME} on ${committedSsh?.ref ?? 'the default branch'}. Add one, or name another branch or tag after @ in the repository URL, then check again.`;
+    }
+    if (pathHasNoAgent && !agentNotChosenYet) {
+      return `${currentPath} has no ${AGENT_CONFIG_FILENAME}. Choose a directory that has one.`;
+    }
+    return undefined;
+  })();
+  const agentSearchHelp = ((): string | undefined => {
+    if (searchingAgents) {
+      return 'Looking for agents in the repository…';
+    }
+    if (agentNotChosenYet) {
+      return `The repository root has no ${AGENT_CONFIG_FILENAME}. Choose the directory of the agent to register.`;
+    }
+    if (isSsh && knownHosts && !watchedSshKeySecret) {
+      return 'Choose an SSH private key to look for agents in the repository.';
+    }
+    return undefined;
+  })();
+  const canRetryAgentSearch = agentSearchError !== null && !retryCannotHelp(agentSearchError);
 
   const hostUntrusted = isSsh && !knownHosts;
-  const repoReady = Boolean(repoSource && (!isSsh || (watchedSshKeySecret && knownHosts)));
+  const repoReady = Boolean(
+    repoSource &&
+    (!isSsh ||
+      (watchedSshKeySecret &&
+        knownHosts &&
+        !searchingAgents &&
+        !agentSearchError &&
+        !pathHasNoAgent))
+  );
   // Derived, not stored: an armed replace targets one fileset, so editing the name
   // disarms it in the same render rather than one render later.
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === agentPreview;
@@ -702,19 +779,41 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   slotError: errors[secretField]?.message,
                 }}
               />
-              {agentPaths.length > 0 ? (
-                <FormField slotLabel="Agent directory">
-                  <Select
-                    aria-label="Agent directory"
-                    value={agentPaths.includes(currentPath) ? currentPath || ROOT_AGENT_PATH : ''}
-                    onValueChange={chooseAgentPath}
-                    disabled={isPending || hostUntrusted}
-                    placeholder="Select an agent directory"
-                    items={agentPaths.map((path) => ({
-                      value: path || ROOT_AGENT_PATH,
-                      children: path || 'Repository root',
-                    }))}
-                  />
+              {isSsh || agentPaths.length > 0 ? (
+                <FormField
+                  slotLabel="Agent directory"
+                  slotHelp={agentSearchHelp}
+                  status={agentSearchProblem ? 'error' : undefined}
+                  slotError={agentSearchProblem}
+                >
+                  <Flex align="center" gap="density-sm" className="w-full">
+                    <Select
+                      aria-label="Agent directory"
+                      className="flex-1"
+                      value={agentPaths.includes(currentPath) ? currentPath || ROOT_AGENT_PATH : ''}
+                      onValueChange={chooseAgentPath}
+                      disabled={
+                        isPending || hostUntrusted || agentPaths.length === 0 || onlyAgentChosen
+                      }
+                      placeholder="Select an agent directory"
+                      items={agentPaths.map((path) => ({
+                        value: path || ROOT_AGENT_PATH,
+                        children: path || 'Repository root',
+                      }))}
+                    />
+                    {canRetryAgentSearch || (pathHasNoAgent && !agentNotChosenYet) ? (
+                      <Button
+                        kind="secondary"
+                        size="small"
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => void agentSearch.refetch()}
+                      >
+                        <Refresh size="14" aria-hidden />
+                        {canRetryAgentSearch ? 'Retry' : 'Check again'}
+                      </Button>
+                    ) : null}
+                  </Flex>
                 </FormField>
               ) : null}
               <ControlledTextInput

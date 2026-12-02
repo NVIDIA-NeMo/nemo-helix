@@ -709,9 +709,21 @@ describe('NewAgentModal Git import', () => {
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
+  // find-files without known_hosts is the host key lookup; with them it is the agent search.
+  const isHostKeyLookup = async (request: Request) => {
+    const body = (await request.clone().json()) as { storage?: { known_hosts?: string } };
+    return !body.storage?.known_hosts;
+  };
+
   const onHostKeyLookup = (
     resolver: (info: { request: Request }) => Response | Promise<Response>
-  ) => http.post(FIND_FILES_URL, ({ request }) => resolver({ request }));
+  ) =>
+    http.post(FIND_FILES_URL, async ({ request }) => {
+      if (!(await isHostKeyLookup(request))) {
+        return undefined;
+      }
+      return resolver({ request });
+    });
 
   const mockHostKeys = () =>
     server.use(
@@ -732,6 +744,22 @@ describe('NewAgentModal Git import', () => {
             },
           ],
         });
+      })
+    );
+
+  const mockAgentSearch = (
+    paths: string[],
+    requests: unknown[] = [],
+    answered: Promise<void> = Promise.resolve()
+  ) =>
+    server.use(
+      http.post(FIND_FILES_URL, async ({ request }) => {
+        if (await isHostKeyLookup(request)) {
+          return undefined;
+        }
+        requests.push(await request.json());
+        await answered;
+        return HttpResponse.json({ revision: 'a'.repeat(40), paths });
       })
     );
 
@@ -762,6 +790,7 @@ describe('NewAgentModal Git import', () => {
     const user = userEvent.setup();
     const { filesets, created } = mockHelix();
     mockHostKeys();
+    mockAgentSearch(['calc/agent.yaml']);
     server.use(http.get(UPLOAD_URL, () => HttpResponse.text(FABRIC_YAML)));
 
     renderModal();
@@ -851,6 +880,7 @@ describe('NewAgentModal Git import', () => {
     const user = userEvent.setup();
     mockHelix();
     mockHostKeys();
+    mockAgentSearch(['agent.yaml']);
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
@@ -931,9 +961,215 @@ describe('NewAgentModal Git import', () => {
     });
   });
 
+  it('shows a lone agent at the repository root read-only', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    mockAgentSearch(['agent.yaml']);
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+
+    const directory = within(dialog).getByRole('combobox', { name: 'Agent directory' });
+    expect(directory).toHaveTextContent('Repository root');
+    expect(directory).toBeDisabled();
+  });
+
+  it('lets the one agent directory be chosen when the URL points elsewhere', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    mockAgentSearch(['agents/support/agent.yaml']);
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+
+    const directory = within(dialog).getByRole('combobox', { name: 'Agent directory' });
+    await waitFor(() => expect(directory).toBeEnabled(), { timeout: 3000 });
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(
+      within(dialog).getByText(
+        'The repository root has no agent.yaml. Choose the directory of the agent to register.'
+      )
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
+    expect(directory).not.toBeInvalid();
+  });
+
+  it('says which directory in the URL has no agent.yaml', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    mockAgentSearch(['agents/support/agent.yaml']);
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git#agents/billing');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+
+    expect(
+      await within(dialog).findByText(
+        'agents/billing has no agent.yaml. Choose a directory that has one.',
+        undefined,
+        { timeout: 3000 }
+      )
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  it('says the branch has no agent.yaml and checks again on request', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    const searches: unknown[] = [];
+    let found: string[] = [];
+    server.use(
+      http.post(FIND_FILES_URL, async ({ request }) => {
+        if (await isHostKeyLookup(request)) {
+          return undefined;
+        }
+        searches.push(await request.json());
+        return HttpResponse.json({ revision: 'a'.repeat(40), paths: found });
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git@v2');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+
+    expect(
+      await within(dialog).findByText(
+        'No agent.yaml on v2. Add one, or name another branch or tag after @ in the repository URL, then check again.',
+        undefined,
+        { timeout: 3000 }
+      )
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    found = ['agent.yaml'];
+    await user.click(within(dialog).getByRole('button', { name: 'Check again' }));
+
+    await registerEnabled(dialog);
+    expect(searches).toHaveLength(2);
+    expect(within(dialog).queryByText(/No agent\.yaml on v2/)).not.toBeInTheDocument();
+  });
+
+  it('names the default branch when no ref is given and there is no agent.yaml', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    mockAgentSearch([]);
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/^No agent\.yaml on the default branch\./, undefined, {
+        timeout: 3000,
+      })
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  const mockAgentSearchFailure = (status: number, detail: string) =>
+    server.use(
+      http.post(FIND_FILES_URL, async ({ request }) => {
+        if (await isHostKeyLookup(request)) {
+          return undefined;
+        }
+        return HttpResponse.json({ detail }, { status });
+      })
+    );
+
+  it('offers no retry for a key that cannot read the repository, and says which key', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    mockAgentSearchFailure(400, 'Access denied to storage backend: permission denied (publickey)');
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+
+    expect(
+      await within(dialog).findByText(
+        /permission denied \(publickey\)\. Also check that the key in "huggingface-token" can read this repository\./,
+        undefined,
+        { timeout: 3000 }
+      )
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  it('offers no retry for a ref the files service rejects', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    mockAgentSearchFailure(422, 'revision is not a valid ref');
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git@bad..ref');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/revision is not a valid ref/, undefined, { timeout: 3000 })
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/Also check that the key/)).not.toBeInTheDocument();
+  });
+
+  it('offers a retry when the repository host could not be reached', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    mockAgentSearchFailure(502, 'Failed to connect to upstream storage backend');
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/Failed to connect to upstream storage backend/, undefined, {
+        timeout: 3000,
+      })
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(within(dialog).queryByText(/Also check that the key/)).not.toBeInTheDocument();
+  });
+
   it('keeps the host trusted without scanning again when another key is chosen', async () => {
     const user = userEvent.setup();
     mockHelix();
+    mockAgentSearch(['agent.yaml']);
     const scans: unknown[] = [];
     server.use(
       onHostKeyLookup(async ({ request }) => {
@@ -1037,6 +1273,7 @@ describe('NewAgentModal Git import', () => {
     const user = userEvent.setup();
     const { filesets } = mockHelix();
     mockHostKeys();
+    mockAgentSearch(['agent.yaml']);
     server.use(http.get(UPLOAD_URL, () => HttpResponse.text(FABRIC_YAML)));
 
     renderModal();
@@ -1100,6 +1337,76 @@ describe('NewAgentModal Git import', () => {
     ).toBeInTheDocument();
   });
 
+  it('finds the agent directories before submit and only registers one that has agent.yaml', async () => {
+    const user = userEvent.setup();
+    const { filesets, created } = mockHelix();
+    const searches: unknown[] = [];
+    mockHostKeys();
+    let answerSearch: () => void = () => {};
+    const searchAnswered = new Promise<void>((resolve) => {
+      answerSearch = resolve;
+    });
+    mockAgentSearch(
+      ['agents/billing/agent.yaml', 'agents/support/agent.yaml'],
+      searches,
+      searchAnswered
+    );
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(FABRIC_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git@main');
+    await trustHost(dialog, user);
+
+    expect(
+      await within(dialog).findByText(
+        'Choose an SSH private key to look for agents in the repository.'
+      )
+    ).toBeInTheDocument();
+    expect(searches).toHaveLength(0);
+
+    await chooseKey(dialog, user);
+
+    expect(
+      await within(dialog).findByText('Looking for agents in the repository…')
+    ).toBeInTheDocument();
+    const directory = within(dialog).getByRole('combobox', { name: 'Agent directory' });
+    expect(directory).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    answerSearch();
+
+    await waitFor(() => expect(directory).toBeEnabled(), { timeout: 3000 });
+    expect(searches).toEqual([
+      {
+        storage: {
+          type: 'git',
+          url: 'git@gitlab.example.com:acme/agents.git',
+          revision: 'main',
+          ssh_key_secret: 'huggingface-token',
+          known_hosts: HOST_KEY_LINE,
+        },
+        file_name: 'agent.yaml',
+      },
+    ]);
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    await user.click(directory);
+    await user.click(await screen.findByRole('option', { name: 'agents/support' }));
+
+    expect(
+      within(dialog).getByDisplayValue('git@gitlab.example.com:acme/agents.git@main#agents/support')
+    ).toBeInTheDocument();
+    await registerEnabled(dialog);
+    expect(searches).toHaveLength(1);
+
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(filesets[0]?.storage).toMatchObject({ revision: 'main', path: 'agents/support' });
+  });
+
   it('asks for neither an SSH key nor host keys for a GitHub repository', async () => {
     const user = userEvent.setup();
     mockHelix();
@@ -1113,10 +1420,11 @@ describe('NewAgentModal Git import', () => {
     expect(within(dialog).queryByTestId('host-key-confirmation')).not.toBeInTheDocument();
   });
 
-  it('forgets trust and the repository when closed and reopened', async () => {
+  it('forgets trust, the repository and the found directories when closed and reopened', async () => {
     const user = userEvent.setup();
     mockHelix();
     mockHostKeys();
+    mockAgentSearch(['agents/support/agent.yaml']);
     const ReopenableModal = () => {
       const [open, setOpen] = useState(true);
       return (
@@ -1143,7 +1451,11 @@ describe('NewAgentModal Git import', () => {
     await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
     await chooseKey(dialog, user);
     await trustHost(dialog, user);
-    await registerEnabled(dialog);
+    expect(
+      await within(dialog).findByText(/The repository root has no agent\.yaml/, undefined, {
+        timeout: 3000,
+      })
+    ).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog', modalName)).not.toBeInTheDocument());
@@ -1152,6 +1464,9 @@ describe('NewAgentModal Git import', () => {
 
     expect(within(dialog).getByRole('textbox', { name: 'Repository URL' })).toHaveValue('');
     expect(within(dialog).queryByTestId('host-key-confirmation')).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('combobox', { name: 'Agent directory' })
+    ).not.toBeInTheDocument();
 
     await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
     await chooseKey(dialog, user);
@@ -1163,6 +1478,8 @@ describe('NewAgentModal Git import', () => {
         { timeout: 3000 }
       )
     ).not.toBeChecked();
+    expect(within(dialog).getByRole('combobox', { name: 'Agent directory' })).toBeDisabled();
+    expect(within(dialog).queryByText(/has no agent\.yaml/)).not.toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
