@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import ast
 import asyncio
 import json
 import logging
@@ -176,5 +177,12 @@ def test_terminal_topic_gate_policy_matches_studio_policy() -> None:
     # The terminal assistant's VirtualModel gate (agents/nemo-studio-assistant) must enforce the same policy as Studio.
     repo_root = Path(__file__).resolve().parents[4]
     terminal_gate = (repo_root / "agents/nemo-studio-assistant/src/nemo_studio_assistant/topic_gate.py").read_text()
+    terminal_policies = [
+        node.value.value
+        for node in ast.parse(terminal_gate).body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "TOPIC_POLICY" for target in node.targets)
+        and isinstance(node.value, ast.Constant)
+    ]
 
-    assert assistant_topic_gate.TOPIC_POLICY in terminal_gate
+    assert terminal_policies == [assistant_topic_gate.TOPIC_POLICY]

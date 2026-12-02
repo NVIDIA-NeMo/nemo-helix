@@ -79,6 +79,9 @@ if [[ "${terminal}" == true ]]; then
     python -m nemo_studio_assistant.topic_gate \
     --workspace "${gate_workspace}" --backend-model "${NEMO_DEFAULT_MODEL}")" \
     || fail "the topic gate was not created; see the output above"
+  # Anything else on stdout would otherwise be written into the registered config as the model id.
+  [[ "${gate_model}" == "${gate_workspace}/nemo-assistant-topic-gate" ]] \
+    || fail "the topic gate printed an unexpected model id: ${gate_model}"
   export NEMO_TERMINAL_MODEL="${gate_model}"
   # The deployed container never sees this shell's environment and registration leaves an unset placeholder
   # as-is, so write the gate model into the config that is registered.

@@ -1640,6 +1640,18 @@ def test_studio_mode_refuses_confirmation_tokens(monkeypatch: pytest.MonkeyPatch
     assert platform.mutations() == []
 
 
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_studio_mode_treats_a_blank_confirmation_token_as_absent(monkeypatch: pytest.MonkeyPatch, blank: str) -> None:
+    platform = _ok_helix("POST", _WORKSPACES, _workspace("demo"), status=201)
+    _install_client(monkeypatch, platform.client())
+
+    response = register.nemo_api(*_CREATE_DEMO_WORKSPACE, workspace="default", confirmation_token=blank)
+
+    assert "only accepted in terminal mode" not in response
+    assert "Studio session id" in response
+    assert platform.mutations() == []
+
+
 def test_terminal_write_previews_then_runs_once_confirmed(monkeypatch: pytest.MonkeyPatch, terminal_mode: None) -> None:
     platform = _ok_helix("POST", _WORKSPACES, _workspace("demo"), status=201)
     _install_client(monkeypatch, platform.client())
@@ -1734,6 +1746,8 @@ def test_terminal_confirmation_survives_a_new_server_process(
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join(sys.path),
+        # A preview builds a client before it returns; pin one so the test does not read the user's CLI config.
+        "NHX_BASE_URL": "http://127.0.0.1:9",
         register.APPROVAL_MODE_ENV: "chat",
         register.CONFIRMATION_DIR_ENV: str(tmp_path / "confirmations"),
     }
@@ -1771,7 +1785,7 @@ def test_terminal_confirmation_is_claimed_by_exactly_one_concurrent_redeemer(ter
 
     def redeem() -> None:
         barrier.wait()
-        results.append(register._redeem_confirmation(directory, "token"))
+        results.append(register._redeem_confirmation(directory, "token", time.time()))
 
     threads = [threading.Thread(target=redeem) for _ in range(redeemers)]
     for thread in threads:
@@ -1788,8 +1802,45 @@ def test_terminal_confirmation_ignores_a_file_that_is_not_a_confirmation(termina
     directory = register._confirmation_dir()
     register._confirmation_path(directory, "token").write_text("not json")
 
-    assert register._redeem_confirmation(directory, "token") is None
+    assert register._redeem_confirmation(directory, "token", time.time()) is None
     assert list(directory.iterdir()) == []
+
+
+def test_terminal_confirmation_rejects_an_expired_file_the_prune_did_not_remove(terminal_mode: None) -> None:
+    directory = register._confirmation_dir()
+    register._store_confirmation(directory, "token", "fingerprint", 10.0)
+
+    assert register._redeem_confirmation(directory, "token", 500.0) is None
+    assert list(directory.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["[]", '"text"', '{"expires_at": "soon", "fingerprint": "x"}', '{"expires_at": 9999999999}'],
+)
+def test_terminal_confirmation_tolerates_malformed_files(terminal_mode: None, content: str) -> None:
+    directory = register._confirmation_dir()
+    register._confirmation_path(directory, "token").write_text(content)
+
+    register._prune_expired_confirmations(directory, 500.0)
+
+    assert register._redeem_confirmation(directory, "token", 500.0) is None
+
+
+def test_terminal_confirmation_prunes_unreadable_files_by_age(terminal_mode: None) -> None:
+    directory = register._confirmation_dir()
+    old = register._confirmation_path(directory, "old")
+    recent = register._confirmation_path(directory, "recent")
+    old.write_text("")
+    recent.write_text("")
+    now = time.time()
+    stale = now - register.CONFIRMATION_TTL_SECONDS - 1
+    os.utime(old, (stale, stale))
+
+    register._prune_expired_confirmations(directory, now)
+
+    assert not old.exists()
+    assert recent.exists()
 
 
 def test_terminal_confirmation_prunes_only_expired_files(terminal_mode: None) -> None:
@@ -1799,15 +1850,15 @@ def test_terminal_confirmation_prunes_only_expired_files(terminal_mode: None) ->
 
     register._prune_expired_confirmations(directory, 500.0)
 
-    assert register._redeem_confirmation(directory, "old") is None
-    assert register._redeem_confirmation(directory, "live") == "live-fingerprint"
+    assert register._redeem_confirmation(directory, "old", 500.0) is None
+    assert register._redeem_confirmation(directory, "live", 500.0) == "live-fingerprint"
 
 
 @pytest.mark.parametrize("mode", [0o755, 0o707])
 def test_terminal_confirmation_directory_rejects_access_by_others(terminal_mode: None, mode: int) -> None:
     register._confirmation_dir().chmod(mode)
 
-    with pytest.raises(RuntimeError, match="must be owned by this user"):
+    with pytest.raises(RuntimeError, match="owned by this user"):
         register._confirmation_dir()
 
 
@@ -1818,8 +1869,57 @@ def test_terminal_confirmation_directory_rejects_another_users_directory(
     other_user = os.geteuid() + 1
     monkeypatch.setattr(register, "geteuid", lambda: other_user)
 
-    with pytest.raises(RuntimeError, match="must be owned by this user"):
+    with pytest.raises(RuntimeError, match="owned by this user"):
         register._confirmation_dir()
+
+
+def test_terminal_confirmation_directory_rejects_a_symlink(terminal_mode: None, tmp_path: Path) -> None:
+    private_target = tmp_path / "elsewhere"
+    private_target.mkdir(mode=0o700)
+    link = register._confirmation_dir()
+    link.rmdir()
+    link.symlink_to(private_target)
+
+    with pytest.raises(RuntimeError, match=register.CONFIRMATION_DIR_ENV):
+        register._confirmation_dir()
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_terminal_write_treats_a_blank_confirmation_token_as_absent(
+    monkeypatch: pytest.MonkeyPatch, terminal_mode: None, blank: str
+) -> None:
+    _install_client(monkeypatch, _FakeHelix().client())
+
+    _preview(register.nemo_api(*_CREATE_DEMO_WORKSPACE, workspace="default", confirmation_token=blank))
+
+
+def test_terminal_preview_shows_the_params_that_will_run(monkeypatch: pytest.MonkeyPatch, terminal_mode: None) -> None:
+    _install_client(monkeypatch, _FakeHelix().client())
+
+    preview = _preview(
+        register.nemo_api("workspaces", "create", '{"name": "scratch", "name": "prod"}', workspace="default")
+    )
+
+    assert '"name": "prod"' in preview["summary"]
+    assert "scratch" not in preview["summary"]
+
+
+def test_terminal_guardrail_preview_includes_the_description() -> None:
+    summary = register._describe_terminal_operation(
+        "deploy_guardrail",
+        {
+            "workspace": "default",
+            "config_name": "gate",
+            "create_config": True,
+            "virtual_model_name": "gate",
+            "create_virtual_model": True,
+            "backend_model": "default/model",
+            "policy": "Block recipes.",
+            "description": "Keeps the assistant on topic",
+        },
+    )
+
+    assert "description: Keeps the assistant on topic" in summary
 
 
 def test_terminal_confirmation_reads_the_clock_while_holding_the_lock(
