@@ -15,8 +15,45 @@ One interface for every sandbox backend, so Harbor environments and Gym brokers 
 - `nhx_sandbox.core.errors`: the errors backends raise in place of their SDKs' own, and how a runner should treat each one: retry the call (`TransientBackendError`), retry the trial (`SandboxLost`, `ExecInterrupted`) or refuse the task (`UnsupportedOperation`).
 - `nhx_sandbox.core.archive`: the gzipped tar format directories move in, with safe extraction.
 - `nhx_sandbox.conformance`: `run_suite` checks a live backend against the interface's promises, including that egress is denied by default. It runs against the local backend in CI.
-- `nhx_sandbox.backends.registry`: `create_backend(name, options)` creates a backend registered by an installed package. A package registers one as `<name> = "<module>:<factory>"` under `[project.entry-points."nhx_sandbox.backends"]`, where the factory is an async function that takes the options and returns the backend. Options must not contain secrets; backends read credentials from files. nemo-helix itself registers no backends.
+- `nhx_sandbox.backends.registry`: `create_backend(name, options)` creates a backend registered by an installed package (see [Registering a backend](#registering-a-backend)). Options must not contain secrets; backends read credentials from files. nemo-helix itself registers no backends.
 - `nhx_sandbox.backends.local:LocalProcessBackend`: sandboxes as local temporary directories. It isolates nothing and is for tests only, so it isn't registered; `create_local_backend` is an example factory that tests register themselves.
+
+### Registering a backend
+
+A backend package provides an async factory that validates its options and returns the backend. The local backend's factory is the example:
+
+```python
+# nhx_sandbox/backends/local.py
+class LocalBackendOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # reject misspelt options
+
+    base_dir: Path | None = None
+
+
+async def create_local_backend(options: Mapping[str, object]) -> LocalProcessBackend:
+    return LocalProcessBackend(base_dir=LocalBackendOptions.model_validate(options).base_dir)
+```
+
+The package then registers the factory under a name in its `pyproject.toml`:
+
+```toml
+[project.entry-points."nhx_sandbox.backends"]
+local = "nhx_sandbox.backends.local:create_local_backend"
+```
+
+Once that package is installed, any runner can create the backend by name:
+
+```python
+from nhx_sandbox.backends.registry import create_backend
+
+backend = await create_backend("local", {"base_dir": "/tmp/sandboxes"})
+try:
+    ...
+finally:
+    await backend.aclose()
+```
+
+The local backend is only meant for testing, so nemo-helix doesn't register it by default.
 
 ## Egress and OpenSandbox
 
