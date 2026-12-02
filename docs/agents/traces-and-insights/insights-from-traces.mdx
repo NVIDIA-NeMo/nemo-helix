@@ -182,8 +182,7 @@ Standalone Compass writes `insights.yml` as a YAML list of findings:
 ```
 
 Compass calls a finding's heading `name`; the importer copies it to the
-persisted Helix Insight's `title`. This is a field mapping, not a difference
-between YAML list and mapping roots. A record can also supply `title` directly;
+persisted Helix Insight's `title`. A record can also supply `title` directly;
 if both fields are present, `title` takes precedence. `description` is required.
 
 The importer also accepts Helix's mirrored Insights files, which wrap the list
