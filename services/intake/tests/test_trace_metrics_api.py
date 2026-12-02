@@ -3,13 +3,17 @@
 
 """Trace metrics API tests."""
 
+import json
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 from nhx.intake.spans.api import trace_metrics, traces
+from nhx.intake.spans.api.dependencies import get_spans_service, require_workspace_access
 from nhx.intake.spans.api.trace_metrics import (
     _default_started_at_window,
     _validate_query_params,
@@ -179,6 +183,41 @@ def _api_routes(routes: Iterable[object]) -> Iterator[APIRoute]:
         included = getattr(route, "original_router", None)
         if included is not None:
             yield from _api_routes(included.routes)
+
+
+@pytest.mark.parametrize(
+    "params,expected,status_code",
+    [
+        ({"filter[attributes][in]": "relay"}, {"in": "relay"}, 200),
+        ({"filter": json.dumps({"attributes": {"$eq": "relay"}})}, {"$eq": "relay"}, 200),
+        (
+            {"filter[attributes][label.source]": "relay", "filter[attributes][label.task]": "pick-place"},
+            {"label.source": "relay", "label.task": "pick-place"},
+            200,
+        ),
+        ({"filter": json.dumps({"attributes": {"label": {"source": "relay"}}})}, {}, 400),
+    ],
+)
+def test_metrics_route_uses_the_same_attribute_parser_as_trace_list(params, expected, status_code) -> None:
+    app = FastAPI()
+    app.include_router(trace_metrics.router)
+    service = AsyncMock()
+    service.trace_metrics.return_value = []
+    app.dependency_overrides[get_spans_service] = lambda: service
+    app.dependency_overrides[require_workspace_access] = lambda: None
+
+    with TestClient(app) as client:
+        response = client.get("/v2/workspaces/workspace-a/traces/metrics", params=params)
+
+    assert response.status_code == status_code, response.text
+    if status_code == 400:
+        service.trace_metrics.assert_not_awaited()
+        return
+    service.trace_metrics.assert_awaited_once()
+    filters = service.trace_metrics.await_args.kwargs["filters"]
+    assert {item.key: item.value for item in filters.raw_attribute_filters} == expected
+    assert filters.workspace == "workspace-a"
+    assert filters.started_at_gte is not None
 
 
 def test_metrics_route_documents_its_error_responses() -> None:
