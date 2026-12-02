@@ -295,7 +295,7 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
     assert response.status_code == 200
     assert response.content == b""
     assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
-    assert response.headers["X-NHX-Actor-Aliases"] == "writer@example.com"
+    assert response.headers["X-NHX-Actor-Aliases"] == "writer@example.com,access-key:ak_writer"
     assert response.headers["X-NHX-Scopes"] == "models:write"
     resolver.assert_awaited_once()
 

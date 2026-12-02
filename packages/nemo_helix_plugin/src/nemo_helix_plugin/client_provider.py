@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from nemo_helix_plugin.auth import RuntimePrincipal
+from nemo_helix_plugin.auth.access_keys.types import aliases_with_access_key
 from nemo_helix_plugin.client.auth import AsyncFromSyncTokenProvider, EnvAccessToken, TokenProvider
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.constants import (
@@ -154,8 +155,10 @@ def _build_headers(
             headers["X-NHX-Principal-Id"] = principal["id"]
             if principal.get("account_id"):
                 headers["X-NHX-Actor-Account-Id"] = principal["account_id"]
-            if principal.get("authz_aliases"):
-                headers["X-NHX-Actor-Aliases"] = ",".join(principal["authz_aliases"])
+            if actor_aliases := aliases_with_access_key(
+                principal.get("authz_aliases") or [], principal.get("access_key_jti")
+            ):
+                headers["X-NHX-Actor-Aliases"] = ",".join(actor_aliases)
             if principal.get("email"):
                 headers["X-NHX-Principal-Email"] = principal["email"]
             if principal.get("groups"):
@@ -168,8 +171,10 @@ def _build_headers(
                     headers["X-NHX-Principal-On-Behalf-Of-Groups"] = ",".join(principal["on_behalf_of_groups"])
                 if principal.get("on_behalf_of_account_id"):
                     headers["X-NHX-Subject-Account-Id"] = principal["on_behalf_of_account_id"]
-                if principal.get("on_behalf_of_authz_aliases"):
-                    headers["X-NHX-Subject-Aliases"] = ",".join(principal["on_behalf_of_authz_aliases"])
+                if subject_aliases := aliases_with_access_key(
+                    principal.get("on_behalf_of_authz_aliases") or [], principal.get("on_behalf_of_access_key_jti")
+                ):
+                    headers["X-NHX-Subject-Aliases"] = ",".join(subject_aliases)
 
     if on_behalf_of is not None:
         # An explicit override wins over any on-behalf-of delegation carried by
@@ -196,12 +201,15 @@ def _delegated_principal_headers(on_behalf_of: str | RuntimePrincipal) -> dict[s
         headers["X-NHX-Principal-On-Behalf-Of-Email"] = effective.email
     if effective.account_id:
         headers["X-NHX-Subject-Account-Id"] = effective.account_id
-    if effective.authz_aliases:
-        headers["X-NHX-Subject-Aliases"] = ",".join(effective.authz_aliases)
+    # getattr: principals from an older nhx-common have no access_key_jti.
+    if subject_aliases := aliases_with_access_key(effective.authz_aliases, getattr(effective, "access_key_jti", None)):
+        headers["X-NHX-Subject-Aliases"] = ",".join(subject_aliases)
     return headers
 
 
-def _effective_on_behalf_of(principal: dict[str, Any]) -> tuple[str, list[str], str | None, str | None, list[str]]:
+def _effective_on_behalf_of(
+    principal: dict[str, Any],
+) -> tuple[str, list[str], str | None, str | None, list[str], str | None]:
     """Collapse an env principal to its acting identity (id, groups, email).
 
     Mirrors :pyattr:`nhx.common.auth.Principal.effective_principal`: if the job
@@ -215,6 +223,7 @@ def _effective_on_behalf_of(principal: dict[str, Any]) -> tuple[str, list[str], 
             principal.get("on_behalf_of_email"),
             principal.get("on_behalf_of_account_id"),
             list(principal.get("on_behalf_of_authz_aliases") or []),
+            principal.get("on_behalf_of_access_key_jti"),
         )
     return (
         principal["id"],
@@ -222,6 +231,7 @@ def _effective_on_behalf_of(principal: dict[str, Any]) -> tuple[str, list[str], 
         principal.get("email"),
         principal.get("account_id"),
         list(principal.get("authz_aliases") or []),
+        principal.get("access_key_jti"),
     )
 
 
@@ -243,7 +253,7 @@ def _build_task_headers(service_name: str) -> dict[str, str]:
             service_name,
         )
         return headers
-    obo_id, obo_groups, obo_email, obo_account_id, obo_aliases = _effective_on_behalf_of(principal)
+    obo_id, obo_groups, obo_email, obo_account_id, obo_aliases, obo_access_key_jti = _effective_on_behalf_of(principal)
     headers["X-NHX-Principal-On-Behalf-Of"] = obo_id
     if obo_groups:
         headers["X-NHX-Principal-On-Behalf-Of-Groups"] = ",".join(obo_groups)
@@ -251,8 +261,8 @@ def _build_task_headers(service_name: str) -> dict[str, str]:
         headers["X-NHX-Principal-On-Behalf-Of-Email"] = obo_email
     if obo_account_id:
         headers["X-NHX-Subject-Account-Id"] = obo_account_id
-    if obo_aliases:
-        headers["X-NHX-Subject-Aliases"] = ",".join(obo_aliases)
+    if subject_aliases := aliases_with_access_key(obo_aliases, obo_access_key_jti):
+        headers["X-NHX-Subject-Aliases"] = ",".join(subject_aliases)
     return headers
 
 

@@ -18,6 +18,7 @@ from typing import Protocol
 
 import httpx
 from httpx._types import TimeoutTypes
+from nemo_helix_plugin.auth.access_keys.types import aliases_with_access_key
 from nemo_helix_plugin.client.auth import AsyncClientTokenProvider, AsyncFromSyncTokenProvider, TokenProvider
 from nemo_helix_plugin.client.client import NemoClientRuntime
 from nemo_helix_plugin.client.constants import (
@@ -353,8 +354,10 @@ def delegated_principal_headers(principal: str | Principal) -> dict[str, str]:
         headers[PRINCIPAL_OBO_EMAIL_HEADER] = effective_principal.email
     if effective_principal.account_id:
         headers[SUBJECT_ACCOUNT_ID_HEADER] = effective_principal.account_id
-    if effective_principal.authz_aliases:
-        headers[SUBJECT_ALIASES_HEADER] = ",".join(effective_principal.authz_aliases)
+    if subject_aliases := aliases_with_access_key(
+        effective_principal.authz_aliases, effective_principal.access_key_jti
+    ):
+        headers[SUBJECT_ALIASES_HEADER] = ",".join(subject_aliases)
     return headers
 
 

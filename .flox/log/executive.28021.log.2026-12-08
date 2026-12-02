@@ -1,0 +1,10 @@
+2026-12-08T17:39:04.739773Z  INFO flox_activations::cli::executive: ExecutiveArgs { dot_flox_path: "/Users/anesterenko/Platform.worktrees/anesterenko-allow-workspace-admins-to-create-service-scoped-access-keys/.flox", executive_ctx: "/Users/anesterenko/.cache/flox/run/activations/b9dbf89a-anesterenko-allow-workspace-admins-to-create-service-scoped-access-keys/dpi3wwp7j768xr6wnvvx2jrfhknh1ndf-environment-dev.1796751544725/executive_ctx_wgsRlb" }
+2026-12-08T17:39:04.749867Z  INFO flox_activations::cli::executive: sending SIGUSR1 to parent 28010
+2026-12-08T17:39:04.749912Z  INFO flox_activations::cli::executive: starting monitoring loop
+2026-12-08T17:39:04.749911Z  INFO flox_activations::cli::executive::log_gc: still watching, woof woof
+2026-12-08T17:40:38.249162Z  INFO monitoring: flox_core::activations: detaching terminated PID pid=28010
+2026-12-08T17:40:38.249243Z  INFO monitoring: flox_activations::cli::executive: running cleanup after all PIDs terminated
+2026-12-08T17:40:38.249254Z  INFO monitoring: flox_activations::cli::executive: running cleanup
+2026-12-08T17:40:38.249523Z  INFO monitoring: flox_activations::cli::executive: did not shut down process-compose reason="no socket"
+2026-12-08T17:40:38.251329Z  INFO monitoring: flox_activations::cli::executive: finished cleanup
+2026-12-08T17:40:38.251666Z  INFO flox_activations::cli::executive: executive exiting: Ok(())
