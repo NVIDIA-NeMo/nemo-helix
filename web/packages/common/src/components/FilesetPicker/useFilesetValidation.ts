@@ -6,6 +6,7 @@ import type {
   FieldMapping,
 } from '@nemo/common/src/components/FilesetPicker/fieldMapping';
 import { runFilesetChecks } from '@nemo/common/src/components/FilesetPicker/runFilesetChecks';
+import { useUploadRevision } from '@nemo/common/src/components/FilesetPicker/useUploadRevision';
 import type {
   FilesetCheckResult,
   FilesetValidationCheck,
@@ -72,16 +73,7 @@ export const useFilesetValidation = ({
     latest.current = { checks, fileset, files, file, rows, mapping, readSample };
   });
 
-  // An upload can change content without changing path or size, so the end of every upload counts
-  // as a change. Bumped while rendering so it lands with the new listing and the recheck runs once.
-  const [uploadRevision, setUploadRevision] = useState(0);
-  const [wasUploading, setWasUploading] = useState(uploading);
-  if (wasUploading !== uploading) {
-    setWasUploading(uploading);
-    if (!uploading) {
-      setUploadRevision((revision) => revision + 1);
-    }
-  }
+  const uploadRevision = useUploadRevision(uploading);
 
   // A new rows array is new content, so it counts as a change. Bumped while rendering, like the
   // upload revision, so a pass for earlier rows is never reported as current for the new ones.

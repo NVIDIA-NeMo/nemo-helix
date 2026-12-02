@@ -1,11 +1,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type {
-  FieldMapping,
-  SampleRow,
+import {
+  autoSelectMapping,
+  detectColumns,
+  type FieldMapping,
+  type SampleRow,
 } from '@nemo/common/src/components/FilesetPicker/fieldMapping';
+import { useUploadRevision } from '@nemo/common/src/components/FilesetPicker/useUploadRevision';
 import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+/** What belongs to one selection `key`: the explicit choices and the loaded rows. */
+interface State {
+  key: string | null;
+  choices: FieldMapping;
+  rows: readonly SampleRow[] | undefined;
+}
 
 export interface UseFieldMappingOptions {
   /** Required columns the form declares, e.g. ['input', 'reference']. */
@@ -32,7 +43,78 @@ export interface UseFieldMappingResult {
   setColumn: (requiredColumn: string, sourceColumn: string) => void;
 }
 
-export const useFieldMapping = (options: UseFieldMappingOptions): UseFieldMappingResult => {
-  void options;
-  throw new Error('not implemented');
+/**
+ * Reads the chosen file's sample rows and tracks which source column feeds each required column.
+ *
+ * The rows and the explicit choices belong to one selection: the upload revision, fileset, file
+ * path and size, and required columns. Changing any of them, including deselecting the file, drops
+ * the rows, columns and choices in the same render, so nothing from the old selection is ever
+ * shown. Re-selecting a file starts fresh. A new `file` object, `requiredColumns` array or
+ * `readSampleRows` function with the same contents changes nothing. While `uploading` nothing
+ * resets; the end of an upload does, because the file's content may have changed.
+ */
+export const useFieldMapping = ({
+  requiredColumns,
+  fileset,
+  file,
+  uploading = false,
+  readSampleRows,
+}: UseFieldMappingOptions): UseFieldMappingResult => {
+  const latest = useRef({ file, readSampleRows });
+  useEffect(() => {
+    latest.current = { file, readSampleRows };
+  });
+
+  const uploadRevision = useUploadRevision(uploading);
+  const active = !!file && requiredColumns.length > 0;
+  const key = active
+    ? JSON.stringify([
+        uploadRevision,
+        fileset?.workspace,
+        fileset?.name,
+        file.path,
+        file.size,
+        requiredColumns,
+      ])
+    : null;
+
+  // Reset while rendering, like the upload revision, so the first render after a selection change
+  // already has no rows or choices. Ignoring state from another key would let a deselected file's
+  // old choices come back when it is chosen again.
+  const [state, setState] = useState<State>({ key, choices: {}, rows: undefined });
+  if (state.key !== key) {
+    setState({ key, choices: {}, rows: undefined });
+  }
+
+  useEffect(() => {
+    const { file: readFile, readSampleRows: read } = latest.current;
+    if (key === null || !readFile) return;
+    const controller = new AbortController();
+    // A failed read counts as an empty file, which the form reports as missing columns.
+    read(readFile.path, controller.signal).then(
+      (rows) => finish(rows),
+      () => finish([])
+    );
+    function finish(rows: readonly SampleRow[]) {
+      if (!controller.signal.aborted) {
+        setState((current) => (current.key === key ? { ...current, rows } : current));
+      }
+    }
+    return () => controller.abort();
+  }, [key]);
+
+  const { rows, choices } = state;
+  const columns = useMemo(() => (rows ? detectColumns(rows) : []), [rows]);
+  const mapping = useMemo(
+    () => ({ ...autoSelectMapping(requiredColumns, columns), ...choices }),
+    [requiredColumns, columns, choices]
+  );
+  const setColumn = useCallback((requiredColumn: string, sourceColumn: string) => {
+    setState((current) => ({
+      ...current,
+      choices: { ...current.choices, [requiredColumn]: sourceColumn },
+    }));
+  }, []);
+
+  return { active, rows, columns, isLoadingRows: active && rows === undefined, mapping, setColumn };
 };
