@@ -17,6 +17,7 @@ import typing
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from os import geteuid
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
@@ -70,6 +71,10 @@ CONFIRMATION_TTL_SECONDS = 600.0
 CONFIRMATION_DIR_ENV = "ASSISTANT_CONFIRMATION_DIR"
 
 _clients: dict[str, NemoClient] = {}
+# REVIEW: the failure counters below live in this process's memory. Fabric starts a new MCP server process
+# for each tool call, so in a terminal deployment they reset every call and the error and validation lockouts
+# never trip. Move them to the confirmation directory's file store, or derive them from the platform, before
+# relying on them in a terminal.
 _api_error_streaks: dict[str, int] = {}
 _guardrail_check_failures: dict[str, int] = {}
 _guardrail_check_failed_at: dict[str, float] = {}
@@ -137,6 +142,11 @@ def _confirmation_dir() -> Path:
     """
     root = Path(os.environ.get(CONFIRMATION_DIR_ENV) or tempfile.gettempdir()) / "nemo-studio-assistant-confirmations"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # The default location is a predictable path in a shared temp directory, so refuse a directory that
+    # another user created or that others can write to: they could delete pending confirmations.
+    status = root.stat()
+    if status.st_uid != geteuid() or status.st_mode & 0o077:
+        raise RuntimeError(f"confirmation directory {root} must be owned by this user and not accessible to others")
     return root
 
 
@@ -173,6 +183,9 @@ def _redeem_confirmation(directory: Path, token: str) -> str | None:
         return None
     try:
         return str(json.loads(claimed.read_text())["fingerprint"])
+    except (OSError, ValueError, KeyError):
+        # An expired claim pruned by another process, or a file that is not one of ours: nothing to redeem.
+        return None
     finally:
         claimed.unlink(missing_ok=True)
 
@@ -1381,7 +1394,8 @@ def nemo_api(
             with _state_lock:
                 _guardrail_check_failures.pop(error_key, None)
                 _guardrail_check_failed_at.pop(error_key, None)
-        _api_error_streaks.pop(error_key, None)
+        with _state_lock:
+            _api_error_streaks.pop(error_key, None)
         return json.dumps(_serialize(result), indent=2, default=str)
     except Exception as exc:
         error_key = _api_error_key(workspace or "", studio_session_id)

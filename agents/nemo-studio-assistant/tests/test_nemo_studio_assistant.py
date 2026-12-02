@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -1758,6 +1760,66 @@ def test_terminal_confirmation_directory_never_holds_a_usable_token(
     assert token not in stored[0].name
     assert token not in stored[0].read_text()
     assert stored[0].stat().st_mode & 0o077 == 0
+
+
+def test_terminal_confirmation_is_claimed_by_exactly_one_concurrent_redeemer(terminal_mode: None) -> None:
+    directory = register._confirmation_dir()
+    register._store_confirmation(directory, "token", "fingerprint", time.time() + 60)
+    redeemers = 8
+    barrier = threading.Barrier(redeemers)
+    results: list[str | None] = []
+
+    def redeem() -> None:
+        barrier.wait()
+        results.append(register._redeem_confirmation(directory, "token"))
+
+    threads = [threading.Thread(target=redeem) for _ in range(redeemers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert results.count("fingerprint") == 1
+    assert results.count(None) == redeemers - 1
+    assert list(directory.iterdir()) == []
+
+
+def test_terminal_confirmation_ignores_a_file_that_is_not_a_confirmation(terminal_mode: None) -> None:
+    directory = register._confirmation_dir()
+    register._confirmation_path(directory, "token").write_text("not json")
+
+    assert register._redeem_confirmation(directory, "token") is None
+    assert list(directory.iterdir()) == []
+
+
+def test_terminal_confirmation_prunes_only_expired_files(terminal_mode: None) -> None:
+    directory = register._confirmation_dir()
+    register._store_confirmation(directory, "old", "stale-fingerprint", 10.0)
+    register._store_confirmation(directory, "live", "live-fingerprint", 1000.0)
+
+    register._prune_expired_confirmations(directory, 500.0)
+
+    assert register._redeem_confirmation(directory, "old") is None
+    assert register._redeem_confirmation(directory, "live") == "live-fingerprint"
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o707])
+def test_terminal_confirmation_directory_rejects_access_by_others(terminal_mode: None, mode: int) -> None:
+    register._confirmation_dir().chmod(mode)
+
+    with pytest.raises(RuntimeError, match="must be owned by this user"):
+        register._confirmation_dir()
+
+
+def test_terminal_confirmation_directory_rejects_another_users_directory(
+    monkeypatch: pytest.MonkeyPatch, terminal_mode: None
+) -> None:
+    register._confirmation_dir()
+    other_user = os.geteuid() + 1
+    monkeypatch.setattr(register, "geteuid", lambda: other_user)
+
+    with pytest.raises(RuntimeError, match="must be owned by this user"):
+        register._confirmation_dir()
 
 
 def test_terminal_confirmation_reads_the_clock_while_holding_the_lock(
