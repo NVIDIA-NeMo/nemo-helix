@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Creating backends by name, so a runner configured with a name gets the backend an installed package registered."""
+"""Tests for creating sandbox backends by name from the ``nhx_sandbox.backends`` entry-point group."""
 
 from __future__ import annotations
 
@@ -22,13 +22,13 @@ RECEIVED_OPTIONS: list[Mapping[str, Any]] = []
 
 
 async def create_recording_backend(options: Mapping[str, Any]) -> LocalProcessBackend:
-    """A factory registered under a test name, which records the options it was given."""
+    """A test factory that records the options it receives."""
     RECEIVED_OPTIONS.append(options)
     return LocalProcessBackend()
 
 
 async def create_wrong_type(options: Mapping[str, Any]) -> object:
-    """A broken factory, as a buggy third-party package might register."""
+    """A broken factory that returns something other than a backend."""
     return object()
 
 
@@ -36,12 +36,12 @@ NOT_A_FACTORY = "a registration that points at data, not a function"
 
 
 def create_synchronously(options: Mapping[str, Any]) -> LocalProcessBackend:
-    """A factory that forgot to be async, which would otherwise fail with an error that doesn't name it."""
+    """A broken factory that isn't async."""
     return LocalProcessBackend()
 
 
 def _registering(monkeypatch: pytest.MonkeyPatch, *registrations: tuple[str, str]) -> None:
-    """Make the group hold exactly ``registrations``, as (name, target) pairs, whatever is really installed."""
+    """Replace the installed entry points with ``registrations``, given as (name, target) pairs."""
     found = [EntryPoint(name=name, value=value, group=ENTRY_POINT_GROUP) for name, value in registrations]
     monkeypatch.setattr(registry, "entry_points", lambda group: [ep for ep in found if ep.group == group])
 
@@ -50,8 +50,7 @@ LOCAL = ("local", "nhx_sandbox.backends.local:create_local_backend")
 
 
 def test_nemo_helix_registers_no_backend_of_its_own() -> None:
-    """Read from the real installed metadata: the local backend runs commands on the host, so no install of
-    nemo-helix may let a job select it by name."""
+    """Checks the real installed metadata: the local backend runs on the host and must never be selectable."""
     assert "local" not in backend_names()
 
 
@@ -70,7 +69,7 @@ async def test_a_registered_backend_is_created_by_name_with_its_options(
 
 
 async def test_the_local_backend_refuses_an_unknown_option(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A misspelt option must fail, not leave the backend quietly using its default."""
+    """A typo in an option must fail rather than silently fall back to the default."""
     _registering(monkeypatch, LOCAL)
 
     with pytest.raises(ValueError, match="base_dirr"):
@@ -95,8 +94,7 @@ async def test_an_unknown_name_lists_what_is_installed(monkeypatch: pytest.Monke
 
 
 async def test_the_same_registration_found_twice_counts_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two distributions can register the same target, such as a bundling wheel beside the package it bundles;
-    that's one backend, not a conflict."""
+    """A bundling wheel beside the package it bundles registers the same target twice; that's not a conflict."""
     target = f"{_THIS_MODULE}:create_recording_backend"
     _registering(monkeypatch, ("recording", target), ("recording", target))
 
@@ -104,7 +102,7 @@ async def test_the_same_registration_found_twice_counts_once(monkeypatch: pytest
 
 
 async def test_two_packages_claiming_one_name_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Which one won would depend on path order, so neither is opened."""
+    """Picking one would depend on install order, so the name is refused."""
     _registering(
         monkeypatch,
         ("recording", f"{_THIS_MODULE}:create_recording_backend"),
@@ -116,7 +114,7 @@ async def test_two_packages_claiming_one_name_are_refused(monkeypatch: pytest.Mo
 
 
 async def test_a_conflict_on_another_name_doesnt_break_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two unrelated packages fighting over ``other`` must not stop anyone using ``recording``."""
+    """A conflict over ``other`` must not affect ``recording``."""
     _registering(
         monkeypatch,
         ("recording", f"{_THIS_MODULE}:create_recording_backend"),
@@ -144,7 +142,7 @@ async def test_a_registration_that_does_not_produce_a_backend_is_refused(
 async def test_a_backend_that_cant_be_loaded_is_named_in_the_error(
     monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
-    """A missing SDK otherwise surfaces as a bare import error that doesn't say which backend needed it."""
+    """The error names the backend and keeps the original import error as its cause."""
     _registering(monkeypatch, ("remote", target))
 
     with pytest.raises(ImportError, match=r"'remote'.*could not be loaded") as raised:

@@ -252,7 +252,7 @@ class LocalProcessBackend:
 
 
 class LocalBackendOptions(BaseModel):
-    """The options ``create_local_backend`` accepts. Unknown ones are refused, so a typo isn't silently ignored."""
+    """Options for ``create_local_backend``. Unknown keys are rejected so typos don't go unnoticed."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -263,10 +263,10 @@ class LocalBackendOptions(BaseModel):
 
 
 async def create_local_backend(options: Mapping[str, object]) -> LocalProcessBackend:
-    """A backend factory in the shape ``nhx_sandbox.backends`` entry points take, for tests and as a reference.
+    """An example backend factory, used by tests.
 
-    It is deliberately not registered: this backend runs commands on the host, so a job must never be
-    able to select it by name. Tests that need it by name register it themselves.
+    Deliberately not registered as an entry point: this backend runs commands directly on the host, so
+    no job should be able to select it by name.
 
     Raises:
         ValueError: An option is unknown or invalid.
