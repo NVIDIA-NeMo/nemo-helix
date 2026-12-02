@@ -11,7 +11,10 @@ import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platf
 import { useEffect, useRef, useState } from 'react';
 
 export interface UseFilesetValidationOptions {
-  /** Checks to run. Safe to pass a new array each render; only the ids and scopes are tracked. */
+  /**
+   * Checks to run. A new array each render still re-renders the hook, but it does not restart the
+   * checks: a run restarts only when a check's id or scope changes.
+   */
   checks: readonly FilesetValidationCheck[];
   fileset?: FilesetOutput;
   /** The fileset's file listing. Leave undefined while it hasn't loaded, so nothing runs. */
