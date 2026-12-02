@@ -33,7 +33,10 @@ import {
   UploadTrigger,
 } from '@nvidia/foundations-react-core';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
-import { useCreateAgentFromGitHub } from '@studio/api/agents/useCreateAgentFromGitHub';
+import {
+  AgentConfigNotFoundError,
+  useCreateAgentFromRepository,
+} from '@studio/api/agents/useCreateAgentFromRepository';
 import { useCreateAgentFromUpload } from '@studio/api/agents/useCreateAgentFromUpload';
 import { type DeployOnCreatePlan, useDeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
 import { CodingAgentPromptEditor } from '@studio/components/CodingAgentPromptEditor';
@@ -51,6 +54,7 @@ import {
   type GitHubAgentSource,
   agentNameFromSource,
   formatGitHubSource,
+  githubStorageConfig,
   githubTokenSecretDefaults,
   parseGitHubSource,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/github';
@@ -92,6 +96,14 @@ import {
 } from 'react';
 import { Controller, type SubmitHandler, useForm, useWatch } from 'react-hook-form';
 
+// Select values cannot be empty, so the repository root needs a stand-in.
+const ROOT_AGENT_PATH = '.';
+
+interface DiscoveredAgents {
+  repository: string;
+  paths: readonly string[];
+}
+
 export const NewAgentModal: FC<NewAgentModalProps> = ({
   open,
   onClose,
@@ -121,6 +133,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }
   const [isSecretModalOpen, setSecretModalOpen] = useState(false);
   const [repoBlurred, setRepoBlurred] = useState(false);
+  const [discoveredAgents, setDiscoveredAgents] = useState<DiscoveredAgents | null>(null);
   const [tracedAgent, setTracedAgent] = useState('');
   const [uploadNeedsModel, setUploadNeedsModel] = useState(false);
   // GitHub's agent.yaml is only read during registration, so the need surfaces as that attempt's error.
@@ -151,7 +164,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     error: repoError,
     isPending: isImporting,
     reset: resetRepoMutation,
-  } = useCreateAgentFromGitHub({ onSuccess: onAgentCreated });
+  } = useCreateAgentFromRepository({ onSuccess: onAgentCreated });
 
   const isPending = isUploading || isImporting;
   const onUploadTab = tab === 'upload';
@@ -218,6 +231,16 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     : uploadNeedsModel;
   // Held back until the field is left, so the message is not a running commentary on typing.
   const repoFieldError = errors.repoUrl?.message ?? (repoBlurred ? parsedRepo.problem : undefined);
+
+  const repositoryWithoutPath = repoSource
+    ? formatGitHubSource({ ...repoSource, path: '' })
+    : undefined;
+  const agentPaths =
+    discoveredAgents && discoveredAgents.repository === repositoryWithoutPath
+      ? discoveredAgents.paths
+      : [];
+  const currentPath = repoSource?.path ?? '';
+
   // Derived, not stored: an armed replace targets one fileset, so editing the name
   // disarms it in the same render rather than one render later.
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === agentPreview;
@@ -233,6 +256,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setSelectionError(undefined);
     setReplaceArmedFor(null);
     setRepoBlurred(false);
+    setDiscoveredAgents(null);
     setTracedAgent('');
     setUploadNeedsModel(false);
     setModelRequiredForRepo(null);
@@ -307,6 +331,19 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setValue('name', agentNameFromSource(repoSource), { shouldValidate: true });
   };
 
+  const chooseAgentPath = (value: string) => {
+    if (!repoSource) {
+      return;
+    }
+    const chosen = { ...repoSource, path: value === ROOT_AGENT_PATH ? '' : value };
+    const name = watchedName?.trim();
+    if (!name || name === agentNameFromSource(repoSource)) {
+      setValue('name', agentNameFromSource(chosen), { shouldValidate: true });
+    }
+    setValue('repoUrl', formatGitHubSource(chosen), { shouldValidate: true });
+    resetRepoMutation();
+  };
+
   const rejectOversized = (count: number): boolean => {
     const oversized = tooManyPickedFiles(count);
     if (!oversized) return false;
@@ -365,8 +402,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         await createAgentFromRepo({
           workspace,
           name,
-          source: repoSource,
-          secretName: formData.secretKey?.trim() || undefined,
+          storage: githubStorageConfig(repoSource, formData.secretKey?.trim() || undefined),
+          sourceLabel: formatGitHubSource(repoSource),
           defaultModel,
           replaceOrphanedFileset: replaceOrphan,
         });
@@ -384,6 +421,13 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       setReplaceArmedFor(error instanceof AgentSpecFilesetOrphanError ? name : null);
       if (error instanceof DefaultModelRequiredError && onGitHubTab) {
         setModelRequiredForRepo(repoKey);
+      }
+      if (error instanceof AgentConfigNotFoundError && repoSource) {
+        const root = repoSource.path;
+        setDiscoveredAgents({
+          repository: formatGitHubSource({ ...repoSource, path: '' }),
+          paths: error.directories.map((directory) => (root ? `${root}/${directory}` : directory)),
+        });
       }
     }
   };
@@ -599,6 +643,21 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   slotError: errors.secretKey?.message,
                 }}
               />
+              {agentPaths.length > 0 ? (
+                <FormField slotLabel="Agent directory">
+                  <Select
+                    aria-label="Agent directory"
+                    value={agentPaths.includes(currentPath) ? currentPath || ROOT_AGENT_PATH : ''}
+                    onValueChange={chooseAgentPath}
+                    disabled={isPending}
+                    placeholder="Select an agent directory"
+                    items={agentPaths.map((path) => ({
+                      value: path || ROOT_AGENT_PATH,
+                      children: path || 'Repository root',
+                    }))}
+                  />
+                </FormField>
+              ) : null}
               <ControlledTextInput
                 useControllerProps={{ control, name: 'name' }}
                 label="Name"
