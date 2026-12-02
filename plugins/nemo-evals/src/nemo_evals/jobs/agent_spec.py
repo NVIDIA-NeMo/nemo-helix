@@ -294,9 +294,12 @@ class HarborBuiltinAgentSource(BaseModel):
     @model_validator(mode="after")
     def _agent_takes_its_mcp_servers(self) -> Self:
         require_unique_mcp_server_names(self.mcp_servers)
+        # Reading an agent's capabilities imports its module, so only a source that needs them pays for it.
+        if not self.mcp_servers:
+            return self
         capabilities = harbor_agent_capabilities(self.name)
         # An unknown name is not a built-in agent: the run refuses the name itself.
-        if self.mcp_servers and capabilities is not None and not capabilities.mcp_servers:
+        if capabilities is not None and not capabilities.mcp_servers:
             raise ValueError(f"Harbor agent {self.name!r} doesn't support MCP servers; remove `mcp_servers`")
         return self
 

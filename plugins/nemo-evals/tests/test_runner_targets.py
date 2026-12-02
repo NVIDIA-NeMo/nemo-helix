@@ -172,6 +172,17 @@ def test_a_built_in_agents_mcp_servers_travel_on_its_source(tmp_path):
         runner_to_target(runner(agent_name="oracle"))
 
 
+def test_an_agent_given_no_mcp_servers_is_not_asked_what_it_supports(monkeypatch):
+    """Reading an agent's capabilities imports its module, which a source that gives it nothing must not pay for."""
+
+    def lookup(name: str) -> None:
+        raise ImportError(f"the module of {name} was imported")
+
+    monkeypatch.setattr("nemo_evals.jobs.agent_spec.harbor_agent_capabilities", lookup)
+
+    assert HarborBuiltinAgentSource(name="terminus-2").mcp_servers == []
+
+
 def test_harbor_unset_trial_concurrency_stays_optional_on_the_wire():
     target = runner_to_target(HarborAgentTaskRunner(config=HarborRuntimeConfig(agent_name="oracle")))
     assert isinstance(target, HarborRunnerTarget)

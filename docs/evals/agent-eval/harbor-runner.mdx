@@ -778,8 +778,8 @@ agent gets them on top of the servers its task declares; a server named like a t
   container can reach. A task that restricts network access must allow the host itself. On
   Kubernetes, the run's sandbox profile must allow it too; see
   [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
-- The agent must support MCP servers. `oracle`, `nop` and `aider` don't, and submit refuses a run
-  that gives them one.
+- The agent must support MCP servers. Some don't, for example `oracle`, `nop` and `aider`, and submit
+  refuses a run that gives one of them a server.
 
 In a standalone SDK run, set them on the config: `HarborRuntimeConfig(mcp_servers=[...])`. There they
 apply to whichever agent the config selects.
