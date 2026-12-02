@@ -63,7 +63,7 @@ export const usePackageAgent = ({
     enabled: enabled && !jobName,
   });
 
-  const activeJobName = jobName ?? lastJob.data?.name;
+  const activeJobName = jobName ?? (enabled ? lastJob.data?.name : undefined);
 
   const submit = useMutation({
     mutationFn: (input: Omit<PackageAgentInput, 'agent'> = {}) =>
