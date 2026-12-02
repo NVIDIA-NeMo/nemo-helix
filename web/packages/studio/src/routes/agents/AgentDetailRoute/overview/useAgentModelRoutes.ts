@@ -22,16 +22,19 @@ export interface AgentModelRoute {
 
 export const useAgentModelRoutes = (workspace: string, modelNames: string[]): AgentModelRoute[] => {
   const hasModels = modelNames.length > 0 && !!workspace;
-  const { data: workspaceProviders } = useModelsListProviders(
+  const loadsDefaultProviders = hasModels && workspace !== DEFAULT_NAMESPACE;
+  const { data: workspaceProviders, isPending: workspaceProvidersPending } = useModelsListProviders(
     workspace,
     { page_size: DEFAULT_LARGE_PAGE_SIZE },
     { query: { enabled: hasModels } }
   );
-  const { data: defaultProviders } = useModelsListProviders(
+  const { data: defaultProviders, isPending: defaultProvidersPending } = useModelsListProviders(
     DEFAULT_NAMESPACE,
     { page_size: DEFAULT_LARGE_PAGE_SIZE },
-    { query: { enabled: hasModels && workspace !== DEFAULT_NAMESPACE } }
+    { query: { enabled: loadsDefaultProviders } }
   );
+  const providersPending =
+    workspaceProvidersPending || (loadsDefaultProviders && defaultProvidersPending);
 
   const candidates = [
     ...new Map(
@@ -40,19 +43,26 @@ export const useAgentModelRoutes = (workspace: string, modelNames: string[]): Ag
         .map((candidate): [string, ModelEntityRef] => [getModelEntityKey(candidate), candidate])
     ).values(),
   ];
-  const existingModelEntityKeys = useQueries({
+  const { keys: existingModelEntityKeys, pending: entitiesPending } = useQueries({
     queries: candidates.map((candidate) =>
       getModelsGetModelQueryOptions(candidate.workspace, candidate.name, undefined, {
         query: { enabled: hasModels, retry: false },
       })
     ),
-    combine: (results) =>
-      results.flatMap((result, index) =>
+    combine: (results) => ({
+      keys: results.flatMap((result, index) =>
         result.isSuccess ? [getModelEntityKey(candidates[index])] : []
       ),
+      pending: results.some((result) => result.isPending),
+    }),
   });
 
+  const lookupsPending = providersPending || entitiesPending;
+
   return useMemo(() => {
+    if (lookupsPending) {
+      return modelNames.map((name) => ({ name }));
+    }
     const servedModelEntities = buildServedModelEntities([
       ...(workspaceProviders?.data ?? []),
       ...(workspace !== DEFAULT_NAMESPACE ? (defaultProviders?.data ?? []) : []),
@@ -63,6 +73,7 @@ export const useAgentModelRoutes = (workspace: string, modelNames: string[]): Ag
       href: getAgentModelRoute(name, workspace, servedModelEntities, existingModelEntities),
     }));
   }, [
+    lookupsPending,
     modelNames,
     workspace,
     workspaceProviders?.data,
