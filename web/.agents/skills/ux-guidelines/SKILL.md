@@ -37,6 +37,7 @@ Detailed best practices provided by the Studio UI/UX Design team.
 ### Menus
 
 - **Avoid** using icons in popover menus or `<QuickActionsMenuRoot>` items.
+- Put Delete and Remove options in the `deleteAction` prop of `<ActionsMenu>` or `<QuickActionsMenuRoot>`, never in `actions`. It renders them last, in red, below a divider. Don't set `danger` on menu items.
 
 ### Forms and Form elements
 

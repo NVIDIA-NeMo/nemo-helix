@@ -6,7 +6,8 @@
 Container image builds for NeMo Helix. You submit Dockerfiles whose build context is in a Files
 fileset. The plugin builds them with kaniko, in a sandbox pod that holds no credentials. Then it
 pushes each image to the deployment's registry, signs it with your workspace's key, and records it
-as a `ContainerImage` you can pin by digest.
+as a `ContainerImage` you can pin by digest. With the [remote backend](#remote-backend), a build
+service outside the cluster builds and publishes the images instead.
 
 **Status: proof of concept.** It runs end to end, installed with the platform's Helm chart, on minikube
 and on a shared multi-node cluster publishing to Harbor, and it has the [limitations](#limitations)
@@ -323,6 +324,7 @@ job, and each spec becomes one `ContainerImage` row.
 | `dockerfile` | Path relative to the context, or an absolute path to a file inside one of the spec's `mounts`. `..` is rejected. Defaults to `Dockerfile`. A copy takes none. |
 | `mounts` | Optional. Files the build's `RUN` instructions read that the context mustn't hold: see [Mounting files into a build](#mounting-files-into-a-build). A copy takes none. |
 | `platform` | Passed to kaniko. Defaults to `linux/amd64`. |
+| `labels` | Optional string map, passed as it is to the build service's client with `backend: remote`; the in-cluster build ignores it. `role` is `main`, the default, or `helper`, for an image that isn't a workload's main container, such as a sidecar. |
 | `output.repository`, `output.tag` | Optional. Where the image is published, within your workspace's part of the registry. Tags containing `--` or starting with `sha256-` are reserved for system tags and signatures. |
 
 A misspelt field is a `422`, never silently ignored.
@@ -417,6 +419,7 @@ service on its own permissions, so the service checks its user may read images h
 | `image_ref` | `<registry>/<repository>@<digest>`, the reference to pin. Null until the row is `ready`. |
 | `runtime_config` | How the image starts by default: its `entrypoint`, `cmd` and `working_dir`, read from the image's config when the row becomes `ready`, including what it inherits from its base image. A runtime that replaces the container's entrypoint, such as OpenSandbox, uses it to start the image's own. Null for a row completed before the builder recorded it, or whose config couldn't be read. |
 | `provenance` | The build set, revision, spec and job that produced the image, and `request_digest`, the digest of the request. `spec` is null for the unnamed spec. |
+| `labels` | The spec's `labels`, written at submit, so a reader can tell what the image was built as: `role: helper` for one built as a helper. Empty when the spec set none (`role: main` is the default and is never recorded), and on a row written before the builder recorded them. |
 
 Names come from the request:
 
@@ -657,6 +660,7 @@ Operator settings live under `builder:` in the platform config, which with the c
 
 ```yaml
 builder:
+  backend: in-cluster                            # the default; remote: see Remote backend
   registry: us-central1-docker.pkg.dev           # a host only, never host/path; http://host for plain HTTP
   repository_prefix: my-project/my-repo          # images land at <prefix>/<workspace>/...
   # The push step's platform secrets, in the submitting workspace. These are the defaults; null turns one off.
@@ -684,6 +688,9 @@ without logging in; set both or neither. With `signing_key_secret` `null`, it pu
 unsigned. Both suit a local registry rather than a shared one: anything that can reach a registry
 open to anonymous pushes can overwrite any workspace's images, and an unsigned image can be checked
 only against the digest its row records.
+
+The settings above, `sandbox` and the build profiles are the in-cluster backend's. The remote
+backend reads `default_platform` and its own `remote` section: see [Remote backend](#remote-backend).
 
 `config/minikube-values.yaml` is the quickstart's chart values. They work, but they are local-only in
 the ways their header lists, auth being off among them; don't start a shared deployment from them.
@@ -762,6 +769,63 @@ builds needs a Jobs limit per group of jobs, which Jobs doesn't offer yet.
   after it was submitted, with a `status_detail` saying to submit the next revision.
 - **The queued builds 0.10 stored** are deleted by `builder-settle`, since each holds its submitter's
   principal.
+
+## Remote backend
+
+Set `backend: remote` to have a build service outside the cluster build and publish images instead
+of the in-cluster sandboxes. The builder doesn't know which service: you supply a step image that
+holds its client.
+
+```yaml
+builder:
+  backend: remote
+  remote:
+    registry: registry.example.com      # where the service publishes (host only)
+    repository: builds/images           # images go under <repository>/<workspace>/<set>/<name>
+    per_workspace: true                 # false for a service that publishes to `repository` only
+    profile: build-remote               # Jobs cpu profile that runs the build step
+    image: registry.example.com/tools/remote-build:1.0
+    command: [remote-build]
+    credential_secret: build-service-token   # platform secret; null to use the pod's own identity
+    platforms: [linux/amd64]
+    build_timeout_seconds: 1800
+    settings: {endpoint: https://builds.example.com}   # passed as-is to the client
+```
+
+Submit returns `409` if `remote` or its profile is missing, or if a request uses a copy, `mounts`,
+an `output`, an unsupported platform, or a Dockerfile other than `Dockerfile` at the context root.
+With `per_workspace: false`, every workspace's images share `remote.repository`, so anyone who can
+pull from it can pull them all.
+
+**Writing a client.** The step image's console script calls `step_main` from
+`nemo_builder_plugin.run.remote`:
+
+```python
+def main() -> int:
+    return step_main(lambda config, credential: MyService(config.settings, credential))
+```
+
+`MyService` implements `RemoteBuildService`: `upload_context`, `start`, `status` (returning
+`Running`, `Failed` or `Succeeded`) and `cancel`. Each call must finish in bounded time. Raise
+`RetryableError` for failures worth retrying and `PermanentError` for the rest. `upload_context`
+and `start` must be safe to repeat with the same `key`. The context arrives as a `.tar.gz` of plain
+files and directories with `Dockerfile` at the root. If the service takes its own timeout, pass it
+`timeout_seconds`. `labels` are the spec's: `role: helper` marks an image such as a sidecar.
+Ignore labels you don't know.
+
+**What the driver does.** For each image still `queued` or `pending`, it uploads the context,
+starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels
+the build on timeout, on `SIGTERM`, or on any error after the start. It marks the row ready only if
+the service published to the row's own repository by digest. Images build one at a
+time, so size the profile's deadline for all of them.
+
+**Credentials and signing.** The credential comes only from the platform secret, so submit refuses
+anyone who can't read it. The step removes it from the environment before the client starts and
+masks it in logs (the exact string only). The builder doesn't push or sign remote builds; any
+signing is up to the service.
+
+**Known gaps.** Uploaded contexts aren't deleted from the service, `.dockerignore` isn't applied before upload, a failed row's `status_detail` is
+generic (the cause is in the step's log), and `Succeeded.attributes` is logged but not stored.
 
 ## Limitations
 

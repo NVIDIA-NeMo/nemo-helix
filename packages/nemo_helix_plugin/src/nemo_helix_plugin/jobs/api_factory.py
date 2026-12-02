@@ -589,7 +589,8 @@ InputToOutputTransformerAsync = Callable[
 ]
 
 # A write a transformer defers until the job is about to be created: after compile succeeds, and never
-# on a dry run. Given the canonical spec, it performs the write and returns the spec to store.
+# on a dry run. Given the canonical spec, it performs the write and returns the spec to store, which the
+# route compiles again.
 type DeferredWrite = Callable[[Any], Awaitable[Any]]
 # Registers a :data:`DeferredWrite`. A transformer that accepts a ``defer`` keyword receives one, and one
 # that accepts ``authorize`` receives the caller's :class:`RequestAuthorizer` (``None`` outside the platform).
@@ -942,6 +943,7 @@ def job_route_factory(
     jobs_list_filter: type[BaseJobsListFilter] | None = None,
     job_discriminator: str | None = None,
     legacy_job_filter: FilterOperation | None = None,
+    excluded_job_discriminator: str | None = None,
     dry_run_checks: DryRunChecks | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
@@ -969,6 +971,10 @@ def job_route_factory(
             InMemoryFilterRepository; use predicates with matching SQL/in-memory semantics.
             Unknown non-null markers never fall back to this predicate. Without it,
             unmarked records remain accessible only through core Jobs.
+        excluded_job_discriminator: Marker of another router's jobs that this router must not act on, for a
+            router that shares its source with a discriminated one but carries no marker itself. Name-scoped
+            routes treat a job with this marker as not found. Stamps nothing, so existing jobs are unaffected.
+            Lists are not filtered; scope them with a ``jobs_list_filter`` field such as ``backend``.
         job_output: The job output schema (what gets stored and returned).
             If not provided, defaults to job_input (same type for input/output).
         input_to_output: Transforms job input to job output.
@@ -1033,6 +1039,9 @@ def job_route_factory(
 
     if job_discriminator is not None and (not isinstance(job_discriminator, str) or not job_discriminator.strip()):
         raise ValueError("job_discriminator must be a non-empty string when provided")
+
+    # Name-scoped routes check collection ownership for a router that has a marker or excludes one.
+    scopes_collection = job_discriminator is not None or excluded_job_discriminator is not None
 
     # Handle job_output defaulting and validation
     job_output, input_to_output = _validate_and_resolve_job_output(job_output, job_input, input_to_output)
@@ -1140,7 +1149,9 @@ def job_route_factory(
     def _matches_job_collection(job_resp: HelixJob) -> bool:
         """Return whether a core Jobs record belongs to this generated router."""
         if job_discriminator is None:
-            return True
+            if excluded_job_discriminator is None or not isinstance(job_resp.spec, Mapping):
+                return True
+            return job_resp.spec.get(_JOB_ROUTE_DISCRIMINATOR_SPEC_KEY) != excluded_job_discriminator
         if job_resp.source != service_name or not isinstance(job_resp.spec, Mapping):
             return False
         marker = job_resp.spec.get(_JOB_ROUTE_DISCRIMINATOR_SPEC_KEY)
@@ -1184,7 +1195,7 @@ def job_route_factory(
         name: str,
     ) -> HelixJob | None:
         """Fail closed before a name-scoped route reads or mutates another job kind."""
-        if job_discriminator is None:
+        if not scopes_collection:
             return None
         job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
         if not _matches_job_collection(job_resp):
@@ -1219,7 +1230,7 @@ def job_route_factory(
         holding only the plugin permission could distinguish a matching job (later 403)
         from another collection (404), turning the guard into an inventory oracle.
         """
-        if job_discriminator is None:
+        if not scopes_collection:
             return
         workspace_path = quote(workspace, safe="")
         name_path = quote(name, safe="")
@@ -1245,9 +1256,7 @@ def job_route_factory(
     # Preserve the standalone/non-authenticated behavior of every existing,
     # non-discriminated factory route. Only collections that need a privileged
     # ownership lookup require the platform's request-scoped authorizer.
-    mutation_authorizer_dependency = (
-        get_request_authorizer if job_discriminator is not None else _noop_mutation_authorizer
-    )
+    mutation_authorizer_dependency = get_request_authorizer if scopes_collection else _noop_mutation_authorizer
 
     def from_response(job_resp: HelixJob) -> TypedJobResponse:
         if not _matches_job_collection(job_resp):
@@ -1365,20 +1374,22 @@ def job_route_factory(
                 authorize=authorize,
                 defer=deferred.append,
             )
-            platform_spec = await _compile_platform_spec(
-                platform_job_config_compiler,
-                workspace,
-                input_spec,
-                job_spec,
-                entity_client,
-                job_name,
-                service_name,
-                async_client,
-                submit_controls=_SubmitControls(
-                    profile=request.profile,
-                    options=request.options,
-                ),
-            )
+            submit_controls = _SubmitControls(profile=request.profile, options=request.options)
+
+            async def compile_job(spec: JobSchemaLike) -> HelixJobSpec:
+                return await _compile_platform_spec(
+                    platform_job_config_compiler,
+                    workspace,
+                    input_spec,
+                    spec,
+                    entity_client,
+                    job_name,
+                    service_name,
+                    async_client,
+                    submit_controls=submit_controls,
+                )
+
+            platform_spec = await compile_job(job_spec)
             if dry_run is not None:
                 checks = await _dry_run_checks(
                     platform_spec, job_spec, workspace, async_client, dry_run_checks, full=dry_run.full
@@ -1396,7 +1407,9 @@ def job_route_factory(
                 )
 
             # Writes the transformer deferred run only now: after every check and compile have passed.
-            job_spec = await _run_deferred_writes(deferred, job_spec, service_name)
+            if deferred:
+                job_spec = await _run_deferred_writes(deferred, job_spec, service_name)
+                platform_spec = await compile_job(job_spec)
 
             # Create the job through the typed Jobs client.
             # Build call kwargs, only including optional fields when they have values

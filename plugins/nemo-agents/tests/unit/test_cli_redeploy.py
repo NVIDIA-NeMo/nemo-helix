@@ -402,6 +402,14 @@ def test_redeploy_refuses_disabled_mode_before_teardown(tmp_path: Path, make_cli
     assert rec.ordered_ops() == []
 
 
+def test_redeploy_rejects_timeout_overflow_before_teardown(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running"}])
+    result = _redeploy(tmp_path, make_cli_state, rec, "--gateway-read-timeout-seconds", str(10**309))
+    assert result.exit_code == 2, result.output
+    assert "gateway_read_timeout_seconds" in result.output
+    assert rec.ordered_ops() == []
+
+
 def test_redeploy_refuses_image_required_mode_without_image_before_teardown(tmp_path: Path, make_cli_state) -> None:
     rec = _Recorder(
         deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running", "deployment_mode": "subprocess"}],
@@ -499,7 +507,14 @@ def test_redeploy_autodetects_mode_from_existing_deployment(tmp_path: Path, make
 
     rec = _CapturingRecorder(
         deployments=[
-            {"name": "dep-1", "agent": "my-agent", "status": "running", "deployment_mode": "docker", "image": "img:1"}
+            {
+                "name": "dep-1",
+                "agent": "my-agent",
+                "status": "running",
+                "deployment_mode": "docker",
+                "image": "img:1",
+                "gateway_read_timeout_seconds": 900,
+            }
         ]
     )
     app = AgentsCLI().get_cli()
@@ -521,6 +536,7 @@ def test_redeploy_autodetects_mode_from_existing_deployment(tmp_path: Path, make
     assert result.exit_code == 0, result.output
     assert posted.get("deployment_mode") == "docker"
     assert posted.get("image") == "img:1"
+    assert posted["gateway_read_timeout_seconds"] == 900
 
 
 def test_redeploy_explicit_flag_overrides_detection(tmp_path: Path, make_cli_state) -> None:
@@ -595,28 +611,14 @@ def test_redeploy_errors_when_deployments_disagree(tmp_path: Path, make_cli_stat
 def test_redeploy_recovery_hint_on_recreate_failure(tmp_path: Path, make_cli_state) -> None:
     """If recreate fails after delete, print a re-run recovery hint."""
     rec = _Recorder(
-        deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running"}],
+        deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running", "gateway_read_timeout_seconds": 900}],
         create_agent_status=500,
     )
-    app = AgentsCLI().get_cli()
-    with patch(f"{_PATCH_PREFIX}.sleep"):
-        result = runner.invoke(
-            app,
-            [
-                "redeploy",
-                "--agent",
-                "my-agent",
-                "--agent-config",
-                str(_write_config(tmp_path)),
-                "--yes",
-                "--timeout",
-                "10",
-            ],
-            obj=make_cli_state(rec),
-        )
+    result = _redeploy(tmp_path, make_cli_state, rec)
     assert result.exit_code != 0
     assert "re-run to finish" in result.output
     assert "nemo agents redeploy --agent my-agent" in result.output
+    assert "--gateway-read-timeout-seconds 900" in result.output
     # It got as far as delete but recreate failed (no deploy).
     assert rec.ordered_ops() == ["undeploy", "delete", "create"]
 
@@ -761,11 +763,11 @@ def _redeploy(tmp_path: Path, make_cli_state, rec: _Recorder, *extra: str) -> An
 
 
 def test_redeploy_keeps_existing_labels_when_label_omitted(tmp_path: Path, make_cli_state) -> None:
-    rec = _LabelsRecorder(existing_labels={"team": "support", "helix-agents/managed-by": "compass"}, deployments=[])
+    rec = _LabelsRecorder(existing_labels={"team": "support", "acme/owner": "compass"}, deployments=[])
     result = _redeploy(tmp_path, make_cli_state, rec)
     assert result.exit_code == 0, result.output
     assert rec.created is not None
-    assert rec.created["labels"] == {"team": "support", "helix-agents/managed-by": "compass"}
+    assert rec.created["labels"] == {"team": "support", "acme/owner": "compass"}
 
 
 def test_redeploy_label_replaces_existing_labels(tmp_path: Path, make_cli_state) -> None:

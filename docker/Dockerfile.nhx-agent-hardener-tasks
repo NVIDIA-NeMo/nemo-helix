@@ -11,9 +11,9 @@ ARG NHX_CPU_TASKS_BASE=nhx-tasks
 
 FROM ${NHX_PYTHON_BASE} AS builder
 ARG TARGETARCH
-ARG OPENSHELL_VERSION=0.1.2
-ARG OPENSHELL_SHA256_AMD64=7eb6917285331a09e3300266a0558616481a5e9927cae2612ea07c4045b6dd6f
-ARG OPENSHELL_SHA256_ARM64=9880c5776688231d5242deb046cdee361734f94901b9123949a0baf29fdadd9e
+ARG OPENSHELL_VERSION=0.1.4
+ARG OPENSHELL_SHA256_AMD64=2b65178e62e1ece1d90d482555e9f1f98ff0296e058409b33418104b6333df07
+ARG OPENSHELL_SHA256_ARM64=1cd6e63597e1947c44a753bf5352f949e8d8d02e344af92ab899b7c111112d95
 ENV UV_PYTHON_INSTALL_DIR=/opt/agent-hardener/python \
     AGENT_HARDENER_GARAK_PYTHON=/opt/agent-hardener/garak-venv/bin/python
 COPY docker/locks/nhx-agent-hardener-tasks /opt/agent-hardener-lock
@@ -21,7 +21,13 @@ COPY docker/locks/nhx-agent-hardener-tasks /opt/agent-hardener-lock
 # provisioner, as on a host after `nemo agent-hardener setup`, so its garak pin stays the single source of truth.
 # Apply fixed dependency versions during Garak provisioning, not afterward;
 # Datasets 5.1 admits the fixed fsspec version (same reviewed override as the workspace).
+# garak needs torch, and PyPI's Linux torch pulls about 4 GB of CUDA wheels (nvidia-*, triton) that this
+# CPU image never loads. UV_TORCH_BACKEND=cpu reaches the provisioner's `uv pip install` and installs the
+# CPU build of the same torch version; every other distribution resolves as before.
 # Use uv's compatibility tar backend for the managed Python download under QEMU.
+# uv 0.13.4 (the base image's) only knows CPython 3.12.15, which carries unfixed Critical/High CVEs; 0.13.10 resolves
+# `--python 3.12` to 3.12.16. Scoped to this stage so the rest of the images keep the repo-wide uv pin.
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /uvx /usr/local/bin/
 RUN --mount=type=cache,target=/root/.cache/uv \
     UV_LEGACY_TAR_BACKEND=1 uv venv --python 3.12 /opt/agent-hardener/venv && \
     UV_PROJECT_ENVIRONMENT=/opt/agent-hardener/venv uv sync \
@@ -30,7 +36,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --no-dev \
         --no-install-project && \
     printf 'urllib3==2.8.0\nfsspec==2026.7.0\ndatasets==5.1.0\n' > /tmp/garak-overrides.txt && \
-    UV_OVERRIDE=/tmp/garak-overrides.txt /opt/agent-hardener/venv/bin/python -c \
+    UV_OVERRIDE=/tmp/garak-overrides.txt UV_TORCH_BACKEND=cpu /opt/agent-hardener/venv/bin/python -c \
         "from agent_hardener.garak_venv import provision_garak_venv; provision_garak_venv()" && \
     rm /tmp/garak-overrides.txt
 
@@ -68,7 +74,9 @@ COPY --from=builder /usr/local/bin/openshell /usr/local/bin/openshell
 ENV NEMO_AGENT_HARDENER_VENV_PATH=/opt/agent-hardener/venv \
     NEMO_AGENT_HARDENER_GARAK_VENV_PATH=/opt/agent-hardener/garak-venv
 # The base image's root build steps leave root-owned dirs under HOME; garak writes ~/.cache/garak on import.
-RUN mkdir -p /home/nvs/.cache && chown -R 1000:1000 /home/nvs
+# The OpenSSH client, which `openshell sandbox upload` runs, refuses to start for a uid with no passwd entry.
+RUN mkdir -p /home/nvs/.cache && chown -R 1000:1000 /home/nvs && \
+    (getent passwd 1000 >/dev/null || echo "nvs:x:1000:0:nvs:/home/nvs:/bin/sh" >> /etc/passwd)
 # agent-hardener keeps per-run state under <cwd>/.agent-hardener; /app is the root-owned venv.
 WORKDIR /home/nvs
 
@@ -76,10 +84,10 @@ FROM runtime AS smoke-test
 # The war-game fails minutes in, after the run record exists, when any of these is missing, so check
 # them at build time as the uid task pods run as: the task entrypoints import, both venvs run, the
 # openshell CLI accepts the plain and mTLS registrations the job makes (an unreachable endpoint only
-# warns), and the per-run state dir is writable.
+# warns), its ssh client can start (sandbox uploads run it), and the per-run state dir is writable.
 USER 1000
 RUN set -eux; \
-    python -c "import nemo_agent_hardener_plugin.tasks.war_game.__main__, nemo_agent_hardener_plugin.tasks.synth_benign.__main__"; \
+    python -c "import nemo_agent_hardener_plugin.tasks.war_game.__main__, nemo_agent_hardener_plugin.tasks.synth_benign.__main__, nemo_agent_hardener_plugin.tasks.victim_context.__main__"; \
     /opt/agent-hardener/venv/bin/agent-hardener --help >/dev/null; \
     /opt/agent-hardener/garak-venv/bin/python -c "import garak"; \
     cfg="$(mktemp -d)"; \
@@ -91,6 +99,7 @@ RUN set -eux; \
     XDG_CONFIG_HOME="${cfg}/mtls" openshell gateway add https://127.0.0.1:9 --name auto-defender --local; \
     test -f "${cfg}/mtls/openshell/gateways/auto-defender/metadata.json"; \
     rm -rf "${cfg}"; \
+    ssh -G sandbox >/dev/null; \
     echo ok > .w && rm .w
 
 FROM runtime
