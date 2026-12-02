@@ -294,10 +294,14 @@ class Agent(NemoEntity, AgentInline, entity_type="agent"):
     )
 
 
+REDEPLOY_LOCK_TTL_SECONDS = 60
+
+
 class AgentRedeployLock(NemoEntity, entity_type="agent_redeploy_lock"):
     """One active redeploy per workspace and agent name, independent of the agent's lifetime."""
 
     lock_id: UUID
+    expires_at: datetime | None = None
 
 
 class AgentDeployment(NemoEntity, entity_type="agent_deployment"):

@@ -47,7 +47,7 @@ from nemo_helix_plugin.agents.types import (
     RegisterAgentRequest,
     SampleAgentStreamEvent,
 )
-from nemo_helix_plugin.client.endpoint import delete, get, post, put
+from nemo_helix_plugin.client.endpoint import delete, get, patch, post, put
 from nemo_helix_plugin.client.types import BinaryContent, CursorPagination, Paginated, PreparedRequest, Stream
 
 _PREFIX = "/apis/agents/v2/workspaces/{workspace}"
@@ -113,7 +113,14 @@ def delete_agent(*, workspace: str | None = None, name: str) -> None: ...
 
 @put(f"{_AGENTS}/{{name}}/redeploy-locks/{{lock_id}}")
 @abstractmethod
-def acquire_redeploy_lock(*, workspace: str | None = None, name: str, lock_id: str) -> None: ...
+def acquire_redeploy_lock(
+    *, workspace: str | None = None, name: str, lock_id: str, query_params: dict[str, bool] | None = None
+) -> None: ...
+
+
+@patch(f"{_AGENTS}/{{name}}/redeploy-locks/{{lock_id}}")
+@abstractmethod
+def renew_redeploy_lock(*, workspace: str | None = None, name: str, lock_id: str) -> None: ...
 
 
 @delete(f"{_AGENTS}/{{name}}/redeploy-locks/{{lock_id}}")

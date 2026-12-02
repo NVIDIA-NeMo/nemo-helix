@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -23,7 +23,13 @@ from nemo_agents_plugin.api.v2._perms import AgentPerms
 from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
 from nemo_agents_plugin.authz import scope
 from nemo_agents_plugin.context_schema import check_context_schema
-from nemo_agents_plugin.entities import NEMO_AGENTS_SPEC_CONFIG_FORMAT, Agent, AgentDeployment, AgentRedeployLock
+from nemo_agents_plugin.entities import (
+    NEMO_AGENTS_SPEC_CONFIG_FORMAT,
+    REDEPLOY_LOCK_TTL_SECONDS,
+    Agent,
+    AgentDeployment,
+    AgentRedeployLock,
+)
 from nemo_agents_plugin.fabric.adapters import CONTEXT_UNAWARE_HINT, context_unaware_harness
 from nemo_agents_plugin.jobs.post_run_actions import validate_post_run_action_kinds
 from nemo_agents_plugin.plugin_managed_agents import (
@@ -71,22 +77,56 @@ _agent_filter_dep = make_filter_dep(AgentFilter)
 @scope.write
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentPerms.DELETE, AgentPerms.CREATE])
 async def acquire_redeploy_lock(
-    workspace: str, name: str, lock_id: UUID, entity_client: NemoEntitiesClient = Depends(get_entity_client)
+    workspace: str,
+    name: str,
+    lock_id: UUID,
+    renewable: bool = False,
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> None:
-    """Lock the agent name before reading or replacing its deployment."""
+    """Acquire the lock or take over an expired lease."""
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(seconds=REDEPLOY_LOCK_TTL_SECONDS) if renewable else None
+    lock = AgentRedeployLock(workspace=workspace, name=name, lock_id=lock_id, expires_at=expires_at)
     try:
-        await entity_client.create(AgentRedeployLock(workspace=workspace, name=name, lock_id=lock_id))
-    except NemoEntityConflictError as exc:
-        # A retry can arrive after the first request acquired the lock.
-        with suppress(NemoEntityNotFoundError):
-            current = await entity_client.get(AgentRedeployLock, name=name, workspace=workspace)
-            if current.lock_id == lock_id:
-                return
-        raise HTTPException(
-            status_code=409, detail=f"A redeploy is already in progress for '{workspace}/{name}'."
-        ) from exc
+        await entity_client.create(lock)
+        return
+    except NemoEntityConflictError:
+        pass
     except NemoEntityValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        current = await entity_client.get(AgentRedeployLock, name=name, workspace=workspace)
+        expired = current.expires_at is not None and current.expires_at <= now
+        if current.lock_id == lock_id and not expired:
+            return
+        if current.lock_id != lock_id and expired:
+            current.lock_id = lock_id
+            current.expires_at = expires_at
+            await entity_client.update(current)
+            return
+    except (NemoEntityNotFoundError, NemoEntityConflictError):
+        pass
+    raise HTTPException(status_code=409, detail=f"A redeploy is already in progress for '{workspace}/{name}'.")
+
+
+@router.patch("/agents/{name}/redeploy-locks/{lock_id}", status_code=204, tags=["Agents"])
+@scope.write
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentPerms.DELETE, AgentPerms.CREATE])
+async def renew_redeploy_lock(
+    workspace: str, name: str, lock_id: UUID, entity_client: NemoEntitiesClient = Depends(get_entity_client)
+) -> None:
+    """Extend the current owner's unexpired lease."""
+    try:
+        lock = await entity_client.get(AgentRedeployLock, name=name, workspace=workspace)
+        now = datetime.now(UTC)
+        if lock.lock_id == lock_id and lock.expires_at is not None and lock.expires_at > now:
+            lock.expires_at = now + timedelta(seconds=REDEPLOY_LOCK_TTL_SECONDS)
+            await entity_client.update(lock)
+            return
+    except (NemoEntityNotFoundError, NemoEntityConflictError):
+        pass
+    raise HTTPException(status_code=409, detail="The redeploy lock is no longer held.")
 
 
 @router.delete("/agents/{name}/redeploy-locks/{lock_id}", status_code=204, tags=["Agents"])

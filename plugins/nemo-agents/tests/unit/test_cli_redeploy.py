@@ -25,12 +25,15 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from threading import Event
 from typing import Any
 from unittest.mock import patch
 
 import httpx
 import pytest
+from nemo_agents_plugin.agent_config import AgentRegistration
 from nemo_agents_plugin.cli import AgentsCLI
+from nemo_agents_plugin.entities import NEMO_AGENTS_SPEC_CONFIG_FORMAT
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -80,6 +83,7 @@ class _Recorder:
         self._create_agent_status = create_agent_status
         self.supports_locks = True
         self.locked = False
+        self.renewed = Event()
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         path = req.url.path
@@ -93,13 +97,21 @@ class _Recorder:
                         {"mode": "docker", "enabled": True, "requires_image": True},
                         {"mode": "k8s", "enabled": True, "requires_image": False},
                     ],
-                    **({"supports_redeploy_locks": True} if self.supports_locks else {}),
+                    **(
+                        {"supports_redeploy_locks": True, "supports_redeploy_lock_renewal": True}
+                        if self.supports_locks
+                        else {}
+                    ),
                 },
             )
         if req.method == "PUT" and "/redeploy-locks/" in path:
+            assert req.url.params["renewable"] == "true"
             if self.locked:
                 return httpx.Response(409, json={"detail": "Redeploy already in progress"})
             self.locked = True
+            return httpx.Response(204)
+        if req.method == "PATCH" and "/redeploy-locks/" in path:
+            self.renewed.set()
             return httpx.Response(204)
         if req.method == "DELETE" and "/redeploy-locks/" in path:
             self.locked = False
@@ -160,7 +172,15 @@ def test_redeploy_runs_steps_in_order(tmp_path: Path, make_cli_state) -> None:
     """undeploy -> delete -> create -> deploy, in that order."""
     rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running"}])
     app = AgentsCLI().get_cli()
-    with patch(f"{_PATCH_PREFIX}.sleep"):
+
+    def confirm_after_renewal(*args, **kwargs):
+        assert rec.renewed.wait(timeout=5)
+
+    with (
+        patch(f"{_PATCH_PREFIX}.sleep"),
+        patch("nemo_agents_plugin.cli_redeploy_lock._RENEW_INTERVAL_SECONDS", 0.02),
+        patch(f"{_PATCH_PREFIX}.confirm_destructive", side_effect=confirm_after_renewal),
+    ):
         result = runner.invoke(
             app,
             [
@@ -191,6 +211,30 @@ def test_redeploy_conflict_stops_before_teardown(tmp_path: Path, make_cli_state)
     assert "already in progress" in result.output
     assert rec.ordered_ops() == []
     assert rec.locked
+
+
+def test_redeploy_lost_lease_prevents_upload_rollback(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(deployments=[])
+    with (
+        patch(
+            f"{_PATCH_PREFIX}._validate_agent_config_for_register",
+            return_value=({"name": "my-agent"}, NEMO_AGENTS_SPEC_CONFIG_FORMAT, AgentRegistration()),
+        ),
+        patch("nemo_agents_plugin.cli_redeploy_lock.monotonic") as clock,
+    ):
+        clock.return_value = 0
+
+        def failed_upload(**kwargs):
+            clock.return_value = float("inf")
+            raise OSError("connection lost during upload")
+
+        with patch(f"{_PATCH_PREFIX}._upload_ethos_fileset", side_effect=failed_upload):
+            result = _redeploy(tmp_path, make_cli_state, rec)
+
+    assert result.exit_code == 1, result.output
+    assert "ownership of the redeploy lock" in result.output
+    assert rec.ordered_ops() == ["delete", "create"]
+    assert rec.methods_for("/redeploy-locks") == ["PUT"]
 
 
 def test_redeploy_warns_on_older_server(tmp_path: Path, make_cli_state) -> None:

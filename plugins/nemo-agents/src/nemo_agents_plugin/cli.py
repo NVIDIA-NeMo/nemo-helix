@@ -64,6 +64,7 @@ import typer
 import yaml
 from nemo_agents_plugin.agent_config import AgentRegistration
 from nemo_agents_plugin.cli_context_defaults import fill_context_defaults_on_submit
+from nemo_agents_plugin.cli_redeploy_lock import RedeployLease, RedeployLockLost, lease_timestamp
 from nemo_agents_plugin.deployment_routing import is_deployment_routable
 from nemo_agents_plugin.entities import (
     AGENT_SPEC_FILENAME,
@@ -1461,16 +1462,28 @@ def _register_platform_commands(app: typer.Typer) -> None:
         available_modes = _list_deployment_modes(client, workspace)
         if available_modes.supports_redeploy_locks:
             lock_id = str(uuid4())
+            renewable = available_modes.supports_redeploy_lock_renewal
+            started = lease_timestamp()
             _run_sdk(
                 "Acquire redeploy lock",
-                lambda: client.acquire_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
+                lambda: client.acquire_redeploy_lock(
+                    workspace=workspace,
+                    name=agent,
+                    lock_id=lock_id,
+                    query_params={"renewable": True} if renewable else None,
+                ).data(),
             )
-            typer_ctx.call_on_close(
-                lambda: _run_sdk(
+            lease = RedeployLease(client, workspace, agent, lock_id, started) if renewable else None
+
+            def release_lock() -> None:
+                if lease is not None:
+                    lease.stop()
+                _run_sdk(
                     "Release redeploy lock",
                     lambda: client.release_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
                 )
-            )
+
+            typer_ctx.call_on_close(release_lock)
         else:
             typer.echo(
                 "Warning: this server cannot prevent concurrent redeploys. Run one redeploy per agent at a time.",
@@ -3576,6 +3589,8 @@ def _register_agent_from_validated_config(
                 workspace=workspace,
                 agent_root=agent_config.parent,
             )
+        except RedeployLockLost:
+            raise
         except Exception as exc:
             typer.echo(
                 f"Error: failed to upload Ethos fileset for {name!r}: {exc}",
@@ -3589,6 +3604,8 @@ def _register_agent_from_validated_config(
                 )
             # ``typer.Exit`` subclasses ``Exception``, so this also covers
             # the exit raised by ``_run_sdk`` on an HTTP error.
+            except RedeployLockLost:
+                raise
             except Exception:
                 logger.exception(
                     "Failed to roll back agent %r after fileset upload failure",

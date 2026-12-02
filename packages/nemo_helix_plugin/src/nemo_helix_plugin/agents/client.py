@@ -23,6 +23,7 @@ class _AgentsMethods:
     register_agent = method(endpoints.register_agent)
     delete_agent = method(endpoints.delete_agent)
     acquire_redeploy_lock = method(endpoints.acquire_redeploy_lock)
+    renew_redeploy_lock = method(endpoints.renew_redeploy_lock)
     release_redeploy_lock = method(endpoints.release_redeploy_lock)
     get_deployment = method(endpoints.get_deployment)
     list_deployments = method(endpoints.list_deployments)

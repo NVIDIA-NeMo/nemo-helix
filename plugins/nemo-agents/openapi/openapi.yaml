@@ -229,8 +229,50 @@ paths:
       tags:
       - Agents
       summary: Acquire Redeploy Lock
-      description: Lock the agent name before reading or replacing its deployment.
+      description: Acquire the lock or take over an expired lease.
       operationId: acquire_redeploy_lock_apis_agents_v2_workspaces__workspace__agents__name__redeploy_locks__lock_id__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: lock_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Lock Id
+      - name: renewable
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Renewable
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Agents
+      summary: Renew Redeploy Lock
+      description: Extend the current owner's unexpired lease.
+      operationId: renew_redeploy_lock_apis_agents_v2_workspaces__workspace__agents__name__redeploy_locks__lock_id__patch
       parameters:
       - name: workspace
         in: path
@@ -4187,6 +4229,10 @@ components:
         supports_redeploy_locks:
           type: boolean
           title: Supports Redeploy Locks
+          default: false
+        supports_redeploy_lock_renewal:
+          type: boolean
+          title: Supports Redeploy Lock Renewal
           default: false
       type: object
       required:
