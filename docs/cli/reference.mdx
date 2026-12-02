@@ -10659,6 +10659,9 @@ nemo customization automodel.jobs [OPTIONS] [COMMAND] [ARGS]...
 * `--optimizer.adam-beta2 <FLOAT>`: Adam optimizer beta2.
 * `--optimizer.warmup-steps <INTEGER>`: Override `optimizer.warmup_steps` in the spec.
 * `--optimizer.adam-eps <FLOAT>`: Adam/AdamW epsilon for numerical stability.
+* `--optimizer.fused-adam.master-weights`: Keep fp32 master weights. Updates are applied to the fp32 copy and rounded to the low-precision parameter, so small updates are not lost to bf16 or fp16 rounding.
+* `--optimizer.fused-adam.store-param-remainders`: Store only the 16 bits of each fp32 master weight that a bf16 parameter lacks, instead of a full fp32 copy. Requires master_weights and bf16 parameters.
+* `--optimizer.fused-adam.adam-w-mode`: Decoupled weight decay (AdamW). False applies weight decay as L2 regularization, like torch Adam.
 * `--parallelism.num-nodes <INTEGER>`: Override `parallelism.num_nodes` in the spec.
 * `--parallelism.num-gpus-per-node <INTEGER>`: Override `parallelism.num_gpus_per_node` in the spec.
 * `--parallelism.tensor-parallel-size <INTEGER>`: Override `parallelism.tensor_parallel_size` in the spec.
