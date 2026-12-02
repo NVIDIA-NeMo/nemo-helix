@@ -5,9 +5,11 @@ import uuid
 from hashlib import sha256
 from pathlib import Path
 
+import httpx
 import pytest
 from nemo_helix_plugin.auth.client import AuthenticationClient
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.secrets.client import SecretsClient
@@ -16,7 +18,7 @@ from nhx.testing import grant_workspace_role
 from nhx.testing.e2e import wait_for_job_logs, wait_for_platform_job
 from pydantic import SecretStr
 
-from tests.auth_idp.common import nhx_api_image, require_capability
+from tests.auth_idp.common import interactive_user_access_token, nhx_api_image, require_capability, runtime_tls_config
 from tests.auth_idp.runtime_contract import AuthIdpCase, AuthIdpRuntime
 
 pytestmark = [pytest.mark.auth_idp, pytest.mark.auth_idp_runtime, pytest.mark.e2e]
@@ -29,13 +31,21 @@ def test_managed_job_workload_permissions(
     auth_idp_workspace: str,
     auth_idp_other_workspace: str,
     can_upload_logs: bool,
+    request: pytest.FixtureRequest,
 ) -> None:
     require_capability(auth_idp_case, "workspace_rbac")
     require_capability(auth_idp_case, "workload_token_exchange")
     require_capability(auth_idp_case, "workload_job")
     require_capability(auth_idp_case, "managed_workload_job_obo")
     setup_client = auth_idp_runtime.e2e_setup_client()
-    creator_client = auth_idp_runtime.interactive_user_client()
+    creator_token = interactive_user_access_token(auth_idp_case, auth_idp_runtime)
+    creator_client = NemoClient(
+        base_url=auth_idp_runtime.gateway_base_url,
+        auth=creator_token,
+        http_client=httpx.Client(**runtime_tls_config(auth_idp_runtime)),
+        owns_http_client=True,
+    )
+    request.addfinalizer(creator_client.close)
     creator = AuthenticationClient.from_client(creator_client).authenticate_bearer_token_get().data().principal
     assert creator
 

@@ -16,6 +16,7 @@ from pydantic import SecretStr
 
 from tests.auth_idp.common import (
     DeploymentDiagnosticsProvider,
+    interactive_user_access_token,
     nhx_api_image,
     require_capability,
     runtime_tls_config,
@@ -174,7 +175,7 @@ def test_provider_workload_deployment_runs_with_managed_obo(
     config_name = f"workload-dep-cfg-{suffix}"
     deployment_name = f"workload-dep-{suffix}"
     base = _deployment_api_base(auth_idp_runtime, auth_idp_workspace)
-    creator_token = auth_idp_runtime.interactive_user_token().access_token
+    creator_token = interactive_user_access_token(auth_idp_case, auth_idp_runtime)
     setup_token = auth_idp_runtime.e2e_setup_token().access_token
     caller = _request_json(
         "GET",
