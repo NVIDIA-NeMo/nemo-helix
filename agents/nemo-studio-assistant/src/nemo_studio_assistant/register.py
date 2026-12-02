@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 import types
@@ -16,6 +17,7 @@ import typing
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 
@@ -65,6 +67,7 @@ APPROVAL_MODE_STUDIO = "studio"
 APPROVAL_MODE_CHAT = "chat"
 APPROVAL_MODES = frozenset({APPROVAL_MODE_STUDIO, APPROVAL_MODE_CHAT})
 CONFIRMATION_TTL_SECONDS = 600.0
+CONFIRMATION_DIR_ENV = "ASSISTANT_CONFIRMATION_DIR"
 
 _clients: dict[str, NemoClient] = {}
 _api_error_streaks: dict[str, int] = {}
@@ -73,17 +76,6 @@ _guardrail_check_failed_at: dict[str, float] = {}
 _preflighted_guardrail_models: set[tuple[str, str, str]] = set()
 _guardrail_deployment_results: dict[tuple[str, str], str | None] = {}
 _state_lock = threading.Lock()
-
-
-@dataclass(frozen=True)
-class _PendingConfirmation:
-    """A terminal write awaiting the user's yes: the operation it previews and when the preview lapses."""
-
-    fingerprint: str
-    expires_at: float
-
-
-_pending_confirmations: dict[str, _PendingConfirmation] = {}
 
 
 class ApiPathError(ValueError):
@@ -137,6 +129,54 @@ def _describe_terminal_operation(tool_name: str, tool_input: dict[str, Any]) -> 
     )
 
 
+def _confirmation_dir() -> Path:
+    """The private directory that holds pending terminal confirmations.
+
+    Fabric starts a fresh MCP server process for each tool call, so a token kept in memory would never
+    survive from its preview to its confirmation. Each pending confirmation is a small file instead.
+    """
+    root = Path(os.environ.get(CONFIRMATION_DIR_ENV) or tempfile.gettempdir()) / "nemo-studio-assistant-confirmations"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return root
+
+
+def _confirmation_path(directory: Path, token: str) -> Path:
+    # Named by the token's hash: the directory never holds a usable token, and a token cannot escape it.
+    return directory / hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _prune_expired_confirmations(directory: Path, now: float) -> None:
+    for path in directory.iterdir():
+        try:
+            if json.loads(path.read_text())["expires_at"] <= now:
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError, KeyError):
+            continue  # Claimed or removed by another process while scanning.
+
+
+def _store_confirmation(directory: Path, token: str, fingerprint: str, expires_at: float) -> None:
+    descriptor = os.open(_confirmation_path(directory, token), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        json.dump({"fingerprint": fingerprint, "expires_at": expires_at}, handle)
+
+
+def _redeem_confirmation(directory: Path, token: str) -> str | None:
+    """Claim a pending confirmation and return its operation fingerprint, or ``None`` if there is none.
+
+    The claim is an atomic rename, so exactly one caller wins even across processes.
+    """
+    path = _confirmation_path(directory, token)
+    claimed = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.claimed")
+    try:
+        os.rename(path, claimed)
+    except FileNotFoundError:
+        return None
+    try:
+        return str(json.loads(claimed.read_text())["fingerprint"])
+    finally:
+        claimed.unlink(missing_ok=True)
+
+
 def _terminal_confirmation(
     tool_name: str, tool_input: dict[str, Any], confirmation_token: str | None
 ) -> dict[str, Any] | str:
@@ -147,14 +187,15 @@ def _terminal_confirmation(
     live; any token is consumed by the attempt. Returns the approved input (a dict) on success.
     """
     fingerprint = _operation_fingerprint(tool_name, tool_input)
+    directory = _confirmation_dir()
     with _state_lock:
         # Read the clock after acquiring the lock so expiry is judged at the moment the token is consumed.
-        now = time.monotonic()
-        for token in [t for t, pending in _pending_confirmations.items() if pending.expires_at <= now]:
-            del _pending_confirmations[token]
+        # Wall-clock time, because the preview and its confirmation run in different processes.
+        now = time.time()
+        _prune_expired_confirmations(directory, now)
         if confirmation_token is not None:
-            pending = _pending_confirmations.pop(confirmation_token, None)
-            if pending is None:
+            pending_fingerprint = _redeem_confirmation(directory, confirmation_token)
+            if pending_fingerprint is None:
                 return json.dumps(
                     {
                         "status": "confirmation_rejected",
@@ -162,7 +203,7 @@ def _terminal_confirmation(
                         "preview the operation again",
                     }
                 )
-            if pending.fingerprint != fingerprint:
+            if pending_fingerprint != fingerprint:
                 return json.dumps(
                     {
                         "status": "confirmation_rejected",
@@ -172,7 +213,7 @@ def _terminal_confirmation(
                 )
             return tool_input
         token = secrets.token_urlsafe(24)
-        _pending_confirmations[token] = _PendingConfirmation(fingerprint, now + CONFIRMATION_TTL_SECONDS)
+        _store_confirmation(directory, token, fingerprint, now + CONFIRMATION_TTL_SECONDS)
     return json.dumps(
         {
             "status": "confirmation_required",

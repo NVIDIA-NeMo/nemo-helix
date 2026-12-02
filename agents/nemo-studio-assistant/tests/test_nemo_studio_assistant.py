@@ -3,6 +3,9 @@
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -70,14 +73,14 @@ EVAL_CASES = _load_eval_cases()
 
 
 @pytest.fixture(autouse=True)
-def _reset_api_error_streaks(monkeypatch: pytest.MonkeyPatch) -> None:
+def _reset_api_error_streaks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv(register.APPROVAL_MODE_ENV, raising=False)
+    monkeypatch.setenv(register.CONFIRMATION_DIR_ENV, str(tmp_path / "confirmations"))
     monkeypatch.setattr(register, "_api_error_streaks", {})
     monkeypatch.setattr(register, "_guardrail_check_failures", {})
     monkeypatch.setattr(register, "_guardrail_check_failed_at", {})
     monkeypatch.setattr(register, "_preflighted_guardrail_models", set())
     monkeypatch.setattr(register, "_guardrail_deployment_results", {})
-    monkeypatch.setattr(register, "_pending_confirmations", {})
     monkeypatch.setattr(register, "_preflight_guardrail_model", lambda *_args, **_kwargs: None)
 
 
@@ -1716,6 +1719,47 @@ def test_terminal_write_rejects_conflicting_aliases_before_a_preview(
     assert platform.mutations() == []
 
 
+def test_terminal_confirmation_survives_a_new_server_process(
+    monkeypatch: pytest.MonkeyPatch, terminal_mode: None, tmp_path: Path
+) -> None:
+    """Fabric starts a fresh MCP server process per tool call, so a preview's token must outlive its process."""
+    platform = _ok_helix("POST", _WORKSPACES, _workspace("demo"), status=201)
+    _install_client(monkeypatch, platform.client())
+    previewer = (
+        "from nemo_studio_assistant import register; "
+        "print(register.nemo_api('workspaces', 'create', '{\"name\": \"demo\"}', workspace='default'))"
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(sys.path),
+        register.APPROVAL_MODE_ENV: "chat",
+        register.CONFIRMATION_DIR_ENV: str(tmp_path / "confirmations"),
+    }
+    result = subprocess.run([sys.executable, "-c", previewer], env=env, capture_output=True, text=True, check=True)
+    token = _preview(result.stdout)["confirmation_token"]
+
+    confirmed = json.loads(register.nemo_api(*_CREATE_DEMO_WORKSPACE, workspace="default", confirmation_token=token))
+    replay = json.loads(register.nemo_api(*_CREATE_DEMO_WORKSPACE, workspace="default", confirmation_token=token))
+
+    assert confirmed["name"] == "demo"
+    assert replay["status"] == "confirmation_rejected"
+    assert len(platform.mutations()) == 1
+
+
+def test_terminal_confirmation_directory_never_holds_a_usable_token(
+    monkeypatch: pytest.MonkeyPatch, terminal_mode: None, tmp_path: Path
+) -> None:
+    _install_client(monkeypatch, _FakeHelix().client())
+    token = _preview(register.nemo_api(*_CREATE_DEMO_WORKSPACE, workspace="default"))["confirmation_token"]
+
+    stored = list(register._confirmation_dir().iterdir())
+
+    assert len(stored) == 1
+    assert token not in stored[0].name
+    assert token not in stored[0].read_text()
+    assert stored[0].stat().st_mode & 0o077 == 0
+
+
 def test_terminal_confirmation_reads_the_clock_while_holding_the_lock(
     monkeypatch: pytest.MonkeyPatch, terminal_mode: None
 ) -> None:
@@ -1723,7 +1767,7 @@ def test_terminal_confirmation_reads_the_clock_while_holding_the_lock(
 
     class Clock:
         @staticmethod
-        def monotonic() -> float:
+        def time() -> float:
             lock_held_at_read.append(register._state_lock.locked())
             return 0.0
 
