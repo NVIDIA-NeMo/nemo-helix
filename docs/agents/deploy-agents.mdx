@@ -390,7 +390,7 @@ nemo agents redeploy --agent calculator-agent --agent-config ./calculator-agent/
 
 Omit `--name` to generate a new name. To reuse a name, the CLI waits for the old deployment to disappear.
 `--timeout` applies separately to deletion and startup (300 seconds each by default). `--no-wait` skips
-only the startup wait. If deletion times out, the agent stays registered. Retry once the deployment is gone.
+only the startup wait. If deletion times out, the agent stays registered. Once the deployment is gone, run the printed recovery command.
 
 Run one redeploy per agent per workspace. Servers with locking reject overlapping redeploys before teardown.
 If the CLI crashes, its lock expires after 60 seconds without renewal. For failures after teardown,

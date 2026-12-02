@@ -10,7 +10,7 @@ filter models live in :mod:`nemo_agents_plugin.schema`.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Self
@@ -302,6 +302,15 @@ class AgentRedeployLock(NemoEntity, entity_type="agent_redeploy_lock"):
 
     lock_id: UUID
     expires_at: datetime | None = None
+
+    def expired(self, now: datetime) -> bool:
+        deadline = self.expires_at
+        if deadline is None and self.created_at is not None:
+            # Older lock records only have the store's creation timestamp.
+            deadline = self.created_at + timedelta(seconds=REDEPLOY_LOCK_TTL_SECONDS)
+        if deadline is not None and deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=UTC)
+        return deadline is None or deadline <= now
 
 
 class AgentDeployment(NemoEntity, entity_type="agent_deployment"):

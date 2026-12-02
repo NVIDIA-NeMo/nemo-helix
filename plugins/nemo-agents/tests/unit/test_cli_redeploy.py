@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -97,15 +98,10 @@ class _Recorder:
                         {"mode": "docker", "enabled": True, "requires_image": True},
                         {"mode": "k8s", "enabled": True, "requires_image": False},
                     ],
-                    **(
-                        {"supports_redeploy_locks": True, "supports_redeploy_lock_renewal": True}
-                        if self.supports_locks
-                        else {}
-                    ),
+                    "supports_redeploy_locks": self.supports_locks,
                 },
             )
         if req.method == "PUT" and "/redeploy-locks/" in path:
-            assert req.url.params["renewable"] == "true"
             if self.locked:
                 return httpx.Response(409, json={"detail": "Redeploy already in progress"})
             self.locked = True
@@ -261,19 +257,44 @@ def test_redeploy_waits_for_reused_name(tmp_path: Path, make_cli_state, status: 
 
 
 def test_redeploy_deletion_timeout_preserves_agent(tmp_path: Path, make_cli_state) -> None:
-    rec = _Recorder(
-        deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running"}], poll_statuses=["deleting"]
-    )
+    runtime = {
+        "deployment_mode": "docker",
+        "image": "img:1",
+        "environment": {"environment_spec": {"env": {"MESSAGE": "it's ready"}}},
+        "use_image_entrypoint": True,
+        "gateway_read_timeout_seconds": 850,
+    }
+    rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running", **runtime}])
     result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--timeout", "0", "--no-wait")
 
     assert result.exit_code == 1
     assert "Timed out" in result.output and "dep-1" in result.output
     assert rec.ordered_ops() == ["undeploy"]
+    assert rec.methods_for("/deployments/dep-1") == ["DELETE"]
+
+    rec.deployments.clear()
+    command = next(line.strip() for line in result.output.splitlines() if "nemo agents redeploy" in line)
+    retry = runner.invoke(AgentsCLI().get_cli(), [*shlex.split(command)[2:], "--yes"], obj=make_cli_state(rec))
+    assert retry.exit_code == 0, retry.output
+    posted = rec.deploy_bodies[0]
+    assert posted["name"] == "dep-1"
+    assert posted["environment"]["environment_spec"]["env"] == {"MESSAGE": "it's ready"}
+    for field in ("deployment_mode", "image", "use_image_entrypoint", "gateway_read_timeout_seconds"):
+        assert posted[field] == runtime[field]
+
+
+def test_redeploy_rejects_late_deletion_confirmation(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "deleting"}], poll_statuses=[None])
+    with patch(f"{_PATCH_PREFIX}.monotonic", side_effect=[0, 0, 3]):
+        result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--timeout", "1")
+    assert result.exit_code == 1
+    assert "Timed out" in result.output
+    assert rec.ordered_ops() == []
 
 
 def test_redeploy_interrupted_during_deletion_releases_lock(tmp_path: Path, make_cli_state) -> None:
     rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running"}])
-    with patch(f"{_PATCH_PREFIX}.AgentsClient.get_deployment", side_effect=KeyboardInterrupt):
+    with patch(f"{_PATCH_PREFIX}.AsyncAgentsClient.get_deployment", side_effect=KeyboardInterrupt):
         result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1")
 
     assert result.exit_code != 0
@@ -281,12 +302,27 @@ def test_redeploy_interrupted_during_deletion_releases_lock(tmp_path: Path, make
     assert not rec.locked
 
 
-def test_redeploy_rejects_failed_named_deployment_before_teardown(tmp_path: Path, make_cli_state) -> None:
-    rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "failed"}])
+@pytest.mark.parametrize(("status", "expected_ops"), [("failed", []), ("running", ["undeploy"])])
+def test_redeploy_stops_on_failed_named_deployment(tmp_path: Path, make_cli_state, status, expected_ops) -> None:
+    rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": status}], poll_statuses=["failed"])
     result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--no-wait")
 
     assert result.exit_code == 1
     assert "nemo agents undeploy dep-1" in result.output
+    assert rec.ordered_ops() == expected_ops
+
+
+def test_redeploy_rejects_name_owned_by_another_agent(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(
+        deployments=[
+            {"name": "dep-1", "agent": "my-agent", "status": "running"},
+            {"name": "taken", "agent": "other-agent", "status": "running"},
+        ]
+    )
+    result = _redeploy(tmp_path, make_cli_state, rec, "--name", "taken")
+
+    assert result.exit_code == 1
+    assert "other-agent" in result.output
     assert rec.ordered_ops() == []
 
 
@@ -739,7 +775,7 @@ def test_redeploy_recovery_hint_on_recreate_failure(tmp_path: Path, make_cli_sta
     )
     result = _redeploy(tmp_path, make_cli_state, rec)
     assert result.exit_code != 0
-    assert "re-run to finish" in result.output
+    assert "Re-run to finish" in result.output
     assert "nemo agents redeploy --agent my-agent" in result.output
     assert "--gateway-read-timeout-seconds 900" in result.output
     # It got as far as delete but recreate failed (no deploy).

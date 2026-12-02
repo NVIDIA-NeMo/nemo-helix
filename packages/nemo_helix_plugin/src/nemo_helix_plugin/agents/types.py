@@ -623,7 +623,6 @@ class DeploymentModeList(BaseModel):
 
     data: list[DeploymentModeAvailability]
     supports_redeploy_locks: bool = False
-    supports_redeploy_lock_renewal: bool = False
 
     def default_mode(self) -> DeploymentMode | None:
         """The first enabled mode that can run without an explicit image, in ``DeploymentMode`` order."""

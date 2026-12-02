@@ -23,7 +23,7 @@ def test_only_one_redeploy_can_hold_the_agent_lock() -> None:
         clock.now.return_value = started
         workspace = "/apis/agents/v2/workspaces/default"
         assert client.get(f"{workspace}/deployment-modes").json()["supports_redeploy_locks"] is True
-        paths = [f"{workspace}/agents/calc/redeploy-locks/{uuid4()}?renewable=true" for _ in range(2)]
+        paths = [f"{workspace}/agents/calc/redeploy-locks/{uuid4()}" for _ in range(2)]
         with ThreadPoolExecutor(max_workers=2) as pool:
             winner, loser = sorted(pool.map(client.put, paths), key=lambda response: response.status_code)
         assert (winner.status_code, loser.status_code) == (204, 409)

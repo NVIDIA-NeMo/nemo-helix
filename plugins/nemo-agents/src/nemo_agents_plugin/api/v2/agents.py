@@ -80,12 +80,11 @@ async def acquire_redeploy_lock(
     workspace: str,
     name: str,
     lock_id: UUID,
-    renewable: bool = False,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> None:
     """Acquire the lock or take over an expired lease."""
     now = datetime.now(UTC)
-    expires_at = now + timedelta(seconds=REDEPLOY_LOCK_TTL_SECONDS) if renewable else None
+    expires_at = now + timedelta(seconds=REDEPLOY_LOCK_TTL_SECONDS)
     lock = AgentRedeployLock(workspace=workspace, name=name, lock_id=lock_id, expires_at=expires_at)
     try:
         await entity_client.create(lock)
@@ -97,7 +96,7 @@ async def acquire_redeploy_lock(
 
     try:
         current = await entity_client.get(AgentRedeployLock, name=name, workspace=workspace)
-        expired = current.expires_at is not None and current.expires_at <= now
+        expired = current.expired(now)
         if current.lock_id == lock_id and not expired:
             return
         if current.lock_id != lock_id and expired:
@@ -120,7 +119,7 @@ async def renew_redeploy_lock(
     try:
         lock = await entity_client.get(AgentRedeployLock, name=name, workspace=workspace)
         now = datetime.now(UTC)
-        if lock.lock_id == lock_id and lock.expires_at is not None and lock.expires_at > now:
+        if lock.lock_id == lock_id and not lock.expired(now):
             lock.expires_at = now + timedelta(seconds=REDEPLOY_LOCK_TTL_SECONDS)
             await entity_client.update(lock)
             return

@@ -251,13 +251,6 @@ paths:
           type: string
           format: uuid
           title: Lock Id
-      - name: renewable
-        in: query
-        required: false
-        schema:
-          type: boolean
-          default: false
-          title: Renewable
       responses:
         '204':
           description: Successful Response
@@ -4229,10 +4222,6 @@ components:
         supports_redeploy_locks:
           type: boolean
           title: Supports Redeploy Locks
-          default: false
-        supports_redeploy_lock_renewal:
-          type: boolean
-          title: Supports Redeploy Lock Renewal
           default: false
       type: object
       required:
