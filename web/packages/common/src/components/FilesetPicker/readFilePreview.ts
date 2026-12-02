@@ -15,11 +15,6 @@ function trimToLastLine(text: string): string {
   return text.slice(0, lastNewline + 1);
 }
 
-/**
- * Text to show for a downloaded file, or null when its content is binary. Text over
- * {@link FILE_PREVIEW_MAX_BYTES} is cut at its last full line; parquet shows its first
- * {@link PARQUET_PREVIEW_MAX_ROWS} rows as JSONL under the same cap.
- */
 export async function readFilePreview(blob: Blob, path: string): Promise<string | null> {
   if (path.toLowerCase().endsWith('.parquet')) {
     const rows = await readParquetObjects(blob, { rowEnd: PARQUET_PREVIEW_MAX_ROWS });

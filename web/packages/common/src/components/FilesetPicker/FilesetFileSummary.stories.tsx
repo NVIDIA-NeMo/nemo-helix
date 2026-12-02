@@ -104,7 +104,6 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Pick a dataset to see its fine-tuning files. Validation counts are unknown, so they show "—". */
 export const FileSummary: Story = {
   args: { initialFilesetRef: 'default/sft-chat-v2' },
 };

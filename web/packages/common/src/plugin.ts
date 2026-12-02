@@ -68,7 +68,7 @@ export {
   FilesetFileSummary,
   type FilesetFileSummaryProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFileSummary';
-// Pass `host.sdk.platform.filesDownloadFile`. It downloads the whole file; the panel shows the first 512 KB.
+// Pass `host.sdk.platform.filesDownloadFile`.
 export {
   FilesetFilePreviewCore as FilesetFilePreview,
   type FilesetFilePreviewCoreProps as FilesetFilePreviewProps,

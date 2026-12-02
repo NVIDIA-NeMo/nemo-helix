@@ -10116,9 +10116,7 @@ declare const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps>;
 //#region src/components/FilesetPicker/FilesetFileSummary.d.ts
 interface FilesetFileSummaryProps {
   filesetName: string;
-  /** One section per file the consumer expects, in the order to show them. */
   sections: readonly FilesetFileSummarySection[];
-  /** Shows an eye button on each file. Pair with `FilesetFilePreview`. */
   onPreviewFile?: (path: string) => void;
 }
 export declare const FilesetFileSummary: FC<FilesetFileSummaryProps>;

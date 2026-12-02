@@ -8,9 +8,7 @@ import type { FC } from 'react';
 
 export interface FilesetFileSummaryProps {
   filesetName: string;
-  /** One section per file the consumer expects, in the order to show them. */
   sections: readonly FilesetFileSummarySection[];
-  /** Shows an eye button on each file. Pair with `FilesetFilePreview`. */
   onPreviewFile?: (path: string) => void;
 }
 
