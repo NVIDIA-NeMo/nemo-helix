@@ -7,11 +7,11 @@ import {
   getFragment,
 } from '@nemo/common/src/components/MarkdownContent/anchors';
 import { markdownComponents } from '@nemo/common/src/components/MarkdownContent/components/markdownComponents';
+import { rehypeHeadingIds } from '@nemo/common/src/components/MarkdownContent/rehypeHeadingIds';
 import { remarkCallouts } from '@nemo/common/src/components/MarkdownContent/remarkCallouts';
 import cn from 'classnames';
 import { type FC, useEffect, useRef } from 'react';
 import Markdown from 'react-markdown';
-import rehypeSlug from 'rehype-slug';
 import remarkGfm from 'remark-gfm';
 
 export interface MarkdownContentProps {
@@ -107,7 +107,7 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
     <div ref={containerRef} className={cn('max-w-none', className)}>
       <Markdown
         remarkPlugins={[remarkGfm, remarkCallouts]}
-        rehypePlugins={[rehypeSlug]}
+        rehypePlugins={[rehypeHeadingIds]}
         skipHtml
         components={components}
       >

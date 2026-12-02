@@ -12,7 +12,7 @@ import type { Components } from 'react-markdown';
 // extracted into their own component files.
 export const markdownComponents: Components = {
   // Headings render Foundations typography on a semantic heading element via
-  // radix's `asChild` pattern. `id` (from rehype-slug) and `className` (e.g. the
+  // radix's `asChild` pattern. `id` (from rehypeHeadingIds) and `className` (e.g. the
   // `sr-only` GFM footnotes label) are passed through so in-page anchors resolve.
   h1: ({ children, id, className }) => (
     <Text asChild kind="title/2xl">
