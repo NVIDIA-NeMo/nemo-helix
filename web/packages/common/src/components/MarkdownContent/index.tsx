@@ -3,6 +3,7 @@
 
 import {
   findFragmentTarget,
+  focusFragmentTarget,
   getFragment,
 } from '@nemo/common/src/components/MarkdownContent/anchors';
 import { markdownComponents } from '@nemo/common/src/components/MarkdownContent/components/markdownComponents';
@@ -32,9 +33,11 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
   disableImages,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  // Fragment we last scrolled to, so the location-hash effect fires once per hash
-  // and doesn't pull the user back on unrelated re-renders.
-  const lastScrolledHashRef = useRef<string | undefined>(undefined);
+  // Fragment and element we last scrolled to, so the location-hash effect fires
+  // once per hash and doesn't pull the user back on unrelated re-renders. The
+  // element is kept so that a remounted target (e.g. content → loading → content)
+  // is scrolled to again.
+  const lastScrolledRef = useRef<{ fragment: string; element: HTMLElement } | undefined>(undefined);
 
   // Same-page link clicks: scroll inside this container instead of letting the
   // browser look for the id document-wide, and record the hash without navigating.
@@ -56,14 +59,18 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
       const link = event.target instanceof Element ? event.target.closest('a') : null;
       if (!link || !container.contains(link)) return;
       const href = link.getAttribute('href');
-      const fragment = getFragment(href);
-      if (!href || !fragment) return;
-      const target = findFragmentTarget(container, fragment);
-      if (!target) return;
+      if (!href?.startsWith('#')) return;
 
+      // Never let a same-page link fall through to the browser: it would change
+      // the page-wide hash and could jump to a matching id outside this content.
       event.preventDefault();
+      const fragment = getFragment(href);
+      const target = fragment ? findFragmentTarget(container, fragment) : undefined;
+      if (!fragment || !target) return;
+
       target.scrollIntoView({ block: 'start' });
-      lastScrolledHashRef.current = fragment;
+      focusFragmentTarget(target);
+      lastScrolledRef.current = { fragment, element: target };
       // Keep history.state as-is: React Router stores its location key there.
       window.history.replaceState(window.history.state, '', href);
     };
@@ -79,11 +86,13 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
     const scrollToLocationHash = () => {
       const container = containerRef.current;
       const fragment = getFragment(window.location.hash);
-      if (!container || !fragment || lastScrolledHashRef.current === fragment) return;
+      if (!container || !fragment) return;
+      const last = lastScrolledRef.current;
+      if (last?.fragment === fragment && last.element.isConnected) return;
       const target = findFragmentTarget(container, fragment);
       if (!target) return;
       target.scrollIntoView({ block: 'start' });
-      lastScrolledHashRef.current = fragment;
+      lastScrolledRef.current = { fragment, element: target };
     };
 
     scrollToLocationHash();

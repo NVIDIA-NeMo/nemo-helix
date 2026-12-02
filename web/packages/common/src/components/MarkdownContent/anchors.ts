@@ -28,3 +28,16 @@ export const findFragmentTarget = (
   fragment: string
 ): HTMLElement | undefined =>
   Array.from(container.querySelectorAll<HTMLElement>('[id]')).find((el) => el.id === fragment);
+
+/**
+ * Moves keyboard focus to an in-page anchor target without scrolling, mirroring
+ * what the browser does for native fragment navigation (which we preventDefault).
+ * Headings and list items are not focusable by default, so they get
+ * `tabindex="-1"`: focusable by script, but not added to the tab order.
+ */
+export const focusFragmentTarget = (target: HTMLElement): void => {
+  if (target.tabIndex < 0 && !target.hasAttribute('tabindex')) {
+    target.setAttribute('tabindex', '-1');
+  }
+  target.focus({ preventScroll: true });
+};

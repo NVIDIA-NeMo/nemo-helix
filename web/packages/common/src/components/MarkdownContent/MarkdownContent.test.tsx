@@ -81,6 +81,16 @@ describe('MarkdownContent', () => {
       expect(window.location.hash).toBe('#getting-started');
     });
 
+    it('moves keyboard focus to the target without adding it to the tab order', () => {
+      render(<MarkdownContent content={'[Jump](#getting-started)\n\n## Getting Started'} />);
+      const heading = screen.getByRole('heading', { name: 'Getting Started' });
+
+      fireEvent.click(screen.getByRole('link', { name: 'Jump' }));
+
+      expect(heading).toHaveFocus();
+      expect(heading).toHaveAttribute('tabindex', '-1');
+    });
+
     it('leaves modified clicks to the browser', () => {
       render(<MarkdownContent content={'[Jump](#getting-started)\n\n## Getting Started'} />);
       fireEvent.click(screen.getByRole('link', { name: 'Jump' }), { metaKey: true });
@@ -110,8 +120,31 @@ describe('MarkdownContent', () => {
           <MarkdownContent content="[Jump](#usage)" />
         </>
       );
-      fireEvent.click(screen.getByRole('link', { name: 'Jump' }));
+      const notCancelled = fireEvent.click(screen.getByRole('link', { name: 'Jump' }));
+
+      // The click is still swallowed so the browser can't jump to the outside id.
+      expect(notCancelled).toBe(false);
       expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(window.location.hash).toBe('');
+    });
+
+    it('keeps the hash unchanged for same-page links without a target', () => {
+      render(<MarkdownContent content="[Nowhere](#missing) and [Top](#)" />);
+
+      expect(fireEvent.click(screen.getByRole('link', { name: 'Nowhere' }))).toBe(false);
+      expect(fireEvent.click(screen.getByRole('link', { name: 'Top' }))).toBe(false);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(window.location.hash).toBe('');
+    });
+
+    it('scrolls again when the target is remounted for the same hash', () => {
+      window.history.replaceState(null, '', '/#getting-started');
+      const { rerender } = render(<MarkdownContent content={'Intro\n\n## Getting Started'} />);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      rerender(<MarkdownContent content="Loading…" />);
+      rerender(<MarkdownContent content={'Intro\n\n## Getting Started'} />);
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
     });
 
     it('keeps footnote ids so footnote links resolve', () => {
