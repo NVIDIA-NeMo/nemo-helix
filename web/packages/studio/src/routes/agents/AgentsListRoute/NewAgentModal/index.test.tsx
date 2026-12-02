@@ -704,11 +704,58 @@ describe('NewAgentModal GitHub import', () => {
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
+  it('offers the agent directories it finds when the root has no agent.yaml', async () => {
+    const user = userEvent.setup();
+    const { created, filesets, deleted } = mockHelix();
+    let rootRead = true;
+    server.use(
+      http.get(UPLOAD_URL, () => {
+        if (rootRead) {
+          rootRead = false;
+          return HttpResponse.json({ detail: 'not found' }, { status: 404 });
+        }
+        return HttpResponse.text(FABRIC_YAML);
+      }),
+      http.get(`${FILESET_URL}/files`, () =>
+        HttpResponse.json({
+          data: [
+            { path: 'README.md', size: 1 },
+            { path: 'agents/calc/agent.yaml', size: 1 },
+            { path: 'agents/support/agent.yaml', size: 1 },
+          ],
+        })
+      )
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user, 'github.com/owner/repo@main');
+    await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
+    await submit(dialog, user);
+
+    expect(await within(dialog).findByText(/Choose an agent directory below/)).toBeInTheDocument();
+    await waitFor(() => expect(deleted).toContain(agentSpecFilesetName('repo')));
+
+    await user.click(within(dialog).getByRole('combobox', { name: 'Agent directory' }));
+    await user.click(await screen.findByRole('option', { name: 'agents/support' }));
+
+    expect(within(dialog).getByDisplayValue('owner/repo@main#agents/support')).toBeInTheDocument();
+    expect(within(dialog).getByDisplayValue('support')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Choose an agent directory below/)).not.toBeInTheDocument();
+
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(filesets.at(-1)?.storage).toMatchObject({ revision: 'main', path: 'agents/support' });
+  });
+
   it('rolls the fileset back when the repository has no agent.yaml', async () => {
     const user = userEvent.setup();
     const { created, deleted } = mockHelix();
     server.use(
-      http.get(UPLOAD_URL, () => HttpResponse.json({ detail: 'not found' }, { status: 404 }))
+      http.get(UPLOAD_URL, () => HttpResponse.json({ detail: 'not found' }, { status: 404 })),
+      http.get(`${FILESET_URL}/files`, () => HttpResponse.json({ data: [] }))
     );
 
     renderModal();
@@ -720,8 +767,11 @@ describe('NewAgentModal GitHub import', () => {
     await submit(dialog, user);
 
     expect(
-      await within(dialog).findByText(/Check that the branch and directory hold agent\.yaml/)
+      await within(dialog).findByText(/no agent\.yaml anywhere in owner\/repo/)
     ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('combobox', { name: 'Agent directory' })
+    ).not.toBeInTheDocument();
     expect(within(dialog).queryByText(/If the repository is private/)).not.toBeInTheDocument();
     expect(created).toHaveLength(0);
     await waitFor(() => expect(deleted).toContain(agentSpecFilesetName('repo')));
