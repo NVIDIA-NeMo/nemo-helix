@@ -36,7 +36,7 @@ export const AgentSummaryPanel: FC<AgentSummaryPanelProps> = ({ workspace, agent
           attributes={{ value: { className: 'min-w-0 flex-1' } }}
           value={
             modelRoutes.length > 0 ? (
-              <Stack gap="3" className="min-w-0">
+              <Stack gap="2" className="min-w-0">
                 {modelRoutes.map(({ name, href }) =>
                   href ? (
                     <Anchor key={name} asChild>
