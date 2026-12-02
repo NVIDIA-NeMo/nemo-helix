@@ -251,11 +251,7 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
           </Stack>
         </Stack>
       )}
-      <DeployOnCreateFields
-        deployOnCreate={deployOnCreate}
-        deployControllerProps={{ control, name: 'deploy' }}
-        modeControllerProps={{ control, name: 'deploymentMode' }}
-      />
+      <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />
     </FormModal>
   );
 };

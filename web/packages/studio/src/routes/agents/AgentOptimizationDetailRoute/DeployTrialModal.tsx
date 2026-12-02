@@ -296,11 +296,7 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
           optimize config, which the agent ran with during the study.
         </Text>
       )}
-      <DeployOnCreateFields
-        deployOnCreate={deployOnCreate}
-        deployControllerProps={{ control, name: 'deploy' }}
-        modeControllerProps={{ control, name: 'deploymentMode' }}
-      />
+      <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />
     </FormModal>
   );
 };

@@ -450,13 +450,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     />
   ) : null;
 
-  const deployFields = (
-    <DeployOnCreateFields
-      deployOnCreate={deployOnCreate}
-      deployControllerProps={{ control, name: 'deploy' }}
-      modeControllerProps={{ control, name: 'deploymentMode' }}
-    />
-  );
+  const deployFields = <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />;
 
   return (
     <>

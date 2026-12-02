@@ -3,79 +3,44 @@
 
 import { ControlledCheckbox } from '@nemo/common/src/components/form/ControlledCheckbox';
 import type { UseControllerComponentProps } from '@nemo/common/src/types';
-import { Banner, Button, Stack } from '@nvidia/foundations-react-core';
+import { Stack } from '@nvidia/foundations-react-core';
 import type { DeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
-import { DeploymentModeSelect } from '@studio/components/DeploymentModeSelect';
-import { ImageBuildFirstNotice } from '@studio/components/ImageBuildFirstNotice';
-import { type FC, useEffect } from 'react';
-import { useController } from 'react-hook-form';
-
-type ControllerProps = UseControllerComponentProps['useControllerProps'];
+import {
+  DeploymentModesError,
+  DeploymentTargetFields,
+} from '@studio/components/DeploymentTargetFields';
+import type { FC } from 'react';
+import { useWatch } from 'react-hook-form';
 
 interface DeployOnCreateFieldsProps {
   deployOnCreate: DeployOnCreate;
-  /** The form's `deploy` field. */
-  deployControllerProps: ControllerProps;
-  /** The form's `deploymentMode` field. */
-  modeControllerProps: ControllerProps;
+  /** A form whose schema includes `deployOnCreateFormSchema`. */
+  control: UseControllerComponentProps['useControllerProps']['control'];
 }
 
-/** The "Deploy after creating" checkbox and runtime picker for a flow that creates an agent. */
+/** The "Deploy after creating" checkbox and deployment target for a flow that creates an agent. */
 export const DeployOnCreateFields: FC<DeployOnCreateFieldsProps> = ({
-  deployOnCreate: {
-    modes,
-    isLoading,
-    canDeploy,
-    needsImageBuild,
-    discoveryError,
-    isRetrying,
-    retry,
-  },
-  deployControllerProps,
-  modeControllerProps,
+  deployOnCreate: { target },
+  control,
 }) => {
-  const {
-    field: { value: deploy },
-  } = useController(deployControllerProps);
-  const {
-    field: { value: mode, onChange: setMode },
-  } = useController(modeControllerProps);
+  const deploy = useWatch({ control, name: 'deploy' }) as boolean;
 
-  // The platform can turn the default runtime off, so the first one it offers stands in.
-  useEffect(() => {
-    const firstMode = modes.at(0);
-    if (firstMode && !modes.includes(mode)) setMode(firstMode);
-  }, [modes, mode, setMode]);
-
-  if (!canDeploy && !isLoading && !discoveryError) return null;
+  if (!target.canDeploy && !target.isLoading && !target.discoveryError) return null;
 
   return (
     <Stack gap="density-md">
       <ControlledCheckbox
-        useControllerProps={deployControllerProps}
+        useControllerProps={{ control, name: 'deploy' }}
         slotLabel="Deploy after creating"
       />
-      {deploy && modes.length > 1 ? (
-        <DeploymentModeSelect
-          useControllerProps={modeControllerProps}
-          modes={modes}
-          loading={isLoading}
-        />
+      {deploy && target.canDeploy ? (
+        <DeploymentTargetFields target={target} control={control} />
       ) : null}
-      {deploy && needsImageBuild(mode) ? <ImageBuildFirstNotice mode={mode} /> : null}
-      {deploy && discoveryError ? (
-        <Banner
-          kind="inline"
-          status="error"
-          slotActions={
-            <Button kind="secondary" size="small" disabled={isRetrying} onClick={retry}>
-              {isRetrying ? 'Retrying…' : 'Retry'}
-            </Button>
-          }
-        >
-          Could not load the available runtimes: {discoveryError}. Retry, or uncheck &quot;Deploy
-          after creating&quot; to create the agent without deploying it.
-        </Banner>
+      {deploy ? (
+        <DeploymentModesError
+          target={target}
+          hint='Retry, or uncheck "Deploy after creating" to create the agent without deploying it.'
+        />
       ) : null}
     </Stack>
   );
