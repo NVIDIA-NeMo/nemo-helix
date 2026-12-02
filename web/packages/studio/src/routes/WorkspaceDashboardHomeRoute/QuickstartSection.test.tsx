@@ -84,10 +84,6 @@ describe('QuickstartSection', () => {
       'href',
       getAgentsListRoute('my-workspace', { register: 'github' })
     );
-    expect(screen.getByRole('link', { name: 'Register from Traces' })).toHaveAttribute(
-      'href',
-      getAgentsListRoute('my-workspace', { register: 'imported-traces' })
-    );
   });
 
   it('renders nothing when every panel flag is disabled', () => {

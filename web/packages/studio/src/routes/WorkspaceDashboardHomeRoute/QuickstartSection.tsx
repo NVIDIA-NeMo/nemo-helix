@@ -121,13 +121,6 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
       title: 'Observability',
       description: 'Send existing traces to see how your agent behaves in production.',
       actions: [
-        // Implied by the panel's own `enabled` above, not an independent gate.
-        {
-          enabled: true,
-          icon: <Upload className="size-4" />,
-          label: 'Register from Traces',
-          href: getAgentsListRoute(workspace, { register: 'imported-traces' }),
-        },
         {
           enabled: experimentEnabled,
           icon: <ENTITY_ICONS.experiments className="size-4" />,
