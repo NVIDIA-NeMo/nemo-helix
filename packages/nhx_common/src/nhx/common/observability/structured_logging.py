@@ -167,16 +167,28 @@ def _sanitize_log_strings(logger: logging.Logger, method_name: str, event_dict: 
 def _shutdown_removed_otel_handlers(
     previous_handlers: list[logging.Handler], current_handlers: list[logging.Handler]
 ) -> None:
+    root_logger = logging.getLogger()
     for handler in previous_handlers:
         if handler in current_handlers:
             continue
         provider: LoggerProvider | None = vars(handler).pop("_nhx_otel_logger_provider", None)
         if provider is None:
             continue
+        shutdown_handler = None
+        if not root_logger.handlers:
+            # Keep the usual stderr warning threshold and prevent unfiltered lastResort output.
+            shutdown_handler = logging.StreamHandler()
+            shutdown_handler.setLevel(logging.WARNING)
+            shutdown_handler.addFilter(DiscardSensitiveMessages())
+            root_logger.addHandler(shutdown_handler)
         try:
             provider.shutdown()
         except Exception:
-            logging.getLogger().warning("Could not shut down the previous OpenTelemetry log provider", exc_info=True)
+            root_logger.warning("Could not shut down the previous OpenTelemetry log provider", exc_info=True)
+        finally:
+            if shutdown_handler is not None:
+                root_logger.removeHandler(shutdown_handler)
+                shutdown_handler.close()
 
 
 def _replace_root_handlers(handlers: list[logging.Handler]) -> None:

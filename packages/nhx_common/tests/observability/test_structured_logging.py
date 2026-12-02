@@ -374,7 +374,8 @@ def test_reinitialization_emits_each_message_once(monkeypatch, flush_logs, disab
 
 
 @pytest.mark.parametrize("shutdown_fails", [False, True])
-def test_reinitialization_drains_old_exporter_and_preserves_console(monkeypatch, capsys, shutdown_fails):
+@pytest.mark.parametrize("shutdown_path", ["reinitialize", "clear", "extra_log_config"])
+def test_exporter_shutdown_drains_logs_and_filters_stderr(monkeypatch, capsys, shutdown_fails, shutdown_path):
     logger = logging.getLogger(__name__)
 
     class RetiringExporter(InMemoryLogRecordExporter):
@@ -389,18 +390,32 @@ def test_reinitialization_drains_old_exporter_and_preserves_console(monkeypatch,
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
     initialize_logging()
-    logger.info("log before reinitialization")
+    logger.info("log before shutdown")
 
-    monkeypatch.setattr(settings, "otel_python_log_auto_instrumentation", False)
-    initialize_logging()
-    logger.info("console after reinitialization")
+    if shutdown_path == "clear":
+        structured_logging.clear_loggers()
+    elif shutdown_path == "extra_log_config":
+        monkeypatch.setattr(
+            settings,
+            "extra_log_config",
+            '{"incremental": false, "disable_existing_loggers": false, "root": {"handlers": []}}',
+        )
+        structured_logging.apply_extra_log_config()
+    else:
+        monkeypatch.setattr(settings, "otel_python_log_auto_instrumentation", False)
+        initialize_logging()
+        logger.info("console after reinitialization")
 
     output = capsys.readouterr().err
     assert output.count("exporter shutting down") == 1
-    assert output.count("console after reinitialization") == 1
+    if shutdown_path == "reinitialize":
+        assert output.count("console after reinitialization") == 1
+    else:
+        assert not logging.getLogger().hasHandlers()
     assert "sensitive shutdown message" not in output
-    assert ("Could not shut down the previous OpenTelemetry log provider" in output) is shutdown_fails
-    assert [record.log_record.body for record in exporter.get_finished_logs()] == ["log before reinitialization"]
+    assert output.count("Could not shut down the previous OpenTelemetry log provider") == int(shutdown_fails)
+    assert ("RuntimeError: exporter shutdown failed" in output) is shutdown_fails
+    assert [record.log_record.body for record in exporter.get_finished_logs()] == ["log before shutdown"]
 
 
 @pytest.mark.parametrize("replace_root", [False, True])
