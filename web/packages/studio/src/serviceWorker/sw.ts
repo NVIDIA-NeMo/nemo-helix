@@ -13,13 +13,18 @@
 //   shell, offline the cached shell is served. Network-first keeps runtime
 //   config (STUDIO_UI_* markers rewritten into index.html at server startup)
 //   and new deploys live on every load.
-// - Hashed assets + vendor bundles: cache-first inside a cache keyed by build
-//   and runtime-config version (see cacheNameFor).
+// - Hashed assets + vendor bundles: the whole build is precached at install
+//   (throttled, reusing unchanged hashed chunks from the previous build's
+//   cache), then served cache-first from a cache keyed by build and
+//   runtime-config version (see cacheNameFor).
 // - Everything else (APIs, plugin bundles, telemetry, OIDC, non-GET): untouched.
 
 import {
   cacheNameFor,
   classifyRequest,
+  forEachLimited,
+  isHashedAsset,
+  reusableCacheNames,
   SHELL_CACHE_KEY,
   staleCacheNames,
 } from '@studio/serviceWorker/routing';
@@ -28,7 +33,8 @@ declare const self: ServiceWorkerGlobalScope;
 
 // Replaced at build time with a hash of the emitted bundle and vendor files.
 declare const __STUDIO_SW_BUILD_ID__: string;
-// Replaced at build time with scope-relative URLs of the entry chunk graph.
+// Replaced at build time with scope-relative URLs of every JS/CSS file in the
+// build plus the vendor bundles.
 declare const __STUDIO_SW_PRECACHE__: readonly string[];
 
 // The Studio FastAPI service rewrites this marker at startup with a hash of
@@ -39,19 +45,47 @@ const CONFIG_VERSION = 'STUDIO_UI_SW_CONFIG_VERSION';
 const CACHE_NAME = cacheNameFor(__STUDIO_SW_BUILD_ID__, CONFIG_VERSION);
 const SCOPE = self.registration.scope;
 
+// Concurrent precache downloads. Low enough to leave the browser's per-host
+// connections free for the app's own API calls while it starts up.
+const PRECACHE_CONCURRENCY = 4;
+
 const isCacheable = (response: Response): boolean => response.ok && response.type === 'basic';
+
+/** A copy of *url* from an earlier build's cache, when its bytes can't have changed. */
+async function reusedResponse(url: string, earlierCaches: Cache[]): Promise<Response | undefined> {
+  for (const earlier of earlierCaches) {
+    const match = await earlier.match(url);
+    if (match) return match;
+  }
+  return undefined;
+}
 
 async function precache(): Promise<void> {
   const cache = await caches.open(CACHE_NAME);
-  // Best effort: one missing file must not block installation, since the
-  // worker still serves everything else correctly from the network.
-  await Promise.allSettled([
-    cache.add(new Request(SCOPE, { cache: 'reload' })).then(async () => {
-      const shell = await cache.match(SCOPE);
-      if (shell) await cache.put(SHELL_CACHE_KEY, shell);
-    }),
-    ...__STUDIO_SW_PRECACHE__.map((path) => cache.add(new URL(path, SCOPE).href)),
-  ]);
+  const earlierCaches = await Promise.all(
+    reusableCacheNames(await caches.keys(), CACHE_NAME).map((name) => caches.open(name))
+  );
+
+  // Best effort throughout: a file that fails here is cached on first use
+  // instead, so it never blocks installation.
+  try {
+    const shell = await fetch(new Request(SCOPE, { cache: 'reload' }));
+    if (isCacheable(shell)) await cache.put(SHELL_CACHE_KEY, shell);
+  } catch {
+    // Offline during install; the shell is cached on the next navigation.
+  }
+
+  await forEachLimited(__STUDIO_SW_PRECACHE__, PRECACHE_CONCURRENCY, async (path) => {
+    const url = new URL(path, SCOPE).href;
+    if (await cache.match(url)) return;
+    const reused = isHashedAsset(path) ? await reusedResponse(url, earlierCaches) : undefined;
+    if (reused) {
+      await cache.put(url, reused);
+      return;
+    }
+    const response = await fetch(url);
+    if (isCacheable(response)) await cache.put(url, response);
+  });
 }
 
 async function handleNavigation(event: FetchEvent): Promise<Response> {

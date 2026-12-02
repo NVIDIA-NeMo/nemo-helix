@@ -5,6 +5,9 @@ import {
   CACHE_PREFIX,
   cacheNameFor,
   classifyRequest,
+  forEachLimited,
+  isHashedAsset,
+  reusableCacheNames,
   staleCacheNames,
 } from '@studio/serviceWorker/routing';
 
@@ -60,5 +63,55 @@ describe('cache naming', () => {
     expect(
       staleCacheNames([cacheNameFor('b1', 'c1'), current, 'someone-elses-cache'], current)
     ).toEqual([cacheNameFor('b1', 'c1')]);
+  });
+});
+
+describe('cache reuse across builds', () => {
+  it('treats only content-hashed output as reusable', () => {
+    expect(isHashedAsset('assets/index-abc123.js')).toBe(true);
+    expect(isHashedAsset('vendor/react.js')).toBe(false);
+  });
+
+  it('reuses earlier builds only when the runtime config matches', () => {
+    const current = cacheNameFor('b2', 'c1');
+    expect(
+      reusableCacheNames(
+        [cacheNameFor('b1', 'c1'), cacheNameFor('b1', 'c2'), current, 'other-cache'],
+        current
+      )
+    ).toEqual([cacheNameFor('b1', 'c1')]);
+  });
+
+  it('matches an unrewritten config marker consistently', () => {
+    const current = cacheNameFor('b2', 'STUDIO_UI_SW_CONFIG_VERSION');
+    expect(
+      reusableCacheNames([cacheNameFor('b1', 'STUDIO_UI_SW_CONFIG_VERSION')], current)
+    ).toHaveLength(1);
+  });
+});
+
+describe('forEachLimited', () => {
+  it('never runs more than the limit at once and visits every item', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const seen: number[] = [];
+    await forEachLimited([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      seen.push(n);
+      inFlight--;
+    });
+    expect(peak).toBe(3);
+    expect(seen.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('keeps going past failed items', async () => {
+    const seen: number[] = [];
+    await forEachLimited([1, 2, 3], 1, async (n) => {
+      if (n === 2) throw new Error('offline');
+      seen.push(n);
+    });
+    expect(seen).toEqual([1, 3]);
   });
 });

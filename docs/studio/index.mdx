@@ -30,9 +30,7 @@ When you sign in through the direct OIDC flow, Studio attempts to create a works
 
 Studio is a progressive web app. In Chrome or Edge, select the install icon in the address bar to open Studio in its own window with its own taskbar or dock icon. Browsers offer installation only over HTTPS or on `localhost`, so a deployment served over plain HTTP on another host can't be installed.
 
-Studio also registers a service worker that caches the app's code, so repeat loads are faster and pages you've already opened still load while the server is unreachable. Studio's data always comes from the server; the service worker never caches API responses.
-
-The service worker is controlled by `studio.feature_flags.pwa_enabled` (default `true`). When an administrator sets it to `false`, Studio stops registering the service worker and removes one a browser installed earlier, within two page loads after the change.
+Studio also registers a service worker. After your first visit, and again after each upgrade, it downloads Studio's code in the background, so later page loads and navigation between pages come from the browser cache. When you upgrade, files that didn't change are mostly reused instead of downloaded again. Pages also keep loading while the server is unreachable. Studio's data always comes from the server; the service worker never caches API responses.
 
 ## Features
 

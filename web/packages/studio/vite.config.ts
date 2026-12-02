@@ -417,8 +417,9 @@ function listFiles(dir: string): string[] {
 // - __STUDIO_SW_BUILD_ID__: hash of every emitted chunk/asset plus the vendor
 //   bundles, so each build gets a fresh cache and changed bytes always
 //   produce a changed sw.js (which is what makes browsers install an update).
-// - __STUDIO_SW_PRECACHE__: the entry chunk's static import graph and CSS, so
-//   the shell can boot offline. Lazy route chunks are cached on first use.
+// - __STUDIO_SW_PRECACHE__: every JS/CSS file under assets/ plus the vendor
+//   bundles, so every route is served from cache after the first visit. Source
+//   maps and other build artifacts are left out.
 function serviceWorkerPlugin(): Plugin {
   let base = '/';
   let root = '';
@@ -444,20 +445,15 @@ function serviceWorkerPlugin(): Plugin {
       }
       const buildId = hash.digest('hex').slice(0, 16);
 
-      const precache = new Set<string>();
-      const visit = (fileName: string) => {
-        const output = bundle[fileName];
-        if (!output || output.type !== 'chunk' || precache.has(fileName)) return;
-        precache.add(fileName);
-        for (const css of output.viteMetadata?.importedCss ?? []) precache.add(css);
-        output.imports.forEach(visit);
-      };
-      Object.values(bundle)
-        .filter((output) => output.type === 'chunk' && output.isEntry)
-        .forEach((entry) => visit(entry.fileName));
-      for (const file of listFiles(vendorDir)) {
-        if (file.endsWith('.js')) precache.add(`vendor/${file}`);
-      }
+      const isPrecached = (file: string) => /\.(js|css)$/.test(file);
+      const precache = [
+        ...Object.keys(bundle).filter(
+          (fileName) => fileName.startsWith('assets/') && isPrecached(fileName)
+        ),
+        ...listFiles(vendorDir)
+          .filter(isPrecached)
+          .map((file) => `vendor/${file}`),
+      ].sort();
 
       const workerBundle = await rolldown({
         input: SERVICE_WORKER_ENTRY,
@@ -467,7 +463,7 @@ function serviceWorkerPlugin(): Plugin {
         transform: {
           define: {
             __STUDIO_SW_BUILD_ID__: JSON.stringify(buildId),
-            __STUDIO_SW_PRECACHE__: JSON.stringify(Array.from(precache).sort()),
+            __STUDIO_SW_PRECACHE__: JSON.stringify(precache),
           },
         },
       });
@@ -482,7 +478,7 @@ function serviceWorkerPlugin(): Plugin {
         await workerBundle.close();
       }
       this.info(
-        `service worker built (build ${buildId}, ${precache.size} precached files, base ${base})`
+        `service worker built (build ${buildId}, ${precache.length} precached files, base ${base})`
       );
     },
   };

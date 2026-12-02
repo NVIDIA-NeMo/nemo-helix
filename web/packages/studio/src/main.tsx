@@ -5,8 +5,7 @@ import '@studio/index.css';
 
 import { logger } from '@nemo/common/src/utils/logger';
 import { App } from '@studio/App';
-import { featureFlags } from '@studio/constants/featureFlags';
-import { syncServiceWorker } from '@studio/serviceWorker/register';
+import { registerServiceWorker } from '@studio/serviceWorker/register';
 import { UI_THEME } from '@studio/util/localStorage';
 import ReactDOM from 'react-dom/client';
 
@@ -52,10 +51,7 @@ if (import.meta.env.PROD) {
   window.addEventListener(
     'load',
     () => {
-      void syncServiceWorker({
-        enabled: featureFlags.pwaEnabled,
-        baseUrl: import.meta.env.BASE_URL,
-      });
+      void registerServiceWorker({ baseUrl: import.meta.env.BASE_URL });
     },
     { once: true }
   );
