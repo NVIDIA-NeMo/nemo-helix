@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from contextlib import contextmanager, nullcontext
@@ -29,7 +30,8 @@ import httpx
 import pytest
 from click import UsageError
 from nemo_helix_ext.cli.app import app
-from nemo_helix_ext.cli.commands.use_cases.chat import _parse_model_and_workspace
+from nemo_helix_ext.cli.commands.use_cases import chat as chat_module
+from nemo_helix_ext.cli.commands.use_cases.chat import _parse_model_and_workspace, build_user_content
 from nemo_helix_plugin.client.response import NemoBinaryResponse
 from typer.testing import CliRunner
 
@@ -140,6 +142,7 @@ def test_chat_without_model_or_configured_default_fails_with_usage_error(runner:
     result = runner.invoke(app, ["chat", "hello"])
     assert result.exit_code == 2
     assert "no default model is configured" in result.output
+    assert "--default-model" in result.output
     assert "NEMO_DEFAULT_MODEL" in result.output
 
 
@@ -148,6 +151,7 @@ def test_chat_fast_without_any_configured_model_fails_with_usage_error(runner: C
     result = runner.invoke(app, ["chat", "--fast", "hello"])
     assert result.exit_code == 2
     assert "no fast or default model is configured" in result.output
+    assert "--fast-model" in result.output
     assert "NEMO_FAST_MODEL" in result.output
     assert "NEMO_DEFAULT_MODEL" in result.output
 
@@ -327,7 +331,7 @@ def test_chat_prompt_runs_once_with_plain_text_output(runner: CliRunner) -> None
 
     with (
         patch("nemo_helix_ext.cli.core.context.CLIContext.typed_client", return_value=mock_client),
-        patch("nemo_helix_ext.cli.chat_tui.Prompt.ask") as mock_prompt,
+        patch("nemo_helix_ext.cli.chat_tui.Prompt") as mock_prompt_cls,
     ):
         result = runner.invoke(
             app,
@@ -338,7 +342,7 @@ def test_chat_prompt_runs_once_with_plain_text_output(runner: CliRunner) -> None
     assert result.stdout == "391\n"
     assert "NeMo Helix Chat Session" not in result.stdout
     assert "\x1b[" not in result.stdout
-    mock_prompt.assert_not_called()
+    mock_prompt_cls.ask.assert_not_called()
 
     post = mock_client.stream_openai
     post.assert_called_once()
@@ -461,12 +465,12 @@ def test_chat_interactive_with_prompt_sends_initial_message_then_prompts(runner:
     with (
         patch("nemo_helix_ext.cli.core.context.CLIContext.typed_client", return_value=mock_client),
         patch("nemo_helix_ext.cli.commands.use_cases.chat._is_interactive_chat_session", return_value=True),
-        patch("nemo_helix_ext.cli.chat_tui.Prompt.ask", side_effect=KeyboardInterrupt) as mock_prompt,
+        patch("nemo_helix_ext.cli.chat_tui.Prompt", **{"ask.side_effect": KeyboardInterrupt}) as mock_prompt_cls,
     ):
         result = runner.invoke(app, ["chat", "-m", "my-model", "hi", "--interactive"])
 
     assert result.exit_code == 0
-    mock_prompt.assert_called_once()
+    mock_prompt_cls.ask.assert_called_once()
 
     post = mock_client.stream_openai
     post.assert_called_once()
@@ -488,13 +492,13 @@ def test_chat_interactive_interrupt_during_initial_response_exits_gracefully(
     with (
         patch("nemo_helix_ext.cli.core.context.CLIContext.typed_client", return_value=mock_client),
         patch("nemo_helix_ext.cli.commands.use_cases.chat._is_interactive_chat_session", return_value=True),
-        patch("nemo_helix_ext.cli.chat_tui.Prompt.ask") as mock_prompt,
+        patch("nemo_helix_ext.cli.chat_tui.Prompt") as mock_prompt_cls,
     ):
         result = runner.invoke(app, ["chat", "-m", "my-model", "hi", "--interactive"])
 
     assert result.exit_code == 0
     assert "Chat session ended" in result.stdout
-    mock_prompt.assert_not_called()
+    mock_prompt_cls.ask.assert_not_called()
 
 
 def test_chat_interactive_preserves_model_history_across_shared_tui_turns(runner: CliRunner) -> None:
@@ -513,8 +517,8 @@ def test_chat_interactive_preserves_model_history_across_shared_tui_turns(runner
         patch("nemo_helix_ext.cli.core.context.CLIContext.typed_client", return_value=mock_client),
         patch("nemo_helix_ext.cli.commands.use_cases.chat._is_interactive_chat_session", return_value=True),
         patch(
-            "nemo_helix_ext.cli.chat_tui.Prompt.ask",
-            side_effect=["What did I just say?", KeyboardInterrupt],
+            "nemo_helix_ext.cli.chat_tui.Prompt",
+            **{"ask.side_effect": ["What did I just say?", KeyboardInterrupt]},
         ),
     ):
         result = runner.invoke(app, ["chat", "-m", "my-model", "hi", "--interactive"])
@@ -544,7 +548,7 @@ def test_chat_interactive_discards_user_turn_after_empty_response(runner: CliRun
     with (
         patch("nemo_helix_ext.cli.core.context.CLIContext.typed_client", return_value=mock_client),
         patch("nemo_helix_ext.cli.commands.use_cases.chat._is_interactive_chat_session", return_value=True),
-        patch("nemo_helix_ext.cli.chat_tui.Prompt.ask", side_effect=["second turn", KeyboardInterrupt]),
+        patch("nemo_helix_ext.cli.chat_tui.Prompt", **{"ask.side_effect": ["second turn", KeyboardInterrupt]}),
     ):
         result = runner.invoke(app, ["chat", "-m", "my-model", "empty turn", "--interactive"])
 
@@ -667,3 +671,86 @@ def test_chat_provider_routing_uses_v1_prefix(runner: CliRunner) -> None:
     assert captured_kwargs["body"].root["messages"] == [{"role": "user", "content": "Hello!"}]
     assert captured_kwargs["body"].root["max_tokens"] == 50
     assert captured_kwargs["body"].root["stream"] is True
+
+
+# =============================================================================
+# Image input
+# =============================================================================
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"not-a-real-image"
+
+
+def test_build_user_content_without_images_is_the_plain_prompt() -> None:
+    assert build_user_content("hello", []) == "hello"
+
+
+def test_build_user_content_puts_images_before_the_text_in_order() -> None:
+    fileset = "fileset://default/cord-v2#validation/images/00000.png"
+    content = build_user_content(
+        "Describe this.", [fileset, "https://example.test/a.jpg", "data:image/png;base64,AAAA"]
+    )
+
+    assert content == [
+        {"type": "image_url", "image_url": {"url": fileset}},
+        {"type": "image_url", "image_url": {"url": "https://example.test/a.jpg"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        {"type": "text", "text": "Describe this."},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("filename", "mime_type"), [("a.png", "image/png"), ("b.JPG", "image/jpeg"), ("c.webp", "image/webp")]
+)
+def test_build_user_content_inlines_a_local_file_as_a_data_url(tmp_path: Path, filename: str, mime_type: str) -> None:
+    image = tmp_path / filename
+    image.write_bytes(PNG_BYTES)
+
+    content = build_user_content("hi", [str(image)])
+
+    assert isinstance(content, list)
+    url = content[0]["image_url"]["url"]
+    prefix = f"data:{mime_type};base64,"
+    assert url.startswith(prefix)
+    assert base64.b64decode(url.removeprefix(prefix)) == PNG_BYTES
+
+
+def test_build_user_content_rejects_an_unsupported_extension(tmp_path: Path) -> None:
+    document = tmp_path / "scan.pdf"
+    document.write_bytes(b"%PDF")
+
+    with pytest.raises(UsageError, match="Unsupported image type"):
+        build_user_content("hi", [str(document)])
+
+
+def test_build_user_content_rejects_a_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(UsageError, match="not found"):
+        build_user_content("hi", [str(tmp_path / "absent.png")])
+
+
+def test_build_user_content_rejects_an_oversized_file(tmp_path: Path) -> None:
+    image = tmp_path / "huge.png"
+    with image.open("wb") as handle:
+        handle.truncate(chat_module.MAX_IMAGE_BYTES + 1)  # sparse; nothing is written
+
+    with pytest.raises(UsageError, match="larger than"):
+        build_user_content("hi", [str(image)])
+
+
+def test_chat_rejects_a_bad_image_before_any_request(runner: CliRunner, tmp_path: Path) -> None:
+    """The image is validated locally, so the user sees the usage error rather than a connection failure."""
+    with patch("nemo_helix_ext.cli.core.context.CLIContext.typed_client") as typed_client:
+        result = runner.invoke(app, ["chat", "-m", "my-model", "describe", "--image", str(tmp_path / "absent.png")])
+
+    assert result.exit_code == 2
+    assert "Image file not found" in result.output
+    typed_client.assert_not_called()  # building the client can already call the auth discovery endpoint
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions that bind the user")
+def test_build_user_content_rejects_an_unreadable_file(tmp_path: Path) -> None:
+    image = tmp_path / "locked.png"
+    image.write_bytes(PNG_BYTES)
+    image.chmod(0)
+
+    with pytest.raises(UsageError, match="Cannot read image"):
+        build_user_content("hi", [str(image)])

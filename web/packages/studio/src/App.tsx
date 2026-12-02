@@ -4,7 +4,7 @@
 import { configureLogger } from '@nemo/common/src/utils/logger';
 import {
   ThemeProvider as KaizenThemeProvider,
-  Theme,
+  type Theme,
   TooltipProvider,
 } from '@nvidia/foundations-react-core';
 import { queryClient } from '@studio/api/queryClient';
@@ -38,6 +38,7 @@ import { RouterProvider } from 'react-router/dom';
 const expandScopes = (scopes: string, scopePrefix?: string): string => {
   if (!scopePrefix) return scopes;
   const prefix = scopePrefix.endsWith('/') ? scopePrefix : `${scopePrefix}/`;
+
   return scopes
     .split(/\s+/)
     .filter(Boolean)

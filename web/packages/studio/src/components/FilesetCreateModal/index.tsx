@@ -16,7 +16,7 @@ import {
   getFilesListFilesetsQueryKey,
   useFilesCreateFileset,
 } from '@nemo/sdk/generated/platform/files';
-import { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { SegmentedControl, Stack, Text } from '@nvidia/foundations-react-core';
 import {
   filesetCreateFormSchema,
@@ -40,7 +40,7 @@ import {
   storageConfigFromUrl,
 } from '@studio/util/storageConfigFromUrl';
 import { useQueryClient } from '@tanstack/react-query';
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FC, useCallback, useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
 
@@ -53,7 +53,7 @@ export interface FilesetCreateModalProps {
 
 /** "Lean" create modal for filesets. Heading and post-create navigation differ
  *  by purpose (dataset vs model). Generic purpose is not supported here -
- *  flag-off paths and the API itself still allow it.
+ *  the API itself still allows it.
  *
  *  Local mode: name + description only. User adds files later via the detail
  *  page. (No file upload here, by design.)

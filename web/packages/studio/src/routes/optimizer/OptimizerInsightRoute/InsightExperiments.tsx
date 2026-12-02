@@ -12,7 +12,7 @@ import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
 import { Button, Text } from '@nvidia/foundations-react-core';
 import { getExperimentDetailRoute } from '@studio/routes/utils';
 import { keepPreviousData } from '@tanstack/react-query';
-import { type ComponentProps, type FC } from 'react';
+import type { ComponentProps, FC } from 'react';
 import { useNavigate } from 'react-router';
 
 const makeColumns: ComponentProps<typeof DataView.Root<ExperimentResponse>>['makeColumns'] = ({
@@ -91,7 +91,11 @@ export const InsightExperiments: FC<InsightExperimentsProps> = ({ workspace, ins
           className={`min-h-0 flex-1 overflow-auto bg-transparent [&_td]:!bg-transparent [&_thead]:!bg-transparent [&_thead_th]:!bg-transparent ${className}`}
           onClick={onClick}
           renderEmptyState={() => (
-            <EntityEmptyState entity="insightExperiments" variant="first-use" />
+            <EntityEmptyState
+              entity="insightExperiments"
+              variant="first-use"
+              workspace={workspace}
+            />
           )}
           renderErrorState={() => (
             <ErrorMessage

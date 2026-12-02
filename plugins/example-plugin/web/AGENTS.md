@@ -28,6 +28,7 @@ Runtime contract: `../../../web/packages/studio/src/plugins/types.ts`.
 | Routing | Studio's shared router — `Routes`/`Route`/`NavLink`/`Navigate`/`Outlet`/`useNavigate`. Route `path`s are relative; every `to` / `href` must be **absolute** (see below) | `BrowserRouter`, `history.pushState` patching, hardcoded `basename`, relative `to` |
 | Components | KUI from `@nvidia/foundations-react-core` — `Text`, `Stack`, `Flex`, `Button` | hand-rolled styled `<div>`s or native `<button>` |
 | Tables, forms, status | Studio's shared UI from `@nemo/common` — `StudioDataView`, `useStudioDataViewState`, `ControlledTextInput`, `StatusBadge`, … | re-implement a table/empty state/relative timestamp, or deep-import `@nemo/common/src/...` |
+| Delete / Remove actions | `QuickActionsMenuRoot` with `deleteAction={{ onSelect }}` (for table rows, render it from the `rowActionsColumn` `cell`), confirmed with `DeleteConfirmationModal` passing `entity`, `ids`, `description` and `onNotify`. For a Remove, also pass `label: 'Remove'` and `verb="remove"` (both default to Delete) | a Delete/Remove entry in `actions` or `rowActions`, `danger: true`, or a delete confirm built from `ConfirmationModal`/`Modal` with its own title |
 | Styling | Studio's theme-aware tokens: `bg-surface-base/raised/sunken/hover`, `text-subtle/muted/primary`, `border-subtle` | hardcoded Tailwind palette (`bg-gray-100`, `text-blue-700`) — not compiled for the plugin, not theme-aware |
 | Auth | `host.auth.getAccessToken()` **per request** → `Authorization: Bearer …` | `react-oidc-context` / `useAuth` (refresh token must not cross the boundary) |
 | Deps | externalize the shared set in `vite.config.ts`; bundle the rest | bundle react / react-dom / react-router / foundations |
@@ -96,6 +97,9 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
   fine (they erase). A shared component that needs data takes it as a prop or
   callback and the caller supplies it from `host.sdk`; `CreateSecretModal`'s
   `onCreate` and `fetchAllPages`' page fetcher are the pattern.
+- **Model pickers take their fetcher.** `WorkspaceModelSelect` and
+  `useModelSearch` search the server and load models a page at a time as the
+  list scrolls; pass `listModels={host.sdk.platform.modelsListModels}`.
 - **`AssistantChat` is shared.** A plugin can point it at an authenticated,
   OpenAI-compatible `baseURL`; Studio supplies its current configured bearer and
   chat runtime. Use `messageContentProps.markdownLinkComponent` when a plugin
@@ -113,10 +117,9 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
   resolve — check the `import` lines at the top of it rather than assuming this
   list is current. Published packages (`class-variance-authority`,
   `@assistant-ui/react` once the chat surface lands) are plain type-only
-  devDependencies. Only `@nemo/sdk/generated/platform/schema` needs a local stub,
-  because it is unpublished; it contributes `HelixJobLog` and
-  `HelixJobStatus`, reached solely through `LogViewer` and the job-status
-  constants, so a dozen structural lines cover it.
+  devDependencies. Only the unpublished `@nemo/sdk` schemas need local stubs:
+  stub the names on the file's `@nemo/sdk/generated/*/schema` import lines with
+  structural types.
 - **Regenerate with `pnpm --filter @nemo/common types:plugin` when you change
   `plugin.ts`.** The `web-plugin-types` CI job regenerates and fails on a diff,
   so the artifact can't drift from the surface it describes. It can still drift

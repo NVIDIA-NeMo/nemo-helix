@@ -11,6 +11,9 @@ would block the worker for the whole of generation plus judging.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
+import threading
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any, NoReturn
@@ -29,6 +32,7 @@ from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.hybrid import HybridMetricBundlePackager
 from nemo_evals.shared.metric_bundles.inline import InlineMetricBundlePackager
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityClient, parse_qualified_name
@@ -44,8 +48,15 @@ from nhx_evals_sdk.metrics.tool_calling import ToolCallingMetric
 from nhx_evals_sdk.values.common import SecretRef, SupportedJobTypes
 from nhx_evals_sdk.values.models import Model
 from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore
+from pytest_httpserver import HTTPServer
+from werkzeug import Request as WerkzeugRequest
+from werkzeug import Response as WerkzeugResponse
 
 _BASE = "/v2/workspaces/default/evaluate/live"
+
+#: How long held inference waits for the test to release it. Reached only when the loop is blocked,
+#: where it ends the otherwise-deadlocked handler so the test fails instead of hanging.
+_HELD_INFERENCE_GUARD_S = 30.0
 
 
 def _exact_match_metric() -> dict[str, Any]:
@@ -226,44 +237,39 @@ def test_timeout_returns_an_error_rather_than_hanging(monkeypatch: pytest.Monkey
 
 @pytest.mark.asyncio
 async def test_slow_scoring_does_not_block_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unrelated cheap endpoint stays responsive for the whole of a live evaluation.
+    """An unrelated cheap endpoint is served while a live evaluation is still mid-inference.
 
     This is the check that catches ``Evaluator().run_sync(...)``: run_sync spawns a worker thread
     and joins it, pinning this loop for the entire call. Patching the inference function rather
     than the evaluator keeps the real execution path -- and therefore the real sync bridge -- in play.
 
-    What is asserted is the *gap between* consecutive pings, not the latency of any one of them. A
-    blocked loop cannot measure itself: while it is pinned, the sampler does not run either, so no
-    individual request ever records a long duration. The stall shows up only as a hole between two
-    timestamps that bracket it. For the same reason a test that waits for a "generation started"
-    signal before probing passes even while the loop is being blocked -- run_sync pins the loop from
-    the moment the handler calls it, so that signal can never arrive mid-stall.
+    Inference is held open until the test releases it, and the test releases it only after /ping
+    has answered. So the ping can be served first only if the loop is free while scoring waits.
+    A pinned loop cannot serve the ping until inference ends, which it does only when
+    ``_HELD_INFERENCE_GUARD_S`` runs out. The assertions check the order of these events, never
+    their timing, so a GC pause or a slow runner cannot fail the test.
     """
-    inference_delay = 0.6
+    inference_started = threading.Event()
+    inference_finished = threading.Event()
+    release = threading.Event()
+    released_by_test: list[bool] = []
 
-    async def slow_inference(model, request, max_retries=3, **kwargs) -> dict[str, Any]:
+    # Threading primitives, not asyncio ones: under run_sync this coroutine runs on a worker
+    # thread's own loop, and the test must still be able to observe and release it.
+    async def held_inference(model, request, max_retries=3, **kwargs) -> dict[str, Any]:
         del model, request, max_retries, kwargs
-        await asyncio.sleep(inference_delay)
+        inference_started.set()
+        try:
+            released_by_test.append(await asyncio.to_thread(release.wait, _HELD_INFERENCE_GUARD_S))
+        finally:
+            inference_finished.set()
         return _chat_response("Paris")
 
-    monkeypatch.setattr(benchmark_execution, "make_inference_request", slow_inference)
+    monkeypatch.setattr(benchmark_execution, "make_inference_request", held_inference)
 
-    app = _build_app()
-    transport = httpx.ASGITransport(app=app)
-    loop = asyncio.get_running_loop()
-    ticks: list[float] = []
-
+    transport = httpx.ASGITransport(app=_build_app())
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-
-        async def sample_ping() -> None:
-            while True:
-                ping = await client.get("/ping")
-                assert ping.status_code == 200
-                ticks.append(loop.time())
-                await asyncio.sleep(0.01)
-
-        sampler = asyncio.create_task(sample_ping())
-        scored = await asyncio.wait_for(
+        scoring = asyncio.create_task(
             client.post(
                 _BASE,
                 json={
@@ -272,16 +278,25 @@ async def test_slow_scoring_does_not_block_the_event_loop(monkeypatch: pytest.Mo
                     "target": {"url": "http://models.test/v1/chat/completions", "name": "test-model"},
                     "prompt_template": {"messages": [{"role": "user", "content": "{{item.question}}"}]},
                 },
-                timeout=30.0,
+                timeout=None,
             ),
-            timeout=30.0,
+            name="live-evaluation",
         )
-        sampler.cancel()
+        try:
+            assert await asyncio.to_thread(inference_started.wait, _HELD_INFERENCE_GUARD_S), "inference never started"
+            ping = await client.get("/ping")
+            assert ping.status_code == 200
+            assert not inference_finished.is_set(), (
+                "/ping was served only after inference finished: the live handler blocked the event loop"
+            )
+            assert not scoring.done()
+        finally:
+            release.set()
+            scored = await scoring
 
+    assert released_by_test == [True]
     assert scored.status_code == 200, scored.text
-    assert len(ticks) > 2, f"the event loop was blocked: only {len(ticks)} ping(s) completed"
-    gaps = [later - earlier for earlier, later in zip(ticks, ticks[1:], strict=False)]
-    assert max(gaps) < inference_delay / 2
+    assert scored.json()["output"] == "Paris"
 
 
 @pytest.mark.asyncio
@@ -749,3 +764,93 @@ def test_stored_cloudpickle_metric_is_rejected_by_default(
 
     assert resp.status_code == 422
     assert "cloudpickle metrics are disabled on this deployment" in resp.json()["detail"]
+
+
+_GATEWAY_ROUTE = "/apis/inference-gateway/v2/workspaces/default/model/{name}/-/v1"
+
+
+def test_gateway_calls_are_made_as_the_caller_when_auth_is_on(
+    monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer
+) -> None:
+    """A key-less gateway target and judge reach the platform as evals on behalf of the caller.
+
+    Sent as resolved, they carry the SDK's placeholder key, which an auth-on gateway refuses with 401
+    and the route reports as 502. The public host stands in for a URL the API may not reach itself.
+    The calls must land on the service client's platform URL.
+    """
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    def gateway(request: WerkzeugRequest) -> WerkzeugResponse:
+        seen.append((request.path, dict(request.headers)))
+        text = "Paris" if "/model/target/" in request.path else '{"helpfulness": 4}'
+        return WerkzeugResponse(json.dumps(_chat_response(text)), content_type="application/json")
+
+    httpserver.expect_request(
+        re.compile(r"/apis/inference-gateway/.*/chat/completions"), method="POST"
+    ).respond_with_handler(gateway)
+    service_client = AsyncNemoClient(
+        base_url=httpserver.url_for("").rstrip("/"),
+        default_headers={"X-NHX-Principal-Id": "service:evals", "X-NHX-Principal-On-Behalf-Of": "sub-123"},
+    )
+    _delegated_service_client(monkeypatch, service_client)
+    monkeypatch.setattr(live_routes, "current_auth_context", lambda: _EDITOR)
+    monkeypatch.setattr(live_routes, "platform_auth_enabled", lambda: True)
+    public = "https://nhx.example.test"
+    judge = LLMJudgeMetric(
+        model=Model(url=public + _GATEWAY_ROUTE.format(name="judge"), name="judge"),
+        scores=[RangeScore(name="helpfulness", minimum=1, maximum=5, parser=JSONScoreParser(json_path="helpfulness"))],
+    )
+    judge_inline = MetricInline.model_validate_json(
+        bundle_metric(judge, HybridMetricBundlePackager()).model_dump_json()
+    ).model_dump(mode="json")
+
+    with TestClient(_build_app()) as client:
+        resp = client.post(
+            _BASE,
+            json={
+                "dataset": [{"expected": "Paris", "question": "Capital of France?"}],
+                "metrics": [_exact_match_metric(), judge_inline],
+                "target": {"url": public + _GATEWAY_ROUTE.format(name="target"), "name": "target"},
+                "prompt_template": {"messages": [{"role": "user", "content": "{{item.question}}"}]},
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    by_metric = {m["metric"]: m for m in resp.json()["metrics"]}
+    assert by_metric["exact-match"]["scores"][0]["mean"] == pytest.approx(1.0)
+    assert by_metric["llm-judge"]["error"] is None
+    assert {path.split("/model/")[1].split("/")[0] for path, _ in seen} == {"judge", "target"}
+    for _, headers in seen:
+        assert headers.get("X-Nhx-Principal-On-Behalf-Of") == "sub-123"
+        assert headers.get("X-Nhx-Principal-Id") == "service:evals"
+        assert "Authorization" not in headers
+
+
+def test_gateway_target_is_called_as_resolved_when_auth_is_off(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With auth off there is no caller to call as, so the target keeps its URL and no proxy starts."""
+    called: list[str] = []
+
+    async def fake_inference(model, request, max_retries=3, **kwargs) -> dict[str, Any]:
+        del request, max_retries, kwargs
+        called.append(model.url)
+        return _chat_response("Paris")
+
+    monkeypatch.setattr(benchmark_execution, "make_inference_request", fake_inference)
+    monkeypatch.setattr(live_routes, "current_auth_context", lambda: _EDITOR)
+    monkeypatch.setattr(live_routes, "platform_auth_enabled", lambda: False)
+    target_url = "http://nemo-api:8080" + _GATEWAY_ROUTE.format(name="target")
+
+    resp = client.post(
+        _BASE,
+        json={
+            "dataset": [{"expected": "Paris", "question": "Capital of France?"}],
+            "metrics": [_exact_match_metric()],
+            "target": {"url": target_url, "name": "target"},
+            "prompt_template": {"messages": [{"role": "user", "content": "{{item.question}}"}]},
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert called == [target_url]

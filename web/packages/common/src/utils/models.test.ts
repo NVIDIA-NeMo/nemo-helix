@@ -2,20 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  type Adapter,
-  FinetuningType,
-  ModelDeploymentStatus,
-  type ModelEntity,
-} from '@nemo/sdk/generated/platform/schema';
-
-import {
   getModelEntityChatStatus,
+  getProviderChatStatus,
   groupModelsByWorkspace,
   isBaseModel,
   isServedByBaseModel,
   toInferenceModelEntityId,
   toInferenceModelName,
-} from './models';
+} from '@nemo/common/src/utils/models';
+import type { Adapter, ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
+import { FinetuningType } from '@nemo/sdk/generated/platform/schema/FinetuningType';
+import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
+import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 
 const createModel = (overrides: Partial<ModelEntity> = {}): ModelEntity => ({
   id: 'test-id',
@@ -97,6 +95,51 @@ describe('toInferenceModelEntityId', () => {
     );
     expect(match?.served_model_name).toBe('default--pirate-voice');
   });
+});
+
+describe('getProviderChatStatus', () => {
+  const provider = (status?: ModelProviderStatus, status_message?: string): ModelProvider => ({
+    workspace: 'default',
+    name: 'build',
+    host_url: 'https://integrate.api.nvidia.com',
+    created_at: '2025-01-07T12:00:00Z',
+    updated_at: '2025-01-07T12:00:00Z',
+    status,
+    status_message,
+  });
+
+  it.each([ModelProviderStatus.READY, ModelProviderStatus.UNKNOWN, undefined])(
+    'enables chat when the provider is %s',
+    (status) => {
+      expect(getProviderChatStatus(provider(status))).toEqual({ status: 'enabled' });
+    }
+  );
+
+  it.each([ModelProviderStatus.CREATED, ModelProviderStatus.PENDING])(
+    'is pending while the provider is %s',
+    (status) => {
+      expect(getProviderChatStatus(provider(status))).toEqual({ status: 'pending' });
+    }
+  );
+
+  it('disables chat with the provider status message when it failed', () => {
+    expect(
+      getProviderChatStatus(provider(ModelProviderStatus.ERROR, ' 401 Unauthorized '))
+    ).toEqual({
+      status: 'disabled',
+      reason: 'Provider default/build is ERROR: 401 Unauthorized',
+    });
+  });
+
+  it.each([ModelProviderStatus.LOST, ModelProviderStatus.DELETING, ModelProviderStatus.DELETED])(
+    'disables chat when the provider is %s',
+    (status) => {
+      expect(getProviderChatStatus(provider(status))).toEqual({
+        status: 'disabled',
+        reason: `Provider default/build is ${status}.`,
+      });
+    }
+  );
 });
 
 describe('getModelEntityChatStatus', () => {

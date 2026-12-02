@@ -11,7 +11,7 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,9 +20,16 @@ import httpx
 import jwt
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from httpx import AsyncClient
+from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
-from nhx.common.auth.token_claims import groups_from_claim
+from nhx.common.auth.token_claims import (
+    SUBJECT_ALIASES_CLAIM,
+    groups_from_claim,
+    is_unverified_email_subject,
+    trusted_email_from_claims,
+)
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
     KUBERNETES_POD_UID_REFERENCE_NAME,
@@ -364,7 +371,7 @@ class WorkloadTokenExchangeService:
             return cached.jwks
 
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with AsyncClient(timeout=30.0) as client:
                 response = await client.get(jwks_uri)
             response.raise_for_status()
         except httpx.HTTPError as exc:
@@ -397,7 +404,7 @@ class WorkloadTokenExchangeService:
         claims = jwt.decode(
             subject_token,
             signing_key,
-            algorithms=["RS256"],
+            algorithms=["RS256", "ES256"],
             audience=_workload_subject_audience(config),
             leeway=30,
             options={"require": ["exp"]},
@@ -413,11 +420,13 @@ class WorkloadTokenExchangeService:
 
         errors: list[str] = []
         for decoder in (
-            _SubjectTokenDecoder("JWT subject token", decode_configured_jwt_subject_token),
+            # Preserve the verified pod reference even when JWKS validation
+            # would also accept a projected Kubernetes service-account token.
             _SubjectTokenDecoder(
                 "Kubernetes TokenReview subject token",
                 lambda: _decode_kubernetes_subject_token(config, subject_token, audience),
             ),
+            _SubjectTokenDecoder("JWT subject token", decode_configured_jwt_subject_token),
         ):
             try:
                 return await decoder.decode()
@@ -579,7 +588,7 @@ async def _decode_kubernetes_subject_token(
     audience: str,
 ) -> DecodedSubjectToken:
     workload = config.oidc.workload
-    if workload is None or not workload.kubernetes_token_review_enabled:
+    if workload is None:
         raise jwt.InvalidTokenError("Kubernetes TokenReview subject token validation is disabled")
 
     import os
@@ -589,10 +598,10 @@ async def _decode_kubernetes_subject_token(
     if not host:
         raise jwt.InvalidTokenError("Kubernetes service environment is unavailable")
 
-    reviewer_token, ca_path = _kubernetes_reviewer_credentials()
     token_review_url = f"https://{host}:{port}/apis/authentication.k8s.io/v1/tokenreviews"
     try:
-        async with httpx.AsyncClient(timeout=10.0, verify=ca_path) as client:
+        reviewer_token, ca_path = _kubernetes_reviewer_credentials()
+        async with AsyncClient(timeout=10.0, verify=ca_path) as client:
             response = await client.post(
                 token_review_url,
                 json={
@@ -609,7 +618,7 @@ async def _decode_kubernetes_subject_token(
                 },
             )
         response.raise_for_status()
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, OSError) as exc:
         raise jwt.InvalidTokenError(f"Kubernetes TokenReview request failed: {exc}") from exc
 
     token_review = response.json()
@@ -678,11 +687,13 @@ async def _normalize_verified_subject_token(
     subject = claims.get("sub")
     if not isinstance(subject, str) or not subject:
         raise jwt.InvalidTokenError("Subject token did not include a subject")
+    if is_unverified_email_subject(config, "sub", claims):
+        raise jwt.InvalidTokenError("Subject token subject is an unverified email")
 
     return VerifiedSubjectToken(
         subject=subject,
         groups=_subject_groups_from_claims(claims),
-        email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+        email=trusted_email_from_claims(config, claims),
         bound_reference=decoded.bound_reference,
     )
 
@@ -758,11 +769,14 @@ def _build_delegated_claims(
         claims["email"] = delegated_principal.email
     if delegated_principal.groups:
         claims["groups"] = ",".join(delegated_principal.groups)
+    if delegated_principal.authz_aliases:
+        claims[SUBJECT_ALIASES_CLAIM] = list(delegated_principal.authz_aliases)
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:
         actor_claims["groups"] = ",".join(verified_subject.groups)
     claims["act"] = actor_claims
+    claims["nhx_service_attributes"] = {"auth": {"delegation_id": delegation.id}}
     return claims
 
 
@@ -875,6 +889,17 @@ async def token_exchange(
             if delegation is None:
                 raise _InvalidGrantError("Workload delegation is not ready")
             _validate_delegation_for_exchange(delegation, verified_subject, audience=audience)
+            if (
+                verified_subject.is_opaque_docker_proof
+                and delegation.job_id
+                and delegation.workload_kind in (None, "job")
+            ):
+                # Only a verified, live delegation may assert this actor group. It
+                # carries no permissions unless an admin grants it a workspace role;
+                # never borrow the on-behalf-of submitter's groups for the actor.
+                verified_subject = replace(
+                    verified_subject, groups=[docker_job_workload_group(delegation.workload_workspace)]
+                )
     except _InvalidGrantError as exc:
         logger.info("Workload delegation lookup failed: %s", exc)
         return _oauth_error(400, "invalid_request", "Subject token is not authorized for workload delegation")

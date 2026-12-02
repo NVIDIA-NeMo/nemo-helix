@@ -7,9 +7,9 @@
 # carries only the builder and its dependencies, not the task runtime. The sandbox runs Dockerfile.nhx-kaniko's.
 
 ARG NHX_PYTHON_BASE=nhx-python-base
-ARG NHX_PYTHON_IMAGE=python:3.13.15-slim-trixie
+ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
 
-FROM --platform=$BUILDPLATFORM golang:1.27.3 AS crane
+FROM --platform=$BUILDPLATFORM golang:1.27.4 AS crane
 ARG TARGETOS TARGETARCH
 ENV CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOTOOLCHAIN=local
 WORKDIR /src
@@ -18,13 +18,22 @@ ADD --checksum=sha256:a52cc7d61f8b2f043b7f0be1febecead5fceb791543c4790d699440f12
 RUN tar -xzf /tmp/crane.tar.gz --strip-components=1 -C /src
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
+    # v0.22.1 resolves klauspost/compress v1.19.2 (GO-2026-6865); raise it to the fixed release before building.
+    # The checkout vendors its modules, so the vendor tree has to be regenerated after the bump.
+    go get github.com/klauspost/compress@v1.20.2 && \
+    go mod vendor && \
     go build -trimpath -ldflags="-s -w -X github.com/google/go-containerregistry/cmd/crane/cmd.Version=v0.22.1" -o /ko-app/crane ./cmd/crane && \
-    go version -m /ko-app/crane | grep -q 'go1.27.3'
+    go version -m /ko-app/crane | grep -q 'go1.27.4' && \
+    go version -m /ko-app/crane | grep -q 'github.com/klauspost/compress[[:space:]]v1.20.2'
 
 FROM ${NHX_PYTHON_BASE} AS builder
 COPY --from=nhx-workspace . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --only-group builder-steps --no-editable
+# The release workspace relock is blocked by the DataDesignerPlugins index.
+# Apply the same narrow post-sync fix as nhx-tasks until it can be relocked.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv --no-config pip install --python /app/.venv/bin/python --no-deps "urllib3==2.8.0"
 ARG NHX_COLLECT_SOURCES=0
 ENV NHX_COLLECT_SOURCES=${NHX_COLLECT_SOURCES}
 RUN --mount=type=cache,target=/root/.cache/uv \

@@ -26,6 +26,7 @@ from nemo_deployments_plugin.types import (
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.entity import NemoEntity
+from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from pydantic import BaseModel, Field, PrivateAttr, computed_field, model_validator
 
 WORKLOAD_IDENTITY_TOKEN_MAX_EXPIRATION_SECONDS = 86400
@@ -339,6 +340,7 @@ class DeploymentConfig(NemoEntity, entity_type=ENTITY_TYPE_DEPLOYMENT_CONFIG):
     """Immutable PodSpec-shaped deployment template."""
 
     containers: list[Container] = Field(default_factory=list)
+    gateway_providers: dict[str, GatewayProviderBinding] = Field(default_factory=dict)
     init_containers: list[Container] = Field(default_factory=list, alias="initContainers")
     volume_mounts: list[VolumeMount] = Field(default_factory=list, alias="volumeMounts")
     config_files: list[ConfigFile] = Field(default_factory=list, alias="configFiles")
@@ -352,43 +354,43 @@ class DeploymentConfig(NemoEntity, entity_type=ENTITY_TYPE_DEPLOYMENT_CONFIG):
     drift_recovery: DriftRecoveryPolicy = Field(default_factory=DriftRecoveryPolicy, alias="driftRecovery")
     labels: dict[str, str] = Field(default_factory=dict)
     backend_config: DeploymentBackendConfig = Field(default_factory=DeploymentBackendConfig, alias="backendConfig")
+    shm_size: str | None = Field(
+        default=None,
+        alias="shmSize",
+        description=(
+            "Size of /dev/shm in the main containers, as a Kubernetes quantity (e.g. '32Gi'). Multi-process "
+            "workloads such as multi-GPU inference servers exchange data through it. New configs default to "
+            "8Gi; null keeps the runtime default of 64Mi."
+        ),
+    )
     auth_proxy_sidecar: bool = Field(
         default=False,
         alias="authProxySidecar",
         description=(
-            "Inject a loopback auth-proxy sidecar that stamps a service-principal identity header on the "
-            "workload's platform calls. No-op when platform auth is disabled. The workload must target the "
-            "proxy on localhost (see auth_proxy_sidecar_port)."
+            "Server-managed indication that platform authentication requires a loopback auth proxy. "
+            "Persisted values do not disable automatic injection. Workloads target the proxy on localhost."
         ),
     )
     auth_proxy_sidecar_identity: str | None = Field(
         default=None,
         alias="authProxySidecarIdentity",
         description=(
-            "Service-principal name the auth-proxy sidecar stamps (interpolated into "
-            "'X-NHX-Principal-Id: service:<identity>'). Required when auth_proxy_sidecar is True."
+            "Server-managed service-principal name the auth-proxy sidecar stamps (interpolated into "
+            "'X-NHX-Principal-Id: service:<identity>'). Defaults to deployments for generic workloads."
         ),
     )
     auth_proxy_sidecar_on_behalf_of: str | None = Field(
         default=None,
         alias="authProxySidecarOnBehalfOf",
         description=(
-            "Optional principal id the auth-proxy sidecar delegates to via "
-            "'X-NHX-Principal-On-Behalf-Of'. When set, the service principal acts on behalf of this "
-            "identity so the platform scopes the workload's access to what that principal can reach "
-            "(e.g. the deployment's creator) rather than the service principal's full reach. "
-            "Only meaningful when auth_proxy_sidecar is True."
+            "Server-managed delegation hint, validated against the Deployment's captured creator. "
+            "Container backends derive delegation from that creator even when this field is absent. "
+            "The public create API does not accept this field."
         ),
     )
     workload_identity: WorkloadIdentitySpec | None = Field(default=None, alias="workloadIdentity")
 
     model_config = {"populate_by_name": True}
-
-    @model_validator(mode="after")
-    def _validate_auth_proxy_identity(self) -> DeploymentConfig:
-        if self.auth_proxy_sidecar and not self.auth_proxy_sidecar_identity:
-            raise ValueError("auth_proxy_sidecar_identity is required when auth_proxy_sidecar is True")
-        return self
 
     @model_validator(mode="after")
     def _validate_workload_identity_env(self) -> DeploymentConfig:

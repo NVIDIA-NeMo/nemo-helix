@@ -605,10 +605,14 @@ def test_validate_referenced_skill_paths_rejects_agent_root_when_nothing_staged(
         validate_referenced_skill_paths(_fabric_config(skills_paths=["."]), set())
 
 
-def test_validate_referenced_skill_paths_does_not_match_sibling_prefix() -> None:
+@pytest.mark.parametrize("field", ["paths", "skill", "folder"])
+def test_validate_referenced_skill_paths_does_not_match_sibling_prefix(field: str) -> None:
+    config = _fabric_config(skills_paths=["skills/review"])
+    if field != "paths":
+        config["skills"] = {"directories": [{field: "skills/review"}]}
     with pytest.raises(FabricArtifactStagingError, match="skills/review"):
         validate_referenced_skill_paths(
-            _fabric_config(skills_paths=["skills/review"]),
+            config,
             {PurePosixPath("skills/review-notes/SKILL.md")},
         )
 
@@ -649,7 +653,7 @@ async def test_stage_fabric_ethos_dir_fails_when_stale_tree_cannot_be_removed(tm
     files_client.download = AsyncMock()
 
     with patch(
-        "nemo_agents_plugin.runner.fabric_artifact_staging.shutil.rmtree",
+        "nemo_agents_plugin.runner.fabric_artifact_staging.rmtree",
         side_effect=PermissionError("read-only"),
     ):
         with pytest.raises(FabricArtifactStagingError, match="stale source artifact"):

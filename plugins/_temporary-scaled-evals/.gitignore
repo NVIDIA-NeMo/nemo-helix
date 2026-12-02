@@ -1,7 +1,0 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
-
-# The repo-root .gitignore excludes `build` to drop Python build artifacts. That
-# bare pattern also matches this vendored source package, which silently kept the
-# whole task-image build package out of git.
-!src/scaled_evals/api/build/

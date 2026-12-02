@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from nhx_evals_sdk.agent_eval.runtimes.fabric import otlp_writer
 from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_receiver import (
     EXPORT_SUFFIX,
     PROTOBUF_MEDIA_TYPE,
@@ -25,14 +26,11 @@ from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_receiver import (
     OTLPReceiver,
 )
 from nhx_evals_sdk.agent_eval.runtimes.fabric.otlp_writer import (
-    OTLP_FILENAME,
     fold_exports,
     otlp_endpoint_fields,
     otlp_trace_path,
-    register_trace_evidence,
     traces_dir,
 )
-from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_FORMAT_OTLP, EVIDENCE_TRACE
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from packages.nhx_evals_sdk.tests.agent_eval._otlp_testkit import export, post, span_names
@@ -184,34 +182,6 @@ def test_signal_ready_announces_a_bound_socket(tmp_path: Path) -> None:
         assert post(running.endpoint, export("agent run")) == 200
 
 
-def test_the_primary_trace_is_otlp_when_there_is_one_and_atif_otherwise(tmp_path: Path) -> None:
-    # ATIF needs no file on disk: Fabric declares it in the artifact manifest and the handle
-    # validates it on read.
-    atif, otlp = tmp_path / "t.atif.json", tmp_path / OTLP_FILENAME
-
-    atif_only: dict = {}
-    register_trace_evidence(atif_only, atif=atif, otlp=otlp)
-    assert atif_only[EVIDENCE_TRACE].format == EVIDENCE_FORMAT_ATIF
-
-    otlp.write_text("{}\n", encoding="utf-8")
-    both: dict = {}
-    register_trace_evidence(both, atif=atif, otlp=otlp)
-    assert both[EVIDENCE_TRACE].format == EVIDENCE_FORMAT_OTLP
-    # The format decides which view is primary, never which is reachable.
-    assert both[f"{EVIDENCE_TRACE}:{EVIDENCE_FORMAT_ATIF}"].format == EVIDENCE_FORMAT_ATIF
-    assert both[f"{EVIDENCE_TRACE}:{EVIDENCE_FORMAT_OTLP}"].format == EVIDENCE_FORMAT_OTLP
-
-
-def test_an_empty_trace_file_is_not_registered(tmp_path: Path) -> None:
-    otlp = tmp_path / OTLP_FILENAME
-    otlp.touch()
-
-    descriptors: dict = {}
-    register_trace_evidence(descriptors, atif=None, otlp=otlp)
-
-    assert descriptors == {}
-
-
 def test_the_endpoint_fields_are_the_ones_relay_needs() -> None:
     # Shared because both runtimes build this endpoint out of different classes; only the values
     # are common, and a divergence would silently change what Relay exports.
@@ -330,14 +300,14 @@ def test_an_unconsumable_export_does_not_cost_the_committed_trace(
     to a cleanup error would be strictly worse than leaving the input behind.
     """
     post(receiver.endpoint, export("kept"))
-    original = Path.unlink
+    original = otlp_writer._consume
 
-    def refuse(self: Path, missing_ok: bool = False) -> None:
-        if self.suffix == ".pb":
+    def refuse(export: Path) -> None:
+        if export.suffix == ".pb":
             raise PermissionError("Operation not permitted")
-        original(self, missing_ok=missing_ok)
+        original(export)
 
-    monkeypatch.setattr(Path, "unlink", refuse)
+    monkeypatch.setattr(otlp_writer, "_consume", refuse)
 
     with caplog.at_level("WARNING"):
         assert fold_exports(traces_dir(tmp_path)) == 1

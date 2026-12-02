@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
+import { getProviderChatStatus } from '@nemo/common/src/utils/models';
 import {
   getModelsGetProviderQueryKey,
   modelsGetProvider,
@@ -14,6 +15,34 @@ import type {
 import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
+export const NOT_READY_REFETCH_MS = 15_000;
+
+const shouldPoll = (provider: ModelProvider | undefined, modelEntityIds: readonly string[]) => {
+  if (!provider) return false;
+  const { status } = getProviderChatStatus(provider);
+  if (status === 'pending') return true;
+  return (
+    status !== 'enabled' &&
+    Boolean(
+      provider.served_models?.some(({ model_entity_id }) =>
+        modelEntityIds.includes(model_entity_id)
+      )
+    )
+  );
+};
+
+export const providerQueryOptions = (ref: string, modelEntityIds: readonly string[]) => {
+  const { workspace, name } = getPartsFromReference(ref);
+  return {
+    queryKey: getModelsGetProviderQueryKey(workspace, name),
+    queryFn: () => modelsGetProvider(workspace, name),
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: ({ state }: { state: { data?: ModelProvider } }) =>
+      shouldPoll(state.data, modelEntityIds) ? NOT_READY_REFETCH_MS : false,
+  };
+};
+
 export interface UseServedModelResult {
   /**
    * The provider's `served_models` entry for this id, if any provider serves it.
@@ -24,9 +53,10 @@ export interface UseServedModelResult {
   /** `<workspace>/<name>` ref of the provider that serves it. */
   providerRef?: string;
   /**
-   * The provider that serves it. Callers need `model_deployment_id` to reach the
-   * backing deployment; it is already fetched here, so hand it back rather than
-   * making the caller re-resolve the ref.
+   * The first provider that serves it, which is the one the gateway routes to. Its
+   * status decides chat even when a later provider is healthy. Callers need
+   * `model_deployment_id` to reach the backing deployment; it is already fetched
+   * here, so hand it back rather than making the caller re-resolve the ref.
    */
   provider?: ModelProvider;
   isLoading: boolean;
@@ -59,16 +89,10 @@ export function useServedModel(
   const enabled = Boolean(model) && providerRefs.length > 0 && Boolean(modelEntityId);
 
   const queries = useQueries({
-    queries: providerRefs.map((ref) => {
-      const parts = getPartsFromReference(ref);
-      return {
-        queryKey: getModelsGetProviderQueryKey(parts.workspace, parts.name),
-        queryFn: () => modelsGetProvider(parts.workspace, parts.name),
-        enabled,
-        retry: false,
-        staleTime: 5 * 60 * 1000,
-      };
-    }),
+    queries: providerRefs.map((ref) => ({
+      ...providerQueryOptions(ref, [modelEntityId]),
+      enabled,
+    })),
   });
 
   return useMemo(() => {
@@ -78,13 +102,12 @@ export function useServedModel(
 
     const isLoading = queries.some((q) => q.isLoading);
 
-    for (const [index, query] of queries.entries()) {
-      const provider: ModelProvider | undefined = query.data;
-      const match = (provider?.served_models ?? []).find(
+    for (const [index, { data: provider }] of queries.entries()) {
+      const servedModel = provider?.served_models?.find(
         (sm) => sm.model_entity_id === modelEntityId
       );
-      if (match) {
-        return { servedModel: match, providerRef: providerRefs[index], provider, isLoading };
+      if (servedModel) {
+        return { servedModel, providerRef: providerRefs[index], provider, isLoading };
       }
     }
 

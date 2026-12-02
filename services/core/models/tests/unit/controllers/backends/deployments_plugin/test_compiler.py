@@ -11,17 +11,21 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yaml
 from nemo_deployments_plugin.entities import Container, SecretRef
-from nemo_helix_plugin.auth import AuthContext
-from nemo_helix_plugin.models.types import K8sNIMOperatorConfig, ToolCallConfig
+from nemo_deployments_plugin.schema import CreateDeploymentConfigRequest
+from nemo_helix_plugin.models.types import AuthContext, K8sNIMOperatorConfig, ToolCallConfig
 from nhx.common.config import Runtime
 from nhx.core.models.app import ModelWeightsType
 from nhx.core.models.controllers.backends.common import DeploymentConfigView
-from nhx.core.models.controllers.backends.deployments_plugin.compiler import _busybox_image, compile_model_deployment
+from nhx.core.models.controllers.backends.deployments_plugin.compiler import (
+    _busybox_image,
+    compile_model_deployment,
+)
 from nhx.core.models.controllers.backends.deployments_plugin.config import DeploymentsPluginConfig
 from nhx.core.models.controllers.backends.deployments_plugin.nim_compiler import (
     compile_nim_server_env,
     pod_security_context_for_engine,
 )
+from nhx.core.models.controllers.backends.deployments_plugin.request_converters import deployment_config_create_request
 from nhx.core.models.controllers.backends.deployments_plugin.resolve import ResolvedPluginDeployment
 from nhx.core.models.controllers.backends.vllm_compiler import MODEL_STORE_PATH
 
@@ -143,7 +147,7 @@ def test_vllm_server_command_image_args_and_gpu() -> None:
     server = compiled.server_config.containers[0]
     assert server.command == ["vllm", "serve"]
     assert server.args[0] == MODEL_STORE_PATH
-    assert server.image == "docker.io/vllm/vllm-openai:v0.22.1"
+    assert server.image == "docker.io/vllm/vllm-openai:v0.32.0"
     assert server.resources is not None
     assert server.resources.limits["nvidia.com/gpu"] == "1"
     assert compiled.puller_config is not None
@@ -154,9 +158,21 @@ def test_vllm_server_command_image_args_and_gpu() -> None:
     # HF cache bookkeeping must land on the mounted PVC, not ephemeral container
     # storage, so large checkpoints don't overflow $HOME/.cache with ENOSPC.
     assert puller_env["HF_HOME"] == MODEL_STORE_PATH
-    assert puller.command == ["hf"]
-    assert puller.args == ["download", "org/model", "--local-dir", "/model-store"]
+    assert puller.command == ["python3", "-m", "nhx.core.models.tasks.weight_puller"]
+    assert puller.args == ["--repo-id", "org/model", "--local-dir", "/model-store"]
     assert "nvidia.com/gpu" not in puller.resources.limits
+
+
+def test_weight_puller_preserves_image_override_and_literal_revision() -> None:
+    resolved = replace(
+        _resolved("vllm"), huggingface_model_puller="example/helix-puller:custom", model_revision="refs/pr/7"
+    )
+    compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
+    assert compiled.puller_config is not None
+    puller = compiled.puller_config.containers[0]
+    assert puller.image == "example/helix-puller:custom"
+    assert puller.command == ["python3", "-m", "nhx.core.models.tasks.weight_puller"]
+    assert puller.args[-2:] == ["--revision", "refs/pr/7"]
 
 
 def test_nim_defaults_to_the_model_free_nim_image() -> None:
@@ -640,7 +656,7 @@ def test_nim_override_config_wins_over_k8s_nim_operator_config() -> None:
             ),
             override_config={
                 "nodeSelector": {"zone": "override-zone"},
-                "resources": {"requests": {"cpu": "16"}},
+                "resources": {"requests": {"cpu": "16"}, "limits": {"nvidia.com/gpu": "2"}},
             },
         ),
         weights_type=ModelWeightsType.BAKED_CONTAINER,
@@ -654,6 +670,8 @@ def test_nim_override_config_wins_over_k8s_nim_operator_config() -> None:
     compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
     server = compiled.server_config.containers[0]
     assert server.resources.requests["cpu"] == "16"
+    # Shared memory follows the GPUs the override requests, not the deployment's gpu count (0).
+    assert compiled.server_config.shm_size == "16Gi"
     k8s = compiled.server_config.backend_config.k8s
     assert k8s is not None
     assert k8s.affinity is not None
@@ -707,9 +725,18 @@ def test_lora_uses_native_sidecar_on_k8s_and_container_on_docker() -> None:
         docker = compile_model_deployment(_resolved("vllm", lora=True, runtime=Runtime.DOCKER), config)
 
     assert k8s.scratch_volume is not None
+    # The server accepts adapters up to the configured rank, not vLLM's default of 16.
+    server_args = k8s.server_config.containers[0].args
+    assert server_args[server_args.index("--max-lora-rank") + 1] == str(config.default_vllm_max_lora_rank) == "32"
     init = k8s.server_config.init_containers[0]
     assert init.name == "lora-cache-init"
     assert init.image == "docker.io/library/busybox:latest"
+    # The sidecar stages downloads in .lora-staging next to the serving directory, so that is made writable too.
+    assert init.command == [
+        "sh",
+        "-c",
+        "mkdir -p /scratch/loras /scratch/.lora-staging && chmod -R 777 /scratch/loras /scratch/.lora-staging",
+    ]
     sidecar = k8s.server_config.init_containers[-1]
     assert sidecar.restart_policy == "Always"
     assert sidecar.image == "registry/nhx-api:tag"
@@ -881,3 +908,84 @@ def test_compile_model_deployment_adds_workload_identity_when_auth_context_prese
     assert compiled.puller_config.workload_identity.token_audience == "model-audience"
     assert compiled.server_config.workload_identity.workload_id == "my-dep/v3"
     assert compiled.server_config.workload_identity.token_audience == "model-audience"
+
+
+@pytest.mark.parametrize("engine", ["vllm", "nim", "generic"])
+@pytest.mark.parametrize("runtime", [Runtime.KUBERNETES, Runtime.DOCKER])
+@pytest.mark.parametrize("exchange", [False, True])
+def test_authenticated_weight_puller_uses_creator_scoped_proxy(
+    monkeypatch: pytest.MonkeyPatch, engine: str, runtime: Runtime, exchange: bool
+) -> None:
+    resolved = _resolved(engine, runtime=runtime)
+    if engine == "generic":
+        resolved.view.image_name = "custom/server"
+    resolved.deployment.auth_context = AuthContext(principal_id="service:models", principal_on_behalf_of="user:alice")
+    resolved = replace(resolved, files_hf_url="https://platform.test/apis/files/v2/hf")
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(
+        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: exchange
+    )
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.auth_proxy_port", lambda: 8090)
+    monkeypatch.setattr(
+        "nhx.core.models.controllers.backends.deployments_plugin.compiler.is_workload_identity_token_exchange_enabled",
+        lambda: exchange,
+    )
+
+    compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
+
+    puller = compiled.puller_config
+    assert puller is not None
+    env = {item.name: item.value for item in puller.containers[0].env}
+    assert env["HF_ENDPOINT"] == "http://127.0.0.1:8090/apis/files/v2/hf"
+    if runtime == Runtime.DOCKER:
+        assert puller.containers[0].args[-2:] == ["--proxy-health-url", "http://127.0.0.1:8090/healthz"]
+    else:
+        assert "--proxy-health-url" not in puller.containers[0].args
+    assert "HF_TOKEN" not in env
+    assert puller.auth_proxy_sidecar is True
+    assert puller.auth_proxy_sidecar_identity == "models"
+    assert puller.auth_proxy_sidecar_on_behalf_of == (None if exchange else "user:alice")
+    assert (puller.workload_identity is not None) is exchange
+    request = deployment_config_create_request(puller)
+    payload = request.model_dump(by_alias=True, exclude_none=True)
+    assert "authProxySidecar" not in payload
+    # The public API chooses the service identity. Delegation comes from the
+    # creator context captured when the controller creates the Deployment.
+    assert "authProxySidecarIdentity" not in payload
+    assert "authProxySidecarOnBehalfOf" not in payload
+    server_request = CreateDeploymentConfigRequest.model_validate(payload)
+    assert (server_request.workload_identity is not None) is exchange
+
+
+@pytest.mark.parametrize("exchange", [False, True])
+def test_weight_puller_refuses_missing_creator(monkeypatch: pytest.MonkeyPatch, exchange: bool) -> None:
+    monkeypatch.setattr("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", lambda: True)
+    monkeypatch.setattr(
+        "nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", lambda: exchange
+    )
+    with pytest.raises(ValueError, match="requires creator auth context"):
+        compile_model_deployment(_resolved("vllm"), DeploymentsPluginConfig())
+
+
+def test_vllm_multi_gpu_without_model_spec_is_not_compiled() -> None:
+    # Model registered a moment ago, spec not populated: do not start an engine on TP=1 across 2 GPUs.
+    resolved = _resolved("vllm")
+    resolved.view.gpu = 2
+    with pytest.raises(ValueError, match="--tensor-parallel-size"):
+        compile_model_deployment(resolved, DeploymentsPluginConfig())
+
+
+@pytest.mark.parametrize("engine", ["vllm", "nim"])
+@pytest.mark.parametrize(("gpu", "expected"), [(4, "32Gi"), (1, "8Gi"), (0, None)])
+def test_gpu_server_gets_shared_memory_per_gpu(engine: str, gpu: int, expected: str | None) -> None:
+    # Multi-GPU servers fail at startup on the 64Mi runtime default for /dev/shm.
+    resolved = _resolved(engine)
+    resolved.view.gpu = gpu
+    # No model spec, so vLLM needs an explicit tensor parallel size on more than one GPU.
+    resolved.view.additional_args = ["--tensor-parallel-size", str(gpu)] if gpu > 1 else None
+    compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
+    assert compiled.server_config.shm_size == expected
+    # The controller sends the plugin a request DTO, which must carry the field. Unset takes the
+    # plugin's 8Gi default.
+    assert deployment_config_create_request(compiled.server_config).shm_size == (expected or "8Gi")
+    assert compiled.puller_config is not None and compiled.puller_config.shm_size is None

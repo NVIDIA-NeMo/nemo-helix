@@ -6,26 +6,30 @@ import {
   Robot,
   CubeStack,
   ChartBar,
+  Collection,
   Db,
-  Layers,
+  DocumentCheckmark,
   Beaker,
   FolderOpen,
-  Generate,
+  LayoutList,
   ListCheckmark,
   ScmCompare,
   Lightbulb,
   ChartTree,
   LockClosed,
-  Pulse,
-  Radar,
+  ListBullet,
+  NeuralNetwork,
   Rocket,
-  Shield,
+  Secure,
   Sliders,
-  Sparkle,
+  Generate,
   Profile,
   ProfileGroup,
-  Network,
-  Wand,
+  Route,
+  Faders,
+  ChatMulti,
+  Paperclip,
+  Book,
 } from '@nemo/icons/icons';
 import type { FC } from 'react';
 
@@ -34,7 +38,7 @@ import type { FC } from 'react';
  *
  * One entity means one icon, everywhere it appears — sidebar nav, route header,
  * empty state, primary CTA. Import from here rather than reaching for
- * `lucide-react` at the callsite: a locally chosen glyph is how the surfaces
+ * `@nemo/icons/icons` at the callsite: a locally chosen glyph is how the surfaces
  * drifted apart in the first place (ASTD-447).
  *
  * Choosing a glyph for a new entity:
@@ -52,29 +56,33 @@ export const ENTITY_ICONS = {
   // Agents
   agents: Robot,
   // Monitor runs are agent telemetry, so they share the span glyph.
-  agentMonitorRuns: Pulse,
+  agentMonitorRuns: ListBullet,
   // Every run that tunes an agent — parameter sweeps, insight loops.
   agentOptimizations: Sliders,
+  // A study's individual trials are read as part of the study, so they take its glyph.
+  optimizationTrials: Sliders,
 
   // Models
   baseModels: CubeStack,
-  customModels: Wand,
+  customModels: Faders,
   deployments: Rocket,
-  virtualModels: Network,
-  inferenceProviders: Radar,
+  virtualModels: Route,
+  inferenceProviders: NeuralNetwork,
 
   // Data
   datasets: Db,
-  filesets: Layers,
+  filesets: FolderOpen,
   filesetFiles: FolderOpen,
   anonymizerJobs: Profile,
-  dataDesignerJobs: Generate,
-  safeSynthesizerJobs: Sparkle,
+  dataDesignerJobs: LayoutList,
+  // A job's output is read as part of the job, so it takes the job's glyph.
+  dataDesignerJobOutput: LayoutList,
+  safeSynthesizerJobs: Generate,
 
   // Governance. A config and its tests are one thing to the user, so the tests
   // take the config's glyph rather than a second shield.
-  guardrails: Shield,
-  guardrailChecks: Shield,
+  guardrails: Secure,
+  guardrailChecks: Secure,
 
   // Evaluation
   evaluationResults: ChartBar,
@@ -83,12 +91,22 @@ export const ENTITY_ICONS = {
   experiments: Beaker,
   insightExperiments: Beaker,
   evalComparison: ScmCompare,
+  // A taskset is the stored group of tasks an evaluation run scores.
+  tasksets: Collection,
+  // A task is one scored unit of work: an instruction plus how it is graded.
+  tasks: DocumentCheckmark,
 
   // Observability
   optimizerInsights: Lightbulb,
   telemetryTraces: ChartTree,
   insightTraces: ChartTree,
-  telemetrySpans: Pulse,
+  telemetrySpans: ListBullet,
+
+  // NeMo Assistant. In-app chat surfaces rather than platform entities — they
+  // have no CLI equivalent, so they carry copy and a glyph but no bridge.
+  assistantSessions: ChatMulti,
+  assistantArtifacts: Paperclip,
+  assistantSkills: Book,
 
   // System
   jobs: ListCheckmark,

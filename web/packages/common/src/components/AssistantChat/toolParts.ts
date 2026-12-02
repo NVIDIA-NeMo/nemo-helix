@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ThreadAssistantMessagePart, ThreadMessageLike } from '@assistant-ui/react';
+import { inferFileChangeFromArgs } from '@nemo/common/src/components/AssistantChat/toolCall/fileChangeShape';
+import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 
 type AssistantToolCallPart = Extract<ThreadAssistantMessagePart, { type: 'tool-call' }>;
 export type AssistantToolArgs = AssistantToolCallPart['args'];
@@ -12,6 +14,7 @@ export const ASSISTANT_THINKING_TOOL_NAME = 'AssistantThinking';
 export const ASSISTANT_COLLAPSED_STUDIO_DETAILS_TOOL_NAME = 'AssistantCollapsedStudioDetails';
 export const ASSISTANT_SUBTLE_TOOL_GROUP_NAME = 'AssistantSubtleToolGroup';
 export const ASSISTANT_WORK_DETAILS_LABEL = 'Work details';
+export const ASSISTANT_UNKNOWN_WORK_DURATION_LABEL = 'worked for unknown';
 
 export const ASSISTANT_JOB_PROGRESS_TOOL_NAME = 'job_progress';
 export const ASSISTANT_JOB_PROGRESS_MCP_TOOL_NAME = 'mcp__nemo_studio__job_progress';
@@ -30,8 +33,13 @@ export const isAssistantSubtleToolCallName = (toolName: string): boolean =>
   !FILE_CHANGE_TOOL_CALL_NAMES.has(toolName) &&
   !isAssistantJobProgressToolName(toolName);
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+/**
+ * Like `isAssistantSubtleToolCallName`, but also excludes calls whose arguments look like a file
+ * change (e.g. a custom `save_note` tool with a path and content), so they render as file changes
+ * instead of folding into a subtle group.
+ */
+export const isAssistantSubtleToolCall = (toolName: string, args: AssistantToolArgs): boolean =>
+  isAssistantSubtleToolCallName(toolName) && inferFileChangeFromArgs(toolName, args) === undefined;
 
 const toAssistantToolArgValue = (value: unknown): AssistantToolArgValue | undefined => {
   if (value === null) return value;
@@ -44,13 +52,13 @@ const toAssistantToolArgValue = (value: unknown): AssistantToolArgValue | undefi
       .filter((item): item is AssistantToolArgValue => item !== undefined);
   }
 
-  if (isRecord(value)) return toAssistantToolArgs(value);
+  if (isPlainObject(value)) return toAssistantToolArgs(value);
 
   return undefined;
 };
 
 export const toAssistantToolArgs = (input: unknown): AssistantToolArgs => {
-  if (!isRecord(input)) return {};
+  if (!isPlainObject(input)) return {};
 
   const args: Record<string, AssistantToolArgValue> = {};
   for (const [key, value] of Object.entries(input)) {
@@ -132,6 +140,8 @@ interface SerializedAssistantTextPart {
 interface SerializedAssistantToolPart {
   readonly args: AssistantToolArgs;
   readonly argsText: string;
+  readonly isError?: boolean;
+  readonly result?: unknown;
   readonly toolCallId: string;
   readonly toolName: string;
   readonly type: 'tool-call';
@@ -163,6 +173,8 @@ const serializeAssistantPart = (
     type: 'tool-call',
     args: toAssistantToolArgs(part.args),
     argsText: part.argsText,
+    isError: part.isError,
+    result: part.result,
     toolCallId: part.toolCallId,
     toolName: part.toolName,
   };
@@ -208,14 +220,17 @@ const getGroupedSubtleToolActions = (
   if (!Array.isArray(actions)) return [];
 
   return actions
-    .filter(isRecord)
+    .filter(isPlainObject)
     .map((action): AssistantSubtleToolAction | undefined => {
       const toolCallId = typeof action.toolCallId === 'string' ? action.toolCallId : undefined;
       const toolName = typeof action.toolName === 'string' ? action.toolName : undefined;
-      if (!toolCallId || !toolName || !isAssistantSubtleToolCallName(toolName)) return undefined;
+      if (!toolCallId || !toolName) return undefined;
+
+      const args = isPlainObject(action.args) ? toAssistantToolArgs(action.args) : {};
+      if (!isAssistantSubtleToolCall(toolName, args)) return undefined;
 
       return {
-        args: isRecord(action.args) ? toAssistantToolArgs(action.args) : {},
+        args,
         toolCallId,
         toolName,
       };
@@ -233,7 +248,7 @@ const getSubtleToolActions = (
     return actions.length ? actions : undefined;
   }
 
-  if (!isAssistantSubtleToolCallName(part.toolName)) return undefined;
+  if (!isAssistantSubtleToolCall(part.toolName, part.args)) return undefined;
 
   return [
     {

@@ -39,10 +39,13 @@ from nemo_helix_ext.cli.core.stdin_utils import (
     validate_required_fields,
 )
 from nemo_helix_ext.cli.core.types import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -129,7 +132,7 @@ def create_models(
         str | None, typer.Option("--api-endpoint", help="Data about an inference endpoint. (JSON string)")
     ] = None,
     backend_format: Annotated[
-        Literal["OPENAI_CHAT", "ANTHROPIC_MESSAGES"] | None,
+        Literal["OPENAI_CHAT", "ANTHROPIC_MESSAGES", "SYSTEMONE"] | None,
         typer.Option(
             "--backend-format", help="Inference backend API wire formats understood by IGW and middleware plugins."
         ),
@@ -333,8 +336,8 @@ def list_models(
     filter_workspace: Annotated[
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["created_at", "-created_at", "updated_at", "-updated_at", "name", "-name"] | None,
         typer.Option(
@@ -346,7 +349,7 @@ def list_models(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Models endpoint with filtering, pagination, and sorting.
 
@@ -451,7 +454,7 @@ def update_models(
         str | None, typer.Option("--api-endpoint", help="Data about an inference endpoint. (JSON string)")
     ] = None,
     backend_format: Annotated[
-        Literal["OPENAI_CHAT", "ANTHROPIC_MESSAGES"] | None,
+        Literal["OPENAI_CHAT", "ANTHROPIC_MESSAGES", "SYSTEMONE"] | None,
         typer.Option(
             "--backend-format", help="Inference backend API wire formats understood by IGW and middleware plugins."
         ),

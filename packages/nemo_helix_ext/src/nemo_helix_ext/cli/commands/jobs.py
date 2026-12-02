@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
+import click
 import typer
+from nemo_helix_plugin.cli_list_jobs import JobsSort, job_status_filter, resolve_job_types, run_list_jobs
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.jobs.client import JobsClient
@@ -47,15 +49,21 @@ from nemo_helix_ext.cli.core.pagination import (
 )
 from nemo_helix_ext.cli.core.stdin_utils import read_data_input_with_flags, read_payload, validate_required_fields
 from nemo_helix_ext.cli.core.types import (
+    PAGINATION_PANEL,
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 from nemo_helix_ext.cli.core.waiters import wait_for_platform_job
 
 JobStatusValue = Literal[
+    "creation_pending",
+    "deletion_pending",
     "created",
     "queued",
     "pending",
@@ -499,7 +507,7 @@ def _render_lifecycle_code(
     workspace = _format_python_literal(args["workspace"]) if args.get("workspace") is not None else "None"
     if mode == "watch":
         return [
-            'resource_name = getattr(response, "name", None) or args.get("name")',
+            "resource_name = response.id",
             "if not resource_name:",
             '    raise RuntimeError("Unable to determine created resource name for --watch")',
             "for event in jobs_client.watch_job(",
@@ -513,7 +521,7 @@ def _render_lifecycle_code(
     if mode == "wait":
         resource_label = (wait_config or {}).get("resource_label", "job")
         return [
-            'resource_name = getattr(response, "name", None) or args.get("name")',
+            "resource_name = response.id",
             "if not resource_name:",
             '    raise RuntimeError("Unable to determine created resource name for --wait")',
             f"resource_label = {_format_python_literal(resource_label)}",
@@ -714,7 +722,7 @@ def create_jobs(
         timestamp_format=state.get_timestamp_format(),
     )
     if wait or watch:
-        wait_name = getattr(result, "name", None) or all_kwargs.get("name")
+        wait_name = result.id
         if not wait_name:
             raise RuntimeError("Unable to determine created resource name for --wait/--watch")
         wait_workspace = getattr(result, "workspace", None) or request_workspace
@@ -775,8 +783,13 @@ def get_logs_jobs(
     attempt_id: Annotated[
         str | None, typer.Option("--attempt-id", help="Filter logs by attempt ID or 'current'")
     ] = None,
-    limit: Annotated[int | None, typer.Option("--limit", help="Maximum number of logs to return")] = None,
-    page_cursor: Annotated[str | None, typer.Option("--page-cursor", help="Page cursor")] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", help="Maximum number of logs to return", rich_help_panel=PAGINATION_PANEL),
+    ] = None,
+    page_cursor: Annotated[
+        str | None, typer.Option("--page-cursor", help="Page cursor", rich_help_panel=PAGINATION_PANEL)
+    ] = None,
     step_id: Annotated[str | None, typer.Option("--step-id", help="Filter logs by step name")] = None,
     tail: Annotated[int | None, typer.Option("--tail", help="Number of newest log lines to return")] = None,
     task_id: Annotated[str | None, typer.Option("--task-id", help="Filter logs by task ID")] = None,
@@ -784,7 +797,7 @@ def get_logs_jobs(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """Get paginated logs for a platform job."""
     state: CLIContext = ctx.obj
@@ -868,6 +881,17 @@ def get_status_jobs(
 def list_jobs(
     ctx: typer.Context,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    job_type: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--type",
+            "-t",
+            metavar="TYPE",
+            help="Only list jobs of this type: a plugin (e.g. 'evals', all its job types) or one job type "
+            "(e.g. 'evals.evaluate'). Repeat for several. Lists through each job type's own route, so it "
+            "can't be combined with a source filter or sort.",
+        ),
+    ] = None,
     filter: Annotated[
         str | None,
         typer.Option(
@@ -886,8 +910,8 @@ def list_jobs(
     filter_workspace: Annotated[
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["created_at", "-created_at", "updated_at", "-updated_at", "source", "-source"] | None,
         typer.Option(
@@ -898,7 +922,7 @@ def list_jobs(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List platform jobs with filtering and pagination."""
     state: CLIContext = ctx.obj
@@ -917,13 +941,37 @@ def list_jobs(
     if columns is None or str(columns).strip() == "default":
         output_columns = default_columns
 
+    status_filter = job_status_filter(filter_status)
+
+    if job_type:
+        _list_jobs_by_type(
+            ctx,
+            job_type,
+            workspace=workspace,
+            filter_json=filter,
+            filter_name=filter_name,
+            filter_project=filter_project,
+            filter_source=filter_source,
+            status_filter=status_filter,
+            filter_workspace=filter_workspace,
+            sort=sort,
+            page=page,
+            page_size=page_size,
+            all_pages=all_pages,
+            output_format=output_format,
+            no_truncate=no_truncate,
+            columns=columns,
+            stream=stream,
+        )
+        return
+
     filter_value = _source_filter_query(
         merge_filter_dict(
             filter,
             name=filter_name,
             project=filter_project,
             source=filter_source,
-            status=filter_status,
+            status=status_filter,
             workspace=filter_workspace,
         )
     )
@@ -952,6 +1000,56 @@ def list_jobs(
     )
     if not all_pages:
         warn_if_more_pages(items, pagination_type)
+
+
+def _list_jobs_by_type(
+    ctx: typer.Context,
+    job_types: list[str],
+    *,
+    workspace: str | None,
+    filter_json: str | None,
+    filter_name: str | None,
+    filter_project: str | None,
+    filter_source: str | None,
+    status_filter: str | dict[str, list[str]] | None,
+    filter_workspace: str | None,
+    sort: str | None,
+    page: int | None,
+    page_size: int | None,
+    all_pages: bool,
+    output_format: ListOutputFormatOption,
+    no_truncate: bool | None,
+    columns: str | None,
+    stream: bool,
+) -> None:
+    """``nemo jobs list --type``: list through each job type's own route instead of the core Jobs list.
+
+    A job type's route already restricts the list to its own jobs, so a ``source`` filter or sort is
+    rejected rather than silently combined with it.
+    """
+    if filter_source is not None:
+        raise click.BadParameter("can't be combined with --type.", param_hint="'--filter.source'")
+    if sort in ("source", "-source"):
+        raise click.BadParameter("--type lists can't be sorted by source.", param_hint="'--sort'")
+    merged = merge_filter_dict(
+        filter_json, name=filter_name, project=filter_project, status=status_filter, workspace=filter_workspace
+    )
+    if isinstance(merged, dict) and "source" in merged:
+        raise click.BadParameter("a 'source' filter can't be combined with --type.", param_hint="'--filter'")
+    run_list_jobs(
+        ctx,
+        resolve_job_types(job_types),
+        workspace=workspace,
+        query_filter=_source_filter_query(merged),
+        sort=cast(JobsSort | None, sort),
+        page=page,
+        page_size=page_size,
+        all_pages=all_pages,
+        output_format=output_format,
+        no_truncate=no_truncate,
+        columns=columns,
+        stream=stream,
+    )
 
 
 @app.command("list-execution-profiles")
@@ -1305,14 +1403,14 @@ def list_attempts(
     job: Annotated[str, typer.Argument(help="Job name or ID.")],
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
     filter: Annotated[str | None, typer.Option("--filter", metavar="FILTER_JSON")] = None,
-    page: Annotated[int | None, typer.Option("--page", min=1)] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", min=1)] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["seq", "-seq"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List execution attempts for a job."""
     state: CLIContext = ctx.obj
@@ -1622,8 +1720,8 @@ def list_steps(
     ] = None,
     filter_job: Annotated[str | None, typer.Option("--filter.job", rich_help_panel="Filter Options")] = None,
     filter_source: Annotated[str | None, typer.Option("--filter.source", rich_help_panel="Filter Options")] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["created_at", "-created_at", "updated_at", "-updated_at"] | None,
         typer.Option(
@@ -1634,7 +1732,7 @@ def list_steps(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List job steps with pagination and filtering."""
     state: CLIContext = ctx.obj

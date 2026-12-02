@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import httpx
 import pytest
 from nemo_builder_plugin.entities import ContainerImage, Provenance
-from nemo_builder_plugin.schema import FileSetSource, ImageSource, SubmitBuildResponse
+from nemo_builder_plugin.schema import BuildMount, FileSetSource, ImageSource, SubmitBuildResponse
 from nemo_evals.image_builds.builder import (
     HttpImageBuilder,
     adopt_or_build,
@@ -83,6 +84,7 @@ class _Builder:
         source: FileSetSource | ImageSource,
         dockerfile: str | None,
         platform: str | None,
+        mounts: Sequence[BuildMount] = (),
     ) -> SubmitBuildResponse:
         self.submitted.append(revision)
         if revision in self.conflicting:
@@ -179,6 +181,16 @@ async def test_adopt_or_build_uses_the_build_of_a_request_that_won_the_race() ->
 
     assert builder.submitted == [1]
     assert image.name == "harbor-env-0123456789ab-1"
+
+
+async def test_adopt_or_build_reports_a_refusal_that_wrote_no_build() -> None:
+    """Builder answers 409 for a deployment it can't build on too; with no winner's build to read, that is not a race."""
+    builder = _Builder([], conflicting=frozenset({1}))
+
+    with pytest.raises(RuntimeError, match="a revision names one request"):
+        await adopt_or_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1]
 
 
 def test_archive_source_splits_a_fileset_reference() -> None:
@@ -349,6 +361,7 @@ class _RacingBuilder:
         source: FileSetSource | ImageSource,
         dockerfile: str | None,
         platform: str | None,
+        mounts: Sequence[BuildMount] = (),
     ) -> SubmitBuildResponse:
         image_name, request = f"{name}-{revision}", source.model_dump_json()
         if image_name in self.rows:

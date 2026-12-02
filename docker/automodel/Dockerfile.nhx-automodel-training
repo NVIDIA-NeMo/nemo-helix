@@ -35,6 +35,8 @@ RUN uv pip freeze --python ${VIRTUAL_ENV}/bin/python --exclude-editable > /tmp/b
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --python ${VIRTUAL_ENV}/bin/python --no-cache \
     --overrides /app/docker/automodel/no_override_requirements.txt \
+    --reinstall-package fsspec \
+    "datasets==5.1.0" "fsspec==2026.7.0" "urllib3==2.8.0" \
     -e /app/packages/filesets \
     -e /app/packages/nemo_helix_plugin \
     -e /app/packages/nemo_helix_ext \
@@ -50,7 +52,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ARG NHX_COLLECT_SOURCES=0
 ENV NHX_COLLECT_SOURCES=${NHX_COLLECT_SOURCES}
 # Update each installed Python environment and rebuild embedded Go TLS clients.
-RUN --mount=from=golang:1.27.3,source=/usr/local/go,target=/usr/local/go,readonly \
+RUN --mount=from=golang:1.27.4,source=/usr/local/go,target=/usr/local/go,readonly \
     --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=bind,source=docker/scripts/update-python-trust.py,target=/tmp/update-python-trust.py,readonly \
     --mount=type=bind,source=docker/scripts/collect-go-module-sources.py,target=/tmp/collect-go-module-sources.py,readonly \
@@ -66,7 +68,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Late file cleanup for bundled or non-package-managed files.
 RUN --mount=type=bind,source=docker/scripts/remove-listed-files.py,target=/tmp/remove-listed-files.py,readonly \
     --mount=type=bind,source=docker/removals/files/final/customizer-codecs.txt,target=/tmp/file-removals.txt,readonly \
-    python /tmp/remove-listed-files.py /tmp/file-removals.txt
+    --mount=type=bind,source=docker/removals/files/final/training-fsspec.txt,target=/tmp/fsspec-file-removals.txt,readonly \
+    python /tmp/remove-listed-files.py /tmp/file-removals.txt /tmp/fsspec-file-removals.txt
 
 ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 ENTRYPOINT ["/opt/venv/bin/python"]

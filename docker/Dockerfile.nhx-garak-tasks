@@ -4,7 +4,7 @@
 # hadolint global ignore=DL3059
 # The final image copies BusyBox shell utilities for parity with the task runtime.
 
-ARG GARAK_PYTHON_IMAGE=python:3.13.16-slim-trixie
+ARG GARAK_PYTHON_IMAGE=python:3.13.18-slim-trixie
 
 ARG CACHE_HOME=/tmp/.cache
 
@@ -73,32 +73,33 @@ RUN uv venv --no-project --python /usr/local/bin/python /app/.garak_venv
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip --no-config install garak==0.17.1 "litellm==1.106.2" --python /app/.garak_venv/bin/python && \
     uv pip install --python /app/.garak_venv/bin/python "setuptools>=78.1.1" && \
-    uv pip install --no-deps --python /app/.garak_venv/bin/python \
-    "urllib3>=2.6.3" \
-    "aiohttp>=3.14.3,<4" \
-    "pyasn1>=0.6.4" \
+    uv --no-config pip install --no-deps --python /app/.garak_venv/bin/python \
+    "urllib3==2.8.0" \
+    "aiohttp>=3.14.5,<4" \
+    "filelock>=4.2.1,<5" \
+    "pyasn1>=0.6.5" \
     "protobuf>=6.33.5,<7.0.0" \
     "langchain-core>=1.2.22" \
     "orjson>=3.11.6" \
     "cryptography>=50.0.0,<51" \
-    "nltk>=3.10.3"
+    "nltk>=3.10.4"
 
 # CVE Remediation
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --no-deps \
-    "urllib3>=2.6.3" \
+    uv --no-config pip install --no-deps \
+    "urllib3==2.8.0" \
     "protobuf>=5.29.6,<6.0.0" \
-    "aiohttp>=3.14.3,<4" \
-    "pyasn1>=0.6.4" \
+    "aiohttp>=3.14.5,<4" \
+    "pyasn1>=0.6.5" \
     "wheel>=0.46.2" \
     "orjson>=3.11.6" \
     "cryptography>=50.0.0,<51" \
-    "nltk>=3.10.3"
+    "nltk>=3.10.4"
 
 ARG NHX_COLLECT_SOURCES=0
 ENV NHX_COLLECT_SOURCES=${NHX_COLLECT_SOURCES}
 # Update each installed Python environment and rebuild embedded Go TLS clients.
-RUN --mount=from=golang:1.27.3,source=/usr/local/go,target=/usr/local/go,readonly \
+RUN --mount=from=golang:1.27.4,source=/usr/local/go,target=/usr/local/go,readonly \
     --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=bind,source=docker/scripts/update-python-trust.py,target=/tmp/update-python-trust.py,readonly \
     --mount=type=bind,source=docker/scripts/collect-go-module-sources.py,target=/tmp/collect-go-module-sources.py,readonly \

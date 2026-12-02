@@ -3,6 +3,7 @@
 
 import { getBuildThenDeployRequest } from '@studio/api/agents/buildThenDeploy';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
 import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
@@ -24,12 +25,46 @@ const UPLOAD_URL = `${FILESET_URL}/-/*`;
 const AGENTS_URL = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/agents`;
 const AGENT_URL = `${AGENTS_URL}/:name`;
 const DEPLOYMENTS_URL = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/deployments`;
+const SECRETS_URL = `${PLATFORM_BASE_URL}/apis/secrets/v2/workspaces/:workspace/secrets`;
 const DEPLOYMENT_MODES_URL = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/deployment-modes`;
 
 const FABRIC_YAML = `config_format: nemo-agents-spec-v1
 name: calc
 description: Adds numbers
 `;
+
+const DEFAULT_MODEL_YAML = `${FABRIC_YAML}models:
+  default:
+    provider: nvidia
+    model: \${NEMO_DEFAULT_MODEL}
+`;
+
+const platformEnv = vi.hoisted(() => ({ defaultModel: '' }));
+
+vi.mock('@studio/constants/environment', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@studio/constants/environment')>()),
+  get DEFAULT_MODEL() {
+    return platformEnv.defaultModel;
+  },
+}));
+
+vi.mock('@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect', () => ({
+  WorkspaceModelSelect: ({
+    value,
+    onValueChange,
+    ...props
+  }: {
+    value: { model: string } | null;
+    onValueChange: (next: { model: string }) => void;
+    'aria-label': string;
+  }) => (
+    <input
+      aria-label={props['aria-label']}
+      value={value?.model ?? ''}
+      onChange={(event) => onValueChange({ model: event.target.value })}
+    />
+  ),
+}));
 
 const makeFile = (relativePath: string, contents: string): File => {
   const file = new File([contents], relativePath.split('/').pop() ?? relativePath, {
@@ -79,7 +114,7 @@ interface Scenario {
 
 const mockHelix = ({ filesetExists = false, agentExists = false }: Scenario = {}) => {
   const uploaded: string[] = [];
-  const created: { name?: string }[] = [];
+  const created: { name?: string; config?: { models?: { default?: { model?: string } } } }[] = [];
   const filesets: { storage?: unknown }[] = [];
   const deleted: string[] = [];
   const deployments: { agent?: string; deployment_mode?: string }[] = [];
@@ -109,7 +144,7 @@ const mockHelix = ({ filesetExists = false, agentExists = false }: Scenario = {}
       return HttpResponse.json({ path: 'ok' });
     }),
     http.post(AGENTS_URL, async ({ request }) => {
-      const body = (await request.json()) as { name?: string };
+      const body = (await request.json()) as (typeof created)[number];
       created.push(body);
       return HttpResponse.json({ ...body, workspace }, { status: 201 });
     }),
@@ -156,7 +191,7 @@ const openPromptTab = (dialog: HTMLElement) => {
 
 const openGitHubTab = async (dialog: HTMLElement) => {
   fireEvent.click(within(dialog).getByRole('tab', { name: 'Register from GitHub' }));
-  await within(dialog).findByRole('textbox', { name: 'Repository' });
+  await within(dialog).findByRole('textbox', { name: 'Repository URL' });
 };
 
 const pickDirectory = (dialog: HTMLElement, files: File[] = DEFAULT_FILES) => {
@@ -259,6 +294,37 @@ describe('NewAgentModal upload tab', () => {
     expect(created[0]?.name).toBe('calc');
   });
 
+  it('asks for a model when agent.yaml defers to the default one, and registers with it', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog, [makeFile('calc-agent/agent.yaml', DEFAULT_MODEL_YAML)]);
+    const modelInput = await within(dialog).findByLabelText('Model');
+
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    fireEvent.change(modelInput, { target: { value: `${workspace}/my-model` } });
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]?.config?.models?.default?.model).toBe(`${workspace}/my-model`);
+  });
+
+  it('does not ask for a model when agent.yaml names one', async () => {
+    mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('calc')).toBeInTheDocument());
+
+    expect(within(dialog).queryByLabelText('Model')).not.toBeInTheDocument();
+  });
+
   it('uploads individually picked files, with no directory to hold them', async () => {
     const user = userEvent.setup();
     const { uploaded, created } = mockHelix();
@@ -293,6 +359,22 @@ describe('NewAgentModal upload tab', () => {
 
     await waitFor(() => expect(created).toHaveLength(1));
     expect(uploaded).toEqual(['agent.yaml']);
+  });
+
+  it('uploads a config file with any name under that name', async () => {
+    const user = userEvent.setup();
+    const { uploaded, created } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickFiles(dialog, [looseFile('agent-mini-swe-agent.yaml', FABRIC_YAML)]);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('calc')).toBeInTheDocument());
+
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(uploaded).toEqual(['agent-mini-swe-agent.yaml']);
   });
 
   it('shows why an owned name is refused instead of a generic failure', async () => {
@@ -331,7 +413,7 @@ describe('NewAgentModal upload tab', () => {
     await waitFor(() => expect(created).toHaveLength(1));
   });
 
-  it('rejects a directory with no agent.yaml at the top level', async () => {
+  it('rejects a directory with no agent config at the top level', async () => {
     mockHelix();
 
     renderModal();
@@ -339,7 +421,7 @@ describe('NewAgentModal upload tab', () => {
     await openUploadTab(dialog);
     pickDirectory(dialog, [makeFile('calc-agent/mcps/calculator.py', 'print(1)\n')]);
 
-    expect(await within(dialog).findByText(/No agent\.yaml/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/has no agent config/)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
@@ -422,6 +504,83 @@ describe('NewAgentModal upload tab', () => {
   });
 });
 
+describe('NewAgentModal with a platform default model', () => {
+  const PLATFORM_MODEL = `${workspace}/platform-model`;
+
+  beforeEach(() => {
+    platformEnv.defaultModel = PLATFORM_MODEL;
+  });
+
+  afterEach(() => {
+    platformEnv.defaultModel = '';
+  });
+
+  const typeRepo = async (dialog: HTMLElement, user: ReturnType<typeof userEvent.setup>) => {
+    await user.type(
+      within(dialog).getByRole('textbox', { name: 'Repository URL' }),
+      'github.com/owner/repo'
+    );
+    await user.tab();
+  };
+
+  it('preselects it for an upload that defers to the default model, and registers with it', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog, [makeFile('calc-agent/agent.yaml', DEFAULT_MODEL_YAML)]);
+
+    expect(await within(dialog).findByLabelText('Model')).toHaveValue(PLATFORM_MODEL);
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
+    );
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]?.config?.models?.default?.model).toBe(PLATFORM_MODEL);
+  });
+
+  it('registers a repository that defers to the default model on the first attempt', async () => {
+    const user = userEvent.setup();
+    const { created, deleted } = mockHelix();
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(DEFAULT_MODEL_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+
+    expect(await within(dialog).findByLabelText('Model')).toHaveValue(PLATFORM_MODEL);
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]?.config?.models?.default?.model).toBe(PLATFORM_MODEL);
+    expect(deleted).toHaveLength(0);
+  });
+
+  it('leaves a repository model that agent.yaml names explicitly alone', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+    const explicitYaml = DEFAULT_MODEL_YAML.replace(
+      '${NEMO_DEFAULT_MODEL}',
+      'other/explicit-model'
+    );
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(explicitYaml)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await within(dialog).findByLabelText('Model');
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]?.config?.models?.default?.model).toBe('other/explicit-model');
+  });
+});
+
 describe('NewAgentModal oversized pick', () => {
   it('rejects a directory far larger than an agent, naming the count', async () => {
     mockHelix();
@@ -452,7 +611,7 @@ describe('NewAgentModal GitHub import', () => {
     user: ReturnType<typeof userEvent.setup>,
     spec = 'github.com/owner/repo'
   ) => {
-    await user.type(within(dialog).getByRole('textbox', { name: 'Repository' }), spec);
+    await user.type(within(dialog).getByRole('textbox', { name: 'Repository URL' }), spec);
     await user.tab();
   };
 
@@ -533,7 +692,7 @@ describe('NewAgentModal GitHub import', () => {
     const dialog = await screen.findByRole('dialog');
     await openGitHubTab(dialog);
     await user.type(
-      within(dialog).getByRole('textbox', { name: 'Repository' }),
+      within(dialog).getByRole('textbox', { name: 'Repository URL' }),
       'https://gitlab.com/owner/repo'
     );
 
@@ -560,9 +719,253 @@ describe('NewAgentModal GitHub import', () => {
 
     await submit(dialog, user);
 
-    expect(await within(dialog).findByText(/Could not read agent\.yaml/)).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText(/Check that the branch and directory hold agent\.yaml/)
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/If the repository is private/)).not.toBeInTheDocument();
     expect(created).toHaveLength(0);
     await waitFor(() => expect(deleted).toContain(agentSpecFilesetName('repo')));
+  });
+
+  it('asks for a model once the repository agent.yaml turns out to defer to the default one', async () => {
+    const user = userEvent.setup();
+    const { created, deleted } = mockHelix();
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(DEFAULT_MODEL_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/No default model is selected\. Choose a model/)
+    ).toBeInTheDocument();
+    expect(created).toHaveLength(0);
+    await waitFor(() => expect(deleted).toContain(agentSpecFilesetName('repo')));
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    fireEvent.change(within(dialog).getByLabelText('Model'), {
+      target: { value: `${workspace}/my-model` },
+    });
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]?.config?.models?.default?.model).toBe(`${workspace}/my-model`);
+  });
+
+  it('keeps asking for a model when only the formatting of the repository URL changes', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(DEFAULT_MODEL_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
+    await submit(dialog, user);
+    await within(dialog).findByLabelText('Model');
+
+    await user.type(within(dialog).getByRole('textbox', { name: 'Repository URL' }), ' ');
+
+    expect(within(dialog).getByLabelText('Model')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  it('does not reuse a model chosen for an upload when importing a repository', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(DEFAULT_MODEL_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog, [makeFile('calc-agent/agent.yaml', DEFAULT_MODEL_YAML)]);
+    fireEvent.change(await within(dialog).findByLabelText('Model'), {
+      target: { value: `${workspace}/upload-model` },
+    });
+
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/No default model is selected\. Choose a model/)
+    ).toBeInTheDocument();
+    expect(created).toHaveLength(0);
+  });
+
+  it('reads a private repository with the chosen access token secret', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(FABRIC_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
+    await user.click(await screen.findByRole('option', { name: 'huggingface-token' }));
+    await submit(dialog, user);
+
+    await waitFor(() => expect(filesets).toHaveLength(1));
+    expect(filesets[0]?.storage).toMatchObject({ token_secret: 'huggingface-token' });
+  });
+
+  it('stores a new GitHub token from the modal and reads the repository with it', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    const secrets: { name?: string; value?: string }[] = [];
+    server.use(
+      http.get(UPLOAD_URL, () => HttpResponse.text(FABRIC_YAML)),
+      http.post(SECRETS_URL, async ({ request }) => {
+        const body = (await request.json()) as { name?: string; value?: string };
+        secrets.push(body);
+        return HttpResponse.json({ name: body.name, workspace });
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+
+    const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
+    expect(within(secretDialog).getByRole('textbox', { name: 'Name' })).toHaveValue(
+      'github-owner-repo'
+    );
+    expect(
+      within(secretDialog).getByRole('link', { name: 'Create a token on GitHub' })
+    ).toHaveAttribute('href', LINK_GITHUB_NEW_FINE_GRAINED_TOKEN);
+    await user.type(
+      within(secretDialog).getByLabelText('Value', { selector: 'input' }),
+      'github_pat_abc'
+    );
+    await user.click(within(secretDialog).getByRole('button', { name: 'Create' }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Create Secret' })).not.toBeInTheDocument()
+    );
+    expect(secrets).toEqual([
+      expect.objectContaining({ name: 'github-owner-repo', value: 'github_pat_abc' }),
+    ]);
+    await submit(dialog, user);
+
+    await waitFor(() => expect(filesets).toHaveLength(1));
+    expect(filesets[0]?.storage).toMatchObject({ token_secret: 'github-owner-repo' });
+  });
+
+  it('does not blame access when the repository read fails for another reason', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    server.use(
+      http.get(UPLOAD_URL, () => HttpResponse.json({ detail: 'unavailable' }, { status: 503 }))
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/Could not read agent\.yaml from owner\/repo\. unavailable/)
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/If the repository is private/)).not.toBeInTheDocument();
+  });
+
+  it('suggests a token when GitHub turns the repository away at setup', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    server.use(
+      http.post(FILESETS_URL, () =>
+        HttpResponse.json(
+          { detail: 'GitHub has no repository owner/repo, or the token does not have access' },
+          { status: 400 }
+        )
+      )
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(
+        /the token does not have access\. If the repository is private, choose an access token secret\./
+      )
+    ).toBeInTheDocument();
+    expect(filesets).toHaveLength(0);
+  });
+
+  it('says which secret could not read the repository', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    server.use(
+      http.post(FILESETS_URL, () =>
+        HttpResponse.json(
+          { detail: 'GitHub denied access to repository owner/repo' },
+          { status: 400 }
+        )
+      )
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
+    await user.click(await screen.findByRole('option', { name: 'huggingface-token' }));
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/token in "huggingface-token" can read this repository/)
+    ).toBeInTheDocument();
+  });
+
+  it('shows the files service reason when GitHub fails after setup, without blaming the token', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    server.use(
+      http.get(UPLOAD_URL, () =>
+        HttpResponse.json(
+          { detail: 'Failed to connect to upstream storage backend' },
+          { status: 502 }
+        )
+      )
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
+    await user.click(await screen.findByRole('option', { name: 'huggingface-token' }));
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(/Failed to connect to upstream storage backend/)
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/token in "huggingface-token"/)).not.toBeInTheDocument();
+  });
+});
+
+describe('NewAgentModal initial tab', () => {
+  it('opens on the requested tab', async () => {
+    renderRoute(<NewAgentModal open onClose={vi.fn()} workspace={workspace} initialTab="github" />);
+
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+
+    expect(
+      within(dialog).getByRole('tab', { name: 'Register from GitHub', selected: true })
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: 'Repository URL' })).toBeInTheDocument();
   });
 });
 

@@ -10,11 +10,13 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from kubernetes import client
 from kubernetes.client.rest import ApiException
+from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesKeyToPath
 from nemo_helix_plugin.jobs.spec import StepIngressRule, StepNetwork, TcpPortRange
 from nhx.common.auth import (
     KUBERNETES_POD_UID_REFERENCE_NAME,
     NHX_PRINCIPAL_ENVVAR,
+    WorkloadDelegationAlreadyActiveError,
     WorkloadDelegationConflictError,
     reference_delegation_name,
 )
@@ -37,6 +39,7 @@ from nhx.core.jobs.app.constants import (
     JOB_STEP_NAME_LABEL,
     JOB_TYPE_LABEL,
     JOB_TYPE_STORAGE_CLEANUP,
+    JOB_UID_LABEL,
     JOB_USES_PERSISTENT_STORAGE_LABEL,
     JOB_WORKSPACE_ID_LABEL,
     KUBE_JOB_SELECTOR_LABELS,
@@ -49,6 +52,7 @@ from nhx.core.jobs.app.schemas import (
     StepLifecycle,
 )
 from nhx.core.jobs.controllers.backends.base import (
+    CANCELLED_WORKLOAD_BATCH_SIZE,
     NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
     WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR,
     WORKLOAD_IDENTITY_TOKEN_FILE_PATH,
@@ -75,6 +79,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     KubernetesVolume,
     KubernetesVolumeMount,
     PodStatus,
+    _storage_cleanup_job_name,
     build_affinity,
     build_image_pull_secrets,
     build_metadata,
@@ -188,11 +193,11 @@ def kubernetes_client_mock():
     core_v1_mock = MagicMock()
     with (
         patch(
-            "nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job.client.BatchV1Api",
+            "nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job.BatchV1Api",
             return_value=batch_v1_mock,
         ),
         patch(
-            "nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job.client.CoreV1Api",
+            "nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job.CoreV1Api",
             return_value=core_v1_mock,
         ),
     ):
@@ -254,7 +259,7 @@ def kubernetes_job(
 ):
     """Create a KubernetesJob instance with mocked clients."""
     with (
-        patch("nhx.core.jobs.controllers.backends.kubernetes.common.config.load_incluster_config"),
+        patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
         patch(
             "nhx.core.jobs.controllers.backends.kubernetes.common.get_platform_config",
             return_value=mock_platform_config,
@@ -631,6 +636,7 @@ def test_cleanup_job_persistent_storage_applies_pod_security_context():
     assert sc.run_as_user == 2000
     assert sc.fs_group == 3000
     assert sc.run_as_non_root is True
+    assert body.metadata.name == _storage_cleanup_job_name("pvc", "ws", "jid")
 
 
 def test_cleanup_job_persistent_storage_omits_security_context_when_unconfigured():
@@ -692,6 +698,111 @@ def _cleanup_jobs(batch_v1: MagicMock, *jobs: client.V1Job) -> None:
     batch_v1.list_namespaced_job.return_value = SimpleNamespace(items=list(jobs))
 
 
+def test_cleanup_does_not_treat_another_pvcs_job_as_this_directory():
+    batch_v1 = MagicMock()
+    _cleanup_jobs(batch_v1, _cleanup_job("other-pvc-cleanup", pvc_name="other-pvc"))
+
+    cleanup_job_persistent_storage(
+        namespace="ns",
+        batch_v1=batch_v1,
+        pvc_name="pvc",
+        workspace="ws",
+        job_id="jid",
+        step_name="step",
+        permissions_image="perm:img",
+        execution_backend="kubernetes_job",
+        execution_profile="default",
+        job_metadata=KubernetesObjectMetadata(),
+        pod_metadata=KubernetesObjectMetadata(),
+    )
+
+    batch_v1.create_namespaced_job.assert_called_once()
+
+
+def test_cleanup_keeps_the_job_another_caller_already_created():
+    batch_v1 = MagicMock()
+    _cleanup_jobs(batch_v1)
+    batch_v1.create_namespaced_job.side_effect = ApiException(status=409)
+
+    cleanup_job_persistent_storage(
+        namespace="ns",
+        batch_v1=batch_v1,
+        pvc_name="pvc",
+        workspace="ws",
+        job_id="jid",
+        step_name="other-step",
+        permissions_image="perm:img",
+        execution_backend="kubernetes_job",
+        execution_profile="default",
+        job_metadata=KubernetesObjectMetadata(),
+        pod_metadata=KubernetesObjectMetadata(),
+    )
+
+    assert batch_v1.create_namespaced_job.call_args.kwargs["body"].metadata.name == _storage_cleanup_job_name(
+        "pvc", "ws", "jid"
+    )
+
+
+def test_cleanup_job_name_is_a_short_hash_of_the_claim_and_folder():
+    """A second PVC, or a workspace that would truncate to the same prefix, is a different Job."""
+    shared = _storage_cleanup_job_name("pvc", "ws", "jid")
+    assert shared == _storage_cleanup_job_name("pvc", "ws", "jid")
+    assert shared != _storage_cleanup_job_name("other-pvc", "ws", "jid")
+    long_workspace = "workspace-" + ("a" * 80)
+    other_long_workspace = "workspace-" + ("b" * 80)
+    assert _storage_cleanup_job_name("pvc", long_workspace, "job") != _storage_cleanup_job_name(
+        "pvc", other_long_workspace, "job"
+    )
+    assert shared.startswith("cleanup-")
+    assert len(shared) <= 63
+
+
+def test_reclaim_finds_the_cleanup_job_another_profile_on_the_same_pvc_created():
+    """The stable name ignores the profile, so a profile removed after creating the Job can't strand it."""
+    batch_v1 = MagicMock()
+    workloads: dict[str, client.V1Job] = {}
+
+    def listed(*, namespace, label_selector):
+        wanted = dict(item.split("=", 1) for item in label_selector.split(","))
+        return SimpleNamespace(
+            items=[
+                job
+                for job in workloads.values()
+                if all(job.metadata.labels.get(key) == value for key, value in wanted.items())
+            ]
+        )
+
+    def created(*, namespace, body):
+        if body.metadata.name in workloads:
+            raise ApiException(status=409)
+        workloads[body.metadata.name] = body
+
+    batch_v1.list_namespaced_job.side_effect = listed
+    batch_v1.create_namespaced_job.side_effect = created
+    batch_v1.delete_namespaced_job.side_effect = lambda *, name, **kwargs: workloads.pop(name)
+
+    def reclaim(profile: str) -> bool:
+        return reclaim_job_persistent_storage(
+            namespace="ns",
+            batch_v1=batch_v1,
+            pvc_name="pvc",
+            workspace="ws",
+            job_id="jid",
+            permissions_image="perm:img",
+            execution_backend="kubernetes_job",
+            execution_profile=profile,
+            job_metadata=KubernetesObjectMetadata(),
+            pod_metadata=KubernetesObjectMetadata(),
+        )
+
+    assert reclaim("a") is False
+    (job,) = workloads.values()
+    job.status = client.V1JobStatus(conditions=[client.V1JobCondition(type="Complete", status="True")])
+
+    assert reclaim("b") is True
+    assert not workloads
+
+
 def test_reclaim_starts_a_cleanup_job_and_reports_it_pending():
     batch_v1 = MagicMock()
     _cleanup_jobs(batch_v1)
@@ -703,13 +814,14 @@ def test_reclaim_starts_a_cleanup_job_and_reports_it_pending():
         f"{JOB_TYPE_LABEL}={JOB_TYPE_STORAGE_CLEANUP}",
         f"{JOB_WORKSPACE_ID_LABEL}=ws",
         f"{JOB_ID_LABEL}=jid",
-        f"{JOB_STEP_NAME_LABEL}=retention",
-        f"{JOB_EXECUTION_BACKEND_LABEL}=kubernetes_job",
-        f"{JOB_EXECUTION_PROFILE_LABEL}=default",
     ):
         assert label in selector
+    for key in (JOB_STEP_NAME_LABEL, JOB_EXECUTION_BACKEND_LABEL, JOB_EXECUTION_PROFILE_LABEL):
+        assert f"{key}=" not in batch_v1.list_namespaced_job.call_args.kwargs["label_selector"]
     body = batch_v1.create_namespaced_job.call_args.kwargs["body"]
     assert all(body.metadata.labels[key] == value for key, value in (item.split("=") for item in selector))
+    assert body.metadata.labels[JOB_EXECUTION_BACKEND_LABEL] == "kubernetes_job"
+    assert body.metadata.labels[JOB_EXECUTION_PROFILE_LABEL] == "default"
     # Reclaim deletes the Job once it has seen it finish. A TTL could delete it before that.
     assert body.spec.ttl_seconds_after_finished is None
     assert body.spec.template.spec.containers[0].resources.limits == {"cpu": "500m", "memory": "256Mi"}
@@ -1060,7 +1172,7 @@ def test_kubernetes_job_profile_environment_applied(
         **{**kubernetes_execution_profile_config.model_dump(), "env": {"HOME": "/tmp"}}
     )
     with (
-        patch("nhx.core.jobs.controllers.backends.kubernetes.common.config.load_incluster_config"),
+        patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
         patch(
             "nhx.core.jobs.controllers.backends.kubernetes.common.get_platform_config",
             return_value=mock_platform_config,
@@ -1099,7 +1211,7 @@ def test_kubernetes_job_uses_service_discovery_urls_for_job_runtime(
         loopback_address="nemo-gateway",
     )
     with (
-        patch("nhx.core.jobs.controllers.backends.kubernetes.common.config.load_incluster_config"),
+        patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
         patch(
             "nhx.core.jobs.controllers.backends.kubernetes.common.get_platform_config",
             return_value=platform_config,
@@ -1148,6 +1260,26 @@ def test_kubernetes_job_rejects_reserved_step_auth_env_vars(kubernetes_job, cpu_
     )
 
     with pytest.raises(ValueError, match="NEMO_WORKFLOW_TOKEN"):
+        kubernetes_job.schedule(cpu_execution_provider, test_step_pending)
+
+
+@pytest.mark.parametrize(
+    ("name", "from_secret", "match"),
+    [
+        ("NHX_PRINCIPAL", None, "NHX_PRINCIPAL"),
+        ("NEMO_JOB_SECRETS", None, "NEMO_JOB_SECRETS"),
+        ('NHX_PRINCIPAL={"id":"service:jobs","x":"', None, "must not contain"),
+        ("X=default/a,NHX_PRINCIPAL", HelixJobSecretEnvironmentVariableRef(name="b"), "must match"),
+    ],
+)
+def test_kubernetes_job_rejects_platform_injected_and_malformed_step_env_names(
+    kubernetes_job, cpu_execution_provider, test_step_pending, name, from_secret, match
+):
+    test_step_pending.step_spec.environment.append(
+        HelixJobEnvironmentVariable(name=name, value=None if from_secret else "attacker", from_secret=from_secret)
+    )
+
+    with pytest.raises(ValueError, match=match):
         kubernetes_job.schedule(cpu_execution_provider, test_step_pending)
 
 
@@ -2331,7 +2463,7 @@ def test_schedule_kubernetes_gpu(mock_nemo_client, kubernetes_execution_profile_
     )
 
     # patch the check for kubernetes
-    with patch("kubernetes.config.load_incluster_config"):
+    with patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"):
         assert step is not None
         executor = GPUKubernetesJobBackend(
             nemo_client=mock_nemo_client,
@@ -2790,6 +2922,7 @@ def test_cleanup_pending_by_ttl(kubernetes_job, test_step_pending):
     mock_job.metadata.labels = {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER}
     mock_job.status.active = None
     mock_job.status.completion_time = None
+    mock_job.status.failed = None
 
     # Mock get_job_by_name to return our job
     kubernetes_job._batch_v1.read_namespaced_job.return_value = mock_job
@@ -2831,6 +2964,7 @@ def test_cleanup_active_by_ttl(kubernetes_job, test_step_active):
     mock_job.metadata.labels = {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER}
     mock_job.status.active = 1
     mock_job.status.completion_time = None
+    mock_job.status.failed = None
 
     # Mock get_job_by_name to return our job
     kubernetes_job._batch_v1.read_namespaced_job.return_value = mock_job
@@ -2854,16 +2988,140 @@ def test_cleanup_active_by_ttl(kubernetes_job, test_step_active):
     assert call_args.kwargs["namespace"] == "test-namespace"
 
 
+@pytest.mark.parametrize(
+    ("job_status", "expected_status", "expected_message"),
+    [
+        pytest.param(
+            client.V1JobStatus(
+                active=None,
+                completion_time=datetime.datetime.now(datetime.timezone.utc),
+                failed=None,
+                succeeded=1,
+            ),
+            HelixJobStatus.COMPLETED,
+            "Job has completed successfully at",
+            id="complete",
+        ),
+        pytest.param(
+            client.V1JobStatus(
+                active=None,
+                completion_time=None,
+                failed=1,
+                succeeded=None,
+                conditions=[client.V1JobCondition(type="Failed", status="True", message="BackoffLimitExceeded")],
+            ),
+            HelixJobStatus.ERROR,
+            "Job failed: BackoffLimitExceeded",
+            id="failed",
+        ),
+        pytest.param(
+            client.V1JobStatus(
+                active=None,
+                completion_time=None,
+                failed=None,
+                succeeded=None,
+                conditions=[client.V1JobCondition(type="Failed", status="True", message="DeadlineExceeded")],
+            ),
+            HelixJobStatus.ERROR,
+            "Job failed: DeadlineExceeded",
+            id="failed-condition-without-failed-count",
+        ),
+        pytest.param(
+            client.V1JobStatus(
+                active=None,
+                completion_time=None,
+                failed=0,
+                succeeded=None,
+                conditions=[client.V1JobCondition(type="Failed", status="True", message="DeadlineExceeded")],
+            ),
+            HelixJobStatus.ERROR,
+            "Job failed: DeadlineExceeded",
+            id="failed-condition-with-zero-failed-count",
+        ),
+        pytest.param(
+            client.V1JobStatus(
+                active=None,
+                completion_time=None,
+                failed=1,
+                succeeded=None,
+                conditions=[],
+            ),
+            HelixJobStatus.ERROR,
+            "Job reports 1 failure(s) but no Failed condition is True yet",
+            id="failed-count-before-failed-condition",
+        ),
+    ],
+)
+@pytest.mark.parametrize("step_name", ["test_step_pending", "test_step_active"])
+def test_sync_past_ttl_keeps_the_outcome_of_a_job_kubernetes_already_finished(
+    kubernetes_job, request, step_name, job_status, expected_status, expected_message
+):
+    """The reconciler can reach a step after its TTL even though Kubernetes finished the Job long ago.
+
+    Neither the TTL timeout nor the staleness timeout, which sees the tasks' old timestamps, may delete
+    that Job or replace its real outcome.
+    """
+    step = request.getfixturevalue(step_name)
+    config = kubernetes_job._execution_profile_config
+    ttl_seconds = (
+        config.ttl_seconds_before_active if step.status == HelixJobStatus.PENDING else config.ttl_seconds_active
+    )
+    old_timestamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=ttl_seconds + 300)
+    step.created_at = old_timestamp
+    step.updated_at = old_timestamp
+    kubernetes_job._batch_v1.read_namespaced_job.return_value = _kubernetes_job_for_step(step, status=job_status)
+    kubernetes_job._core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[])
+
+    with (
+        patch("nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job.update_all_tasks", return_value=False),
+        patch.object(kubernetes_job, "get_kube_job_events", return_value=[]),
+        patch.object(kubernetes_job, "check_step_is_stale", return_value=True),
+    ):
+        result = kubernetes_job.sync(step)
+
+    assert result.status == expected_status.value
+    assert result.status_details["message"].startswith(expected_message)
+    kubernetes_job._batch_v1.delete_namespaced_job.assert_not_called()
+
+
+def test_sync_past_ttl_times_out_a_failed_job_without_conditions(kubernetes_job, test_step_pending):
+    """A counted failure with no conditions is not finished, because the mapper cannot report an outcome for it.
+
+    Sparing it would leave the step pending with no TTL to end it.
+    """
+    ttl_seconds = kubernetes_job._execution_profile_config.ttl_seconds_before_active
+    old_timestamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=ttl_seconds + 300)
+    test_step_pending.created_at = old_timestamp
+    test_step_pending.updated_at = old_timestamp
+    kubernetes_job._batch_v1.read_namespaced_job.return_value = _kubernetes_job_for_step(
+        test_step_pending,
+        status=client.V1JobStatus(
+            active=None,
+            completion_time=None,
+            failed=1,
+            succeeded=None,
+            conditions=None,
+        ),
+    )
+
+    with (
+        patch("nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job.update_all_tasks", return_value=False),
+        patch.object(kubernetes_job, "get_kube_job_events", return_value=[]),
+    ):
+        result = kubernetes_job.sync(test_step_pending)
+
+    assert result.status == HelixJobStatus.ERROR.value
+    assert result.error_details == {"message": f"Job timed out after reaching max TTL of {ttl_seconds} seconds"}
+    kubernetes_job._batch_v1.delete_namespaced_job.assert_called_once()
+
+
 def test_cleanup_active_by_the_step_ttl(kubernetes_job, test_step_active):
     """A TTL in the step's lifecycle replaces the execution profile's."""
     assert test_step_active.step_spec is not None
     test_step_active.step_spec.lifecycle = StepLifecycle(ttl_seconds_active=3600)
     test_step_active.status = HelixJobStatus.ACTIVE
     test_step_active.created_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)
-    mock_job = MagicMock()
-    mock_job.metadata.name = "test-job-active"
-    mock_job.metadata.labels = {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER}
-    kubernetes_job._batch_v1.read_namespaced_job.return_value = mock_job
+    kubernetes_job._batch_v1.read_namespaced_job.return_value = _kubernetes_job_for_step(test_step_active)
 
     with (
         patch.object(kubernetes_job, "get_kube_job_events", return_value=[]),
@@ -2873,6 +3131,7 @@ def test_cleanup_active_by_the_step_ttl(kubernetes_job, test_step_active):
 
     assert result.status == HelixJobStatus.ERROR.value
     assert result.error_details == {"message": "Job timed out after reaching max TTL of 3600 seconds"}
+    kubernetes_job._batch_v1.delete_namespaced_job.assert_called_once()
 
 
 def test_schedule_sets_the_pod_deadline_from_the_step_ttl(kubernetes_job, cpu_execution_provider, test_step_pending):
@@ -3103,8 +3362,19 @@ def test_kubernetes_job_skips_workload_delegation_when_job_labels_are_missing(
     register_delegation.assert_not_called()
 
 
-def test_kubernetes_job_workload_delegation_conflict_is_not_recreated(
-    kubernetes_job, test_step_pending_with_auth_context, workload_exchange_auth_config
+@pytest.mark.parametrize(
+    "conflict,expected_calls",
+    [
+        (WorkloadDelegationAlreadyActiveError("exists"), 1),
+        (WorkloadDelegationConflictError("registration raced"), 2),
+    ],
+)
+def test_kubernetes_job_workload_delegation_conflict_handling(
+    kubernetes_job,
+    test_step_pending_with_auth_context,
+    workload_exchange_auth_config,
+    conflict: WorkloadDelegationConflictError,
+    expected_calls: int,
 ):
     test_step_pending_with_auth_context.status = HelixJobStatus.PENDING
     pod = _kubernetes_pod("pod-uid-123")
@@ -3117,7 +3387,7 @@ def test_kubernetes_job_workload_delegation_conflict_is_not_recreated(
         patch.object(
             kubernetes_job._workload_delegations,
             "_register_workload_delegation",
-            side_effect=WorkloadDelegationConflictError("exists"),
+            side_effect=conflict,
         ) as register_delegation,
         patch("nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job.update_all_tasks", return_value=False),
         patch.object(kubernetes_job, "get_kube_job_events", return_value=[]),
@@ -3127,7 +3397,7 @@ def test_kubernetes_job_workload_delegation_conflict_is_not_recreated(
 
     assert first_update.status == HelixJobStatus.ACTIVE
     assert second_update.status == HelixJobStatus.ACTIVE
-    register_delegation.assert_called_once()
+    assert register_delegation.call_count == expected_calls
 
 
 def test_kubernetes_job_registration_failure_does_not_block_status_and_retries(
@@ -3467,7 +3737,7 @@ def test_scheduler_name_applied_to_pod_spec(
         ),
     )
     with (
-        patch("nhx.core.jobs.controllers.backends.kubernetes.common.config.load_incluster_config"),
+        patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
         patch(
             "nhx.core.jobs.controllers.backends.kubernetes.common.get_platform_config",
             return_value=mock_platform_config,
@@ -3499,7 +3769,7 @@ def test_scheduler_name_not_set_by_default(
         storage=DEFAULT_STORAGE,
     )
     with (
-        patch("nhx.core.jobs.controllers.backends.kubernetes.common.config.load_incluster_config"),
+        patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
         patch(
             "nhx.core.jobs.controllers.backends.kubernetes.common.get_platform_config",
             return_value=mock_platform_config,
@@ -3805,15 +4075,17 @@ def test_build_step_network_policy_limits_peers_to_declared_ports(test_step_pend
     assert policy.spec.pod_selector.match_labels == {
         JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER,
         JOB_ID_LABEL: "test-job-id",
+        JOB_UID_LABEL: "platform-job-test-uid",
         JOB_STEP_ID_LABEL: "test-step-id",
     }
     same_job, sandboxes = policy.spec.ingress
     assert same_job.ports is None
+    # Peers by the job's entity id, not its name: a same-named job in another workspace shares the name.
     assert same_job._from[0].pod_selector.match_labels == {
         JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER,
-        JOB_ID_LABEL: "test-job-id",
+        JOB_UID_LABEL: "platform-job-test-uid",
     }
-    assert sandboxes._from[0].pod_selector.match_labels == {"nemo-rl-job-id": "test-job-id"}
+    assert sandboxes._from[0].pod_selector.match_labels == {"nemo-rl-job-id": "platform-job-test-uid"}
     assert sandboxes._from[0].namespace_selector is None
     ranged = _step_with_network(test_step_pending)
     ranged.step_spec.network.ingress[0].tcp_port_ranges = [TcpPortRange(low=3000, high=4998)]
@@ -3884,6 +4156,14 @@ def test_schedule_keeps_the_job_creation_error_when_policy_cleanup_fails(
         kubernetes_job.schedule(cpu_execution_provider, _step_with_network(test_step_pending))
 
     assert raised.value.status == 422
+
+
+def test_build_step_network_policy_fails_closed_without_a_job_id(test_step_pending):
+    step = _step_with_network(test_step_pending)
+    step.job_id = None
+
+    with pytest.raises(FailedToScheduleError, match="no job ID"):
+        build_step_network_policy(step)
 
 
 def test_schedule_fails_closed_when_network_policy_cannot_be_created(
@@ -4087,3 +4367,118 @@ def test_image_digest_comes_from_the_task_container():
     pod = SimpleNamespace(status=SimpleNamespace(container_statuses=[sidecar, task]))
 
     assert first_task_image_id([pod]) == "sha256:training"
+
+
+@pytest.mark.parametrize("immediate", [False, True])
+@pytest.mark.parametrize(
+    "platform_status",
+    [
+        HelixJobStatus.CANCELLED,
+        HelixJobStatus.PENDING,
+        HelixJobStatus.ACTIVE,
+        HelixJobStatus.ERROR,
+        HelixJobStatus.COMPLETED,
+    ],
+)
+def test_cleanup_unfinished_job_only_for_cancelled_step(kubernetes_job, test_step_pending, immediate, platform_status):
+    step = test_step_pending.model_copy(update={"status": platform_status})
+    job = _kubernetes_job_for_step(step)
+    kubernetes_job._execution_profile_config.cleanup_completed_jobs_immediately = immediate
+    progress = MagicMock()
+    with (
+        patch.object(kubernetes_job, "get_kubernetes_job_list_by_labels", return_value=[job]),
+        patch.object(kubernetes_job, "get_step_safe", return_value=step) as lookup,
+        patch.object(kubernetes_job, "terminate_job") as terminate,
+    ):
+        kubernetes_job.cleanup_steps(progress)
+    assert terminate.call_count == (1 if platform_status == HelixJobStatus.CANCELLED else 0)
+    lookup.assert_called_once_with(
+        job=step.job, step_name=step.name, workspace=step.workspace, attempt_id=step.attempt_id
+    )
+    assert progress.called
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "missing-attempt",
+        "missing-step-id",
+        "unmanaged",
+        "other-type",
+        "missing-record",
+        "different-step",
+        "unavailable",
+    ],
+)
+def test_cancelled_cleanup_preserves_uncertain_identity(kubernetes_job, test_step_pending, reason):
+    step = test_step_pending.model_copy(update={"status": HelixJobStatus.CANCELLED})
+    job = _kubernetes_job_for_step(step)
+    if reason == "missing-attempt":
+        del job.metadata.labels["nhx.nvidia.com/job_attempt_id"]
+    elif reason == "missing-step-id":
+        del job.metadata.labels[JOB_STEP_ID_LABEL]
+    elif reason == "unmanaged":
+        job.metadata.labels[JOB_MANAGED_BY_LABEL] = "other"
+    elif reason == "other-type":
+        job.metadata.labels[JOB_TYPE_LABEL] = JOB_TYPE_STORAGE_CLEANUP
+    response = None if reason == "missing-record" else step
+    if reason == "different-step":
+        response = step.model_copy(update={"id": "different-step"})
+    with (
+        patch.object(kubernetes_job, "get_kubernetes_job_list_by_labels", return_value=[job]),
+        patch.object(kubernetes_job, "get_step_safe", return_value=response) as lookup,
+        patch.object(kubernetes_job, "terminate_job") as terminate,
+    ):
+        if reason == "unavailable":
+            lookup.side_effect = NemoClientError("platform unavailable")
+        kubernetes_job.cleanup_steps()
+    terminate.assert_not_called()
+
+
+def test_cancelled_cleanup_rotates_past_active_prefix(kubernetes_job, test_step_pending):
+    steps = [
+        test_step_pending.model_copy(
+            update={
+                "id": f"id-{i:02}",
+                "name": f"step-{i:02}",
+                "status": HelixJobStatus.CANCELLED if i >= CANCELLED_WORKLOAD_BATCH_SIZE else HelixJobStatus.ACTIVE,
+            }
+        )
+        for i in range(2 * CANCELLED_WORKLOAD_BATCH_SIZE)
+    ]
+    workloads = {step.id: common_labels_for_step(step) for step in steps}
+    by_step = {step.name: step for step in steps}
+    with patch.object(kubernetes_job, "get_step_safe", side_effect=lambda **kw: by_step[kw["step_name"]]) as lookup:
+        assert list(kubernetes_job.cancelled_step_workloads(workloads)) == []
+        assert lookup.call_count == CANCELLED_WORKLOAD_BATCH_SIZE
+        assert list(kubernetes_job.cancelled_step_workloads(workloads)) == [
+            step.id for step in steps[CANCELLED_WORKLOAD_BATCH_SIZE:]
+        ]
+        assert lookup.call_count == 2 * CANCELLED_WORKLOAD_BATCH_SIZE
+        assert list(kubernetes_job.cancelled_step_workloads(workloads)) == []
+
+
+def test_cancelled_cleanup_budget_resumes_next_workload(kubernetes_job, test_step_pending):
+    first = test_step_pending.model_copy(update={"id": "a", "name": "first", "status": HelixJobStatus.CANCELLED})
+    second = first.model_copy(update={"id": "b", "name": "second"})
+    workloads = {step.id: common_labels_for_step(step) for step in [first, second]}
+    with patch("nhx.core.jobs.controllers.backends.base.monotonic", return_value=100.0) as clock:
+
+        def lookup(**kwargs):
+            clock.return_value += 3
+            return first if kwargs["step_name"] == "first" else second
+
+        with patch.object(kubernetes_job, "get_step_safe", side_effect=lookup):
+            assert list(kubernetes_job.cancelled_step_workloads(workloads)) == ["a"]
+            assert list(kubernetes_job.cancelled_step_workloads(workloads)) == ["b"]
+
+
+def test_step_pods_carry_the_jobs_uid_but_are_not_found_by_it(
+    kubernetes_job, cpu_execution_provider, test_step_pending
+):
+    """Network policy peers match the uid; the controller still finds pods an older controller made without it."""
+    kubernetes_job.schedule(cpu_execution_provider, test_step_pending)
+
+    job_body = kubernetes_job._batch_v1.create_namespaced_job.call_args.kwargs["body"]
+    assert job_body.spec.template.metadata.labels[JOB_UID_LABEL] == "platform-job-test-uid"
+    assert JOB_UID_LABEL not in common_labels_for_step(test_step_pending)

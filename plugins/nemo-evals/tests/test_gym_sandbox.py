@@ -11,11 +11,13 @@ cannot ride into user-supplied environment code.
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import sandboxed_gym.host.opensandbox as gym_host_opensandbox
 from nemo_evals.api.schemas import AgentRef
 from nemo_evals.config import EvaluatorConfig
 from nemo_evals.filesets import FilesetRef
@@ -45,6 +47,7 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesJobExecutionProfileConfig,
     KubernetesJobStorageConfig,
 )
+from nhx_sandbox import harbor_opensandbox_services as opensandbox_services
 
 
 def target(**overrides: Any) -> GymRunnerTarget:
@@ -124,14 +127,35 @@ def test_binding_is_omitted_for_self_contained_agents() -> None:
     assert "simple_agent" not in gym_global_config(target(bind_resources_server=False))
 
 
-def test_an_explicit_override_wins_over_the_derived_binding() -> None:
-    # Same precedence as the CLI, where hydra_params are appended after the derived override.
+@pytest.mark.parametrize("agent_instance", ["simple_agent", "renamed_agent"])
+def test_nested_agent_options_preserve_the_derived_resources_binding(agent_instance: str) -> None:
     config = gym_global_config(
-        target(hydra_params={"simple_agent": {"responses_api_agents": {"simple_agent": {"extra": 1}}}})
+        target(
+            agent_ref_name=agent_instance,
+            hydra_params={agent_instance: {"responses_api_agents": {"simple_agent": {"timeout": 120}}}},
+        )
+    )
+
+    agent = config[agent_instance]["responses_api_agents"]["simple_agent"]
+    assert agent["resources_server"]["name"] == "mcqa"
+    assert agent["timeout"] == 120
+
+
+def test_an_explicit_override_wins_over_the_derived_binding() -> None:
+    # Match the CLI's leaf override precedence without replacing unrelated agent options.
+    config = gym_global_config(
+        target(
+            hydra_params={
+                "simple_agent": {
+                    "responses_api_agents": {"simple_agent": {"resources_server": {"name": "custom"}, "timeout": 120}}
+                }
+            }
+        )
     )
 
     agent = config["simple_agent"]["responses_api_agents"]["simple_agent"]
-    assert agent == {"extra": 1}, "the caller's value replaces the derived one at the same key"
+    assert agent["resources_server"]["name"] == "custom"
+    assert agent["timeout"] == 120
 
 
 def test_custom_environment_carries_component_selection_for_host_composition() -> None:
@@ -192,7 +216,7 @@ def test_environment_fileset_rejects_file_fragments() -> None:
 
 
 def test_serve_config_takes_cluster_facts_from_the_deployment_not_the_job() -> None:
-    payload = serve_config(target(), capable_plan(), job_id="job-7")
+    payload = serve_config(target(), capable_plan(), job_id="job-7", sandbox_id="job-7")
 
     assert payload["sandbox"]["image"] == "registry.example.com/nhx-gym-runtime:1.0"
     assert payload["sandbox"]["environment_pvc_claim"] == "job-storage"
@@ -207,7 +231,7 @@ def test_serve_config_runs_wheels_v1_servers_on_the_image_gym_install() -> None:
     The host honours this only when the caller says so, because GRPO shares it and still
     documents vendoring the full closure.
     """
-    assert serve_config(target(), capable_plan(), job_id="job-7")["reuse_image_gym_install"] is True
+    assert serve_config(target(), capable_plan(), job_id="job-7", sandbox_id="job-7")["reuse_image_gym_install"] is True
 
 
 def test_unset_runtime_image_uses_the_qualified_gym_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -258,6 +282,20 @@ def test_sandbox_server_protocol_does_not_change_the_docker_host_provider() -> N
 
     assert plan is not None
     assert plan.host_provider_options == {"root_dir": "/tmp/gym"}
+
+
+def test_agent_bundle_is_validated_and_only_opensandbox_hosts_accept_it() -> None:
+    bundle = {"image": "nvcr.io/x/codex:1", "installer": "/install", "entrypoint": "bin/codex"}
+    plan = capable_plan(sandbox_host_provider_options={"agent_bundle": bundle})
+    assert plan.host_provider_options["agent_bundle"] == bundle
+    # The host provider sends the bundle under the key the OpenSandbox extension reads.
+    assert gym_host_opensandbox.AGENT_BUNDLE_EXTENSION_KEY == opensandbox_services.AGENT_BUNDLE_EXTENSION_KEY
+    assert gym_host_opensandbox.INSTALLED_AGENT_DIR == opensandbox_services.INSTALLED_AGENT_DIR
+
+    with pytest.raises(ValueError, match="entrypoint"):
+        capable_plan(sandbox_host_provider_options={"agent_bundle": {**bundle, "entrypoint": "../codex"}})
+    with pytest.raises(SandboxUnavailableError, match="opensandbox"):
+        capable_plan(sandbox_host_provider="docker", sandbox_host_provider_options={"agent_bundle": bundle})
 
 
 # --------------------------------------------------------------------------------------------
@@ -363,7 +401,7 @@ def test_the_same_credential_as_a_secret_ref_is_allowed() -> None:
 
 
 def test_the_model_endpoint_reaches_the_host_as_an_egress_allowance() -> None:
-    payload = serve_config(target(), capable_plan(), job_id="job-1")
+    payload = serve_config(target(), capable_plan(), job_id="job-1", sandbox_id="job-1")
 
     assert payload["policy_base_urls"] == ("https://integrate.api.nvidia.com/v1",)
 
@@ -371,7 +409,9 @@ def test_the_model_endpoint_reaches_the_host_as_an_egress_allowance() -> None:
 def test_extra_destinations_are_parsed_into_host_and_port() -> None:
     plan = capable_plan(sandbox_egress_allow=("cache.internal:6379", "metrics.svc.cluster.local:9090"))
 
-    rules = serve_config(target(), plan, job_id="job-1")["sandbox"]["network_policy"]["egress_allow"]
+    rules = serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")["sandbox"]["network_policy"][
+        "egress_allow"
+    ]
 
     assert rules == [
         {"host": "cache.internal", "port": 6379},
@@ -386,7 +426,7 @@ def test_a_malformed_egress_entry_is_refused_rather_than_skipped(entry: str) -> 
     plan = capable_plan(sandbox_egress_allow=(entry,))
 
     with pytest.raises(SandboxUnavailableError, match="host:port"):
-        serve_config(target(), plan, job_id="job-1")
+        serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")
 
 
 def test_a_deployment_with_no_egress_at_all_is_refused() -> None:
@@ -406,7 +446,7 @@ def test_egress_is_not_something_a_job_can_widen() -> None:
     # trusted-side policy, which is why it is read only from deployment config.
     hostile = target(hydra_params={"policy_base_urls": ["https://exfiltrate.example"]})
 
-    payload = serve_config(hostile, capable_plan(), job_id="job-1")
+    payload = serve_config(hostile, capable_plan(), job_id="job-1", sandbox_id="job-1")
 
     assert payload["policy_base_urls"] == ("https://integrate.api.nvidia.com/v1",)
 
@@ -434,6 +474,7 @@ def built_host_spec(
         gym_target or target(),
         plan,
         job_id="job-9",
+        sandbox_id="job-9",
         persistent_storage_path=persistent_storage_path,
     )
     broker = BrokerEndpoint(url="http://10.0.0.5:51234", host="10.0.0.5", port=51234, token="tok")
@@ -485,6 +526,7 @@ def test_fileset_backed_docker_mounts_the_subprocess_persistent_storage(tmp_path
         target(environment=FilesetRef(root="default/custom-gym")),
         plan,
         job_id="job-9",
+        sandbox_id="job-9",
         persistent_storage_path=persistent,
     )
 
@@ -515,6 +557,7 @@ def test_fileset_backed_docker_requires_the_trusted_persistent_storage_path() ->
             target(environment=FilesetRef(root="default/custom-gym")),
             plan,
             job_id="job-9",
+            sandbox_id="job-9",
         )
 
 
@@ -551,6 +594,7 @@ def test_a_wheels_v1_package_under_strict_egress_runs_the_host_offline(tmp_path:
         target(environment=FilesetRef(root="default/custom-gym")),
         capable_plan(sandbox_egress_allow=()),
         job_id="job-9",
+        sandbox_id="job-9",
         persistent_storage_path=persistent,
     )
 
@@ -565,6 +609,7 @@ def test_an_allowed_egress_destination_keeps_a_wheels_v1_host_online(tmp_path: P
         target(environment=FilesetRef(root="default/custom-gym")),
         capable_plan(sandbox_egress_allow=("huggingface.co:443",)),
         job_id="job-9",
+        sandbox_id="job-9",
         persistent_storage_path=persistent,
     )
 
@@ -579,6 +624,7 @@ def test_a_native_v1_package_is_never_offline(tmp_path: Path) -> None:
         target(environment=FilesetRef(root="default/custom-gym")),
         capable_plan(sandbox_egress_allow=()),
         job_id="job-9",
+        sandbox_id="job-9",
         persistent_storage_path=persistent,
     )
 
@@ -595,6 +641,7 @@ def test_a_docker_host_is_never_offline(tmp_path: Path) -> None:
         target(environment=FilesetRef(root="default/custom-gym")),
         capable_plan(sandbox_host_provider="docker", sandbox_egress_allow=()),
         job_id="job-9",
+        sandbox_id="job-9",
         persistent_storage_path=persistent,
     )
 
@@ -602,7 +649,12 @@ def test_a_docker_host_is_never_offline(tmp_path: Path) -> None:
 
 
 def test_a_built_in_environment_is_never_offline() -> None:
-    assert serve_config(target(), capable_plan(sandbox_egress_allow=()), job_id="job-9")["environment_offline"] is False
+    assert (
+        serve_config(target(), capable_plan(sandbox_egress_allow=()), job_id="job-9", sandbox_id="job-9")[
+            "environment_offline"
+        ]
+        is False
+    )
 
 
 @pytest.mark.parametrize("manifest", [None, "format: [", "format: wheels-v2\nmetadata: {name: x}"])
@@ -615,6 +667,7 @@ def test_an_unreadable_staged_manifest_leaves_the_host_online(tmp_path: Path, ma
         target(environment=FilesetRef(root="default/custom-gym")),
         capable_plan(sandbox_egress_allow=()),
         job_id="job-9",
+        sandbox_id="job-9",
         persistent_storage_path=persistent,
     )
 
@@ -631,7 +684,37 @@ def test_a_job_cannot_switch_uv_back_online_under_a_derived_offline_run(tmp_path
             target(environment=FilesetRef(root="default/custom-gym"), env_vars={"UV_OFFLINE": "0"}),
             capable_plan(sandbox_egress_allow=()),
             job_id="job-9",
+            sandbox_id="job-9",
             persistent_storage_path=persistent,
+        )
+
+
+def test_the_failure_routing_variable_is_the_one_the_host_reads() -> None:
+    """Evals spells the name out, since the wheel's published nemo-sandboxed-gym predates the host's constant."""
+    from nemo_evals.jobs.gym_sandbox import ROUTE_FAILURES_TO_SIDECAR_ENV_KEY
+    from sandboxed_gym.runtime import gym_host_runtime
+
+    assert ROUTE_FAILURES_TO_SIDECAR_ENV_KEY == gym_host_runtime.ROUTE_FAILURES_TO_SIDECAR_ENV_KEY
+
+
+def test_an_evaluation_host_returns_failed_rollouts_instead_of_failing_the_batch() -> None:
+    """Without it, Gym raises on the first failed agent `/run`, and one bad row costs the job every rollout."""
+    from nemo_evals.jobs.gym_sandbox import ROUTE_FAILURES_TO_SIDECAR_ENV_KEY
+
+    payload = serve_config(target(), capable_plan(), job_id="job-1", sandbox_id="job-1")
+
+    assert payload["host_env"][ROUTE_FAILURES_TO_SIDECAR_ENV_KEY] == "1"
+
+
+def test_a_job_cannot_set_failure_routing_itself() -> None:
+    from nemo_evals.jobs.gym_sandbox import ROUTE_FAILURES_TO_SIDECAR_ENV_KEY
+
+    with pytest.raises(SandboxUnavailableError, match=ROUTE_FAILURES_TO_SIDECAR_ENV_KEY):
+        serve_config(
+            target(env_vars={ROUTE_FAILURES_TO_SIDECAR_ENV_KEY: "0"}),
+            capable_plan(),
+            job_id="job-1",
+            sandbox_id="job-1",
         )
 
 
@@ -642,6 +725,7 @@ def test_a_job_may_set_uv_offline_when_the_deployment_does_not_derive_it(tmp_pat
         target(environment=FilesetRef(root="default/custom-gym"), env_vars={"UV_OFFLINE": "1"}),
         capable_plan(sandbox_egress_allow=("huggingface.co:443",)),
         job_id="job-9",
+        sandbox_id="job-9",
         persistent_storage_path=persistent,
     )
 
@@ -670,6 +754,7 @@ def test_opensandbox_keeps_pvc_subpaths_when_the_local_storage_path_is_available
         target(environment=FilesetRef(root="default/custom-gym")),
         capable_plan(),
         job_id="job-9",
+        sandbox_id="job-9",
         workspace="dev",
         persistent_storage_path=persistent,
     )
@@ -699,7 +784,7 @@ def test_concurrency_becomes_chunks_whose_product_never_exceeds_it(concurrency: 
 
 
 def test_the_targets_concurrency_sets_the_sessions_chunking() -> None:
-    sandbox = serve_config(target(concurrency=10), capable_plan(), job_id="job-1")["sandbox"]
+    sandbox = serve_config(target(concurrency=10), capable_plan(), job_id="job-1", sandbox_id="job-1")["sandbox"]
 
     assert (sandbox["rollout_chunk_size"], sandbox["rollout_max_in_flight"]) == (2, 5)
 
@@ -708,7 +793,7 @@ def test_the_default_concurrency_survives_the_job_spec_round_trip() -> None:
     """The job reads a target dumped with every default, so the default must map like any value."""
     round_tripped = GymRunnerTarget.model_validate(target().model_dump(mode="json"))
 
-    sandbox = serve_config(round_tripped, capable_plan(), job_id="job-1")["sandbox"]
+    sandbox = serve_config(round_tripped, capable_plan(), job_id="job-1", sandbox_id="job-1")["sandbox"]
 
     assert (sandbox["rollout_chunk_size"], sandbox["rollout_max_in_flight"]) == (1, 4)
 
@@ -716,7 +801,7 @@ def test_the_default_concurrency_survives_the_job_spec_round_trip() -> None:
 def test_startup_timeout_bounds_the_hosts_bootstrap() -> None:
     from sandboxed_gym import SandboxedGymServeConfig
 
-    payload = serve_config(target(startup_timeout_s=45), capable_plan(), job_id="job-1")
+    payload = serve_config(target(startup_timeout_s=45), capable_plan(), job_id="job-1", sandbox_id="job-1")
 
     assert SandboxedGymServeConfig.model_validate(payload).sandbox.bootstrap_timeout_s == 45
 
@@ -724,7 +809,12 @@ def test_startup_timeout_bounds_the_hosts_bootstrap() -> None:
 def test_the_default_startup_timeout_survives_the_job_spec_round_trip() -> None:
     round_tripped = GymRunnerTarget.model_validate(target().model_dump(mode="json"))
 
-    assert serve_config(round_tripped, capable_plan(), job_id="job-1")["sandbox"]["bootstrap_timeout_s"] == 240
+    assert (
+        serve_config(round_tripped, capable_plan(), job_id="job-1", sandbox_id="job-1")["sandbox"][
+            "bootstrap_timeout_s"
+        ]
+        == 240
+    )
 
 
 def test_a_finite_collection_timeout_caps_the_hosts_per_chunk_deadline() -> None:
@@ -799,8 +889,8 @@ def test_concurrent_runs_do_not_share_one_writable_workspace() -> None:
     # The configured sub-path is deployment-wide and the workspace mount is read-write, so an
     # unscoped path would let two evaluations running at once overwrite each other's state.
     plan = capable_plan()
-    first = serve_config(target(), plan, job_id="job-a")["sandbox"]["workspace_sub_path"]
-    second = serve_config(target(), plan, job_id="job-b")["sandbox"]["workspace_sub_path"]
+    first = serve_config(target(), plan, job_id="job-a", sandbox_id="job-a")["sandbox"]["workspace_sub_path"]
+    second = serve_config(target(), plan, job_id="job-b", sandbox_id="job-b")["sandbox"]["workspace_sub_path"]
 
     assert first != second
     assert first.endswith("/job-a")
@@ -810,8 +900,8 @@ def test_concurrent_runs_do_not_share_one_writable_workspace() -> None:
 def test_the_environment_mount_stays_shared_across_runs() -> None:
     # Read-only and identical for every run: scoping it per job would defeat the shared cache.
     plan = capable_plan()
-    first = serve_config(target(), plan, job_id="job-a")["sandbox"]["environment_sub_path"]
-    second = serve_config(target(), plan, job_id="job-b")["sandbox"]["environment_sub_path"]
+    first = serve_config(target(), plan, job_id="job-a", sandbox_id="job-a")["sandbox"]["environment_sub_path"]
+    second = serve_config(target(), plan, job_id="job-b", sandbox_id="job-b")["sandbox"]["environment_sub_path"]
 
     assert first == second
 
@@ -820,7 +910,10 @@ def test_env_vars_reach_the_host_rather_than_being_dropped() -> None:
     # `wmt_translation` and friends are configurable only this way, and the host is where the
     # environment actually runs.
     payload = serve_config(
-        target(env_vars={"WMT_TRANSLATION_COMET_PY_CACHE": "/shared"}), capable_plan(), job_id="job-1"
+        target(env_vars={"WMT_TRANSLATION_COMET_PY_CACHE": "/shared"}),
+        capable_plan(),
+        job_id="job-1",
+        sandbox_id="job-1",
     )
 
     assert payload["host_env"]["WMT_TRANSLATION_COMET_PY_CACHE"] == "/shared"
@@ -830,7 +923,9 @@ def test_a_resolved_env_secret_reaches_the_host(monkeypatch: pytest.MonkeyPatch)
     # The service resolves the reference into this container; its value exists nowhere else, so if
     # it is not forwarded the environment runs inside the sandbox without its credential.
     monkeypatch.setenv("OPENAI_API_KEY", "sk-resolved")
-    payload = serve_config(target(env_secrets={"OPENAI_API_KEY": "ws/openai"}), capable_plan(), job_id="job-1")
+    payload = serve_config(
+        target(env_secrets={"OPENAI_API_KEY": "ws/openai"}), capable_plan(), job_id="job-1", sandbox_id="job-1"
+    )
 
     assert payload["host_env"]["OPENAI_API_KEY"] == "sk-resolved"
 
@@ -842,18 +937,60 @@ def test_an_unresolved_env_secret_is_named_rather_than_silently_missing(
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     with pytest.raises(SandboxUnavailableError, match=f"nemo secrets get openai --workspace {workspace}"):
-        serve_config(target(env_secrets={"OPENAI_API_KEY": ref}), capable_plan(), job_id="job-1", workspace="team")
+        serve_config(
+            target(env_secrets={"OPENAI_API_KEY": ref}),
+            capable_plan(),
+            job_id="job-1",
+            sandbox_id="job-1",
+            workspace="team",
+        )
 
 
 def test_an_empty_injected_secret_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "")
     with pytest.raises(SandboxUnavailableError, match="nemo secrets get openai --workspace ws"):
-        serve_config(target(env_secrets={"OPENAI_API_KEY": "ws/openai"}), capable_plan(), job_id="job-1")
+        serve_config(
+            target(env_secrets={"OPENAI_API_KEY": "ws/openai"}), capable_plan(), job_id="job-1", sandbox_id="job-1"
+        )
+
+
+@pytest.fixture
+def armed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, object], str]]:
+    """Records the runner arming the job's sandbox reaper, and on which thread.
+
+    The real call installs a SIGTERM handler and an atexit hook in the test process.
+    """
+    import sandboxed_gym.orchestrator as gym_orchestrator
+
+    calls: list[tuple[str, dict[str, object], str]] = []
+
+    def arm(job_id: str, **kwargs: object) -> None:
+        calls.append((job_id, kwargs, threading.current_thread().name))
+
+    monkeypatch.setattr(gym_orchestrator, "install_job_sandbox_reaper", arm)
+    return calls
+
+
+@pytest.fixture
+def reaps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, object]]]:
+    """Records the runner's pre-start sweeps instead of reaching a sandbox server."""
+    from sandboxed_gym import job_reaper
+
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def reap(job_id: str, **kwargs: object) -> tuple[str, ...]:
+        calls.append((job_id, kwargs))
+        return ()
+
+    monkeypatch.setattr(job_reaper, "reap_job_sandboxes", reap)
+    return calls
 
 
 @pytest.mark.asyncio
 async def test_session_runner_records_target_provenance_before_and_after_run(
     monkeypatch: pytest.MonkeyPatch,
+    armed: list[tuple[str, dict[str, object], str]],
+    reaps: list[tuple[str, dict[str, object]]],
 ) -> None:
     import sandboxed_gym
     from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
@@ -863,6 +1000,7 @@ async def test_session_runner_records_target_provenance_before_and_after_run(
         target=target(env_secrets={"OPENAI_API_KEY": "ws/openai"}, concurrency=10, num_repeats=3),
         plan=capable_plan(),
         job_id="job-1",
+        job_uid="00000000-0000-4000-8000-000000000001",
     )
     expected = {"env_secrets": {"OPENAI_API_KEY": "ws/openai"}, "resources_server": "mcqa", "agent": "simple_agent"}
     for key, value in expected.items():
@@ -897,13 +1035,122 @@ async def test_session_runner_records_target_provenance_before_and_after_run(
     assert runner.runner_info().config["rollout_timeout_s"] > 0
 
 
+@pytest.mark.asyncio
+async def test_a_platform_run_scores_each_reward_component_per_trial(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    armed: list[tuple[str, dict[str, object], str]],
+    reaps: list[tuple[str, dict[str, object]]],
+) -> None:
+    # The platform hands AgentEvaluator this wrapper, not SandboxedGymAgentTaskRunner, so the wrapper has to
+    # carry the scoring hook too; without it the components stay in trial metadata, unscored.
+    import json
+
+    import sandboxed_gym
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX, NG_TASK_INDEX
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text(
+        "".join(
+            json.dumps({"responses_create_params": {"input": [{"role": "user", "content": f"q{i}"}]}, "id": i}) + "\n"
+            for i in range(2)
+        ),
+        encoding="utf-8",
+    )
+    tasks = discover_gym_tasks(rows, metrics=[GymRewardMetric()])
+    components = {0: {"exact": 1.0, "answer_f1": 1.0}, 1: {"exact": 0.0, "answer_f1": 0.5}}
+
+    class Session:
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples):
+            return [
+                {
+                    NG_TASK_INDEX: example[NG_TASK_INDEX],
+                    NG_ROLLOUT_INDEX: example[NG_ROLLOUT_INDEX],
+                    "reward": components[example[NG_TASK_INDEX]]["exact"],
+                    "reward_components": components[example[NG_TASK_INDEX]],
+                    "response": "answer",
+                }
+                for example in examples
+            ]
+
+    class Orchestrator:
+        def start(self, config):
+            return Session()
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    runner = SessionBackedGymRunner(
+        target=target(), plan=capable_plan(), job_id="job-1", job_uid="00000000-0000-4000-8000-000000000001"
+    )
+
+    result = await AgentEvaluator().run(
+        tasks=tasks, target=runner, config=AgentEvalRunConfig(work_dir=tmp_path / "run")
+    )
+
+    means = {score.name: getattr(score, "mean", None) for score in result.summary.scores.scores}
+    assert means["gym_reward.reward"] == 0.5
+    assert means["gym_reward.exact"] == 0.5
+    assert means["gym_reward.answer_f1"] == 0.75
+    per_trial = {(score.task_id, output.name): output.value for score in result.scores for output in score.outputs}
+    assert per_trial[(tasks[0].id, "answer_f1")] == 1.0
+    assert per_trial[(tasks[1].id, "answer_f1")] == 0.5
+
+
 def test_the_host_env_reaches_the_built_spec() -> None:
     from sandboxed_gym.host.models import BROKER_URL_ENV
+    from sandboxed_gym.runtime.gym_host_runtime import JOB_ENV_ENV_KEY, decode_job_env
 
     spec = built_host_spec(capable_plan(), target(env_vars={"WMT_TRANSLATION_COMET_PY_CACHE": "/shared"}))
 
-    assert spec.bootstrap_env["WMT_TRANSLATION_COMET_PY_CACHE"] == "/shared"
+    assert decode_job_env(spec.bootstrap_env[JOB_ENV_ENV_KEY])["WMT_TRANSLATION_COMET_PY_CACHE"] == "/shared"
     assert spec.bootstrap_env[BROKER_URL_ENV] == "http://10.0.0.5:51234"
+
+
+def test_the_jobs_variables_are_not_the_hosts_container_environment() -> None:
+    """Everything that starts as root in the sandbox runs with the container's environment.
+
+    A job's PATH or LD_PRELOAD there would choose what root executes before the host drops privileges,
+    so the job's variables reach the host only inside one JSON variable it applies afterwards.
+    """
+    from sandboxed_gym.runtime.gym_host_runtime import JOB_ENV_ENV_KEY, decode_job_env
+
+    job_env = {"PATH": "/job/environment/bin", "LD_PRELOAD": "/job/environment/hook.so", "PYTHONPATH": "/x"}
+    spec = built_host_spec(capable_plan(), target(env_vars=job_env))
+
+    assert not set(job_env) & set(spec.bootstrap_env)
+    carried = decode_job_env(spec.bootstrap_env[JOB_ENV_ENV_KEY])
+    assert {name: carried[name] for name in job_env} == job_env
+
+
+def test_a_job_environment_too_large_for_one_variable_is_refused_before_the_host_starts() -> None:
+    """Past Linux's 128 KiB limit on one environment string, the container could not start at all."""
+    with pytest.raises(ValueError, match="the Gym host accepts at most"):
+        built_host_spec(capable_plan(), target(env_vars={"A": "x" * 70_000, "B": "y" * 70_000}))
+
+
+def test_the_jobs_variables_pass_kubernetes_variable_expansion_unchanged() -> None:
+    """Kubernetes expands $(NAME) in a container's variables; inside one JSON string that could corrupt it."""
+    from sandboxed_gym.runtime.gym_host_runtime import JOB_ENV_ENV_KEY, decode_job_env
+
+    spec = built_host_spec(capable_plan(), target(env_vars={"PROMPT": 'say "$(NHX_GYM_GLOBAL_CONFIG)"'}))
+
+    assert "$(" not in spec.bootstrap_env[JOB_ENV_ENV_KEY]
+    assert decode_job_env(spec.bootstrap_env[JOB_ENV_ENV_KEY])["PROMPT"] == 'say "$(NHX_GYM_GLOBAL_CONFIG)"'
+
+
+def test_a_job_cannot_name_the_variable_that_carries_its_environment() -> None:
+    from sandboxed_gym.runtime.gym_host_runtime import JOB_ENV_ENV_KEY
+
+    with pytest.raises(ValueError, match=JOB_ENV_ENV_KEY):
+        built_host_spec(capable_plan(), target(env_vars={JOB_ENV_ENV_KEY: "{}"}))
 
 
 def test_a_job_cannot_move_the_broker_by_naming_its_variable() -> None:
@@ -950,7 +1197,7 @@ def test_a_registered_agent_is_a_staged_environment_even_without_a_fileset() -> 
     """The staging step writes its package into the environment tree, so the host must mount that tree."""
     assert has_staged_environment(_registered_target())
     assert not has_staged_environment(target())
-    payload = serve_config(_registered_target(), capable_plan(), job_id="job-9")
+    payload = serve_config(_registered_target(), capable_plan(), job_id="job-9", sandbox_id="job-9")
     assert payload["environment_path"] == "/job/environment"
     assert payload["sandbox"]["environment_sub_path"].startswith("jobs/default/job-9/")
     with pytest.raises(SandboxUnavailableError, match="sandboxed execution"):
@@ -966,3 +1213,436 @@ def test_the_generated_instance_and_config_drive_the_host_composition() -> None:
     }
     selection = config[ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY]
     assert (selection["agent_instance"], selection["agent_config"]) == ("registered_calc", generated)
+
+
+# --- Docker profile: `docker: true` jobs --------------------------------------------------------------------
+
+PODMAN_IMAGE = "registry.example.com/nhx-gym-host-podman:1.0"
+
+
+def docker_profile(**overrides: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "runtime_image": PODMAN_IMAGE,
+        "host_provider_options": {"create": {"extensions": {"bootstrap.execd.isolation": "enable"}}},
+        "egress_allow": ("registry-1.docker.io:443",),
+    }
+    fields.update(overrides)
+    return fields
+
+
+def docker_plan(profile: dict[str, Any] | None = None, **config: Any) -> SandboxPlan:
+    """The plan a `docker: true` job resolves to on a deployment with a Docker profile."""
+    plan = resolve_sandbox_plan(
+        capable_config(sandbox_docker_profile=docker_profile(**(profile or {})), **config), target(docker=True)
+    )
+    assert plan is not None
+    return plan
+
+
+def test_a_docker_profile_can_be_the_only_route_to_a_model() -> None:
+    """A deployment that allows egress only in its Docker profile serves `docker: true` jobs, and only those."""
+    config = capable_config(
+        sandbox_policy_base_urls=(),
+        sandbox_egress_allow=(),
+        sandbox_docker_profile=docker_profile(egress_allow=("models.internal:443", "registry-1.docker.io:443")),
+    )
+
+    plan = resolve_sandbox_plan(config, target(docker=True))
+
+    assert plan is not None
+    assert plan.egress_allow == ("models.internal:443", "registry-1.docker.io:443")
+    with pytest.raises(SandboxUnavailableError, match="no route to a model"):
+        resolve_sandbox_plan(config, target())
+
+
+def test_a_docker_job_gets_the_profile_over_the_deployment_defaults() -> None:
+    plan = docker_plan(
+        {"resources": {"ephemeral-storage": "45Gi"}},
+        sandbox_host_provider_options={"connection": {"request_timeout_s": 1200}, "create": {"resource": {"cpu": "8"}}},
+        sandbox_egress_allow=("pypi.org:443", "registry-1.docker.io:443"),
+        sandbox_resources={"cpu": "2", "memory": "8Gi"},
+    )
+
+    assert plan.runtime_image == PODMAN_IMAGE
+    # Nested settings merge, so the profile adds the isolation extension without restating the rest.
+    assert plan.host_provider_options == {
+        "connection": {"request_timeout_s": 1200},
+        "create": {"resource": {"cpu": "8"}, "extensions": {"bootstrap.execd.isolation": "enable"}},
+    }
+    assert plan.egress_allow == ("pypi.org:443", "registry-1.docker.io:443")
+    assert plan.resources == {"cpu": "2", "memory": "8Gi", "ephemeral-storage": "45Gi"}
+
+
+def test_a_job_that_does_not_ask_for_docker_keeps_the_plain_gym_host() -> None:
+    """The profile's image, privileged setup, storage and registry egress reach only `docker: true` jobs."""
+    config = capable_config(
+        sandbox_docker_profile=docker_profile(resources={"ephemeral-storage": "45Gi"}, container_storage_size="40Gi")
+    )
+
+    assert resolve_sandbox_plan(config, target()) == resolve_sandbox_plan(capable_config(), target())
+
+
+def test_a_docker_job_is_refused_on_a_deployment_without_a_docker_profile() -> None:
+    with pytest.raises(SandboxUnavailableError, match="sandbox_docker_profile"):
+        resolve_sandbox_plan(capable_config(), target(docker=True))
+
+
+def test_a_docker_job_is_refused_where_gym_runs_in_the_job_container() -> None:
+    config = capable_config(sandboxed_gym_default=False, sandbox_docker_profile=docker_profile())
+
+    with pytest.raises(SandboxUnavailableError, match="sandboxed_gym_default"):
+        resolve_sandbox_plan(config, target(docker=True))
+
+
+def test_a_docker_job_is_refused_with_the_local_docker_provider() -> None:
+    with pytest.raises(SandboxUnavailableError, match="opensandbox"):
+        docker_plan(sandbox_host_provider="docker")
+
+
+def test_container_storage_settings_reach_the_hosts_setup_environment() -> None:
+    """The setup reads them from the container's environment, as bytes and a "1"."""
+    from sandboxed_gym.runtime.container_engine import STORAGE_DISCARD_ENV, STORAGE_SIZE_ENV
+
+    plan = docker_plan({"container_storage_size": "100Gi", "container_storage_discard": True})
+    spec = built_host_spec(plan, target(docker=True))
+
+    assert (plan.container_storage_bytes, plan.container_storage_discard) == (100 * 2**30, True)
+    assert spec.bootstrap_env[STORAGE_SIZE_ENV] == str(100 * 2**30)
+    assert spec.bootstrap_env[STORAGE_DISCARD_ENV] == "1"
+
+
+def test_unset_container_storage_settings_leave_the_image_defaults() -> None:
+    from sandboxed_gym.runtime.container_engine import STORAGE_DISCARD_ENV, STORAGE_SIZE_ENV
+
+    spec = built_host_spec(docker_plan(), target(docker=True))
+
+    assert STORAGE_SIZE_ENV not in spec.bootstrap_env
+    assert STORAGE_DISCARD_ENV not in spec.bootstrap_env
+
+
+@pytest.mark.parametrize("name", ["NHX_CONTAINER_STORAGE_SIZE", "NHX_CONTAINER_STORAGE_DISCARD"])
+@pytest.mark.parametrize("operator_sets_it", [True, False])
+def test_a_job_cannot_name_the_container_storage_settings(name: str, operator_sets_it: bool) -> None:
+    profile = {"container_storage_size": "40Gi"} if operator_sets_it else {}
+
+    with pytest.raises(ValueError, match=name):
+        built_host_spec(docker_plan(profile), target(docker=True, env_vars={name: "1"}))
+
+
+def test_a_job_cannot_name_the_agent_bundles_executable() -> None:
+    """The host provider names it; from a job it would choose what the host checks, or skip the check."""
+    with pytest.raises(ValueError, match="NHX_GYM_AGENT_EXECUTABLE"):
+        built_host_spec(capable_plan(), target(env_vars={"NHX_GYM_AGENT_EXECUTABLE": ""}))
+
+
+def test_a_plan_without_container_storage_settings_serializes_as_before() -> None:
+    """A worker from before these settings forbids unknown plan keys, so an unused setting must not appear."""
+    serialized = capable_plan().serialized()
+
+    assert "container_storage" not in serialized
+    assert SandboxPlan.model_validate_json(serialized) == capable_plan()
+
+
+def test_a_plan_with_container_storage_settings_round_trips() -> None:
+    plan = docker_plan({"container_storage_size": "64Gi", "container_storage_discard": True})
+
+    assert SandboxPlan.model_validate_json(plan.serialized()) == plan
+
+
+@pytest.mark.parametrize("size", ["30", "512Mi", "40 Gi", "40gb"])
+def test_a_container_storage_size_that_is_not_a_quantity_of_at_least_1gi_is_a_config_error(size: str) -> None:
+    with pytest.raises(ValueError, match="container_storage_size|Kubernetes quantity"):
+        EvaluatorConfig(sandbox_docker_profile=docker_profile(container_storage_size=size))
+
+
+def test_a_docker_profile_disk_request_above_the_operators_own_limit_names_the_profile() -> None:
+    with pytest.raises(SandboxUnavailableError, match="sandbox_docker_profile.resources.*ephemeral-storage"):
+        docker_plan(
+            {"resources": {"ephemeral-storage": "40Gi"}},
+            sandbox_host_provider_options={"create": {"resource": {"ephemeral-storage": "30Gi"}}},
+        )
+
+
+def test_a_disk_request_above_the_operators_own_limit_is_refused_at_submit() -> None:
+    with pytest.raises(SandboxUnavailableError, match="ephemeral-storage"):
+        capable_plan(
+            sandbox_resources={"ephemeral-storage": "40Gi"},
+            sandbox_host_provider_options={"create": {"resource": {"ephemeral-storage": "30Gi"}}},
+        )
+
+
+def test_a_disk_request_reaches_the_built_host_spec() -> None:
+    spec = built_host_spec(capable_plan(sandbox_resources={"cpu": "2", "ephemeral-storage": "40Gi"}))
+
+    assert spec.resources == {"cpu": "2", "ephemeral-storage": "40Gi"}
+
+
+@pytest.mark.asyncio
+async def test_the_runner_arms_the_job_reaper_on_its_own_thread_before_starting_a_host(
+    monkeypatch: pytest.MonkeyPatch,
+    armed: list[tuple[str, dict[str, object], str]],
+    reaps: list[tuple[str, dict[str, object]]],
+) -> None:
+    """Only the main thread can install the reaper's SIGTERM handler, and `start` runs in a worker thread.
+
+    Armed only from `start`, a cancel during the host's startup leaves the process blocked until the
+    kubelet's SIGKILL, and the host outlives the job until its TTL.
+    """
+    import sandboxed_gym
+    from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
+
+    started_on: list[tuple[int, str]] = []
+
+    class Session:
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples):
+            return []
+
+    class Orchestrator:
+        def start(self, config):
+            started_on.append((len(armed), threading.current_thread().name))
+            return Session()
+
+    async def collect(self, tasks, config):
+        return []
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    monkeypatch.setattr(SandboxedGymAgentTaskRunner, "run_tasks", collect)
+    plan = capable_plan()
+    runner = SessionBackedGymRunner(target=target(), plan=plan, job_id="job-1", job_uid="job-1-uid")
+    caller = threading.current_thread().name
+
+    await runner.run_tasks([])
+
+    assert armed == [
+        (
+            "job-1-uid",
+            {"host_provider": plan.host_provider, "host_provider_options": plan.host_provider_options},
+            caller,
+        )
+    ]
+    # Armed before the host existed, and `start` itself ran on another thread.
+    ((armed_before_start, start_thread),) = started_on
+    assert armed_before_start == 1
+    assert start_thread != caller
+
+
+def test_sandboxes_are_labelled_by_the_jobs_unique_id_while_storage_keeps_its_name() -> None:
+    """Job names are unique only within a workspace; the label every sandbox sweep matches must not be."""
+    payload = serve_config(
+        target(environment=FilesetRef("ws/env")),
+        capable_plan(),
+        job_id="nightly",
+        sandbox_id="0d4f5a6e-1c2b-4f3a-9e8d-7c6b5a4f3e2d",
+        workspace="team-a",
+    )
+
+    assert payload["job_id"] == "0d4f5a6e-1c2b-4f3a-9e8d-7c6b5a4f3e2d"
+    assert payload["episode_broker"]["job_id"] == "0d4f5a6e-1c2b-4f3a-9e8d-7c6b5a4f3e2d"
+    # The stage step wrote the job's files under its name; the host must mount that tree.
+    assert payload["sandbox"]["workspace_sub_path"].startswith("jobs/team-a/nightly/")
+    assert payload["sandbox"]["environment_sub_path"].startswith("jobs/team-a/nightly/")
+
+
+def test_a_platform_job_without_its_unique_id_is_refused() -> None:
+    """Falling back to the name would let a same-named job in another workspace sweep this one's sandboxes."""
+    with pytest.raises(SandboxUnavailableError, match="NEMO_JOB_UID"):
+        SessionBackedGymRunner(target=target(), plan=capable_plan(), job_id="nightly", job_uid=None)
+
+
+@pytest.mark.parametrize("job_id", [None, ""], ids=["no-job-id", "empty-job-id"])
+def test_a_local_run_labels_its_sandboxes_with_the_local_id(job_id: str | None) -> None:
+    runner = SessionBackedGymRunner(target=target(), plan=capable_plan(), job_id=job_id)
+
+    assert runner._sandbox_id == SessionBackedGymRunner.LOCAL_JOB_ID
+
+
+@pytest.mark.parametrize("job_uid", ["0d4f5a6e-1c2b-4f3a-9e8d-7c6b5a4f3e2d", None], ids=["with-uid", "without-uid"])
+def test_a_platform_job_reaches_the_runner_with_its_unique_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, job_uid: str | None
+) -> None:
+    from nemo_evals.jobs import gym_submission
+    from nemo_helix_plugin.job_context import JobContext, StoragePaths
+
+    monkeypatch.setattr(gym_submission, "sandbox_plan_from_environment", capable_plan)
+    ctx = JobContext(
+        workspace="team-a",
+        storage=StoragePaths(ephemeral=tmp_path, persistent=tmp_path),
+        results=SimpleNamespace(),  # ty: ignore[invalid-argument-type]
+        job_id="nightly",
+        job_uid=job_uid,
+    )
+
+    if job_uid is None:
+        with pytest.raises(SandboxUnavailableError, match="NEMO_JOB_UID"):
+            gym_submission.gym_runtime_target(target(), ctx)
+        return
+    runner = gym_submission.gym_runtime_target(target(), ctx)
+    assert isinstance(runner, SessionBackedGymRunner)
+    assert runner._sandbox_id == job_uid
+
+
+@pytest.mark.asyncio
+async def test_a_sandboxed_platform_run_counts_its_rollouts_as_each_chunk_returns(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    armed: list[tuple[str, dict[str, object], str]],
+    reaps: list[tuple[str, dict[str, object]]],
+) -> None:
+    import json
+
+    import sandboxed_gym
+    from nemo_evals.jobs.trial_counter import GymTrialCounter
+    from nemo_evals.taskset_runs.trials import TRIAL_COUNTS_STATUS_KEY
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX, NG_TASK_INDEX
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text(
+        "".join(
+            json.dumps({"responses_create_params": {"input": [{"role": "user", "content": f"q{i}"}]}, "id": i}) + "\n"
+            for i in range(2)
+        ),
+        encoding="utf-8",
+    )
+    tasks = discover_gym_tasks(rows, metrics=[GymRewardMetric()])
+    reported: list[dict[str, Any]] = []
+
+    async def publish(details: dict[str, Any]) -> None:
+        reported.append(details[TRIAL_COUNTS_STATUS_KEY])
+
+    class Session:
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples, *, on_results):
+            results = [
+                {NG_TASK_INDEX: example[NG_TASK_INDEX], NG_ROLLOUT_INDEX: example[NG_ROLLOUT_INDEX], "reward": 1.0}
+                for example in examples
+            ]
+            for result in results:
+                await on_results([result])
+            return results
+
+    class Orchestrator:
+        def start(self, config):
+            return Session()
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    runner = SessionBackedGymRunner(
+        target=target(num_repeats=2),
+        plan=capable_plan(),
+        job_id="job-1",
+        job_uid="0d4f5a6e-1c2b-4f3a-9e8d-7c6b5a4f3e2d",
+        progress=GymTrialCounter(publish, reward_key="reward"),
+    )
+
+    await AgentEvaluator().run(tasks=tasks, target=runner, config=AgentEvalRunConfig(work_dir=tmp_path / "run"))
+
+    assert [(counts["total"], counts["phases"]) for counts in reported] == [
+        (4, {"pending": 4}),
+        (4, {"succeeded": 1, "pending": 3}),
+        (4, {"succeeded": 2, "pending": 2}),
+        (4, {"succeeded": 3, "pending": 1}),
+        (4, {"succeeded": 4}),
+        (4, {"succeeded": 4}),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_id", ["job-1", SessionBackedGymRunner.LOCAL_JOB_ID], ids=["job", "job-named-like-the-local-label"]
+)
+async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
+    monkeypatch: pytest.MonkeyPatch,
+    reaps: list[tuple[str, dict[str, object]]],
+    job_id: str,
+    armed: list[tuple[str, dict[str, object], str]],
+) -> None:
+    """A rerun reuses the job's storage; a host its killed earlier attempt left must not keep writing to it.
+
+    The sweep matches the job's unique id, so a platform job sweeps whatever its name, even the local label's.
+    """
+    import sandboxed_gym
+    from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
+
+    order: list[str] = []
+
+    class Session:
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples):
+            return []
+
+    class Orchestrator:
+        def start(self, config):
+            order.append(f"start:{len(reaps)}")
+            return Session()
+
+    async def collect(self, tasks, config):
+        return []
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    monkeypatch.setattr(SandboxedGymAgentTaskRunner, "run_tasks", collect)
+    plan = capable_plan()
+    runner = SessionBackedGymRunner(target=target(), plan=plan, job_id=job_id, job_uid="job-1-uid")
+
+    await runner.run_tasks([])
+
+    # One sweep, with this job's unique id and the plan's provider settings, finished before the host was created.
+    assert reaps == [
+        ("job-1-uid", {"host_provider": plan.host_provider, "host_provider_options": plan.host_provider_options})
+    ]
+    assert order == ["start:1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_id", [None, ""], ids=["no-job-id", "empty-job-id"])
+async def test_a_local_run_does_not_sweep_the_label_every_local_run_shares(
+    monkeypatch: pytest.MonkeyPatch,
+    reaps: list[tuple[str, dict[str, object]]],
+    armed: list[tuple[str, dict[str, object], str]],
+    job_id: str | None,
+) -> None:
+    """Without a platform job id, the run's sandboxes carry LOCAL_JOB_ID, as do those of any other local run."""
+    import sandboxed_gym
+    from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner
+
+    class Session:
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples):
+            return []
+
+    class Orchestrator:
+        def start(self, config):
+            assert config.job_id == SessionBackedGymRunner.LOCAL_JOB_ID
+            return Session()
+
+    async def collect(self, tasks, config):
+        return []
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    monkeypatch.setattr(SandboxedGymAgentTaskRunner, "run_tasks", collect)
+
+    await SessionBackedGymRunner(target=target(), plan=capable_plan(), job_id=job_id).run_tasks([])
+
+    assert reaps == []

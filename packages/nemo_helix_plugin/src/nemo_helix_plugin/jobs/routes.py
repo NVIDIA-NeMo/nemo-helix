@@ -41,14 +41,17 @@ profile, or ``default_profile`` when the request did not choose one.
 
 from __future__ import annotations
 
+import inspect
 from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import APIRouter
 from fastapi.routing import APIRoute
 from nemo_helix_plugin.authz import AuthzScope
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.dependencies import RequestAuthorizer
 from nemo_helix_plugin.job import job_collection_path_for
 from nemo_helix_plugin.jobs.api_factory import (
+    DeferWrite,
     HelixJobResultRoute,
     JobRouteOption,
     _submit_control_kwargs,
@@ -73,6 +76,8 @@ def add_job_routes(
     generate_job_name: "Callable[..., str] | None" = None,
     default_profile: str = "default",
     authz: AuthzScope | None = None,
+    job_discriminator: str | None = None,
+    excluded_job_discriminator: str | None = None,
 ) -> APIRouter:
     """Mount submit/list/get/delete routes for *job_cls* on a fresh router.
 
@@ -106,6 +111,11 @@ def add_job_routes(
             When set, every generated route is stamped with a ``@path_rule``
             (callers :data:`~nemo_helix_plugin.authz.GENERATED_ROUTE_CALLERS`)
             and the matching read/write scope.
+        job_discriminator: Marker stored in each job's spec. Name-scoped routes (get, cancel,
+            delete, rerun) then treat a job without it as not found, so a router sharing a
+            ``service_name`` with another cannot act on the other's jobs. Passthrough to the factory.
+        excluded_job_discriminator: Marker of another router's jobs this router must not act on, for a router
+            that shares a ``service_name`` with a discriminated one but has no marker itself. Passthrough to the factory.
 
     Returns:
         An :class:`APIRouter` with the standard job endpoints mounted.
@@ -144,6 +154,8 @@ def add_job_routes(
         authz=authz,
         jobs_list_filter=job_cls.jobs_list_filter,
         dry_run_checks=_adapt_dry_run_checks(job_cls),
+        job_discriminator=job_discriminator,
+        excluded_job_discriminator=excluded_job_discriminator,
     )
     return _rebase_job_collection_routes(router, job_collection_path_for(job_cls))
 
@@ -244,7 +256,11 @@ def _adapt_to_spec(job_cls: type["NemoJob"]) -> "Callable[..., Any]":
     ``(input_spec, *, workspace, entity_client, async_sdk)`` (no
     ``job_name``); ``async_sdk`` is the job-facing name for that async
     platform handle. The shim adapts and awaits the ``async classmethod``.
+    It forwards the caller's ``authorize`` and the factory's ``defer`` only to a
+    ``to_spec`` that declares those keywords.
     """
+
+    accepted = inspect.signature(job_cls.to_spec).parameters
 
     async def to_spec_adapter(
         original_spec: Any,
@@ -252,6 +268,9 @@ def _adapt_to_spec(job_cls: type["NemoJob"]) -> "Callable[..., Any]":
         entity_client: Any,
         job_name: str | None,
         async_client: AsyncNemoClient,
+        *,
+        authorize: RequestAuthorizer | None = None,
+        defer: DeferWrite | None = None,
     ) -> Any:
         del job_name  # NemoJob.to_spec doesn't use it (names belong to the Jobs service)
         return await job_cls.to_spec(
@@ -260,6 +279,7 @@ def _adapt_to_spec(job_cls: type["NemoJob"]) -> "Callable[..., Any]":
             entity_client=entity_client,
             async_sdk=async_client,
             is_local=False,
+            **{name: value for name, value in (("authorize", authorize), ("defer", defer)) if name in accepted},
         )
 
     return to_spec_adapter

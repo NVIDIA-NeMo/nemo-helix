@@ -105,6 +105,7 @@ class _JobsClient:
         self.list_query: dict[str, object] | None = None
         self.get_calls: list[str] = []
         self.action_calls: list[str] = []
+        self.action_targets: list[str] = []
 
     def with_retry(self, _policy: object) -> _JobsClient:
         return self
@@ -145,7 +146,7 @@ class _JobsClient:
         await self._unexpected_action("get-attempt")
         raise AssertionError("unreachable")
 
-    async def delete_job(self, **_kwargs: object) -> None:
+    async def delete_job(self, *, name: str, workspace: str) -> None:
         await self._unexpected_action("delete")
 
     async def cancel_job(self, **_kwargs: object) -> _Response:
@@ -208,8 +209,9 @@ class _WriteOnlyJobsClient(_JobsClient):
         del name, workspace
         raise AssertionError("the caller's jobs.read permission must not be used for mutation preflight")
 
-    async def delete_job(self, **_kwargs: object) -> None:
+    async def delete_job(self, *, name: str, workspace: str) -> None:
         self.action_calls.append("delete")
+        self.action_targets.append(name)
 
     async def cancel_job(self, **kwargs: object) -> _Response:
         return self._mutation_response("cancel", cast(str, kwargs["name"]), cast(str, kwargs["workspace"]))
@@ -229,7 +231,7 @@ class _WriteOnlyJobsClient(_JobsClient):
     async def update_job(self, *, name: str, workspace: str, body: object) -> _Response:
         self.updated_body = body
         self.updated_name = name
-        response = self._mutation_response("update", "war-1", workspace)
+        response = self._mutation_response("update", name, workspace)
         spec = getattr(body, "spec", None)
         if spec is not None:
             cast(SimpleNamespace, response.data()).spec = spec
@@ -237,7 +239,8 @@ class _WriteOnlyJobsClient(_JobsClient):
 
     def _mutation_response(self, action: str, name: str, workspace: str) -> _Response:
         self.action_calls.append(action)
-        job = _job(name, "war-game")
+        self.action_targets.append(name)
+        job = _job(name.removeprefix("id-"), "war-game")
         job.workspace = workspace
         return _Response(job)
 
@@ -448,6 +451,7 @@ def test_mutation_ownership_lookup_uses_internal_service_client_not_caller_read(
     assert authorization_calls == [(authorized_method, authorized_path)]
     assert ownership_jobs.get_calls == ["war-1"]
     assert caller_jobs.action_calls == [action]
+    assert caller_jobs.action_targets == ["id-war-1"]
     assert internal_client.entered and internal_client.exited
     client_factory.assert_called_once_with(
         as_service="agent-hardener",
@@ -582,3 +586,80 @@ def test_factory_rejects_root_model_for_discriminated_collection() -> None:
             platform_job_config_compiler=_compiler,
             job_discriminator="war-game",
         )
+
+
+@pytest.mark.parametrize("path", ["pause", "resume", "control", "rerun"])
+def test_malformed_checked_spec_is_rejected_before_mutation(path):
+    caller_jobs = _WriteOnlyJobsClient()
+    invalid = _job("war-1", "war-game")
+    invalid.spec = {_DISCRIMINATOR_KEY: "war-game"}
+    ownership_jobs = _JobsClient({"war-1": invalid})
+    internal_client = _InternalNemoClient(ownership_jobs)
+    client = TestClient(_build_app(caller_jobs))
+    with patch("nemo_helix_plugin.jobs.api_factory.get_async_nemo_client", return_value=internal_client):
+        result = (
+            client.patch("/war/default/jobs/war-1/control", json={})
+            if path == "control"
+            else client.post(f"/war/default/jobs/war-1/{path}")
+        )
+    assert result.status_code == 404
+    assert caller_jobs.action_calls == []
+    assert ownership_jobs.get_calls == ["war-1"]
+
+
+# --- a router that excludes another router's marker, without marking its own jobs ---------------------
+
+
+def _build_excluding_app(jobs_client: _JobsClient) -> FastAPI:
+    """Training-style routes: no marker of their own, but they must not touch the ``synth-benign`` kind."""
+
+    async def allow(_method: str, _path: str) -> None:
+        return None
+
+    app = FastAPI()
+    app.include_router(
+        job_route_factory(
+            service_name="agent-hardener",
+            job_type="Train",
+            job_input=_Spec,
+            platform_job_config_compiler=_compiler,
+            route_options=[JobRouteOption.CORE, JobRouteOption.RERUN],
+            excluded_job_discriminator="synth-benign",
+        ),
+        prefix="/train/{workspace}",
+    )
+    app.dependency_overrides[get_nemo_client] = lambda: SimpleNamespace(jobs_client=jobs_client)
+    app.dependency_overrides[get_entity_client] = lambda: SimpleNamespace()
+    app.dependency_overrides[get_request_authorizer] = lambda: allow
+    return app
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/train/default/jobs/merge-1"),
+        ("delete", "/train/default/jobs/merge-1"),
+        ("post", "/train/default/jobs/merge-1/cancel"),
+        ("post", "/train/default/jobs/merge-1/rerun"),
+    ],
+)
+def test_a_router_that_excludes_a_marker_treats_those_jobs_as_not_found_before_any_action(
+    method: str, path: str
+) -> None:
+    jobs = _JobsClient({"merge-1": _job("merge-1", "synth-benign")})
+    client = TestClient(_build_excluding_app(jobs))
+
+    with patch("nemo_helix_plugin.jobs.api_factory.get_async_nemo_client", return_value=_InternalNemoClient(jobs)):
+        response = client.request(method, path)
+
+    assert response.status_code == 404, response.text
+    assert jobs.action_calls == []
+
+
+@pytest.mark.parametrize("marker", [None, "war-game"], ids=["unmarked", "another-marker"])
+def test_a_router_that_excludes_a_marker_still_serves_every_other_job(marker: str | None) -> None:
+    jobs = _JobsClient({"train-1": _job("train-1", marker)})
+
+    response = TestClient(_build_excluding_app(jobs)).get("/train/default/jobs/train-1")
+
+    assert response.status_code == 200, response.text

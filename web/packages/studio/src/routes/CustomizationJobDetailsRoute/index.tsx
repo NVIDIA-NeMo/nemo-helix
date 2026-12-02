@@ -87,8 +87,11 @@ export const CustomizationJobDetailsRoute: FC = () => {
     query: { enabled: showChat, retry: false },
   });
 
-  const { modelChatStatus, isLoading: isChatStatusLoading } =
-    useModelChatAvailability(outputModelEntity);
+  const {
+    modelChatStatus,
+    unavailableReason,
+    isLoading: isChatStatusLoading,
+  } = useModelChatAvailability(outputModelEntity);
 
   const metadata = [
     getFormattedTrainingType(getFinetuningType(job)),
@@ -112,7 +115,7 @@ export const CustomizationJobDetailsRoute: FC = () => {
                 <Flex align="center" gap="1">
                   {metadata.map((segment, index) => (
                     <Fragment key={segment}>
-                      {index > 0 && <ShapeCircle className="size-2" aria-hidden />}
+                      {index > 0 && <ShapeCircle variant="fill" className="size-2" aria-hidden />}
                       <Text kind="body/regular/sm" className="text-secondary">
                         {segment}
                       </Text>
@@ -184,6 +187,7 @@ export const CustomizationJobDetailsRoute: FC = () => {
                     model={output_model}
                     workspace={workspace}
                     modelChatStatus={modelChatStatus}
+                    unavailableReason={unavailableReason}
                     deployModelRef={`${workspace}/${output_model}`}
                   />
                 </Stack>

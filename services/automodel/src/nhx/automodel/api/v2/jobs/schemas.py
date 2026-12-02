@@ -8,7 +8,13 @@ from typing import Annotated, Any, Dict, Literal, Optional, Self, Union
 from nemo_helix_plugin.deployment import DeploymentParams
 from nemo_helix_plugin.integrations import IntegrationsSpec
 from nhx.automodel.entities.validators import validate_fileset_uri
-from nhx.automodel.entities.values import CheckpointSelection, FinetuningType, OutputNameType, Precision
+from nhx.automodel.entities.values import (
+    CheckpointSelection,
+    FinetuningType,
+    OutputNameType,
+    Precision,
+    TrainingType,
+)
 from nhx.common.entities.constants import (
     MAX_LENGTH_255,
     REGEX_WORD_CHARACTER_DOT_DASH,
@@ -161,10 +167,6 @@ class ExportParams(BaseModel):
         default="eager",
         description="Attention backend for the traced model. The exporter cannot trace SDPA/GQA.",
     )
-    pooling: Literal["avg", "cls", "last"] = Field(
-        default="avg", description="Embedding pooling over hidden states. Ignored for cross_encoder."
-    )
-    normalize: bool = Field(default=True, description="L2-normalize pooled embeddings. Ignored for cross_encoder.")
     dimensions: bool = Field(
         default=False,
         description="Add a Matryoshka 'dimensions' input that truncates and renormalizes embeddings.",
@@ -189,6 +191,23 @@ class RetrievalParams(BaseModel):
             "at the cost of an all-gather per step. Ignored for cross_encoder."
         ),
     )
+    pooling: Optional[Literal["avg", "cls", "last"]] = Field(
+        default=None,
+        description=(
+            "How a bi_encoder turns its token vectors into one embedding: 'avg' (mean of all tokens), "
+            "'cls' (first token), or 'last' (last token). Omit to keep the pooling the base checkpoint was "
+            "pretrained with: its Sentence Transformers files, else its config's 'pooling', else 'avg'. "
+            "Ignored for cross_encoder."
+        ),
+    )
+    normalize: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Scale bi_encoder embeddings to unit length, so a dot product equals cosine similarity. Omit to keep "
+            "the base checkpoint's choice: normalize unless its Sentence Transformers files leave out Normalize. "
+            "Ignored for cross_encoder."
+        ),
+    )
     query_max_length: int = Field(default=512, ge=1)
     passage_max_length: int = Field(default=512, ge=1)
     query_prefix: str = Field(
@@ -198,6 +217,15 @@ class RetrievalParams(BaseModel):
     passage_prefix: str = Field(
         default="passage: ",
         description="Literal prefix prepended to each passage. Empty string disables prefixing.",
+    )
+    temperature: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Softmax temperature of the training loss: contrastive for bi_encoder, listwise for cross_encoder. "
+            "Omit for 0.02 (bi_encoder) or 1.0 (cross_encoder). A Qwen3 causal reranker scores with raw yes/no "
+            "logits, so this is its only temperature setting."
+        ),
     )
     export: Optional[ExportParams] = Field(
         default=None,
@@ -239,8 +267,8 @@ class ParallelismParams(BaseModel):
 class BackendParams(BaseModel):
     """Which implementation Automodel uses for each model component.
 
-    Fields default to ``None`` meaning "leave it to Automodel", whose own defaults depend
-    on what the training node provides; only explicitly set values are forwarded.
+    Fields other than ``rope_fusion`` default to ``None`` meaning "leave it to Automodel", whose
+    own defaults depend on what the training node provides; only explicitly set values are forwarded.
     """
 
     attn: Optional[Literal["te", "sdpa", "flex", "eager", "tilelang"]] = Field(
@@ -251,7 +279,11 @@ class BackendParams(BaseModel):
         default=None, description="RMSNorm kernel."
     )
     rope: Optional[Literal["torch", "quack"]] = Field(default=None, description="Rotary embedding kernel.")
-    rope_fusion: Optional[bool] = Field(default=None, description="Fuse rotary embedding into attention.")
+    rope_fusion: Optional[bool] = Field(
+        default=False,
+        description="Fuse rotary embedding into attention. Automodel v0.7.0 turns this off for every model, "
+        "so true has no effect.",
+    )
     experts: Optional[Literal["torch", "te", "gmm", "torch_mm", "torch_mm_mxfp8"]] = Field(
         default=None, description="MoE expert compute kernel."
     )
@@ -265,6 +297,28 @@ class BackendParams(BaseModel):
     enable_fsdp_optimizations: Optional[bool] = Field(
         default=None, description="Enable Automodel's additional FSDP2 sharding optimizations."
     )
+
+
+class ModuleSelectorParams(BaseModel):
+    """One module, and everything under it, picked by exact path or by glob."""
+
+    # Mirrors ``_exactly_one`` into the OpenAPI schema.
+    model_config = ConfigDict(json_schema_extra={"oneOf": [{"required": ["path"]}, {"required": ["glob"]}]})
+
+    path: Optional[str] = Field(
+        default=None, min_length=1, description="Exact module path, e.g. 'model.multi_modal_projector'."
+    )
+    glob: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description="Case-sensitive shell-style pattern over module paths; '*' also crosses '.', e.g. '*.embed_tokens'.",
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.path is None) == (self.glob is None):
+            raise ValueError("A module selector takes exactly one of 'path' or 'glob'.")
+        return self
 
 
 class PipelineParams(BaseModel):
@@ -294,7 +348,7 @@ class MTPParams(BaseModel):
         default=None,
         description=(
             "Share one weight-tied layer across the prediction depths. Only some Automodel models accept it "
-            "(Nemotron-H in r0.6.0); omit it for others."
+            "(Nemotron-H in r0.7.0); omit it for others."
         ),
     )
     loss_scaling_factor: Optional[float] = Field(
@@ -452,12 +506,49 @@ class _TrainingBase(BaseModel):
         default=True,
         description="Reshuffle training examples each epoch.",
     )
+    mask_generation_prompt: bool = Field(
+        default=False,
+        description=(
+            "Leave out of the loss the tokens the chat template writes before each assistant reply: the role "
+            "header and any empty reasoning block such as '<think></think>'. Chat-format (messages) datasets only."
+        ),
+    )
+    freeze_modules: Optional[list[ModuleSelectorParams]] = Field(
+        default=None,
+        description=(
+            "Modules to freeze, each with everything under it. Partial training types only. A selector that "
+            "matches no module fails the job."
+        ),
+    )
+    unfreeze_modules: Optional[list[ModuleSelectorParams]] = Field(
+        default=None,
+        description=(
+            "Modules to make trainable, each with everything under it. Wins over freeze_modules and over the "
+            "frozen vision tower of vision-language jobs. Partial training types only."
+        ),
+    )
 
     # --- Model ---
     max_seq_length: int = Field(
         default=2048,
         gt=0,
-        description="Maximum token sequence length for training. Higher = more memory, longer training.",
+        description=(
+            "Maximum token sequence length for training. Higher means more memory and longer training. "
+            "For a vision-language model, each image's tokens count toward it, so it must exceed the "
+            "tokens one image uses plus the text in the row."
+        ),
+    )
+    processor_arguments: Optional[dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "Keyword arguments passed as-is to AutoProcessor.from_pretrained for a vision-language model. "
+            "They set how the processor resizes images, and each processor reads different keys: "
+            "min_num_patches and max_num_patches for Nemotron Omni, size for Qwen3-VL. "
+            "A key the model's processor config does not set is rejected rather than ignored, except "
+            "use_fast, which AutoProcessor itself reads. When the model records no processor config keys, "
+            "nothing is checked and a key the processor does not read is ignored. "
+            "Rejected for text checkpoints."
+        ),
     )
     precision: Optional[Precision] = Field(
         default=None,
@@ -466,6 +557,14 @@ class _TrainingBase(BaseModel):
     attn_implementation: Literal["sdpa", "flash_attention_2", "eager"] = Field(
         default="sdpa",
         description="Attention backend: 'sdpa' (PyTorch native), 'flash_attention_2', or 'eager'.",
+    )
+    tokenizer_backend: Optional[Literal["nemo_auto", "nemo_wrapped_auto", "transformers_auto", "tokenizers"]] = Field(
+        default=None,
+        description=(
+            "How Automodel loads the tokenizer. Omitted, bi_encoder and cross_encoder use 'nemo_wrapped_auto' (the "
+            "checkpoint's Hugging Face tokenizer) and every other recipe uses Automodel's default, 'nemo_auto'. "
+            "Not supported for vision-language models."
+        ),
     )
     seed: Optional[int] = Field(
         default=None,
@@ -497,7 +596,7 @@ class _TrainingBase(BaseModel):
             batch, micro_batch = RETRIEVAL_BATCH_DEFAULTS["cross_encoder"]
         else:
             return self.model_copy(update={"recipe": recipe})
-        if getattr(self, "type", None) == "distillation":
+        if TrainingType(getattr(self, "type", TrainingType.SFT)).is_distillation:
             raise ValueError("Knowledge distillation only supports the sft recipe.")
         updates: dict[str, object] = {"recipe": recipe}
         if "batch_size" not in self.model_fields_set:
@@ -518,6 +617,19 @@ class _TrainingBase(BaseModel):
             raise ValueError("packed_sequence_size requires sequence_packing=true.")
         return self
 
+    @model_validator(mode="after")
+    def _selectors_need_partial_type(self) -> Self:
+        training_type = TrainingType(getattr(self, "type", TrainingType.SFT))
+        has_selectors = bool(self.freeze_modules or self.unfreeze_modules)
+        if training_type.is_partial and not has_selectors:
+            raise ValueError(f"training type {training_type.value} needs freeze_modules or unfreeze_modules")
+        if has_selectors and not training_type.is_partial:
+            raise ValueError(
+                "freeze_modules and unfreeze_modules need training type partial_sft or partial_distillation, "
+                f"not {training_type.value}"
+            )
+        return self
+
     @property
     def finetuning_type(self) -> FinetuningType:
         """Derived from peft config: presence → adapter type, absence → full-weight."""
@@ -529,9 +641,9 @@ class _TrainingBase(BaseModel):
 
 
 class SFTTraining(_TrainingBase):
-    """Supervised Fine-Tuning."""
+    """Supervised Fine-Tuning. ``partial_sft`` trains only the modules the selectors leave trainable."""
 
-    type: Literal["sft"] = "sft"
+    type: Literal["sft", "partial_sft"] = "sft"
 
 
 class DistillationTraining(_TrainingBase):
@@ -541,7 +653,7 @@ class DistillationTraining(_TrainingBase):
     Trains the student model to match the teacher's output distribution.
     """
 
-    type: Literal["distillation"] = "distillation"
+    type: Literal["distillation", "partial_distillation"] = "distillation"
     teacher_model: str = Field(
         description="Teacher model URN (e.g., 'workspace/model-name'). "
         "Must have the same vocabulary as the student model.",

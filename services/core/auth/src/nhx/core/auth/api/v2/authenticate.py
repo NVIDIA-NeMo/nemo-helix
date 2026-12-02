@@ -23,7 +23,14 @@ from nhx.common.auth.bearer import MalformedBearerTokenError
 from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.middleware import request_bearer_token
 from nhx.common.auth.openapi import BEARER_AUTH_OPENAPI
-from nhx.common.auth.token_claims import ActorClaims, TokenClaims, groups_from_claim, scopes_from_claim
+from nhx.common.auth.token_claims import (
+    ActorClaims,
+    TokenClaims,
+    groups_from_claim,
+    is_unverified_email_subject,
+    scopes_from_claim,
+    trusted_email_from_claims,
+)
 from nhx.common.auth.token_resolver import ResolvedBearerToken, resolve_bearer_token
 from nhx.common.config import AuthConfig, get_auth_config
 from nhx.core.auth.api.v2.workload_token_exchange import (
@@ -59,6 +66,13 @@ _AUTHENTICATE_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
         "model": AuthenticateErrorResponse,
     },
 }
+
+# Fetch metadata headers. Current browsers add them to every request sent over HTTPS or to localhost, and
+# page scripts can neither set nor remove them. The session cookie is Secure, so a request from such a
+# browser that carries it also carries these. Gateway callouts forward only allow-listed headers, never
+# these. Older browsers and non-browser clients omit them, so this is defense in depth behind the
+# gateway's 404 for the callout, not a replacement for it.
+_BROWSER_FETCH_METADATA_HEADERS = ("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest")
 
 
 class _Verdict(Enum):
@@ -394,10 +408,13 @@ async def _resolve_workload_subject_token(
     if not isinstance(subject, str) or not subject:
         return None
 
-    email = claims.get(config.oidc.email_claim)
+    email = trusted_email_from_claims(config, claims)
+    subject_claim = config.oidc.subject_claim if config.oidc.subject_claim in claims else "sub"
+    if is_unverified_email_subject(config, subject_claim, claims):
+        return None
     token_claims = TokenClaims(
         subject=subject,
-        email=email if isinstance(email, str) else None,
+        email=email,
         groups=groups_from_claim(claims.get(config.oidc.groups_claim, claims.get("groups", []))),
         scopes=_scopes_from_claims(claims),
         raw_claims=claims,
@@ -474,6 +491,11 @@ async def _ext_authz_bearer_token(
     original_path: str | None = None,
 ) -> Response:
     if request.headers.get("authorization") is None and request.cookies.get(WEB_SESSION_COOKIE):
+        # The callout is for gateways. A browser calling it directly, for example a script on a
+        # same-origin page, would read the minted bearer token or identity headers out of the
+        # response and so turn the HttpOnly session cookie into a portable credential.
+        if any(header in request.headers for header in _BROWSER_FETCH_METADATA_HEADERS):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ext-authz is a gateway callout")
         if not web_sessions_enabled(get_auth_config()):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session")
         principal = await resolve_web_session(request, credential_store)
@@ -547,7 +569,7 @@ async def authenticate_bearer_token_post(
 
 @router.api_route(
     "/ext-authz",
-    methods=["DELETE", "GET", "PATCH", "POST", "PUT", "OPTIONS"],
+    methods=["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "OPTIONS"],
     include_in_schema=False,
 )
 async def ext_authz_bearer_token(
@@ -566,7 +588,7 @@ async def ext_authz_bearer_token(
 
 @router.api_route(
     "/ext-authz/{original_path:path}",
-    methods=["DELETE", "GET", "PATCH", "POST", "PUT", "OPTIONS"],
+    methods=["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "OPTIONS"],
     include_in_schema=False,
 )
 async def ext_authz_bearer_token_prefixed(

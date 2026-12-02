@@ -5,16 +5,21 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
+import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
+import { hasModelProvider } from '@nemo/common/src/utils/models';
 import {
   getAgentsListAgentsQueryKey,
   useAgentsRegisterAgent,
 } from '@nemo/sdk/generated/agents/agents';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import {
+  Anchor,
+  Banner,
   Button,
   Flex,
+  FormField,
   Label,
   Select,
   Stack,
@@ -33,16 +38,20 @@ import { useCreateAgentFromUpload } from '@studio/api/agents/useCreateAgentFromU
 import { type DeployOnCreatePlan, useDeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
 import { CodingAgentPromptEditor } from '@studio/components/CodingAgentPromptEditor';
 import { DeployOnCreateFields } from '@studio/components/DeployOnCreateFields';
-import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { DEFAULT_MODEL, PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
 import { agentIntegrationPrompt } from '@studio/routes/agents/AgentDetailRoute/overview/codingAgentPrompts';
 import {
   AGENT_CONFIG_FILENAME,
+  isNewAgentTab,
   UPLOAD_AGENT_FORM_DEFAULTS,
   uploadAgentFormSchema,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import {
   type GitHubAgentSource,
   agentNameFromSource,
+  formatGitHubSource,
+  githubTokenSecretDefaults,
   parseGitHubSource,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/github';
 import type {
@@ -56,8 +65,11 @@ import { useTraceAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAge
 import {
   agentNameFromConfig,
   collectAgentEntries,
+  containsDefaultModelPlaceholder,
+  DEFAULT_MODEL_PLACEHOLDER,
+  DefaultModelRequiredError,
   findNonUtf8Path,
-  parseAgentConfig,
+  resolveAgentConfig,
   pickedFromDataTransfer,
   pickedFromFileList,
   selectionRootName,
@@ -73,17 +85,19 @@ import {
   type DragEventHandler,
   type FC,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { type SubmitHandler, useForm, useWatch } from 'react-hook-form';
+import { Controller, type SubmitHandler, useForm, useWatch } from 'react-hook-form';
 
 export const NewAgentModal: FC<NewAgentModalProps> = ({
   open,
   onClose,
   workspace,
   initialName,
+  initialTab = 'upload',
 }) => {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -94,13 +108,24 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     node?.setAttribute('webkitdirectory', '');
   }, []);
   const [entries, setEntries] = useState<UploadAgentEntry[]>([]);
+  const [configPath, setConfigPath] = useState('');
   const [sourceLabel, setSourceLabel] = useState('');
   const [selectionError, setSelectionError] = useState<string | undefined>(undefined);
   const [replaceArmedFor, setReplaceArmedFor] = useState<string | null>(null);
-  const [tab, setTab] = useState<NewAgentTab>('upload');
+  const [tab, setTab] = useState<NewAgentTab>(initialTab);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setTab(initialTab);
+    }
+  }
   const [isSecretModalOpen, setSecretModalOpen] = useState(false);
   const [repoBlurred, setRepoBlurred] = useState(false);
   const [tracedAgent, setTracedAgent] = useState('');
+  const [uploadNeedsModel, setUploadNeedsModel] = useState(false);
+  // GitHub's agent.yaml is only read during registration, so the need surfaces as that attempt's error.
+  const [modelRequiredForRepo, setModelRequiredForRepo] = useState<string | null>(null);
   // Set on submit, so an agent created from traces, which has no config to run, is never deployed.
   const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
   const deployOnCreate = useDeployOnCreate(workspace, { enabled: open });
@@ -135,6 +160,11 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const onTracesTab = tab === 'imported-traces';
   const onCreateTab = onUploadTab || onGitHubTab || onTracesTab;
 
+  const formDefaults = {
+    ...UPLOAD_AGENT_FORM_DEFAULTS,
+    name: initialName ?? '',
+    defaultModel: DEFAULT_MODEL,
+  };
   const {
     control,
     setValue,
@@ -143,7 +173,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     formState: { errors, isSubmitted, touchedFields },
   } = useForm({
     resolver: zodResolver(uploadAgentFormSchema),
-    defaultValues: { ...UPLOAD_AGENT_FORM_DEFAULTS, name: initialName ?? '' },
+    defaultValues: formDefaults,
     disabled: isPending || deployOnCreate.isDeploying,
     mode: 'onTouched',
   });
@@ -170,6 +200,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const watchedRepoUrl = useWatch({ control, name: 'repoUrl' });
   const watchedSecretKey = useWatch({ control, name: 'secretKey' });
   const watchedDeploy = useWatch({ control, name: 'deploy' });
+  const watchedDefaultModel = useWatch({ control, name: 'defaultModel' });
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
   const parsedRepo = useMemo((): { source?: GitHubAgentSource; problem?: string } => {
@@ -181,6 +212,11 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     }
   }, [watchedRepoUrl]);
   const repoSource = parsedRepo.source;
+  const repoKey = repoSource ? formatGitHubSource(repoSource) : null;
+  // With a platform default to preselect, the picker shows up front: agent.yaml is only read on submit.
+  const needsModel = onGitHubTab
+    ? repoKey !== null && (Boolean(DEFAULT_MODEL) || modelRequiredForRepo === repoKey)
+    : uploadNeedsModel;
   // Held back until the field is left, so the message is not a running commentary on typing.
   const repoFieldError = errors.repoUrl?.message ?? (repoBlurred ? parsedRepo.problem : undefined);
   // Derived, not stored: an armed replace targets one fileset, so editing the name
@@ -191,15 +227,16 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     resetMutation();
     resetRepoMutation();
     resetTracedMutation();
-    resetForm({ ...UPLOAD_AGENT_FORM_DEFAULTS, name: initialName ?? '' });
+    resetForm(formDefaults);
     deployAfterCreate.current = null;
     setEntries([]);
     setSourceLabel('');
     setSelectionError(undefined);
     setReplaceArmedFor(null);
     setRepoBlurred(false);
-    setTab('upload');
     setTracedAgent('');
+    setUploadNeedsModel(false);
+    setModelRequiredForRepo(null);
     onClose();
   };
 
@@ -213,6 +250,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setEntries([]);
     setSelectionError(undefined);
     setReplaceArmedFor(null);
+    setUploadNeedsModel(false);
     return () => selection !== selectionSeq.current;
   };
 
@@ -241,22 +279,19 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       return;
     }
 
-    const configEntry = collected.find((item) => item.path === AGENT_CONFIG_FILENAME);
-    try {
-      const config = parseAgentConfig((await configEntry?.file.text()) ?? '');
-      if (superseded()) return;
-      setValue('name', initialName ?? agentNameFromConfig(config) ?? '', {
-        shouldValidate: true,
-      });
-    } catch (error) {
-      if (superseded()) return;
+    const resolution = await resolveAgentConfig(collected);
+    if (superseded()) return;
+    if (!resolution.ok) {
       setEntries([]);
-      setSelectionError(
-        getErrorMessage(error as Error) || `Could not read ${AGENT_CONFIG_FILENAME}`
-      );
+      setSelectionError(resolution.error);
       return;
     }
 
+    setValue('name', initialName ?? agentNameFromConfig(resolution.config) ?? '', {
+      shouldValidate: true,
+    });
+    setUploadNeedsModel(containsDefaultModelPlaceholder(resolution.config));
+    setConfigPath(resolution.path);
     setEntries(collected);
   };
 
@@ -318,6 +353,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   // Keyed on the active tab: the fileset has one source, and it is the one the user can see.
   const onSubmit: SubmitHandler<UploadAgentFormData> = async (formData) => {
     const name = formData.name.trim();
+    // A choice made for another source must never bind silently into this one.
+    const defaultModel = needsModel ? formData.defaultModel || undefined : undefined;
     deployAfterCreate.current = deployOnCreate.plan(formData);
     try {
       if (onGitHubTab) {
@@ -327,14 +364,25 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           name,
           source: repoSource,
           secretName: formData.secretKey?.trim() || undefined,
+          defaultModel,
           replaceOrphanedFileset: replaceOrphan,
         });
         return;
       }
-      await createAgent({ workspace, name, entries, replaceOrphanedFileset: replaceOrphan });
+      await createAgent({
+        workspace,
+        name,
+        entries,
+        configPath,
+        defaultModel,
+        replaceOrphanedFileset: replaceOrphan,
+      });
     } catch (error) {
       // An orphaned fileset is recoverable, so the next submit replaces it.
       setReplaceArmedFor(error instanceof AgentSpecFilesetOrphanError ? name : null);
+      if (error instanceof DefaultModelRequiredError && onGitHubTab) {
+        setModelRequiredForRepo(repoKey);
+      }
     }
   };
 
@@ -345,7 +393,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     if (!tracedAgent) return;
     deployAfterCreate.current = null;
     await createTracedAgent({ workspace, data: { name: tracedAgent, config: {} } }).catch(() => {
-      // Rendered through errorText.
+      // Rendered in the error banner.
     });
   };
 
@@ -362,8 +410,45 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         ? getErrorMessage(failure) || 'Failed to create agent'
         : undefined;
 
+  const errorBannerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (errorMessage) {
+      errorBannerRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [errorMessage]);
+
   const busy = isPending || isCreatingTraced || deployOnCreate.isDeploying;
   const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingModel = needsModel && !watchedDefaultModel;
+
+  const defaultModelField = needsModel ? (
+    <Controller
+      control={control}
+      name="defaultModel"
+      render={({ field }) => (
+        <FormField
+          slotLabel="Model"
+          slotHelp={
+            DEFAULT_MODEL
+              ? `Used wherever ${AGENT_CONFIG_FILENAME} sets a model to ${DEFAULT_MODEL_PLACEHOLDER}. Starts as the platform's default model.`
+              : 'No default model is selected. Choose the model this agent will use.'
+          }
+        >
+          <WorkspaceModelSelect
+            workspace={workspace}
+            include={hasModelProvider}
+            value={field.value ? { model: field.value } : null}
+            onValueChange={({ model }) => field.onChange(model)}
+            placeholder="Select a model"
+            disabled={field.disabled}
+            hideAdapters
+            fullWidth
+            aria-label="Model"
+          />
+        </FormField>
+      )}
+    />
+  ) : null;
 
   const deployFields = (
     <DeployOnCreateFields
@@ -395,12 +480,11 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         loading={busy}
         submitDisabled={
           onGitHubTab
-            ? !repoSource || awaitingDeployModes
+            ? !repoSource || awaitingDeployModes || awaitingModel
             : onTracesTab
               ? !tracedAgent
-              : entries.length === 0 || awaitingDeployModes
+              : entries.length === 0 || awaitingDeployModes || awaitingModel
         }
-        errorText={onCreateTab ? errorMessage : undefined}
         slotFooterRight={
           onCreateTab ? undefined : (
             <Button color="brand" type="button" onClick={resetAndClose}>
@@ -409,7 +493,14 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           )
         }
       >
-        <TabsRoot value={tab} onValueChange={(value) => setTab(value as NewAgentTab)}>
+        <TabsRoot
+          value={tab}
+          onValueChange={(value) => {
+            if (isNewAgentTab(value)) {
+              setTab(value);
+            }
+          }}
+        >
           <TabsList aria-label="Ways to register an agent">
             <TabsTrigger value="upload">Register with code upload</TabsTrigger>
             <TabsTrigger value="github">Register from GitHub</TabsTrigger>
@@ -426,7 +517,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   data-testid="agent-directory-dropzone"
                   onDrop={onFilesDropped}
                   slotAnchor={sourceLabel ? 'Choose a different folder' : 'Choose a folder'}
-                  slotHeaderText=" containing agent.yaml, or drop it here."
+                  slotHeaderText=" containing an agent config, or drop it here."
                 >
                   <UploadInputElement
                     ref={setFolderInput}
@@ -436,7 +527,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   />
                 </UploadTrigger>
               </UploadRoot>
-              <Flex justify="end">
+              <Flex justify={entriesSummary ? 'between' : 'end'} align="center">
+                {entriesSummary ? <Text kind="body/regular/sm">{entriesSummary}</Text> : null}
                 {/* A native picker offers files or directories, never both, so the file pick is its own control. */}
                 <Button
                   kind="tertiary"
@@ -456,7 +548,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   onChange={onFilesPicked}
                 />
               </Flex>
-              {entriesSummary ? <Text kind="body/regular/sm">{entriesSummary}</Text> : null}
               <ControlledTextInput
                 useControllerProps={{ control, name: 'name' }}
                 label="Name"
@@ -471,6 +562,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   status: agentNameError ? 'error' : undefined,
                 }}
               />
+              {defaultModelField}
               {deployFields}
             </Stack>
           </TabsContent>
@@ -478,7 +570,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           <TabsContent value="github" className="items-stretch p-0 pt-density-lg">
             <Stack gap="density-md">
               <ControlledTextInput
-                label="Repository"
+                label="Repository URL"
+                placeholder="https://github.com/owner/repo"
                 disabled={isPending}
                 useControllerProps={{ control, name: 'repoUrl' }}
                 formFieldProps={{
@@ -500,7 +593,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                 formFieldProps={{
                   slotLabel: 'Access token secret',
                   slotInfo:
-                    'Required for a private repository. The token stays in the platform and is never sent to your browser.',
+                    "Needed only for a private repository: a workspace secret holding a GitHub personal access token that can read the repository's contents. Choose New Secret to store one.",
                   slotError: errors.secretKey?.message,
                 }}
               />
@@ -518,6 +611,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   status: agentNameError ? 'error' : undefined,
                 }}
               />
+              {defaultModelField}
               {deployFields}
             </Stack>
           </TabsContent>
@@ -562,10 +656,26 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             />
           </TabsContent>
         </TabsRoot>
+        {onCreateTab && errorMessage && (
+          <Banner ref={errorBannerRef} kind="inline" status="error">
+            {errorMessage}
+          </Banner>
+        )}
       </FormModal>
       {isSecretModalOpen ? (
         <CreateSecretModal
           workspace={workspace}
+          instruction="Store a GitHub personal access token so NeMo Helix can read the repository. A fine-grained token limited to that repository, with Contents set to read-only, is enough."
+          initialValues={githubTokenSecretDefaults(repoSource)}
+          valueHelp={
+            <Anchor
+              href={LINK_GITHUB_NEW_FINE_GRAINED_TOKEN}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Create a token on GitHub
+            </Anchor>
+          }
           open
           onClose={() => setSecretModalOpen(false)}
           onSecretCreated={(secretName) => {

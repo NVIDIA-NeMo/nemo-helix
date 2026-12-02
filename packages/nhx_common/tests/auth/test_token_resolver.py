@@ -80,9 +80,31 @@ def test_workload_access_token_preserves_signed_account_context() -> None:
     assert principal.authz_aliases == ["user:alice", "alice@example.test"]
 
 
+@pytest.mark.parametrize(
+    "aliases,expected",
+    [
+        (["legacy-alice", "user:alice"], ["user:alice", "alice@example.test", "legacy-alice"]),
+        (None, ["user:alice", "alice@example.test"]),
+        ("legacy-alice", ["user:alice", "alice@example.test"]),
+        (["legacy-alice", 123], ["user:alice", "alice@example.test", "legacy-alice"]),
+        (["", "legacy-alice", "legacy-alice"], ["user:alice", "alice@example.test", "legacy-alice"]),
+    ],
+)
+def test_delegated_workload_token_subject_aliases(aliases: object, expected: list[str]) -> None:
+    claims = _claims_with_actor()
+    claims.raw_claims["nhx_subject_aliases"] = aliases
+
+    principal = ResolvedBearerToken(claims=claims, token_kind="workload_access_token").principal
+
+    assert principal.authz_aliases == ["service:jobs"]
+    assert principal.on_behalf_of_authz_aliases == expected
+
+
 @pytest.mark.parametrize("token_kind", ["oidc_access_token", "access_key", "workload_subject_token"])
 def test_non_workload_access_tokens_ignore_actor_claims(token_kind: ResolvedTokenKind) -> None:
-    resolved = ResolvedBearerToken(claims=_claims_with_actor(), token_kind=token_kind)
+    claims = _claims_with_actor()
+    claims.raw_claims["nhx_subject_aliases"] = ["legacy-alice"]
+    resolved = ResolvedBearerToken(claims=claims, token_kind=token_kind)
 
     principal = resolved.principal
 
@@ -151,6 +173,7 @@ async def test_resolver_uses_extra_resolvers_before_oidc() -> None:
         access_keys=AccessKeyConfig(enabled=False),
         oidc=OIDCConfig(
             enabled=True,
+            audience="test-audience",
             issuer="https://sso.example.com",
             public_client=OIDCPublicClientConfig(client_id="nemo-helix-cli"),
         ),
@@ -183,6 +206,7 @@ async def test_resolver_falls_back_to_oidc_validator() -> None:
         access_keys=AccessKeyConfig(enabled=True),
         oidc=OIDCConfig(
             enabled=True,
+            audience="test-audience",
             issuer="https://sso.example.com",
             public_client=OIDCPublicClientConfig(client_id="nemo-helix-cli"),
         ),
@@ -213,6 +237,7 @@ async def test_resolver_rejects_an_invalid_access_key_without_trying_other_issue
         access_keys=AccessKeyConfig(enabled=True),
         oidc=OIDCConfig(
             enabled=True,
+            audience="test-audience",
             issuer="https://sso.example.com",
             public_client=OIDCPublicClientConfig(client_id="nemo-helix-cli"),
         ),

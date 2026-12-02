@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from nemo_helix_plugin.deployment import (
     DEPLOYMENT_CONFIG_DESCRIPTION,
@@ -14,9 +14,15 @@ from nemo_helix_plugin.deployment import (
     reject_lora_without_lora_enabled,
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.customization_common.schema import NamespacedModel
+from nhx.automodel.entities.values import TrainingType
+from nhx.customization_common.schema import (
+    LearningRateDefault,
+    NamespacedModel,
+    learning_rate_defaults_schema_extra,
+    match_learning_rate_default,
+)
 from nhx.customization_common.training.reporting import ProgressReportingConfig
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 __all__ = [
     "AutomodelJobInput",
@@ -28,6 +34,7 @@ __all__ = [
     "ExportSpec",
     "LoRAParams",
     "MTPSpec",
+    "ModuleSelector",
     "OptimizerSpec",
     "OutputRequest",
     "OutputResponse",
@@ -84,6 +91,28 @@ class LoRAParams(AutomodelSchema):
         return self
 
 
+class ModuleSelector(AutomodelSchema):
+    """One module, and everything under it, picked by exact path or by glob."""
+
+    # Mirrors ``_exactly_one`` into the OpenAPI schema.
+    model_config = ConfigDict(json_schema_extra={"oneOf": [{"required": ["path"]}, {"required": ["glob"]}]})
+
+    path: str | None = Field(
+        default=None, min_length=1, description="Exact module path, e.g. 'model.multi_modal_projector'."
+    )
+    glob: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Case-sensitive shell-style pattern over module paths; '*' also crosses '.', e.g. '*.embed_tokens'.",
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.path is None) == (self.glob is None):
+            raise ValueError("A module selector takes exactly one of 'path' or 'glob'.")
+        return self
+
+
 class DatasetSpec(AutomodelSchema):
     training: str = Field(
         description=(
@@ -114,13 +143,21 @@ class ExportSpec(AutomodelSchema):
     attn_implementation: Literal["eager", "sdpa", "flash_attention_2"] = Field(
         default="eager", description="Attention backend for tracing. The exporter cannot trace SDPA/GQA."
     )
-    pooling: Literal["avg", "cls", "last"] = Field(
-        default="avg", description="Embedding pooling. Ignored for cross_encoder."
-    )
-    normalize: bool = Field(default=True, description="L2-normalize embeddings. Ignored for cross_encoder.")
     dimensions: bool = Field(
         default=False, description="Add a Matryoshka 'dimensions' input that truncates and renormalizes embeddings."
     )
+
+
+# Removed so the ONNX graph can't pool differently from how the model trained; retrieval.pooling sets both.
+_REMOVED_EXPORT_FIELDS = ("pooling", "normalize")
+
+
+def _removed_export_fields(data: object) -> list[str]:
+    """The removed ``training.retrieval.export`` fields present in a raw job spec."""
+    training = data.get("training") if isinstance(data, dict) else None
+    retrieval = training.get("retrieval") if isinstance(training, dict) else None
+    export = retrieval.get("export") if isinstance(retrieval, dict) else None
+    return [field for field in _REMOVED_EXPORT_FIELDS if isinstance(export, dict) and field in export]
 
 
 class RetrievalSpec(AutomodelSchema):
@@ -136,6 +173,23 @@ class RetrievalSpec(AutomodelSchema):
             "train_n_passages. Ignored for cross_encoder."
         ),
     )
+    pooling: Literal["avg", "cls", "last"] | None = Field(
+        default=None,
+        description=(
+            "How a bi_encoder turns its token vectors into one embedding: 'avg' (mean of all tokens), "
+            "'cls' (first token), or 'last' (last token). Omit to keep the pooling the base checkpoint was "
+            "pretrained with: its Sentence Transformers files, else its config's 'pooling', else 'avg'. "
+            "Ignored for cross_encoder."
+        ),
+    )
+    normalize: bool | None = Field(
+        default=None,
+        description=(
+            "Scale bi_encoder embeddings to unit length, so a dot product equals cosine similarity. Omit to keep "
+            "the base checkpoint's choice: normalize unless its Sentence Transformers files leave out Normalize. "
+            "Ignored for cross_encoder."
+        ),
+    )
     query_max_length: int = Field(default=512, ge=1)
     passage_max_length: int = Field(default=512, ge=1)
     query_prefix: str = Field(
@@ -145,6 +199,15 @@ class RetrievalSpec(AutomodelSchema):
     passage_prefix: str = Field(
         default="passage: ",
         description="Literal prefix prepended to each passage. Empty string disables prefixing.",
+    )
+    temperature: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Softmax temperature of the training loss: contrastive for bi_encoder, listwise for cross_encoder. "
+            "Omit for 0.02 (bi_encoder) or 1.0 (cross_encoder). A Qwen3 causal reranker scores with raw yes/no "
+            "logits, so this is its only temperature setting."
+        ),
     )
     export: ExportSpec | None = Field(
         default=None, description="Artifact layout and ONNX export settings. Defaults are applied when omitted."
@@ -165,7 +228,7 @@ class MTPSpec(AutomodelSchema):
         default=None,
         description=(
             "Share one weight-tied layer across the prediction depths. Only some Automodel models accept it "
-            "(Nemotron-H in r0.6.0); omit it for others."
+            "(Nemotron-H in r0.7.0); omit it for others."
         ),
     )
     loss_scaling_factor: float | None = Field(
@@ -178,9 +241,9 @@ class MTPSpec(AutomodelSchema):
 class BackendSpec(AutomodelSchema):
     """Which implementation Automodel uses for each model component.
 
-    Every field defaults to ``None``, meaning "leave it to Automodel". Its own defaults
-    depend on what the training node has available (Transformer Engine, DeepEP, CUDA), so
-    only explicitly set values are forwarded.
+    Every field except ``rope_fusion`` defaults to ``None``, meaning "leave it to Automodel".
+    Its own defaults depend on what the training node has available (Transformer Engine,
+    DeepEP, CUDA), so only explicitly set values are forwarded.
     """
 
     attn: Literal["te", "sdpa", "flex", "eager", "tilelang"] | None = Field(
@@ -193,10 +256,15 @@ class BackendSpec(AutomodelSchema):
         default=None, description="RMSNorm kernel. 'torch_fp32' normalises in fp32 for numerical stability."
     )
     rope: Literal["torch", "quack"] | None = Field(default=None, description="Rotary position embedding kernel.")
-    rope_fusion: bool | None = Field(default=None, description="Fuse the rotary embedding into the attention kernel.")
+    rope_fusion: bool | None = Field(
+        default=False,
+        description="Fuse the rotary embedding into the attention kernel. Automodel v0.7.0 turns this off for "
+        "every model, so true has no effect.",
+    )
     experts: Literal["torch", "te", "gmm", "torch_mm", "torch_mm_mxfp8"] | None = Field(
         default=None,
-        description="MoE expert compute kernel. 'gmm' is the grouped-matmul path used by the large MoE recipes.",
+        description="MoE expert compute kernel. 'torch_mm' is the grouped-matmul path used by the large MoE "
+        "recipes; 'gmm' is a deprecated alias for it.",
     )
     dispatcher: Literal["torch", "deepep", "hybridep", "uccl_ep"] | None = Field(
         default=None,
@@ -245,7 +313,13 @@ class PipelineSpec(AutomodelSchema):
 class TrainingSpec(AutomodelSchema):
     model_config = AutomodelSchema.model_config | {"populate_by_name": True}
 
-    training_type: Literal["sft", "distillation"] = "sft"
+    training_type: Literal["sft", "distillation", "partial_sft", "partial_distillation"] = Field(
+        default="sft",
+        description=(
+            "Training algorithm. 'partial_sft' and 'partial_distillation' train like 'sft' and 'distillation', "
+            "but only the modules that freeze_modules and unfreeze_modules leave trainable."
+        ),
+    )
     recipe: Literal["auto", "sft", "bi_encoder", "cross_encoder"] = Field(
         default="auto",
         description=(
@@ -256,6 +330,18 @@ class TrainingSpec(AutomodelSchema):
     finetuning_type: Literal["lora", "all_weights", "lora_merged"] = "lora"
     lora: LoRAParams | None = None
     max_seq_length: int = Field(default=2048, gt=0)
+    processor_arguments: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Keyword arguments passed as-is to AutoProcessor.from_pretrained for a vision-language model. "
+            "They set how the processor resizes images, and each processor reads different keys: "
+            "min_num_patches and max_num_patches for Nemotron Omni, size for Qwen3-VL. "
+            "A key the model's processor config does not set is rejected rather than ignored, except "
+            "use_fast, which AutoProcessor itself reads. When the model records no processor config keys, "
+            "nothing is checked and a key the processor does not read is ignored. "
+            "Rejected for text checkpoints."
+        ),
+    )
     precision: Literal["bf16", "fp16", "fp32", "fp8"] | None = Field(
         default=None,
         description="Model precision for training. Auto-detected from the checkpoint when unset.",
@@ -289,15 +375,57 @@ class TrainingSpec(AutomodelSchema):
         description="Low-level kernel selection for the model's components. Omit to let Automodel "
         "choose based on the hardware it lands on.",
     )
+    tokenizer_backend: Literal["nemo_auto", "nemo_wrapped_auto", "transformers_auto", "tokenizers"] | None = Field(
+        default=None,
+        description=(
+            "How Automodel loads the tokenizer. Omit unless the default fails or does not match how the model is "
+            "served. Omitted, bi_encoder and cross_encoder use 'nemo_wrapped_auto' (the checkpoint's Hugging Face "
+            "tokenizer) and every other recipe uses Automodel's own default, 'nemo_auto', which prefers a "
+            "model-specific tokenizer such as Mistral's tekken.json when Automodel has one for the model type. "
+            "'transformers_auto' is Hugging Face AutoTokenizer without Automodel's wrapper; 'tokenizers' reads "
+            "tokenizer.json directly. Not supported for vision-language models, which load a processor."
+        ),
+    )
+    mask_generation_prompt: bool = Field(
+        default=False,
+        description=(
+            "Leave out of the loss the tokens the chat template writes before each assistant reply: the role "
+            "header and any empty reasoning block such as '<think></think>'. The model never generates them. "
+            "Chat-format (messages) datasets only."
+        ),
+    )
+    freeze_modules: list[ModuleSelector] | None = Field(
+        default=None,
+        description=(
+            "Modules to freeze, each with everything under it. Partial training types only. A selector that "
+            "matches no module fails the job."
+        ),
+    )
+    unfreeze_modules: list[ModuleSelector] | None = Field(
+        default=None,
+        description=(
+            "Modules to make trainable, each with everything under it. Wins over freeze_modules and over the "
+            "frozen vision tower of vision-language jobs. Partial training types only."
+        ),
+    )
 
     @model_validator(mode="after")
     def _training_type_fields(self) -> Self:
-        if self.training_type == "distillation" and not self.teacher_model:
-            raise ValueError("teacher_model is required when training_type is distillation")
-        if self.training_type == "distillation" and self.recipe not in ("auto", "sft"):
+        training_type = TrainingType(self.training_type)
+        if training_type.is_distillation and not self.teacher_model:
+            raise ValueError(f"teacher_model is required when training_type is {self.training_type}")
+        if training_type.is_distillation and self.recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
         if self.finetuning_type.startswith("lora") and self.lora is None:
             self.lora = LoRAParams()
+        has_selectors = bool(self.freeze_modules or self.unfreeze_modules)
+        if training_type.is_partial and not has_selectors:
+            raise ValueError(f"training_type {self.training_type} needs freeze_modules or unfreeze_modules")
+        if has_selectors and not training_type.is_partial:
+            raise ValueError(
+                "freeze_modules and unfreeze_modules need training_type partial_sft or partial_distillation, "
+                f"not {self.training_type}"
+            )
         return self
 
 
@@ -330,6 +458,15 @@ RETRIEVAL_BATCH_DEFAULTS: dict[str, tuple[int, int]] = {
     "bi_encoder": (256, 8),
     "cross_encoder": (128, 8),
 }
+
+# Applied by ``with_resolved_recipe`` when the request leaves ``optimizer.learning_rate`` unset,
+# and published on ``AutomodelJobInput`` for Studio. A full-weight run updates every weight, so
+# it takes a smaller step than LoRA; the retrieval recipes use their own rate whatever the type.
+AUTOMODEL_LEARNING_RATE_DEFAULTS: list[LearningRateDefault] = [
+    {"when": {"training.recipe": "bi_encoder"}, "value": 1e-5},
+    {"when": {"training.recipe": "cross_encoder"}, "value": 3e-6},
+    {"when": {"training.finetuning_type": "all_weights"}, "value": 5e-6},
+]
 
 
 class BatchSpec(AutomodelSchema):
@@ -413,6 +550,8 @@ class OutputResponse(AutomodelSchema):
 class AutomodelJobInput(AutomodelSchema):
     """POST body / CLI JSON."""
 
+    model_config = ConfigDict(json_schema_extra=learning_rate_defaults_schema_extra(AUTOMODEL_LEARNING_RATE_DEFAULTS))
+
     name: str | None = None
     model: str
     dataset: DatasetSpec
@@ -433,6 +572,11 @@ class AutomodelJobInput(AutomodelSchema):
     def reject_legacy_fields(cls, data: object) -> object:
         if isinstance(data, dict) and "output_model" in data:
             raise ValueError("spec.output_model was removed. Use spec.output instead.")
+        if _removed_export_fields(data):
+            raise ValueError(
+                "training.retrieval.export.pooling and export.normalize were removed: the ONNX graph pools the way "
+                "the model trained. Set training.retrieval.pooling and training.retrieval.normalize instead."
+            )
         return data
 
     def trains_standalone_lora_adapter(self) -> bool:
@@ -457,21 +601,24 @@ class AutomodelJobInput(AutomodelSchema):
         recipe = self.training.recipe
         if recipe == "auto" and checkpoint_head_type in ("embedding", "cross_encoder"):
             recipe = "bi_encoder" if checkpoint_head_type == "embedding" else "cross_encoder"
-        if self.training.training_type == "distillation" and recipe not in ("auto", "sft"):
+        if TrainingType(self.training.training_type).is_distillation and recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
 
         training = self.training.model_copy(update={"recipe": recipe})
+        learning_rate = match_learning_rate_default(
+            AUTOMODEL_LEARNING_RATE_DEFAULTS,
+            {"training.recipe": recipe, "training.finetuning_type": training.finetuning_type},
+        )
         if recipe == "bi_encoder":
-            learning_rate, warmup_steps = 1e-5, 5
+            warmup_steps = 5
             global_batch_size, micro_batch_size = RETRIEVAL_BATCH_DEFAULTS["bi_encoder"]
         elif recipe == "cross_encoder":
-            learning_rate, warmup_steps = 3e-6, 100
+            warmup_steps = 100
             global_batch_size, micro_batch_size = RETRIEVAL_BATCH_DEFAULTS["cross_encoder"]
         else:
-            # A full-weight run updates every weight, so it takes a smaller step than LoRA.
             optimizer = self.optimizer
-            if training.finetuning_type == "all_weights" and "learning_rate" not in optimizer.model_fields_set:
-                optimizer = optimizer.model_copy(update={"learning_rate": 5e-6})
+            if learning_rate is not None and "learning_rate" not in optimizer.model_fields_set:
+                optimizer = optimizer.model_copy(update={"learning_rate": learning_rate})
             return self.model_copy(update={"training": training, "optimizer": optimizer})
 
         batch_updates: dict[str, int] = {}
@@ -481,7 +628,7 @@ class AutomodelJobInput(AutomodelSchema):
             batch_updates["micro_batch_size"] = micro_batch_size
 
         optimizer_updates: dict[str, float | int] = {}
-        if "learning_rate" not in self.optimizer.model_fields_set:
+        if learning_rate is not None and "learning_rate" not in self.optimizer.model_fields_set:
             optimizer_updates["learning_rate"] = learning_rate
         if "warmup_steps" not in self.optimizer.model_fields_set:
             optimizer_updates["warmup_steps"] = warmup_steps
@@ -517,13 +664,20 @@ class AutomodelJobOutput(AutomodelSchema):
     @model_validator(mode="before")
     @classmethod
     def drop_legacy_fields(cls, data: object) -> object:
-        """Drop ``dataset.validation`` from jobs stored before it was removed, so they still render.
+        """Drop fields from jobs stored before they were removed, so those jobs still render.
 
-        :class:`AutomodelJobInput` still rejects it: the dataset fileset holds the validation files.
+        :class:`AutomodelJobInput` still rejects them: ``dataset.validation`` (the dataset fileset holds
+        the validation files) and ``training.retrieval.export.pooling``/``normalize`` (ONNX pools the
+        way the model trained).
         """
         if isinstance(data, dict) and isinstance(data.get("dataset"), dict) and "validation" in data["dataset"]:
             dataset = {key: value for key, value in data["dataset"].items() if key != "validation"}
-            return {**data, "dataset": dataset}
+            data = {**data, "dataset": dataset}
+        if isinstance(data, dict) and _removed_export_fields(data):
+            training = data["training"]
+            retrieval = training["retrieval"]
+            export = {key: value for key, value in retrieval["export"].items() if key not in _REMOVED_EXPORT_FIELDS}
+            data = {**data, "training": {**training, "retrieval": {**retrieval, "export": export}}}
         return data
 
     def validate_for_training(self) -> None:

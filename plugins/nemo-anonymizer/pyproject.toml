@@ -9,7 +9,6 @@ requires-python = ">=3.11,<3.15"
 authors = [{ name = "NVIDIA", email = "nemo@nvidia.com" }]
 dependencies = [
     "nemo-helix-plugin",
-    "nemo-helix",
     "nemo-anonymizer==0.4.0",
     "data-designer==0.9.7",
     "data-designer-nemo",
@@ -55,7 +54,6 @@ packages = ["src/nemo_anonymizer_plugin"]
 
 
 [tool.uv.sources]
-nemo-helix = { workspace = true }
 nemo-helix-plugin = { workspace = true }
 data-designer-nemo = { workspace = true }
 

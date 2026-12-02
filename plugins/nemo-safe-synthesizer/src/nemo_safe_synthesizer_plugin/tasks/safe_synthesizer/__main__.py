@@ -27,8 +27,8 @@ from datasets import Dataset, DatasetDict, load_dataset
 from filesets import FilesetFileSystem, parse_fileset_ref
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client_provider import get_nemo_client
-from nemo_helix_plugin.config import get_platform_config
 from nemo_helix_plugin.files.client import FilesClient
+from nemo_helix_plugin.job_results import job_storage_context_from_env
 from nemo_helix_plugin.job_usage import HelixJobUsageReporter
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.constants import (
@@ -153,12 +153,13 @@ def upload_results(result: SafeSynthesizerResults, adapter_path: Path | None = N
 
     workspace = os.environ.get(NEMO_JOB_WORKSPACE_ENVVAR, "default")
     client = get_nemo_client()
-    fileset_name = f"job-results-{job_id}"
+    fileset_name, artifact_base_path = job_storage_context_from_env()
+    results_path = f"{artifact_base_path}/results/{attempt_id}" if artifact_base_path else f"results/{attempt_id}"
     file_manager = FilesetFileManager(
         workspace=workspace,
         fileset_name=fileset_name,
         filesystem=FilesetFileSystem(client=FilesClient.from_client(client)),
-        ensure_fileset_exists=True,
+        ensure_fileset_exists=False,
     )
     file_manager.validate_storage()
 
@@ -179,25 +180,25 @@ def upload_results(result: SafeSynthesizerResults, adapter_path: Path | None = N
             raise ValueError("Safe Synthesizer did not produce synthetic data")
         result_csv_path = temp_path / "result.csv"
         result.synthetic_data.to_csv(result_csv_path, index=False)
-        artifact_url = file_manager.upload(result_csv_path, f"results/{attempt_id}/synthetic-data")
+        artifact_url = file_manager.upload(result_csv_path, f"{results_path}/synthetic-data")
         _create_job_result(client, workspace, job_id, attempt_id, "synthetic-data", artifact_url)
 
         summary_json_path = temp_path / "summary.json"
         with open(summary_json_path, "w", encoding="utf-8") as f:
             json.dump(result.summary.model_dump(), f)
-        artifact_url = file_manager.upload(summary_json_path, f"results/{attempt_id}/summary")
+        artifact_url = file_manager.upload(summary_json_path, f"{results_path}/summary")
         _create_job_result(client, workspace, job_id, attempt_id, "summary", artifact_url)
 
         if result.evaluation_report_html:
             report_html_path = temp_path / "report.html"
             with open(report_html_path, "w", encoding="utf-8") as f:
                 f.write(result.evaluation_report_html)
-            artifact_url = file_manager.upload(report_html_path, f"results/{attempt_id}/evaluation-report")
+            artifact_url = file_manager.upload(report_html_path, f"{results_path}/evaluation-report")
             _create_job_result(client, workspace, job_id, attempt_id, "evaluation-report", artifact_url)
 
     if adapter_path is not None and adapter_path.exists():
         embed_run_config_in_adapter(adapter_path)
-        artifact_url = file_manager.upload(adapter_path, f"results/{attempt_id}/adapter")
+        artifact_url = file_manager.upload(adapter_path, f"{results_path}/adapter")
         _create_job_result(client, workspace, job_id, attempt_id, "adapter", artifact_url)
 
 
@@ -335,10 +336,6 @@ def run_config(
             original_max_retries = http_backoff.__kwdefaults__.get("max_retries")
             http_backoff.__kwdefaults__["max_retries"] = 0
 
-        if not enable_synthesis:
-            job_config.config.data.holdout = 0
-            job_config.config.data.max_holdout = 0
-
         if enable_synthesis and is_adapter_reuse_requested(job_config):
             location = adapter_location or job_config.config.training.pretrained_model
             return run_generation_from_prior_adapter(
@@ -350,9 +347,17 @@ def run_config(
 
         nss_config = job_config.config
         if not enable_synthesis:
-            nss_config = nss_config.model_copy(deep=True)
-            if "dataset.size" not in nss_config.preflight.disabled_checks:
-                nss_config.preflight.disabled_checks.append("dataset.size")
+            disabled_checks = list(nss_config.preflight.disabled_checks)
+            if "dataset.size" not in disabled_checks:
+                disabled_checks.append("dataset.size")
+            # Auto-config resolution rebuilds from exclude_unset=True. Patch both
+            # sections explicitly so overrides survive even with a sparse spec.
+            nss_config = nss_config.with_config_patch(
+                {
+                    "data": {"holdout": 0, "max_holdout": 0},
+                    "preflight": {"disabled_checks": disabled_checks},
+                }
+            )
 
         ss: SafeSynthesizer = SafeSynthesizer(config=nss_config, save_path=save_path).with_data_source(data_source)
         if enable_synthesis:
@@ -385,17 +390,13 @@ def run_from_env() -> None:
     initialize_observability()
     workspace = os.environ.get(NEMO_JOB_WORKSPACE_ENVVAR, "default")
     client = get_nemo_client()
-    files_url = get_platform_config().get_service_url("files")
-    if files_url:
-        logger.info("Initializing model weights from Files API...")
-        results = init_models_sync(files_api_url=files_url)
-        failed = [m for m, success in results.items() if not success]
-        if failed:
-            logger.warning("Some models failed to download: %s", failed)
-        else:
-            logger.info("Successfully initialized %d model(s)", len(results))
+    logger.info("Initializing model weights from Files API...")
+    results = init_models_sync()
+    failed = [m for m, success in results.items() if not success]
+    if failed:
+        logger.warning("Some models failed to download: %s", failed)
     else:
-        logger.debug("Files API URL not configured, skipping model initialization")
+        logger.info("Successfully initialized %d model(s)", len(results))
 
     _setup_classify_endpoint()
 

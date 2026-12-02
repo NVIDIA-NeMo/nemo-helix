@@ -135,8 +135,8 @@ files-service = [
   "pandas>=1.5.3",
   "filesets",
   "opentelemetry-proto>=1.28.2",
-  "aioboto3>=15.5.0",
-  "types-aioboto3[s3]>=15.5.0",
+  "aiobotocore>=3.8.0,<4",
+  "types-aiobotocore[s3]>=3.8.0",
   "dulwich>=1.2.20",
 ]
 
@@ -160,7 +160,7 @@ garak-service = [
 guardrails-service = [
   "fastapi>=0.109.0",
   "fsspec>=2024.10.0",
-  "nemoguardrails[tracing]==0.23.0",
+  "nemoguardrails[tracing]==0.24.1",
   "openai>=1.61.0",
   "opentelemetry-distro>=0.64b0",
   "opentelemetry-exporter-otlp>=1.22.0",
@@ -184,8 +184,8 @@ guardrails-service = [
 # Generated from [tool.bundle-package]; do not edit by hand.
 harbor = [
   "nemo-helix[nhx-evals-sdk]",
-  "harbor>=0.23,<0.25",
-  "nemo-fabric[harbor]>=0.5.0,<0.6.0",
+  "harbor>=0.24,<0.25",
+  "nemo-fabric[harbor]>=0.7.0,<0.8.0",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -228,7 +228,7 @@ jobs-service = [
   "uvicorn>=0.34.0",
   "pydantic-settings>=2.8.1",
   "docker>=7.1.0",
-  "kubernetes>=30.1.0",
+  "kubernetes>=30.1.0,<37",
   "sqlmodel>=0.0.22",
   "base58>=2.1.1",
   "pyyaml>=6.0.2",
@@ -269,6 +269,7 @@ nemo-agent-optimization-plugin = [
 
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-agents-plugin = [
+  "nemo-helix-ext",
   "nemo-helix-plugin",
   "nemo-deployments-plugin",
   "nemo-agent-config-example-email-security-triage",
@@ -279,53 +280,58 @@ nemo-agents-plugin = [
   "nvidia-nat-eval>=1.9.0a20260811,<1.10",
   "nvidia-nat-opentelemetry>=1.9.0a20260811,<1.10",
   "langchain-aws==1.1.0",
-  "boto3>=1.40.46,<1.40.62",
-  "botocore>=1.40.46,<1.40.62",
+  "boto3>=1.43.3,<1.44",
+  "botocore>=1.43.3,<1.44",
+  "base58>=2.1.1",
   "httpx>=0.27",
   "pyyaml>=6.0",
   "jsonschema>=4.23.0",
   "referencing>=0.28.4",
   "jinja2>=3.1",
   "python-on-whales>=0.60",
-  "nemo-fabric[relay,streaming]>=0.5.0,<0.6.0",
-  "nemo-fabric-adapters-claude>=0.5.0,<0.6.0",
-  "nemo-fabric-adapters-codex>=0.5.0,<0.6.0",
-  "nemo-fabric-adapters-deepagents>=0.5.0,<0.6.0",
-  "nemo-fabric-adapters-mini-swe-agent>=0.5.0,<0.6.0",
-  "nemo-fabric-adapters-nooa>=0.5.0,<0.6.0; python_version >= '3.12' and python_version < '3.14'",
-  "nemo-fabric-adapters-remote-agent>=0.5.0,<0.6.0",
-  "nemo-fabric-adapters-hermes>=0.5.0,<0.6.0; python_version < '3.14'",
+  "nemo-fabric[relay,streaming]>=0.7.0,<0.8.0",
+  "nemo-fabric-adapter-catalog>=0.7.0,<0.8.0",
+  "nemo-relay==0.11.0",
+  "nemo-fabric-adapters-claude>=0.7.0,<0.8.0",
+  "nemo-fabric-adapters-codex>=0.7.0,<0.8.0",
+  "nemo-fabric-adapters-deepagents>=0.7.0,<0.8.0",
+  "nemo-fabric-adapters-mini-swe-agent>=0.7.0,<0.8.0",
+  "nemo-fabric-adapters-nooa>=0.7.0,<0.8.0; python_version >= '3.12' and python_version < '3.14'",
+  "nemo-fabric-adapters-remote-agent>=0.7.0,<0.8.0",
+  "nemo-fabric-adapters-hermes>=0.7.0,<0.8.0; python_version < '3.14'",
   "mcp>=1.28.1,<2",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-agents-plugin-claude = [
   "nemo-helix[nemo-agents-plugin]",
-  "nemo-fabric-adapters-claude[harness]>=0.5.0,<0.6.0",
+  "nemo-fabric-adapters-claude[harness]>=0.7.0,<0.8.0",
+  "nemo-relay-cli-bin>=0.11.0,<0.12",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-agents-plugin-codex = [
   "nemo-helix[nemo-agents-plugin]",
-  "nemo-fabric-adapters-codex[harness]>=0.5.0,<0.6.0",
+  "nemo-fabric-adapters-codex[harness]>=0.7.0,<0.8.0",
+  "nemo-relay-cli-bin>=0.11.0,<0.12",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-agents-plugin-deepagents = [
   "nemo-helix[nemo-agents-plugin]",
-  "nemo-fabric-adapters-deepagents[harness]>=0.5.0,<0.6.0",
+  "nemo-fabric-adapters-deepagents[harness]>=0.7.0,<0.8.0",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-agents-plugin-mini-swe-agent = [
   "nemo-helix[nemo-agents-plugin]",
-  "nemo-fabric-adapters-mini-swe-agent[harness]>=0.5.0,<0.6.0",
+  "nemo-fabric-adapters-mini-swe-agent[harness]>=0.7.0,<0.8.0",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-agents-plugin-nooa = [
   "nemo-helix[nemo-agents-plugin]",
-  "nemo-fabric-adapters-nooa[harness]>=0.5.0,<0.6.0; python_version >= '3.12' and python_version < '3.14'",
+  "nemo-fabric-adapters-nooa[harness]>=0.7.0,<0.8.0; python_version >= '3.12' and python_version < '3.14'",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -351,6 +357,13 @@ nemo-automodel-plugin = [
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
+nemo-bedrock-plugin = [
+  "httpx>=0.27.0,<1",
+  "nemo-helix-plugin",
+  "pydantic>=2.0.0",
+]
+
+# Generated from [tool.bundle-package]; do not edit by hand.
 nemo-builder-plugin = [
   "nemo-helix-plugin",
   "pydantic>=2.0.0",
@@ -364,10 +377,10 @@ nemo-compass-plugin = [
   "fastapi>=0.115",
   "httpx",
   "nemo-compass==0.2.0; python_version < '3.14'",
-  "nemo-fabric-adapter-contract>=0.5.0,<0.6.0",
-  "nemo-fabric-adapters-common>=0.5.0,<0.6.0",
+  "nemo-fabric-adapter-contract>=0.7.0,<0.8.0",
+  "nemo-fabric-adapters-common>=0.7.0,<0.8.0",
   "nemo-helix-plugin",
-  "nemo-relay>=0.9.3,<0.10",
+  "nemo-relay>=0.11.0,<0.12",
   "nooa>=0.0.10,<0.0.11",
   "opentelemetry-exporter-otlp>=1.42.1",
   "opentelemetry-sdk>=1.42.1",
@@ -413,6 +426,7 @@ nemo-evals-plugin = [
   "nemo-builder-plugin",
   "nhx-evals-sdk[harbor]",
   "nemo-helix-plugin",
+  "nhx-sandbox",
   "opentelemetry-proto>=1.27.0",
   "pydantic>=2.12.0",
   "typer>=0.20.0",
@@ -431,7 +445,7 @@ nemo-garak-plugin = [
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-guardrails-plugin = [
   "nemo-helix-plugin",
-  "nemoguardrails[tracing]==0.23.0",
+  "nemoguardrails[tracing]==0.24.1",
   "langchain>=1.3.14",
   "langchain-community>=0.3.31,<0.4",
   "langchain-core>=1.4.9",
@@ -466,9 +480,17 @@ nemo-helix-plugin = [
   "openai>=1.109.1",
   "pydantic>=2.12.0",
   "pydantic-settings>=2.8.1",
-  "pyjwt>=2.13.0",
+  "pyjwt>=2.15.1",
   "pyyaml>=6.0.2",
   "typer>=0.20.0,<0.26",
+  "uvicorn>=0.32.1",
+]
+
+# Generated from [tool.bundle-package]; do not edit by hand.
+nemo-ngc-plugin = [
+  "httpx>=0.27.0,<1",
+  "nemo-helix-plugin",
+  "pydantic>=2.0.0",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -504,7 +526,7 @@ nemo-safe-synthesizer-plugin = [
   "gunicorn>=23.0.0",
   "httpx>=0.27.2",
   "nemo-helix-plugin",
-  "nemo-safe-synthesizer==0.1.15",
+  "nemo-safe-synthesizer==0.1.17",
   "pydantic[email]>=2.9.2",
   "pydantic-settings>=2.2.1",
   "python-multipart~=0.0.9",
@@ -546,7 +568,7 @@ nhx-common = [
   "sqlalchemy>=2.0.0",
   "huggingface-hub>=1.0.1,<2.0.0",
   "hvac>=2.3.0",
-  "kubernetes>=30.1.0",
+  "kubernetes>=30.1.0,<37",
   "prometheus-fastapi-instrumentator>=8.0.2",
   "opentelemetry-exporter-prometheus>=0.64b0",
   "opentelemetry-processor-baggage>=0.64b0",
@@ -560,7 +582,7 @@ nhx-common = [
   "prometheus-client>=0.23.0",
   "structlog>=24.1.0",
   "nvidia-ml-py>=13.0.0",
-  "pyjwt[crypto]>=2.13.0",
+  "pyjwt[crypto]>=2.15.1",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -578,7 +600,7 @@ nhx-customization-common = [
 # Generated from [tool.bundle-package]; do not edit by hand.
 nhx-evals-sdk = [
   "pydantic>=2.10.6",
-  "nemo-sandboxed-gym==0.1.0",
+  "nemo-sandboxed-gym==0.2.0",
   "jinja2>=3.1.6",
   "jsonschema>=4.23.0",
   "jsonpath-ng>=1.7.0",
@@ -592,10 +614,15 @@ nhx-evals-sdk = [
   "langchain-community>=0.3.31,<0.4",
   "langchain-openai>=1.3.5",
   "langchain-nvidia-ai-endpoints>=1.4.3,<2.0.0",
-  "nemo-relay>=0.9.3,<0.10",
-  "nemo-fabric>=0.5.0,<0.6.0",
+  "nemo-relay>=0.11.0,<0.12",
+  "nemo-fabric>=0.7.0,<0.8.0",
   "opentelemetry-proto>=1.27.0",
   "pytrec-eval-terrier==0.5.10",
+]
+
+# Generated from [tool.bundle-package]; do not edit by hand.
+nhx-sandbox = [
+  "pydantic>=2.10.0",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -613,6 +640,7 @@ plugins = [
     "nemo-helix[nemo-agents-plugin]",
     "nemo-helix[nemo-anonymizer-plugin]",
     "nemo-helix[nemo-automodel-plugin]",
+    "nemo-helix[nemo-bedrock-plugin]",
     "nemo-helix[nemo-builder-plugin]",
     "nemo-helix[nemo-compass-plugin]",
     "nemo-helix[nemo-customizer-plugin]",
@@ -621,6 +649,7 @@ plugins = [
     "nemo-helix[nemo-evals-plugin]",
     "nemo-helix[nemo-garak-plugin]",
     "nemo-helix[nemo-guardrails-plugin]",
+    "nemo-helix[nemo-ngc-plugin]",
     "nemo-helix[nemo-optimization-plugin]",
     "nemo-helix[nemo-rl-plugin]",
     "nemo-helix[nemo-safe-synthesizer-plugin]",
@@ -702,9 +731,13 @@ fileset-seed-datasets = "data_designer_nemo.plugins:fileset_seed_datasets_plugin
 nemo_agents_files_telemetry = "nemo_agents_plugin.telemetry.files_service_exporter"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
+[project.entry-points."nemo.agents.plugin-managed-agent-types"]
+"compass.analyst" = "nemo_compass_plugin.analyst:CompassAnalyst"
+
+# Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.agents.post_run_actions"]
 "agents.noop" = "nemo_agents_plugin.jobs.post_run_actions:NoopPostRunAction"
-"insights.analysis" = "nemo_compass_plugin.post_run_actions:CompassAnalysisAction"
+"compass.save-insights" = "nemo_compass_plugin.post_run_actions:SaveInsightsAction"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.cli"]
@@ -737,6 +770,7 @@ agents-deployment = "nemo_agents_plugin.runner.controller:AgentDeploymentControl
 compass-analysis = "nemo_compass_plugin.controller:CompassAnalysisController"
 deployments = "nemo_deployments_plugin.controller:DeploymentsController"
 evals-taskset-runs = "nemo_evals.taskset_runs.controller:EvaluatorRunController"
+builder-settle = "nemo_builder_plugin.controller:SettleController"
 builder-queue = "nemo_builder_plugin.controller:BuildQueueController"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
@@ -774,6 +808,7 @@ nemo-evals-trial-recording = "nemo_evals.gateway.middleware.trial_recording:Tria
 "agents.execute" = "nemo_agents_plugin.jobs.execute:ExecuteAgentJob"
 "agents.package-agent" = "nemo_agents_plugin.jobs.package_agent:PackageAgentJob"
 "customization.automodel.jobs" = "nemo_automodel_plugin.jobs.jobs:AutomodelJob"
+"customization.automodel.merge" = "nemo_automodel_plugin.jobs.merge:AutomodelMergeJob"
 "customization.rl.jobs" = "nemo_rl_plugin.jobs.jobs:RlJob"
 "customization.unsloth.jobs" = "nemo_unsloth_plugin.jobs.jobs:UnslothJob"
 "safe-synthesizer.generate" = "nemo_safe_synthesizer_plugin.jobs.generate:GenerateJob"
@@ -788,6 +823,11 @@ nemo-evals-trial-recording = "nemo_evals.gateway.middleware.trial_recording:Tria
 # Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.logging_provider"]
 platform = "nhx.common.observability.task_logging:HelixTaskLoggingProvider"
+
+# Generated from [tool.bundle-package]; do not edit this table by hand.
+[project.entry-points."nemo.models.metadata_sources"]
+bedrock = "nemo_bedrock_plugin.metadata:BedrockMetadataSource"
+ngc = "nemo_ngc_plugin.metadata:NgcMetadataSource"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.optimization.backends"]
@@ -887,6 +927,7 @@ nemo-helix-plugin = { source = "../../packages/nemo_helix_plugin/src/nemo_helix_
 # workspace venv only exposes one `nemo`; the wrapper publishes the public names.
 nemo-helix-ext = { source = "../../packages/nemo_helix_ext/src/nemo_helix_ext", module = "nemo_helix_ext", inherit = { "entry-points" = ["nemo.*"] }, scripts = [{ name = "nemo", value = "nemo_helix_ext.cli.app:cli" }, { name = "nhx", value = "nemo_helix_ext.cli.app:cli" }], force_include = { "../../../../docs" = "nemo_helix_ext/cli/docs" } }
 filesets = { source = "../../packages/filesets/src/filesets", module = "filesets" }
+nhx-sandbox = { source = "../../packages/nhx_sandbox/src/nhx_sandbox", module = "nhx_sandbox" }
 nhx-evals-sdk = { source = "../../packages/nhx_evals_sdk/src/nhx_evals_sdk", module = "nhx_evals_sdk", inherit = { "optional-dependencies" = ["harbor"] } }
 data-designer-nemo = { source = "../../packages/data_designer_nemo/src/data_designer_nemo", module = "data_designer_nemo" }
 nhx-platform-runner = { source = "../../packages/nhx_platform_runner/src/nhx/platform_runner", module = "nhx/platform_runner", deps_group = "services" }
@@ -916,6 +957,8 @@ nemo-guardrails-plugin = { source = "../../plugins/nemo-guardrails/src/nemo_guar
 nemo-rl-plugin = { source = "../../plugins/nemo-rl/src/nemo_rl_plugin", module = "nemo_rl_plugin", inherit = { "entry-points" = ["nemo.*"] } }
 nemo-safe-synthesizer-plugin = { source = "../../plugins/nemo-safe-synthesizer/src/nemo_safe_synthesizer_plugin", module = "nemo_safe_synthesizer_plugin", inherit = { "entry-points" = ["nemo.*"] } }
 nemo-switchyard-plugin = { source = "../../plugins/nemo-switchyard/src/nemo_switchyard", module = "nemo_switchyard", inherit = { "entry-points" = ["nemo.*"] }, deps_group = "nemo-switchyard" }
+nemo-bedrock-plugin = { source = "../../plugins/nemo-bedrock/src/nemo_bedrock_plugin", module = "nemo_bedrock_plugin", inherit = { "entry-points" = ["nemo.*"] } }
+nemo-ngc-plugin = { source = "../../plugins/nemo-ngc/src/nemo_ngc_plugin", module = "nemo_ngc_plugin", inherit = { "entry-points" = ["nemo.*"] } }
 nemo-unsloth-plugin = { source = "../../plugins/nemo-unsloth/src/nemo_unsloth_plugin", module = "nemo_unsloth_plugin", inherit = { "entry-points" = ["nemo.*"] } }
 
 # Core services

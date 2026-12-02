@@ -30,12 +30,35 @@ reusable actions, and supporting docs.
   On successful `main` pushes, it also sends a completion event to an external
   CI consumer.
 
+  Go tests discover every checked-in `go.mod` and run each module in a parallel
+  matrix job with the race detector and `go vet`. The matrix runs for Go source,
+  module, test-data, toolchain, or Go CI changes and is included in the final
+  `CI status` gate.
+
+  Python integration tests run in four duration-balanced groups, `shard-1` to
+  `shard-4`, with four xdist workers each. Path prefixes assign tests to groups;
+  the names are neutral because a balanced split mixes unrelated paths. A group
+  collects only its own files that can hold integration tests, and runs its
+  slowest tests first. Reports and crash dumps are separate per group; the
+  coverage comment combines raw data from every group and fails when one is
+  missing.
+
+  Local `make test-integration` still runs the entire suite. To select a group,
+  use `make test-integration PYTEST_EXTRA=--integration-group=shard-1` (through
+  `shard-4`). Allocation lives in `tests/integration_groups.py`. Grouping does not
+  change whether integration tests block merges or introduce retries.
+
   The final `ci-status` job is the merge gate for this workflow. Repository
   branch protection or rulesets should require `CI status`, not the individual
   test jobs. The job checks every job listed in its `needs` and passes only
   when each one is `success` or `skipped`, which lets path-filtered jobs remain
   optional. When adding a new CI job that should block merges, add it to
   `ci-status.needs`.
+
+- `e2e.yaml`
+  Independent Kind, Python, auth-IDP runtime, and Studio E2E suites with their
+  CPU image build and policy prerequisites. Runs on `main` pushes, labeled
+  same-repository PRs, or manual dispatch; not part of the required CI gate.
 
 - `security.yaml`
   Security workflow. It runs TruffleHog secrets scanning and CodeQL analysis on
@@ -66,6 +89,55 @@ reusable actions, and supporting docs.
 - `release-smoke.yaml`
   Verifies published charts, containers and wheels. Timestamped RC charts map
   to `.dev` wheels; numbered prereleases such as `1.0.0-rc1` remain distinct.
+
+## Post-merge image and end-to-end checks
+
+`e2e.yaml` runs the E2E suite on pushes to `main`, explicit PR opt-in, and
+`workflow_dispatch`. It does not run for merge groups or use path filters.
+Manual runs retain the `image_tag` and `publish` inputs.
+
+For PRs to `main` or `release/*`, maintainers can opt in by adding **`e2e`** to a
+**non-draft, same-repository PR**. Forks and missing/invalid PR context cannot opt
+in. PR runs are triggered only by label additions, checking current labels and
+draft status. New commits, reopening, and readiness changes do not rerun E2E;
+remove and reapply `e2e` to test a newer commit or a previously draft PR.
+Unlabeling or converting to draft does not cancel an existing run. No
+`pull_request_target` or new permissions are used.
+
+The label enables CPU image publication, all Kind suites (including builder
+with auth off and on), Authentik/ZITADEL runtime tests and their static
+prerequisites, both Python e2e jobs, and Studio
+UI E2E tests. Policy-WASM is built within the E2E workflow, and successful
+published image prerequisites remain enforced. E2E jobs no longer participate
+in the required `CI status` aggregate; auth-IDP static tests remain in CI too.
+
+CI builds the API, task, tooling, and Gym host image families independently
+when their inputs change or on manual dispatch. These jobs feed the required
+`CI status` check and the main-push image failure notification. CI, E2E, and
+nightly taskset runs share the same build workflow and image tags. CI owns
+registry cache writes. E2E and nightly builds import the cache.
+Fork PRs build locally without publishing; same-repository PRs, merge groups,
+and `main` pushes retain publication. Manual CI publication requires
+`publish: true`, and `image_tag` can override the default commit-SHA tag.
+
+Separate garak and Safe Synthesizer image builds are not enabled by the label.
+Docker source-image smoke remains manual-only. Manual
+`publish: false` still skips tests needing published images. These opt-in checks
+are expensive and execute trusted PR code; apply the label deliberately.
+
+Lint, unit tests, integration tests, wheel build/install checks, Helm validation,
+and Docker bake-graph validation stay pre-merge. Printing the bake graph does
+not build an image. Integration required-check policy is unchanged.
+
+On automatic `main` runs, `Post-merge image status` reports CI's CPU smoke,
+garak, and Safe Synthesizer image builds and prerequisites through the existing
+`SLACK_ALERTS_WEBHOOK`. It no longer observes E2E results across workflows.
+`Post-merge E2E status` independently waits for every E2E job and prerequisite,
+then uses the same helper and webhook to send one failure alert per E2E run.
+Both notifications include failed/cancelled jobs, the commit, and a diagnostics
+link; success/skipped results do not alert. Missing webhooks or failed delivery
+fail the notification job rather than silently dropping alerts. PR and manual
+E2E runs do not send Slack alerts.
 
 ## GitHub Apps
 

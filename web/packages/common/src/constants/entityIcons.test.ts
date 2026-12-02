@@ -20,6 +20,12 @@ const INTENTIONAL_ALIASES: Record<string, string> = {
   // A config and its tests are one thing to the user.
   guardrailChecks: 'guardrails',
   recentJobs: 'jobs',
+  // Files and their containing fileset share the mapped folder glyph.
+  filesetFiles: 'filesets',
+  // A job's output is read as part of the job.
+  dataDesignerJobOutput: 'dataDesignerJobs',
+  // A study's trials are read as part of the study, not as a separate thing.
+  optimizationTrials: 'agentOptimizations',
 };
 
 describe('ENTITY_ICONS', () => {

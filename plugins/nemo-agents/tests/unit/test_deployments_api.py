@@ -316,6 +316,18 @@ class TestCreateDeployment:
         )
         assert "functions" not in created_deployment.config
         assert "workflow" not in created_deployment.config
+        assert created_deployment.gateway_read_timeout_seconds is None
+
+    @pytest.mark.parametrize("timeout", [0, 1.5, True, pytest.param(10**309, id="transport-overflow")])
+    def test_create_rejects_invalid_gateway_read_timeout(self, timeout: object) -> None:
+        entities = AsyncMock()
+        response = _test_client(entities).post(
+            "/apis/agents/v2/workspaces/default/deployments",
+            json={"agent": "fabric-agent", "gateway_read_timeout_seconds": timeout},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"][-1] == "gateway_read_timeout_seconds"
+        entities.create.assert_not_awaited()
 
     @pytest.mark.parametrize("use_reference", [False, True])
     def test_create_snapshots_image_entrypoint_mode(self, use_reference: bool) -> None:
@@ -341,6 +353,7 @@ class TestCreateDeployment:
                 "deployment_mode": "docker",
                 "image": "" if use_reference else "hand-built-agent:latest",
                 "use_image_entrypoint": True,
+                "gateway_read_timeout_seconds": 900,
             },
         )
 
@@ -349,6 +362,7 @@ class TestCreateDeployment:
         assert created_deployment.deployment_mode == "docker"
         assert created_deployment.image == "hand-built-agent:latest"
         assert created_deployment.use_image_entrypoint is True
+        assert created_deployment.gateway_read_timeout_seconds == resp.json()["gateway_read_timeout_seconds"] == 900
 
     def test_create_rejects_a_mode_the_executor_will_not_honour(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_deployments(monkeypatch, executors={"default-exec": "docker"}, default_executor="default-exec")
@@ -1117,3 +1131,62 @@ class TestListDeploymentModes:
                 without_image = client.post("/apis/agents/v2/workspaces/default/deployments", json=request)
                 expected = 400 if availability["requires_image"] else 201
                 assert without_image.status_code == expected, (mode, without_image.text)
+
+
+@pytest.mark.parametrize("secret_ref", ["default/service-token", "service-token", "team/service-token"])
+@pytest.mark.parametrize(
+    "error_type,status_code", [(None, 201), (PluginClientNotFoundError, 404), (PermissionDeniedError, 403)]
+)
+def test_inline_provider_secret_admission(
+    monkeypatch: pytest.MonkeyPatch,
+    secret_ref: str,
+    error_type: type[PluginClientNotFoundError] | type[PermissionDeniedError] | None,
+    status_code: int,
+) -> None:
+    _configure_deployments(
+        monkeypatch, executors={"sandboxes": "openshell"}, openshell_executor="sandboxes", default_image="agent:test"
+    )
+    entity_client = AsyncMock()
+    entity_client.get.return_value = _make_agent()
+    entity_client.create.side_effect = lambda deployment: deployment
+    secrets_client = AsyncMock(spec=deployments_router_module.AsyncSecretsClient)
+    if error_type is not None:
+        secrets_client.get_secret.side_effect = error_type(
+            httpx.Response(status_code, json={"detail": "sensitive upstream detail"})
+        )
+    with patch.object(deployments_router_module.AsyncSecretsClient, "from_client", return_value=secrets_client):
+        response = _test_client(entity_client).post(
+            "/apis/agents/v2/workspaces/default/deployments",
+            json={
+                "agent": "fabric-agent",
+                "name": "fabric-dep",
+                "deployment_mode": "openshell",
+                "environment": {
+                    "environment_spec": {
+                        "settings": {
+                            "openshell": {
+                                "providers": {
+                                    "service": {
+                                        "profile": "service-read",
+                                        "credentials": {"API_TOKEN": secret_ref},
+                                    }
+                                }
+                            }
+                        },
+                    }
+                },
+            },
+        )
+    secret_workspace = "team" if secret_ref.startswith("team/") else "default"
+    secrets_client.get_secret.assert_awaited_once_with(workspace=secret_workspace, name="service-token")
+    assert response.status_code == status_code
+    if error_type is None:
+        entity_client.create.assert_awaited_once()
+        assert entity_client.create.await_args is not None
+        deployment = entity_client.create.await_args.args[0]
+        assert deployment.providers["service"].credentials == {"API_TOKEN": secret_ref}
+        assert deployment.secrets == {}
+        return
+    assert "provider secret" in response.json()["detail"]
+    assert "sensitive upstream" not in response.text
+    entity_client.create.assert_not_awaited()

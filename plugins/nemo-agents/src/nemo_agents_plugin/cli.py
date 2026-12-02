@@ -24,6 +24,8 @@ group by ``nemo-agent-optimization-plugin``, which dispatches
 **Agent Resources commands (require a running cluster):**
 
 - ``register``     — register an agent config on the platform
+- ``types``        — list installed plugin-managed agent types
+- ``create``       — create this workspace's agent of a plugin-managed agent type
 - ``list``         — list agents
 - ``get``          — get an agent by name
 - ``delete``       — delete an agent
@@ -41,8 +43,8 @@ import asyncio
 import json
 import logging
 import os
-import re
 import shlex
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Generator, Iterator, Mapping
@@ -51,14 +53,16 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from pkgutil import resolve_name
+from subprocess import run as run_command
 from time import monotonic, sleep
-from typing import Any, ClassVar, Optional, TypeVar, cast
+from typing import Annotated, Any, ClassVar, Optional, TypeVar, cast
 
 import click
 import httpx
 import typer
 import yaml
 from nemo_agents_plugin.agent_config import AgentRegistration
+from nemo_agents_plugin.cli_context_defaults import fill_context_defaults_on_submit
 from nemo_agents_plugin.deployment_routing import is_deployment_routable
 from nemo_agents_plugin.entities import (
     AGENT_SPEC_FILENAME,
@@ -75,6 +79,7 @@ from nemo_agents_plugin.entities import (
     ethos_fileset_name,
     supports_image_entrypoint,
 )
+from nemo_agents_plugin.sdk import agent_refs_filter
 from nemo_agents_plugin.session_lifecycle import session_expiration_is_due
 from nemo_agents_plugin.session_protocol import SESSION_ID_HEADER
 from nemo_helix_ext.cli.chat_tui import ExitAction, StreamingResponse, run_chat_tui
@@ -94,12 +99,29 @@ from nemo_helix_plugin.agents.types import (
     Labels,
     ListAgentsQueryParams,
     ListSessionsQueryParams,
+    PluginManagedAgentSpec,
+    PluginManagedAgentTypeInfo,
     RegisterAgentRequest,
 )
 from nemo_helix_plugin.cli import NemoCLI
 from nemo_helix_plugin.cli_codegen import handle_code_generation
 from nemo_helix_plugin.cli_confirm import confirm_destructive
+from nemo_helix_plugin.cli_error_handling import handle_errors
 from nemo_helix_plugin.cli_errors import print_http_request_error, print_http_status_error
+from nemo_helix_plugin.cli_list_jobs import (
+    LIST_JOBS_COMMAND,
+    JobFilterNameOption,
+    JobFilterOption,
+    JobFilterProjectOption,
+    JobFilterStatusOption,
+    JobSortOption,
+    PageOption,
+    PageSizeOption,
+    build_job_filter,
+    resolve_job_types,
+    run_list_jobs,
+    select_job_types,
+)
 from nemo_helix_plugin.cli_options import (
     AllPagesOption,
     EntityOutputFormat,
@@ -136,6 +158,7 @@ from nemo_helix_plugin.client.errors import (
 from nemo_helix_plugin.client.response import NemoPaginatedResponse, NemoResponse
 from nemo_helix_plugin.discovery import AGENT_CLI_GROUP, discover_entry_points
 from nemo_helix_plugin.files.client import FilesClient
+from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.refs import FilesetRef, parse_entity_ref
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from typer.main import get_command as _typer_get_command
@@ -147,12 +170,26 @@ _DEPLOYMENT_RESOLUTION_PAGE_SIZE = 100
 _LABELS_ADAPTER: TypeAdapter[dict[str, str]] = TypeAdapter(Labels)
 _T = TypeVar("_T")
 
+GatewayReadTimeoutOption = Annotated[
+    int | None,
+    typer.Option(
+        "--gateway-read-timeout-seconds", min=1, help="Maximum seconds the gateway waits between reads from the agent."
+    ),
+]
+
 _AGENT_LIST_COLUMNS = [
     Column("name"),
     Column("workspace"),
     Column("description"),
     Column("config_format"),
+    Column("plugin_managed_agent.type", header="type"),
     Column("created_at"),
+]
+_PLUGIN_MANAGED_AGENT_TYPE_COLUMNS = [
+    Column("type"),
+    Column("title"),
+    Column("run_arguments", header="run arguments"),
+    Column("agent", header="agent here"),
 ]
 _DEPLOYMENT_LIST_COLUMNS = [
     Column("name"),
@@ -310,7 +347,15 @@ class AgentsCLI(NemoCLI):
         _register_platform_commands(app)
         _register_environment_commands(app)
         _register_post_run_action_commands(app)
+        _register_plugin_managed_agent_commands(app)
+        _register_job_commands(app)
         return app
+
+    def update_job_cli(self, job_cls: type[NemoJob], group: typer.Typer) -> None:
+        # ``nemo agents execute`` fills a plugin-managed agent's hinted context
+        # defaults (e.g. models) from the CLI's configuration.
+        if job_cls.__module__ == "nemo_agents_plugin.jobs.execute" and job_cls.name == _EXECUTE_JOB_TYPE:
+            fill_context_defaults_on_submit(group)
 
 
 # ---------------------------------------------------------------------------
@@ -409,8 +454,6 @@ def _register_local_commands(app: typer.Typer) -> None:
         port: int = typer.Option(8080, "--port", "-p"),
     ) -> None:
         """Run an agent locally as a persistent FastAPI server."""
-        import subprocess
-
         config = _load_yaml(agent_config)
         if not isinstance(config, dict):
             typer.echo(f"Error: agent config {agent_config} root must be a YAML mapping.", err=True)
@@ -437,7 +480,7 @@ def _register_local_commands(app: typer.Typer) -> None:
 
         typer.echo(f"Starting agent server: {' '.join(cmd)}")
         try:
-            subprocess.run(cmd, check=True, cwd=agent_config.parent)
+            run_command(cmd, check=True, cwd=agent_config.parent)
         except subprocess.CalledProcessError as exc:
             typer.echo(f"Agent server exited with code {exc.returncode}.", err=True)
             raise typer.Exit(code=exc.returncode)
@@ -1207,6 +1250,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 "snapshotted onto the deployment at create time."
             ),
         ),
+        gateway_read_timeout_seconds: GatewayReadTimeoutOption = None,
         wait: bool = typer.Option(
             True,
             "--wait/--no-wait",
@@ -1270,6 +1314,8 @@ def _register_platform_commands(app: typer.Typer) -> None:
             payload["use_image_entrypoint"] = True
         if environment is not None:
             payload["environment"] = environment
+        if gateway_read_timeout_seconds is not None:
+            payload["gateway_read_timeout_seconds"] = gateway_read_timeout_seconds
         resp = _run_sdk(
             "POST agent API",
             lambda: _json_from_response(
@@ -1357,6 +1403,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 "an empty string to deploy with no environment."
             ),
         ),
+        gateway_read_timeout_seconds: GatewayReadTimeoutOption = None,
         wait: bool = typer.Option(
             True,
             "--wait/--no-wait",
@@ -1461,6 +1508,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
         resolved_image = _detect("image", image, default=None)
         resolved_use_entrypoint = bool(_detect("use_image_entrypoint", use_image_entrypoint, default=False))
         resolved_environment = _detect("environment", environment, default=None)
+        resolved_read_timeout = _detect("gateway_read_timeout_seconds", gateway_read_timeout_seconds, default=None)
 
         valid_modes: tuple[str, ...] = ("subprocess", *sorted(CONTAINER_DEPLOYMENT_MODES))
         if resolved_mode not in valid_modes:
@@ -1489,6 +1537,19 @@ def _register_platform_commands(app: typer.Typer) -> None:
             raise typer.Exit(code=2)
         if resolved_environment is not None and not str(resolved_environment).strip():
             resolved_environment = None
+
+        payload: dict[str, Any] = {"agent": agent, "deployment_mode": resolved_mode}
+        if name:
+            payload["name"] = name
+        if resolved_image:
+            payload["image"] = resolved_image
+        if resolved_use_entrypoint:
+            payload["use_image_entrypoint"] = True
+        if resolved_environment is not None:
+            payload["environment"] = resolved_environment
+        if resolved_read_timeout is not None:
+            payload["gateway_read_timeout_seconds"] = resolved_read_timeout
+        deployment_request = _run_sdk("Validate deployment", lambda: CreateDeploymentRequest.model_validate(payload))
 
         live = [dep for dep in existing if dep.get("status") in _LIVE_DEPLOYMENT_STATUSES]
 
@@ -1524,6 +1585,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
 
         # 6. Recreate the agent from the new config (re-uploads the ethos fileset).
+        stage = "recreate"
         try:
             _register_agent_from_validated_config(
                 name=agent,
@@ -1537,29 +1599,22 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 base_url=base_url,
             )
             typer.echo(f"Recreated agent '{agent}'.")
-        except typer.Exit:
-            _redeploy_recovery_hint(agent, agent_config, stage="recreate", workspace=workspace, labels=labels)
-            raise
 
-        # 7. Deploy the recreated agent.
-        payload: dict[str, Any] = {"agent": agent, "deployment_mode": resolved_mode}
-        if name:
-            payload["name"] = name
-        if resolved_image:
-            payload["image"] = resolved_image
-        if resolved_use_entrypoint:
-            payload["use_image_entrypoint"] = True
-        if resolved_environment is not None:
-            payload["environment"] = resolved_environment
-        try:
+            # 7. Deploy the recreated agent.
+            stage = "deploy"
             resp = _run_sdk(
                 "POST agent API",
-                lambda: _json_from_response(
-                    client.create_deployment(workspace=workspace, body=CreateDeploymentRequest.model_validate(payload))
-                ),
+                lambda: _json_from_response(client.create_deployment(workspace=workspace, body=deployment_request)),
             )
         except typer.Exit:
-            _redeploy_recovery_hint(agent, agent_config, stage="deploy", workspace=workspace, labels=labels)
+            _redeploy_recovery_hint(
+                agent,
+                agent_config,
+                stage=stage,
+                workspace=workspace,
+                labels=labels,
+                gateway_read_timeout_seconds=deployment_request.gateway_read_timeout_seconds,
+            )
             raise
 
         if not wait:
@@ -1918,6 +1973,198 @@ def _register_post_run_action_commands(app: typer.Typer) -> None:
             else _POST_RUN_ACTION_LIST_COLUMNS,
             no_truncate=_resolve_no_truncate(ctx, no_truncate),
             timestamp_format=_resolve_timestamp_format(ctx),
+        )
+
+
+#: The agents job type whose jobs record the agent they ran, in ``spec.agent_ref``.
+_EXECUTE_JOB_TYPE = "execute"
+
+
+def _register_plugin_managed_agent_commands(app: typer.Typer) -> None:
+    """Register ``types`` and ``create``, for agents of plugin-managed agent types."""
+
+    @app.command(name="types", rich_help_panel="Agent Resources")
+    @collect_warnings
+    def list_types(
+        ctx: typer.Context,
+        workspace: WorkspaceOption = None,
+        output_format: ListOutputFormatOption = None,
+        no_truncate: NoTruncateOption = None,
+        columns: OutputColumnsOption = None,
+    ) -> None:
+        """List the plugin-managed agent types installed on the platform.
+
+        Each row shows the context a run takes (optional keys in brackets) and
+        this workspace's agent of the type, if it has one. Create one with
+        `nemo agents create <type>`, then run it with `nemo agents execute --agent <name>`.
+        """
+        workspace = resolve_cli_workspace(ctx, workspace)
+        resolved_output_format = resolve_output_format(ctx, output_format)
+        check_output_columns_with_format(columns, resolved_output_format)
+        if resolved_output_format == "code":
+            handle_code_generation(
+                AgentsClient,
+                "list_plugin_managed_agent_types",
+                {"workspace": workspace},
+                resolved_output_format,
+                cli_state(ctx),
+            )
+            return
+        client = _agents_client(_resolve_base_url(), workspace)
+        types = _run_sdk("GET agent API", lambda: client.list_plugin_managed_agent_types(workspace=workspace).data())
+        rows = [type_info.model_dump(mode="json") for type_info in types]
+        if resolved_output_format in ("table", "markdown", "csv"):
+            # A readable summary of each type's context, for the formats that show columns.
+            rows = [{**row, "run_arguments": _run_arguments(type_info)} for row, type_info in zip(rows, types)]
+        format_output(
+            rows,
+            is_list=True,
+            output_format=resolved_output_format,
+            output_columns=columns
+            if columns is not None and columns.strip() != "default"
+            else _PLUGIN_MANAGED_AGENT_TYPE_COLUMNS,
+            no_truncate=_resolve_no_truncate(ctx, no_truncate),
+            timestamp_format=_resolve_timestamp_format(ctx),
+        )
+
+    @app.command(name="create", rich_help_panel="Agent Resources")
+    def create(
+        typer_ctx: typer.Context,
+        agent_type: str = typer.Argument(
+            ...,
+            metavar="TYPE",
+            help="Plugin-managed agent type ID. List the installed types with `nemo agents types`.",
+        ),
+        name: str | None = typer.Option(None, "--name", "-n", help="Agent name. Defaults to the type's default name."),
+        description: str = typer.Option("", "--description"),
+        label: list[str] = typer.Option(
+            [],
+            "--label",
+            "-l",
+            help="Agent label as KEY=VALUE, e.g. team=search. Repeatable.",
+        ),
+        workspace: WorkspaceOption = None,
+    ) -> None:
+        """Create this workspace's agent of a plugin-managed agent type.
+
+        The type supplies the agent's config, so there is nothing to write: a
+        workspace holds at most one agent of each type, and it stays current as
+        the plugin is upgraded.
+        """
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        client = _agents_client(_resolve_base_url(), workspace)
+        if name is None:
+            types = _run_sdk(
+                "GET agent API", lambda: client.list_plugin_managed_agent_types(workspace=workspace).data()
+            )
+            type_info = next((info for info in types if info.type == agent_type), None)
+            if type_info is None:
+                installed = ", ".join(info.type for info in types) or "none"
+                typer.echo(
+                    f"Error: unknown plugin-managed agent type {agent_type!r}. Installed types: {installed}.",
+                    err=True,
+                )
+                raise typer.Exit(code=1)
+            name = type_info.default_name
+        try:
+            fields: dict[str, Any] = {"name": name}
+            if description:
+                fields["description"] = description
+            if labels := _parse_labels(label):
+                fields["labels"] = labels
+            body = RegisterAgentRequest(**fields, plugin_managed_agent=PluginManagedAgentSpec(type=agent_type))
+        except ValidationError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        resp = _run_sdk(
+            "POST agent API",
+            lambda: _json_from_response(client.register_agent(workspace=workspace, body=body)),
+        )
+        typer.echo(json.dumps(resp, indent=2))
+
+
+def _run_arguments(type_info: PluginManagedAgentTypeInfo) -> str:
+    """Summarize a type's context: its keys, with optional ones in brackets."""
+    properties = type_info.context_schema.get("properties")
+    if not isinstance(properties, dict):
+        return ""
+    required = set(type_info.context_schema.get("required") or [])
+    return ", ".join(key if key in required else f"[{key}]" for key in properties)
+
+
+def _register_job_commands(app: typer.Typer) -> None:
+    """Register ``list-jobs``, replacing the generated one to add ``--agent``."""
+
+    @app.command(name=LIST_JOBS_COMMAND, rich_help_panel="Jobs")
+    @collect_warnings
+    @handle_errors
+    def list_jobs(
+        ctx: typer.Context,
+        job_type: Annotated[
+            list[str] | None,
+            typer.Option(
+                "--type",
+                "-t",
+                metavar="TYPE",
+                help="Only list jobs of this type, e.g. evaluate, execute or package-agent. Repeat for several. "
+                "Default: all.",
+            ),
+        ] = None,
+        agent: Annotated[
+            list[str] | None,
+            typer.Option(
+                "--agent",
+                "-a",
+                metavar="AGENT",
+                help="Only list runs of this agent: NAME in the listing workspace, or WORKSPACE/NAME. Repeat for "
+                "several. Lists execute jobs, the only jobs that record their agent. With --workspace -, "
+                "use WORKSPACE/NAME.",
+            ),
+        ] = None,
+        workspace: WorkspaceOption = None,
+        filter_json: JobFilterOption = None,
+        filter_name: JobFilterNameOption = None,
+        filter_project: JobFilterProjectOption = None,
+        filter_status: JobFilterStatusOption = None,
+        sort: JobSortOption = None,
+        page: PageOption = None,
+        page_size: PageSizeOption = None,
+        all_pages: AllPagesOption = False,
+        output_format: ListOutputFormatOption = None,
+        no_truncate: NoTruncateOption = None,
+        columns: OutputColumnsOption = None,
+    ) -> None:
+        """List agent jobs (evaluations, executions, packaging), newest first.
+
+        `--agent` lists an agent's runs: `nemo agents list-jobs --agent calc`.
+        """
+        collections = select_job_types(resolve_job_types(["agents"]), job_type)
+        agent_filter: dict[str, object] | None = None
+        if agent:
+            if any(collection.name != _EXECUTE_JOB_TYPE for collection in collections) and job_type:
+                raise click.BadParameter(
+                    f"only {_EXECUTE_JOB_TYPE} jobs record their agent; use --type {_EXECUTE_JOB_TYPE} or drop --type.",
+                    param_hint="'--agent'",
+                )
+            collections = [c for c in collections if c.name == _EXECUTE_JOB_TYPE]
+            try:
+                agent_filter = agent_refs_filter(agent, workspace=resolve_cli_workspace(ctx, workspace))
+            except ValueError as exc:
+                raise click.BadParameter(str(exc), param_hint="'--agent'") from exc
+        run_list_jobs(
+            ctx,
+            collections,
+            workspace=workspace,
+            query_filter=build_job_filter(
+                filter_json, name=filter_name, project=filter_project, status=filter_status, extra=agent_filter
+            ),
+            sort=sort,
+            page=page,
+            page_size=page_size,
+            all_pages=all_pages,
+            output_format=output_format,
+            no_truncate=no_truncate,
+            columns=columns,
         )
 
 
@@ -2416,8 +2663,6 @@ def _local_invoke(
     ``nemo-agents-spec-v1`` configs translate to an in-memory ``FabricConfig``
     and use Fabric's one-shot runtime lifecycle.
     """
-    import subprocess
-
     from nemo_agents_plugin.utils import temp_injected_config
 
     if input_file:
@@ -2443,7 +2688,7 @@ def _local_invoke(
         for query in queries:
             cmd = ["nat", "run", "--config_file", injected_path.name, "--input", query]
             try:
-                subprocess.run(cmd, check=True, cwd=injected_path.parent)
+                run_command(cmd, check=True, cwd=injected_path.parent)
             except subprocess.CalledProcessError as exc:
                 typer.echo(f"Error: nat run exited with code {exc.returncode}.", err=True)
                 raise typer.Exit(code=exc.returncode)
@@ -2765,7 +3010,7 @@ def _create_session_for_deployment(
         ),
     )
     try:
-        session_id = response["id"]
+        session_id = response.get("session_uuid") or response["id"]
         if not isinstance(session_id, str) or not session_id:
             raise ValueError
         created_session = AgentSession.model_validate(response)
@@ -2789,7 +3034,7 @@ def _resolve_existing_session(
         lambda: _json_from_response(client.get_session(workspace=workspace, name=session_name)),
     )
     try:
-        session_id = response["id"]
+        session_id = response.get("session_uuid") or response["id"]
         if not isinstance(session_id, str) or not session_id:
             raise ValueError
         resolved_session = AgentSession.model_validate(response)
@@ -3137,19 +3382,20 @@ _USE_IMAGE_ENTRYPOINT_MODE_ERROR = (
 
 
 def _redeploy_recovery_hint(
-    agent: str, agent_config: Path, *, stage: str, workspace: str, labels: Mapping[str, str]
+    agent: str,
+    agent_config: Path,
+    *,
+    stage: str,
+    workspace: str,
+    labels: Mapping[str, str],
+    gateway_read_timeout_seconds: int | None,
 ) -> None:
-    """Print an actionable recovery hint when redeploy fails after teardown.
-
-    Once the old agent has been deleted, a failed recreate/deploy leaves the
-    agent torn down. The config file is untouched, so the operation is safe to
-    re-run — tell the user exactly how, preserving the non-default workspace so
-    the printed command targets the same place the failed run did, and the
-    labels, which a re-run can no longer read from the deleted agent.
-    """
+    """Print a retry command with the workspace, labels, and read timeout resolved before teardown."""
     args = ["nemo", "agents", "redeploy", "--agent", agent, "--agent-config", str(agent_config)]
     if workspace != _DEFAULT_WORKSPACE:
         args += ["--workspace", workspace]
+    if gateway_read_timeout_seconds is not None:
+        args += ["--gateway-read-timeout-seconds", str(gateway_read_timeout_seconds)]
     for key, value in labels.items():
         args += ["--label", f"{key}={value}"]
     rerun = shlex.join(args)
@@ -3171,7 +3417,7 @@ def _validate_agent_config_for_register(
     command runs before it touches the API; ``redeploy`` reuses it as a
     fail-fast gate so a bad config aborts before any destructive teardown.
     """
-    from nemo_agents_plugin.utils import inject_default_model
+    from nemo_agents_plugin.utils import contains_default_model_placeholder, inject_default_model
 
     if agent_config is None:
         return {}, NEMO_AGENTS_SPEC_CONFIG_FORMAT, AgentRegistration()
@@ -3205,7 +3451,7 @@ def _validate_agent_config_for_register(
     # Resolve ${NEMO_DEFAULT_MODEL} client-side — the agents service has
     # no user context at deploy time.
     config_dict = inject_default_model(config_dict)
-    if _contains_default_model_placeholder(config_dict):
+    if contains_default_model_placeholder(config_dict):
         typer.echo(
             "Error: agent config references ${NEMO_DEFAULT_MODEL} but no "
             "default model is selected. Run `nemo setup` to pick one, or "
@@ -3352,7 +3598,9 @@ def _upload_ethos_fileset(
     fileset = ethos_fileset_name(agent_name)
     sdk = shared_cli_client(NemoClient)
     with tempfile.TemporaryDirectory(prefix=f".{agent_name}-ethos-upload-") as directory:
-        staged = Path(directory) / agent_root.name
+        # The upload uses directory contents, not its basename. A fixed child
+        # also keeps relative roots like '.' and '..' inside the temp directory.
+        staged = Path(directory) / "agent"
         staged.mkdir()
         for relative_path, content in artifacts:
             destination = staged / relative_path
@@ -3430,25 +3678,6 @@ def _load_yaml(path: Path) -> Any:
             location = f" at line {mark.line + 1}, column {mark.column + 1}"
         typer.echo(f"Error: invalid YAML in agent config {path}{location}: {problem}", err=True)
         raise typer.Exit(code=1) from error
-
-
-# Mirrors ``nemo_agents_plugin.utils._ENV_VAR_PATTERN`` semantics: matches
-# ``${NEMO_DEFAULT_MODEL}`` and bare ``$NEMO_DEFAULT_MODEL`` (with an
-# identifier-boundary lookahead so ``$NEMO_DEFAULT_MODELX`` is not matched).
-_DEFAULT_MODEL_PLACEHOLDER = re.compile(r"\$(?:\{NEMO_DEFAULT_MODEL\}|NEMO_DEFAULT_MODEL(?![A-Za-z0-9_]))")
-
-
-def _contains_default_model_placeholder(value: Any) -> bool:
-    """Return True if *value* still contains an unresolved ``NEMO_DEFAULT_MODEL`` reference."""
-    if isinstance(value, str):
-        # Honor ``$$`` escape the same way ``expand_env_vars`` does.
-        protected = value.replace("$$", "\0DOLLAR\0")
-        return _DEFAULT_MODEL_PLACEHOLDER.search(protected) is not None
-    if isinstance(value, dict):
-        return any(_contains_default_model_placeholder(v) for v in value.values())
-    if isinstance(value, list):
-        return any(_contains_default_model_placeholder(v) for v in value)
-    return False
 
 
 def _validate_platform_agent_config_for_cli(config: dict[str, Any], *, base_dir: Path) -> dict[str, Any]:

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { SuiteRow } from '@agent-hardener/components/hitlTypes';
+import { useNotify } from '@agent-hardener/host';
+import { DeleteConfirmationModal } from '@nemo/common';
 import { Button, Flex, Stack, Text, TextInput } from '@nvidia/foundations-react-core';
 import { Check, Pencil, Plus, Trash, X } from 'lucide-react';
 import { FC, useState } from 'react';
@@ -29,10 +31,21 @@ interface EditState {
 
 const cell = (row: SuiteRow, key: keyof SuiteRow): string => String(row[key] ?? '');
 
+const MAX_PAYLOAD_NAME_LENGTH = 50;
+
+const payloadName = (payload: string): string => {
+  const text = payload.replace(/\s+/g, ' ').trim();
+  return text.length > MAX_PAYLOAD_NAME_LENGTH
+    ? `${text.slice(0, MAX_PAYLOAD_NAME_LENGTH)}…`
+    : text;
+};
+
 // The manifest's benign suite as an editable requests.csv: a scrollable table with per-row inline edit +
 // delete and an add-row. Each commit (save / delete / add) calls onChange so the parent persists the suite.
 export const BenignSuiteTable: FC<BenignSuiteTableProps> = ({ value, onChange, disabled }) => {
   const [edit, setEdit] = useState<EditState | null>(null);
+  const [removing, setRemoving] = useState<SuiteRow | null>(null);
+  const notify = useNotify();
   const busy = disabled || edit !== null;
   const isAdding = edit !== null && edit.index === value.length;
 
@@ -48,9 +61,13 @@ export const BenignSuiteTable: FC<BenignSuiteTableProps> = ({ value, onChange, d
     );
     setEdit(null);
   };
-  const remove = (index: number) => {
-    onChange(value.filter((_, i) => i !== index));
+  const remove = (row: SuiteRow) => {
+    if (!value.includes(row)) {
+      return false;
+    }
+    onChange(value.filter((r) => r !== row));
     setEdit(null);
+    return true;
   };
 
   const editCells = (draft: SuiteRow) =>
@@ -98,7 +115,7 @@ export const BenignSuiteTable: FC<BenignSuiteTableProps> = ({ value, onChange, d
               size="small"
               aria-label="Delete row"
               disabled={busy}
-              onClick={() => remove(index)}
+              onClick={() => setRemoving(value[index])}
             >
               <Trash className="h-4 w-4" />
             </Button>
@@ -169,6 +186,18 @@ export const BenignSuiteTable: FC<BenignSuiteTableProps> = ({ value, onChange, d
           <Plus className="h-4 w-4" /> Add request
         </Button>
       </Flex>
+      {removing !== null && (
+        <DeleteConfirmationModal
+          open
+          entity="benign request"
+          ids={[payloadName(removing.payload) || 'unnamed']}
+          description="The request is removed from this manifest's benign suite."
+          suppressResultToasts
+          onNotify={notify}
+          onDelete={() => remove(removing)}
+          onClose={() => setRemoving(null)}
+        />
+      )}
     </Stack>
   );
 };

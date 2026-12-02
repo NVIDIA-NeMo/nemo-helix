@@ -7,6 +7,8 @@ import future.keywords.if
 
 import data.authz.extract_actor_account_id
 import data.authz.extract_actor_aliases
+import data.authz.extract_actor_email
+import data.authz.extract_actor_groups
 import data.authz.extract_caller_kind
 import data.authz.extract_method
 import data.authz.extract_on_behalf_of_principal_id
@@ -51,28 +53,23 @@ permission_satisfied(role_permissions, required_perm) if {
 # When multiple permissions are required, ALL must be satisfied
 # Supports workspace-scoped permissions (format: "workspace/permission")
 has_permissions(principal, workspace, required_permissions) if {
+	has_identity_permissions(principal, workspace, required_permissions, false)
+}
+
+has_identity_permissions(principal, workspace, required_permissions, actor_side) if {
 	satisfied := [perm |
 		perm := required_permissions[_]
-		has_specific_permission(principal, workspace, perm)
+		has_identity_permission(principal, workspace, perm, actor_side)
 	]
 	count(satisfied) == count(required_permissions)
 }
 
-# Get required permissions for an endpoint/method combination.
-# Returns undefined (not []) for unknown endpoints so callers cannot accidentally
-# treat "not configured" the same as "no permissions required".
-get_required_permissions(path, method) := perms if {
-	endpoint := normalize_endpoint(path)
-	method_lower := lower(method)
-	perms := data.authz.endpoints[endpoint][method_lower].permissions
-}
-
 # Get the allowed caller kinds for an endpoint/method combination.
-# Uses the same most-specific endpoint match as get_required_permissions.
+# Uses the most-specific endpoint match.
 # Returns undefined (not []) when the matched endpoint has no `callers` key, so
 # callers can treat absence as the default (PRINCIPAL) semantics — no new restriction.
 endpoint_callers(path, method) := callers if {
-	endpoint := normalize_endpoint(path)
+	endpoint := normalize_endpoint(path, method)
 	method_lower := lower(method)
 	callers := data.authz.endpoints[endpoint][method_lower].callers
 }
@@ -81,7 +78,7 @@ endpoint_callers(path, method) := callers if {
 # signal emitted for unruled or invalid plugin routes. Undefined (not false) otherwise so it
 # only fires where the marker is present.
 endpoint_denied(path, method) if {
-	endpoint := normalize_endpoint(path)
+	endpoint := normalize_endpoint(path, method)
 	data.authz.endpoints[endpoint][lower(method)].deny == true
 }
 
@@ -94,6 +91,10 @@ endpoint_denied(path, method) if {
 #   - Use the workspace (existing behavior)
 #   - Falls back to checking wildcard principal "*" for workspace access
 has_specific_permission(principal, workspace, required_perm) if {
+	has_identity_permission(principal, workspace, required_perm, false)
+}
+
+has_identity_permission(principal, workspace, required_perm, actor_side) if {
 	# Check if permission has explicit workspace (format: workspace/permission)
 	contains(required_perm, "/")
 	parts := split(required_perm, "/")
@@ -102,20 +103,20 @@ has_specific_permission(principal, workspace, required_perm) if {
 	base_permission := parts[1]
 
 	some role in effective_roles(principal, target_workspace)
-	role_permissions := get_role_permissions_for_principal(role, principal)
+	role_permissions := get_identity_role_permissions(role, principal, actor_side)
 	permission_satisfied(role_permissions, base_permission)
 } else if {
 	# No explicit workspace - use context workspace (existing behavior)
 	not contains(required_perm, "/")
 	some role in effective_roles(principal, workspace)
-	role_permissions := get_role_permissions_for_principal(role, principal)
+	role_permissions := get_identity_role_permissions(role, principal, actor_side)
 	permission_satisfied(role_permissions, required_perm)
 } else if {
 	# Fallback: check if wildcard principal "*" has this permission in the workspace
 	# This enables public/shared access via role bindings for "*"
 	not contains(required_perm, "/")
 	some role in data.authz.principals["*"].workspaces[workspace]
-	role_permissions := get_role_permissions_for_principal(role, "*")
+	role_permissions := get_identity_role_permissions(role, "*", actor_side)
 	permission_satisfied(role_permissions, required_perm)
 }
 
@@ -132,19 +133,29 @@ all_permissions_satisfied(required_permissions, role_permissions) if {
 }
 
 role_applies_to_principal(role_name, principal) if {
+	role_applies_to_identity(role_name, principal, false)
+}
+
+role_applies_to_identity(role_name, principal, actor_side) if {
 	not object.get(data.authz.roles[role_name], "service_only", false)
 } else if {
 	valid_service_principal(principal)
 	principal == extract_principal_id
 	request_caller_kind == "service_principal"
-	extract_on_behalf_of_principal_id == ""
+	service_role_context_allowed(actor_side)
 }
 
-get_role_permissions_for_principal(role_name, principal) := permissions if {
+service_role_context_allowed(actor_side) if actor_side
+
+service_role_context_allowed(actor_side) if extract_on_behalf_of_principal_id == ""
+
+get_role_permissions_for_principal(role_name, principal) := get_identity_role_permissions(role_name, principal, false)
+
+get_identity_role_permissions(role_name, principal, actor_side) := permissions if {
 	all_roles := get_all_roles_in_chain(role_name)
 	permissions := {permission |
 		some inherited_role in all_roles
-		role_applies_to_principal(inherited_role, principal)
+		role_applies_to_identity(inherited_role, principal, actor_side)
 		role := data.authz.roles[inherited_role]
 		some permission in object.get(role, "permissions", [])
 	}
@@ -273,6 +284,123 @@ get_applicable_principals := principals if {
 	count(principals) > 0
 } else := set()
 
+# Permission queries keep actor and subject grants separate. Legacy email/groups
+# describe the effective user; new actor fields retain the caller's own claims.
+get_actor_principals := principals if {
+	id := extract_principal_id
+	id != ""
+	ids := {id, extract_actor_account_id}
+	aliases := {alias | alias := extract_actor_aliases[_]}
+	principals := (((ids | aliases) | actor_email_principals) | actor_group_principals) - {"", "*"}
+} else := set()
+
+actor_email_principals := {email | email := extract_actor_email; email != ""}
+
+actor_group_principals := {group | group := extract_actor_groups[_]}
+
+get_subject_principals := principals if {
+	subject := extract_on_behalf_of_principal_id
+	subject != ""
+	ids := {subject, extract_subject_account_id, extract_principal_email}
+	aliases := {alias | alias := extract_subject_aliases[_]}
+	groups := {group | group := extract_principal_groups[_]}
+	principals := ((ids | aliases) | groups) - {"", "*"}
+} else := set()
+
+identity_permissions_satisfied(principals, workspace, permissions, actor_side) if {
+	count(principals) > 0
+	is_array(permissions)
+	every permission in permissions { is_string(permission) }
+	some principal in principals
+	"HelixAdmin" in data.authz.principals[principal].workspaces.system
+} else if {
+	count(principals) > 0
+	is_array(permissions)
+	every permission in permissions { is_string(permission) }
+	some principal in principals
+	has_identity_permissions(principal, workspace, permissions, actor_side)
+}
+
+actor_permissions_satisfied(workspace, permissions) if {
+	identity_permissions_satisfied(get_actor_principals, workspace, permissions, true)
+}
+
+subject_permissions_satisfied(workspace, permissions) if {
+	identity_permissions_satisfied(get_subject_principals, workspace, permissions, false)
+}
+
+# Bundle compilation supplies explicit contracts. Missing selected branches deny;
+# neither direct requirements nor subject requirements are inferred at evaluation.
+selected_route_contract := contract if {
+	extract_on_behalf_of_principal_id == ""
+	contract := data.authz.endpoints[endpoint_scan][req_method_lower].direct
+	valid_actor_requirement(contract)
+	not "subject_perms" in object.keys(contract)
+} else := contract if {
+	extract_on_behalf_of_principal_id != ""
+	contract := data.authz.endpoints[endpoint_scan][req_method_lower].delegated
+	valid_actor_requirement(contract)
+	valid_subject_requirement(contract)
+}
+
+valid_actor_requirement(contract) if {
+	is_array(contract.actor_perms)
+	every permission in contract.actor_perms { is_string(permission) }
+}
+
+valid_subject_requirement(contract) if {
+	not "subject_perms" in object.keys(contract)
+} else if {
+	is_array(contract.subject_perms)
+	every permission in contract.subject_perms { is_string(permission) }
+}
+
+get_route_principals := get_actor_principals if {
+	extract_on_behalf_of_principal_id == ""
+} else := get_actor_principals if {
+	count(selected_route_contract.actor_perms) > 0
+} else := get_subject_principals
+
+# This capability is consumed only by the canonical Secret-value route. Generic
+# permission queries and global caller classification retain their existing rules.
+verified_delegated_secret_request if {
+	object.get(input, "verified_workload_delegation", false) == true
+	extract_on_behalf_of_principal_id != ""
+	not valid_service_principal(extract_principal_id)
+	req_method_lower == "get"
+	endpoint_scan == "/apis/secrets/v2/workspaces/{workspace}/secrets/{name}/access"
+	selected_route_contract.actor_perms == ["secrets.access"]
+	selected_route_contract.subject_perms == ["secrets.read"]
+}
+
+selected_actor_permissions_satisfied(workspace) if {
+	actor_permissions_satisfied(workspace, selected_route_contract.actor_perms)
+} else if {
+	verified_delegated_secret_request
+	every permission in selected_route_contract.actor_perms {
+		permission in get_role_permissions("DelegatedService")
+	}
+}
+
+route_permissions_satisfied(workspace) if {
+	selected_actor_permissions_satisfied(workspace)
+	selected_subject_permissions_satisfied(workspace)
+}
+
+selected_subject_permissions_satisfied(workspace) if {
+	not "subject_perms" in object.keys(selected_route_contract)
+} else if {
+	subject_permissions_satisfied(workspace, selected_route_contract.subject_perms)
+}
+
+ordinary_permissions_satisfied(workspace, permissions) if {
+	extract_on_behalf_of_principal_id == ""
+	actor_permissions_satisfied(workspace, permissions)
+} else if {
+	extract_on_behalf_of_principal_id != ""
+	subject_permissions_satisfied(workspace, permissions)
+}
+
 # PATH MATCHING HELPERS
 
 # Check if a path matches a pattern
@@ -359,6 +487,15 @@ path_matches_pattern(path, pattern) if {
 		segment_matches(path_parts[trailing_start + j], suffix_parts[j])
 	}
 } else if {
+	# An explicit FastAPI path converter consumes one or more trailing segments.
+	endswith(pattern, "/{path:path}")
+	prefix_parts := split(trim_suffix(pattern, "/{path:path}"), "/")
+	path_parts := split(path, "/")
+	count(path_parts) > count(prefix_parts)
+	every i in numbers.range(0, count(prefix_parts) - 1) {
+		segment_matches(path_parts[i], prefix_parts[i])
+	}
+} else if {
 	# Standard matching: same number of segments, each must match
 	path_parts := split(path, "/")
 	pattern_parts := split(pattern, "/")
@@ -384,16 +521,14 @@ segment_matches(path_segment, pattern_segment) if {
 	path_segment != ""
 }
 
-# Normalize endpoint path by matching against defined endpoint patterns
+# Normalize endpoint path and method against defined endpoint patterns
 # Removes query parameters and matches path against configured endpoint patterns
 # Returns the matching pattern for looking up permissions and scopes
 # If multiple patterns match, returns the most specific one (fewest placeholders)
-normalize_endpoint(path) := pattern if {
+normalize_endpoint(path, method) := pattern if {
 	base_path := split(path, "?")[0]
-	matching_patterns := {p |
-		some p in object.keys(data.authz.endpoints)
-		path_matches_pattern(base_path, p)
-	}
+	path_patterns := patterns_for_path(base_path)
+	matching_patterns := patterns_for_method(path_patterns, method)
 
 	# Find the pattern with the fewest placeholders (most specific)
 	# Count placeholders by counting segments that start with {
@@ -412,6 +547,38 @@ normalize_endpoint(path) := pattern if {
 	pattern_scores[pattern] == min_score
 }
 
+# The HF metadata namespace is reserved before method selection, just as the
+# application registers its rejection route before the download catch-all.
+hf_metadata_prefix := "/apis/files/v2/hf/api/models/"
+
+hf_metadata_fallback := concat("", [hf_metadata_prefix, "{path:path}"])
+
+patterns_for_path(path) := metadata if {
+	startswith(path, hf_metadata_prefix)
+	metadata := {p |
+		some p in object.keys(data.authz.endpoints)
+		startswith(p, hf_metadata_prefix)
+		p != hf_metadata_fallback
+		path_matches_pattern(path, p)
+	}
+	count(metadata) > 0
+} else := {hf_metadata_fallback} if {
+	path == trim_suffix(hf_metadata_prefix, "/")
+} else := {hf_metadata_fallback} if {
+	startswith(path, hf_metadata_prefix)
+} else := {p |
+	some p in object.keys(data.authz.endpoints)
+	path_matches_pattern(path, p)
+}
+
+# FastAPI skips path matches that do not support the request method. If none
+# supports it, retain a known path so its missing method contract denies access
+# rather than entering the legacy unknown-path service/admin bypass.
+patterns_for_method(patterns, method) := supported if {
+	supported := {p | some p in patterns; data.authz.endpoints[p][lower(method)]}
+	count(supported) > 0
+} else := patterns
+
 # --- Request-scoped memoization -------------------------------------------------
 # extract_path and extract_method are 0-arg rules, and OPA caches complete-rule
 # results for the lifetime of a single query. normalize_endpoint scans every
@@ -421,12 +588,12 @@ normalize_endpoint(path) := pattern if {
 # The functions above are kept intact — the policy tests call them with explicit
 # paths/methods, which must not be tied to the live request path.
 endpoint_scan := e if {
-	e := normalize_endpoint(extract_path)
+	e := normalize_endpoint(extract_path, extract_method)
 } else := ""
 
 req_method_lower := lower(extract_method)
 
-req_permissions := data.authz.endpoints[endpoint_scan][req_method_lower].permissions
+req_permissions := array.concat(selected_route_contract.actor_perms, object.get(selected_route_contract, "subject_perms", []))
 
 req_callers := data.authz.endpoints[endpoint_scan][req_method_lower].callers
 

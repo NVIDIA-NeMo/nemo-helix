@@ -46,10 +46,13 @@ from nemo_helix_ext.cli.core.stdin_utils import (
     validate_required_fields,
 )
 from nemo_helix_ext.cli.core.types import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -446,7 +449,8 @@ def create_filesets(
 @handle_errors
 def delete_filesets(
     ctx: typer.Context,
-    name: Annotated[str, typer.Argument()],
+    name: Annotated[str | None, typer.Argument()] = None,
+    fileset_id: Annotated[str | None, typer.Option("--id", help="Delete the exact fileset allocation by ID.")] = None,
     workspace: Annotated[str | None, typer.Option("--workspace")] = None,
 ) -> None:
     """Delete Fileset.
@@ -457,7 +461,15 @@ def delete_filesets(
     or adapter entities must be relinked or deleted first. For local storage
     backends, this also deletes the underlying files."""
     state: CLIContext = ctx.obj
-    state.typed_client(FilesClient).delete_fileset(name=name, workspace=workspace)
+    files = state.typed_client(FilesClient)
+    if name is not None:
+        if fileset_id is not None:
+            raise typer.BadParameter("Provide a fileset name or --id, but not both.")
+        files.delete_fileset(name=name, workspace=workspace)
+    elif fileset_id is not None:
+        files.delete_fileset_by_id(fileset_id=fileset_id, workspace=workspace)
+    else:
+        raise typer.BadParameter("Provide a fileset name or --id.")
 
     typer.echo("✓ Deleted successfully")
 
@@ -485,10 +497,13 @@ def list_filesets(
     filter_storage_type: Annotated[
         str | None, typer.Option("--filter.storage-type", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
-        Literal["-created_at", "created_at", "-updated_at", "updated_at", "-name", "name"] | None,
+        Literal[
+            "-created_at", "created_at", "-updated_at", "updated_at", "-name", "name", "-storage_type", "storage_type"
+        ]
+        | None,
         typer.Option(
             "--sort", help="The field to sort by. To sort in decreasing order, use `-` in front of the field name."
         ),
@@ -497,7 +512,7 @@ def list_filesets(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Filesets endpoint with filtering and pagination.
 

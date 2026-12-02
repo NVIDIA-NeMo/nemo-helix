@@ -36,9 +36,13 @@ from nemo_helix_plugin.deployment import (
     DeploymentParams,
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.customization_common.schema import NamespacedModel
+from nhx.customization_common.schema import (
+    LearningRateDefault,
+    NamespacedModel,
+    match_learning_rate_default,
+)
 from nhx.customization_common.training.reporting import ProgressReportingConfig
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 
 class UnslothSchema(NamespacedModel):
@@ -150,16 +154,68 @@ class LoRAParams(UnslothSchema):
     )
 
 
+class ModuleSelector(UnslothSchema):
+    """One module, and everything under it, picked by exact path or by glob."""
+
+    # Mirrors ``_exactly_one`` into the OpenAPI schema.
+    model_config = ConfigDict(json_schema_extra={"oneOf": [{"required": ["path"]}, {"required": ["glob"]}]})
+
+    path: str | None = Field(default=None, min_length=1, description="Exact module path, e.g. 'model.embed_tokens'.")
+    glob: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Case-sensitive shell-style pattern over module paths; '*' also crosses '.', e.g. '*.layers.0.*'.",
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.path is None) == (self.glob is None):
+            raise ValueError("A module selector takes exactly one of 'path' or 'glob'.")
+        return self
+
+
 class TrainingSpec(UnslothSchema):
     """Algorithm + adapter shape selectors."""
 
-    training_type: Literal["sft"] = "sft"
+    training_type: Literal["sft", "partial_sft"] = Field(
+        default="sft",
+        description=(
+            "Training algorithm. 'partial_sft' trains like 'sft', but only the modules that freeze_modules and "
+            "unfreeze_modules leave trainable."
+        ),
+    )
     finetuning_type: Literal["lora", "all_weights"] = "lora"
     lora: LoRAParams | None = Field(
         default=None,
         description="Required when finetuning_type='lora'. Auto-filled with defaults if omitted.",
     )
     use_gradient_checkpointing: Literal["unsloth", "true", "false"] = "unsloth"
+    freeze_modules: list[ModuleSelector] | None = Field(
+        default=None,
+        description=(
+            "Modules to freeze, each with everything under it. partial_sft only. A selector that matches no "
+            "module fails the job."
+        ),
+    )
+    unfreeze_modules: list[ModuleSelector] | None = Field(
+        default=None,
+        description=(
+            "Modules to train in full, each with everything under it. Wins over freeze_modules. partial_sft only. "
+            "With LoRA they become the adapter's modules_to_save."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _selectors_need_partial_type(self) -> Self:
+        # Selectors make training partial, so they belong to partial_sft and nowhere else.
+        partial = self.training_type == "partial_sft"
+        if partial and not (self.freeze_modules or self.unfreeze_modules):
+            raise ValueError("training_type partial_sft needs freeze_modules or unfreeze_modules")
+        if not partial and (self.freeze_modules or self.unfreeze_modules):
+            raise ValueError(
+                f"freeze_modules and unfreeze_modules need training_type partial_sft, not {self.training_type}"
+            )
+        return self
 
     @model_validator(mode="after")
     def _enforce_lora_invariant(self) -> Self:
@@ -285,14 +341,22 @@ class OptimizerSpec(UnslothSchema):
     )
 
 
-FULL_WEIGHTS_LEARNING_RATE = 2e-5
+# Applied by ``resolve_learning_rate`` and published on ``UnslothJobInput`` for Studio.
+UNSLOTH_LEARNING_RATE_DEFAULTS: list[LearningRateDefault] = [
+    {"when": {"training.finetuning_type": "all_weights"}, "value": 2e-5},
+]
 
 
 def resolve_learning_rate(training: TrainingSpec, optimizer: OptimizerSpec) -> OptimizerSpec:
     """Lower an unset learning rate for a full-weight run, following Unsloth's guidance."""
-    if training.finetuning_type == "all_weights" and "learning_rate" not in optimizer.model_fields_set:
-        return optimizer.model_copy(update={"learning_rate": FULL_WEIGHTS_LEARNING_RATE})
-    return optimizer
+    if "learning_rate" in optimizer.model_fields_set:
+        return optimizer
+    learning_rate = match_learning_rate_default(
+        UNSLOTH_LEARNING_RATE_DEFAULTS, {"training.finetuning_type": training.finetuning_type}
+    )
+    if learning_rate is None:
+        return optimizer
+    return optimizer.model_copy(update={"learning_rate": learning_rate})
 
 
 class HardwareSpec(UnslothSchema):

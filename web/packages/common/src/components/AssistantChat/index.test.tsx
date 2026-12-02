@@ -9,6 +9,9 @@ import {
 } from '@assistant-ui/react';
 import { AssistantChatThread } from '@nemo/common/src/components/AssistantChat/AssistantChatThread';
 import { describeChatError } from '@nemo/common/src/components/AssistantChat/describeChatError';
+import { AssistantChat } from '@nemo/common/src/components/AssistantChat/index';
+import { ASSISTANT_COLLAPSED_STUDIO_DETAILS_TOOL_NAME } from '@nemo/common/src/components/AssistantChat/toolParts';
+import { MockToastProvider } from '@nemo/common/src/tests/MockToastProvider';
 import {
   ThemeProvider as KaizenThemeProvider,
   TooltipProvider,
@@ -19,13 +22,11 @@ import type { ChatCompletion, ChatCompletionChunk } from 'openai/resources/index
 import type { Stream } from 'openai/streaming.mjs';
 import { type ReactElement, useState } from 'react';
 
-import { AssistantChat } from './index';
-
 const mocks = vi.hoisted(() => ({
   createChatCompletion: vi.fn(),
 }));
 
-vi.mock('../../hooks/useChatCompletion', () => ({
+vi.mock('@nemo/common/src/hooks/useChatCompletion', () => ({
   useChatCompletion: () => ({
     mutateAsync: mocks.createChatCompletion,
   }),
@@ -97,6 +98,21 @@ const createReasoningCompletionChunk = (reasoning: string): ChatCompletionChunk 
     ],
   }) as unknown as ChatCompletionChunk;
 
+const createFinishChunk = (
+  finishReason: ChatCompletionChunk.Choice['finish_reason']
+): ChatCompletionChunk => ({
+  ...createCompletionChunk(''),
+  choices: [{ index: 0, delta: {}, finish_reason: finishReason, logprobs: null }],
+});
+
+const createStream = (...chunks: ChatCompletionChunk[]): Stream<ChatCompletionChunk> =>
+  ({
+    controller: new AbortController(),
+    async *[Symbol.asyncIterator]() {
+      yield* chunks;
+    },
+  }) as unknown as Stream<ChatCompletionChunk>;
+
 const createHangingStream = (content: string): Stream<ChatCompletionChunk> => {
   const controller = new AbortController();
   const waitForAbort = () =>
@@ -136,12 +152,15 @@ interface CompletionRequestWithSignal {
   signal?: AbortSignal;
 }
 
-const renderAssistantChat = (element: ReactElement) =>
-  render(
-    <KaizenThemeProvider className="h-full" density="standard" theme="light">
+const withProviders = (element: ReactElement) => (
+  <KaizenThemeProvider className="h-full" density="standard" theme="light">
+    <MockToastProvider>
       <TooltipProvider>{element}</TooltipProvider>
-    </KaizenThemeProvider>
-  );
+    </MockToastProvider>
+  </KaizenThemeProvider>
+);
+
+const renderAssistantChat = (element: ReactElement) => render(withProviders(element));
 
 const StaticAssistantChatThread = ({
   hideAssistantMessageActions,
@@ -181,7 +200,81 @@ const StaticAssistantChatThread = ({
   );
 };
 
-describe('AssistantChat', () => {
+const ToolCallIdPart: ToolCallMessagePartComponent = ({ toolName, toolCallId }) => (
+  <div data-testid="tool-part">{`${toolName}:${toolCallId}`}</div>
+);
+
+const ControlledAssistantChatThread = ({
+  isRunning = false,
+  messages,
+}: {
+  isRunning?: boolean;
+  messages: readonly ThreadMessageLike[];
+}) => {
+  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
+    messages,
+    isRunning,
+    onNew: async () => undefined,
+    convertMessage: (message) => message,
+  });
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <AssistantChatThread
+        hideAssistantMessageActions
+        placeholder="Task prompt"
+        onReset={() => undefined}
+        toolCallPartComponent={ToolCallIdPart}
+      />
+    </AssistantRuntimeProvider>
+  );
+};
+
+const createDeferred = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+};
+
+const searchToolCallChunk = {
+  ...createCompletionChunk(''),
+  choices: [
+    {
+      index: 0,
+      delta: {
+        tool_calls: [{ index: 0, id: 'call_a', function: { name: 'search', arguments: '{}' } }],
+      },
+      finish_reason: null,
+      logprobs: null,
+    },
+  ],
+} as ChatCompletionChunk;
+
+const createWorkStream = (beforeAnswer?: Promise<void>): Stream<ChatCompletionChunk> =>
+  ({
+    controller: new AbortController(),
+    async *[Symbol.asyncIterator]() {
+      yield createReasoningCompletionChunk('Plan.');
+      yield searchToolCallChunk;
+      await beforeAnswer;
+      yield createCompletionChunk('It is sunny.');
+    },
+  }) as unknown as Stream<ChatCompletionChunk>;
+
+const createCollapsedDetailsPart = (label: string) =>
+  ({
+    type: 'tool-call',
+    toolCallId: 'assistant-collapsed-studio-details',
+    toolName: ASSISTANT_COLLAPSED_STUDIO_DETAILS_TOOL_NAME,
+    args: {
+      label,
+      parts: [{ type: 'tool-call', toolCallId: 'call_a', toolName: 'search', args: {} }],
+    },
+  }) as const;
+
+describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
   beforeEach(() => {
     mocks.createChatCompletion.mockReset();
     mocks.createChatCompletion.mockResolvedValue(completion);
@@ -241,6 +334,7 @@ describe('AssistantChat', () => {
       controller: new AbortController(),
       async *[Symbol.asyncIterator]() {
         yield createImageCompletionChunk(imageUrl);
+        yield createFinishChunk('stop');
       },
     } as unknown as Stream<ChatCompletionChunk>;
     mocks.createChatCompletion.mockResolvedValueOnce(stream);
@@ -263,6 +357,7 @@ describe('AssistantChat', () => {
         yield createReasoningCompletionChunk('Weighing ');
         yield createReasoningCompletionChunk('options.');
         yield createCompletionChunk('Done.');
+        yield createFinishChunk('stop');
       },
     } as unknown as Stream<ChatCompletionChunk>;
     mocks.createChatCompletion.mockResolvedValueOnce(stream);
@@ -273,9 +368,70 @@ describe('AssistantChat', () => {
     await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
 
     expect(await screen.findByText('Done.')).toBeInTheDocument();
-    expect(screen.getByTestId('assistant-collapsed-thinking')).toHaveTextContent(
-      'Thought processWeighing options.'
+    expect(screen.getByTestId('assistant-work-group-label')).toHaveTextContent(/^Thought/);
+    expect(screen.getByTestId('assistant-work-thought')).toHaveTextContent(
+      'ThoughtWeighing options.'
     );
+  });
+
+  it.each([
+    {
+      name: 'hits the token limit while reasoning',
+      chunks: [createReasoningCompletionChunk('Still thinking'), createFinishChunk('length')],
+      notice: /truncated by max tokens/i,
+    },
+    {
+      name: 'is stopped by the content filter',
+      chunks: [createCompletionChunk('Partial answer'), createFinishChunk('content_filter')],
+      notice: /content filter/i,
+    },
+    {
+      name: 'ends without a finish reason',
+      chunks: [createCompletionChunk('Partial answer')],
+      notice: /ended unexpectedly/i,
+    },
+    {
+      name: 'finishes with reasoning but no answer',
+      chunks: [createReasoningCompletionChunk('Still thinking'), createFinishChunk('stop')],
+      notice: /without returning a response/i,
+    },
+  ])('warns when the reply $name', async ({ chunks, notice }) => {
+    mocks.createChatCompletion.mockResolvedValueOnce(createStream(...chunks));
+
+    renderAssistantChat(<AssistantChat model="test-model" workspace="default" />);
+
+    await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Think');
+    await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+    expect(await screen.findByTestId('assistant-chat-stopped-early-banner')).toHaveTextContent(
+      notice
+    );
+    expect(screen.queryByTestId('assistant-chat-error-banner')).not.toBeInTheDocument();
+  });
+
+  it('does not warn when a streamed reply finishes with an answer', async () => {
+    mocks.createChatCompletion.mockResolvedValueOnce(
+      createStream(createCompletionChunk('All done.'), createFinishChunk('stop'))
+    );
+
+    renderAssistantChat(<AssistantChat model="test-model" workspace="default" />);
+
+    await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Hello');
+    await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+    expect(await screen.findByText('All done.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Regenerate response/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('assistant-chat-stopped-early-banner')).not.toBeInTheDocument();
+  });
+
+  it('does not warn when a non-streamed reply finishes with an answer', async () => {
+    renderAssistantChat(<AssistantChat model="test-model" workspace="default" />);
+
+    await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Hello');
+    await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+    expect(await screen.findByText('Hello from inference gateway.')).toBeInTheDocument();
+    expect(screen.queryByTestId('assistant-chat-stopped-early-banner')).not.toBeInTheDocument();
   });
 
   it('counts reasoning-only chunks when the server reports no usage', async () => {
@@ -303,37 +459,14 @@ describe('AssistantChat', () => {
     expect(onMessageComplete.mock.calls[0][0].tokensPerSec).toBeGreaterThan(0);
   });
 
-  it('passes streamed reasoning and tool calls to the tool call part component', async () => {
-    const toolCallChunk = {
-      ...createCompletionChunk(''),
-      choices: [
-        {
-          index: 0,
-          delta: {
-            tool_calls: [{ index: 0, id: 'call_a', function: { name: 'search', arguments: '{}' } }],
-          },
-          finish_reason: null,
-          logprobs: null,
-        },
-      ],
-    } as ChatCompletionChunk;
-    const stream = {
-      controller: new AbortController(),
-      async *[Symbol.asyncIterator]() {
-        yield createReasoningCompletionChunk('Plan.');
-        yield toolCallChunk;
-        yield createCompletionChunk('It is sunny.');
-      },
-    } as unknown as Stream<ChatCompletionChunk>;
-    mocks.createChatCompletion.mockResolvedValueOnce(stream);
+  it('groups streamed reasoning and tool calls and hands tool calls to the part component', async () => {
+    mocks.createChatCompletion.mockResolvedValueOnce(createWorkStream());
 
     renderAssistantChat(
       <AssistantChat
         model="test-model"
         workspace="default"
-        toolCallPartComponent={({ toolName, args }) => (
-          <div data-testid="tool-part">{`${toolName}:${String(args.label ?? '')}`}</div>
-        )}
+        toolCallPartComponent={ToolCallIdPart}
       />
     );
 
@@ -341,11 +474,142 @@ describe('AssistantChat', () => {
     await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
 
     expect(await screen.findByText('It is sunny.')).toBeInTheDocument();
+    const group = screen.getByTestId('assistant-work-group');
+    expect(within(group).getByTestId('tool-part')).toHaveTextContent('search:call_a');
+    expect(within(group).getByTestId('assistant-work-thought')).toHaveTextContent('Plan.');
+    expect(within(group).getByTestId('assistant-work-group-label')).toHaveTextContent(
+      'Ran 1 tool call'
+    );
+  });
+
+  it('keeps the work group open while the reply runs, then collapses it', async () => {
+    const finish = createDeferred();
+    mocks.createChatCompletion.mockResolvedValueOnce(createWorkStream(finish.promise));
+
+    renderAssistantChat(
+      <AssistantChat
+        model="test-model"
+        workspace="default"
+        toolCallPartComponent={ToolCallIdPart}
+      />
+    );
+
+    await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Weather?');
+    await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+    expect(await screen.findByTestId('tool-part')).toBeVisible();
+    expect(screen.getByTestId('assistant-work-group')).toHaveAttribute('open');
+    expect(screen.getByTestId('assistant-work-group-label')).toHaveTextContent('Thinking…');
+
+    finish.resolve();
+
+    expect(await screen.findByText('It is sunny.')).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.getByTestId('tool-part')).toHaveTextContent(
-        'AssistantCollapsedStudioDetails:Work details'
+      expect(screen.getByTestId('assistant-work-group')).not.toHaveAttribute('open')
+    );
+    expect(screen.getByTestId('assistant-work-group-label')).toHaveTextContent('Ran 1 tool call');
+  });
+
+  it('keeps the reader’s toggle of the work group during and after the run', async () => {
+    const user = userEvent.setup();
+    const finish = createDeferred();
+    mocks.createChatCompletion.mockResolvedValueOnce(createWorkStream(finish.promise));
+
+    renderAssistantChat(
+      <AssistantChat
+        model="test-model"
+        workspace="default"
+        toolCallPartComponent={ToolCallIdPart}
+      />
+    );
+
+    await user.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Weather?');
+    await user.click(screen.getByRole('button', { name: /Submit/i }));
+    await screen.findByTestId('tool-part');
+
+    await user.click(screen.getByTestId('assistant-work-group-label'));
+    expect(screen.getByTestId('assistant-work-group')).not.toHaveAttribute('open');
+
+    await user.click(screen.getByTestId('assistant-work-group-label'));
+    expect(screen.getByTestId('assistant-work-group')).toHaveAttribute('open');
+
+    finish.resolve();
+
+    expect(await screen.findByText('It is sunny.')).toBeInTheDocument();
+    expect(screen.getByTestId('assistant-work-group')).toHaveAttribute('open');
+  });
+
+  it('keeps the reader’s toggle when the runtime reshapes the reply on completion', async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderAssistantChat(
+      <ControlledAssistantChatThread
+        isRunning
+        messages={[
+          {
+            id: 'assistant-reply',
+            role: 'assistant',
+            content: [
+              { type: 'text', text: 'Let me check.' },
+              { type: 'tool-call', toolCallId: 'call_a', toolName: 'search', args: {} },
+            ],
+            status: { type: 'running' },
+          },
+        ]}
+      />
+    );
+
+    await user.click(screen.getByTestId('assistant-work-group-label'));
+    await user.click(screen.getByTestId('assistant-work-group-label'));
+    expect(screen.getByTestId('assistant-work-group')).toHaveAttribute('open');
+
+    rerender(
+      withProviders(
+        <ControlledAssistantChatThread
+          messages={[
+            {
+              id: 'assistant-reply',
+              role: 'assistant',
+              content: [
+                createCollapsedDetailsPart('worked for 42s'),
+                { type: 'text', text: 'It is sunny.' },
+              ],
+              status: { type: 'complete', reason: 'stop' },
+            },
+          ]}
+        />
       )
     );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('assistant-work-group-label')).toHaveTextContent(
+        'Ran 1 tool call · worked for 42s'
+      )
+    );
+    expect(screen.getByTestId('assistant-work-group')).toHaveAttribute('open');
+  });
+
+  it.each([
+    { label: 'worked for 42s', expected: 'Ran 1 tool call · worked for 42s' },
+    { label: 'worked for unknown', expected: 'Ran 1 tool call' },
+    { label: 'Work details', expected: 'Ran 1 tool call' },
+  ])('labels saved work details "$label" as "$expected"', ({ label, expected }) => {
+    renderAssistantChat(
+      <ControlledAssistantChatThread
+        messages={[
+          {
+            id: 'assistant-reply',
+            role: 'assistant',
+            content: [createCollapsedDetailsPart(label), { type: 'text', text: 'It is sunny.' }],
+            status: { type: 'complete', reason: 'stop' },
+          },
+        ]}
+      />
+    );
+
+    expect(screen.getByTestId('assistant-work-group-label')).toHaveTextContent(
+      new RegExp(`^${expected}$`)
+    );
+    expect(screen.getByTestId('assistant-work-group')).not.toHaveAttribute('open');
   });
 
   it(
@@ -398,13 +662,14 @@ describe('AssistantChat', () => {
 
     expect(screen.getByText('Existing prompt')).toBeInTheDocument();
     expect(screen.getByText('Existing response')).toBeInTheDocument();
+    const actions = within(within(assistantMessage).getByTestId('assistant-chat-message-actions'));
     expect(
-      within(assistantMessage).getByRole('button', { name: /Copy message/i })
-    ).toBeInTheDocument();
-    expect(
-      within(assistantMessage).getByRole('button', { name: /Regenerate response/i })
-    ).toBeInTheDocument();
+      actions.getAllByRole('button').map((button) => button.getAttribute('aria-label'))
+    ).toEqual(['Copy message', 'Regenerate response']);
     expect(screen.getByRole('button', { name: /Edit message/i })).toBeInTheDocument();
+    expect(
+      within(assistantMessage).queryByTestId('assistant-chat-message-surface')
+    ).not.toBeInTheDocument();
   });
 
   it('can hide assistant copy and regenerate message actions', () => {
@@ -493,19 +758,15 @@ describe('AssistantChat', () => {
     );
 
     const assistantMessage = screen.getByTestId('assistant-chat-message');
-    const messageSurfaces = within(assistantMessage).getAllByTestId(
-      'assistant-chat-message-surface'
-    );
+    const textBlocks = within(assistantMessage).getAllByTestId('chat-message-content-text');
     const toolCall = within(assistantMessage).getByTestId('assistant-chat-tool-pill');
 
-    expect(messageSurfaces).toHaveLength(2);
-    expect(messageSurfaces[0]).toHaveTextContent('I will inspect the repository.');
-    expect(messageSurfaces[1]).toHaveTextContent('I found the relevant file.');
+    expect(textBlocks).toHaveLength(2);
+    expect(textBlocks[0]).toHaveTextContent('I will inspect the repository.');
+    expect(textBlocks[1]).toHaveTextContent('I found the relevant file.');
     expect(toolCall).toHaveTextContent('Read');
-    for (const messageSurface of messageSurfaces) {
-      expect(
-        within(messageSurface).queryByTestId('assistant-chat-tool-pill')
-      ).not.toBeInTheDocument();
+    for (const textBlock of textBlocks) {
+      expect(within(textBlock).queryByTestId('assistant-chat-tool-pill')).not.toBeInTheDocument();
     }
   });
 
@@ -810,7 +1071,7 @@ describe('AssistantChat', () => {
   );
 
   it(
-    'explains a recognised failure in a red-barred message and keeps the raw error in the banner',
+    'explains a recognised failure in the error banner and keeps the raw error behind details',
     async () => {
       const user = userEvent.setup({ delay: null });
       const retired =
@@ -823,20 +1084,29 @@ describe('AssistantChat', () => {
       await user.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'hello');
       await user.click(screen.getByRole('button', { name: /Submit/i }));
 
-      const surface = await screen.findByTestId('assistant-chat-message-surface');
-      expect(surface).toHaveTextContent(/The model "acme\/old-model" has been retired\./);
-      expect(surface).toHaveClass('border-l-feedback-danger');
-      expect(surface).not.toHaveClass('border-l-[var(--border-color-brand)]');
-      expect(await screen.findByText(/APIStatusError: Error code: 410/)).toBeInTheDocument();
+      const banner = await screen.findByTestId('assistant-chat-error-banner');
+      expect(banner).toHaveTextContent(/The model "acme\/old-model" has been retired\./);
+      expect(banner).not.toHaveTextContent(/APIStatusError/);
+      expect(within(banner).queryByRole('button')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('assistant-chat-message-surface')).not.toBeInTheDocument();
       expect(
         screen.queryByText('There was an error generating a response.')
       ).not.toBeInTheDocument();
+
+      const details = screen.getByTestId('assistant-chat-error-details');
+      expect(banner).not.toContainElement(details);
+      await user.click(within(details).getByText('Show details'));
+      expect(details).toHaveTextContent(/APIStatusError: Error code: 410/);
+      expect(screen.getAllByText(/APIStatusError: Error code: 410/)).toHaveLength(1);
+
+      await user.click(within(details).getByText('Hide details'));
+      expect(within(details).getByText('Show details')).toBeInTheDocument();
     },
     interactionTimeoutMs
   );
 
   it(
-    'shows the generic line in the message and the raw error in the banner when no rule matches',
+    'shows the generic line in the error banner when no rule matches',
     async () => {
       const user = userEvent.setup({ delay: null });
       mocks.createChatCompletion.mockRejectedValueOnce(new Error('Something nobody mapped'));
@@ -845,31 +1115,157 @@ describe('AssistantChat', () => {
       await user.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'hello');
       await user.click(screen.getByRole('button', { name: /Submit/i }));
 
-      const surface = await screen.findByTestId('assistant-chat-message-surface');
-      expect(surface).toHaveTextContent('There was an error generating a response.');
-      expect(surface).toHaveClass('border-l-feedback-danger');
-      expect(await screen.findByText('Something nobody mapped')).toBeInTheDocument();
+      const banner = await screen.findByTestId('assistant-chat-error-banner');
+      expect(banner).toHaveTextContent('There was an error generating a response.');
+      expect(screen.getByTestId('assistant-chat-error-details')).toBeInTheDocument();
     },
     interactionTimeoutMs
   );
 
+  it('omits the details row when a failed reply carries no raw error', async () => {
+    renderAssistantChat(
+      <StaticAssistantChatThread
+        messages={[
+          { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'There was an error generating a response.' }],
+            status: { type: 'incomplete', reason: 'error' },
+          },
+        ]}
+      />
+    );
+
+    const banner = await screen.findByTestId('assistant-chat-error-banner');
+    expect(banner).toHaveTextContent('There was an error generating a response.');
+    expect(screen.queryByTestId('assistant-chat-error-details')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      outcome: 'copied',
+      writeText: () => Promise.resolve(),
+      toast: 'Successfully copied to clipboard!',
+    },
+    {
+      outcome: 'blocked',
+      writeText: () => Promise.reject(new Error('denied')),
+      toast: 'Error copying text to clipboard',
+    },
+  ])(
+    'copies the raw error from the details row when the clipboard is $outcome',
+    async ({ writeText, toast }) => {
+      const user = userEvent.setup({ delay: null });
+      const writeTextMock = vi.fn(writeText);
+      vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue({
+        writeText: writeTextMock,
+      } as unknown as Clipboard);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      renderAssistantChat(
+        <StaticAssistantChatThread
+          messages={[
+            { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+            {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'There was an error generating a response.' }],
+              status: { type: 'incomplete', reason: 'error', error: '502 Bad Gateway' },
+            },
+          ]}
+        />
+      );
+
+      const details = await screen.findByTestId('assistant-chat-error-details');
+      await user.click(within(details).getByText('Show details'));
+      await user.click(within(details).getByRole('button', { name: 'Copy' }));
+
+      expect(writeTextMock).toHaveBeenCalledWith('502 Bad Gateway');
+      expect(await screen.findByText(toast)).toBeInTheDocument();
+    }
+  );
+
   it(
-    'copies the raw error, not the explanation, from a failed reply',
+    'offers Regenerate response on a failed reply instead of an action in the banner',
     async () => {
       const user = userEvent.setup({ delay: null });
-      const raw = 'RuntimeError: internal error: APIStatusError: Error code: 429 - rate limited';
-      mocks.createChatCompletion.mockRejectedValueOnce(new Error(raw));
+      mocks.createChatCompletion.mockRejectedValueOnce(
+        new Error('RuntimeError: internal error: APIStatusError: Error code: 429 - rate limited')
+      );
 
       renderAssistantChat(<AssistantChat model="test-model" workspace="default" />);
       await user.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'hello');
       await user.click(screen.getByRole('button', { name: /Submit/i }));
 
-      await user.click(await screen.findByRole('button', { name: 'Copy error' }));
-
-      await expect(navigator.clipboard.readText()).resolves.toBe(raw);
+      await screen.findByTestId('assistant-chat-error-banner');
+      const actions = screen.getByTestId('assistant-chat-message-actions');
+      expect(
+        within(actions).getByRole('button', { name: /Regenerate response/i })
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Copy error' })).not.toBeInTheDocument();
     },
     interactionTimeoutMs
   );
+
+  it(
+    'renders the partial answer of a failed run as markdown and only the explanation in the banner',
+    async () => {
+      const user = userEvent.setup({ delay: null });
+      const raw = 'Connection to NeMo Assistant was interrupted.';
+      renderAssistantChat(
+        <StaticAssistantChatThread
+          messages={[
+            { role: 'user', content: [{ type: 'text', text: 'Create a guardrail' }] },
+            {
+              role: 'assistant',
+              content: [
+                { type: 'text', text: '## Partial findings\n\nI inspected the configuration.' },
+                { type: 'text', text: 'NeMo Assistant stopped before completing.' },
+              ],
+              status: { type: 'incomplete', reason: 'error', error: raw },
+            },
+          ]}
+        />
+      );
+
+      const surface = await screen.findByTestId('assistant-chat-message-surface');
+      expect(
+        within(surface).getByRole('heading', { name: 'Partial findings' })
+      ).toBeInTheDocument();
+      expect(surface).toHaveTextContent('I inspected the configuration.');
+      expect(surface).not.toHaveTextContent('NeMo Assistant stopped before completing.');
+
+      const banner = screen.getByTestId('assistant-chat-error-banner');
+      expect(banner).toHaveTextContent(/^NeMo Assistant stopped before completing\.$/);
+
+      const details = screen.getByTestId('assistant-chat-error-details');
+      await user.click(within(details).getByText('Show details'));
+      expect(details).toHaveTextContent(raw);
+      expect(screen.getAllByText(raw)).toHaveLength(1);
+    },
+    interactionTimeoutMs
+  );
+
+  it('keeps an earlier part that matches the explanation word for word in the reply', async () => {
+    const explanation = 'NeMo Assistant stopped before completing.';
+    renderAssistantChat(
+      <StaticAssistantChatThread
+        messages={[
+          { role: 'user', content: [{ type: 'text', text: 'Quote the failure line' }] },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: explanation },
+              { type: 'text', text: explanation },
+            ],
+            status: { type: 'incomplete', reason: 'error', error: 'interrupted' },
+          },
+        ]}
+      />
+    );
+
+    const surface = await screen.findByTestId('assistant-chat-message-surface');
+    expect(surface).toHaveTextContent(explanation);
+    expect(screen.getByTestId('assistant-chat-error-banner')).toHaveTextContent(explanation);
+  });
 
   it(
     'leaves a recognisable failure unexplained when the surface passes no describeError',
@@ -883,9 +1279,9 @@ describe('AssistantChat', () => {
       await user.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'hello');
       await user.click(screen.getByRole('button', { name: /Submit/i }));
 
-      const surface = await screen.findByTestId('assistant-chat-message-surface');
-      expect(surface).toHaveTextContent('There was an error generating a response.');
-      expect(await screen.findByText(/APIStatusError: Error code: 410/)).toBeInTheDocument();
+      const banner = await screen.findByTestId('assistant-chat-error-banner');
+      expect(banner).toHaveTextContent('There was an error generating a response.');
+      expect(banner).not.toHaveTextContent(/APIStatusError: Error code: 410/);
     },
     interactionTimeoutMs
   );

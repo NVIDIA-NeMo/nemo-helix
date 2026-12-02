@@ -4,12 +4,24 @@
 """Cross-store read composition for Evaluations."""
 
 import logging
+from asyncio import to_thread
 from dataclasses import dataclass
+from datetime import datetime
 
 from nhx.common.api.filter import FilterOperation
 from nhx.common.entities.client import EntityClient, EntityNotFoundError
 from nhx.intake.entities.experiments import Experiment as Evaluation
-from nhx.intake.repository.evaluation_rollup import EvaluationRollup, EvaluationRollupRepository
+from nhx.intake.experiments.compare import (
+    PairedComparison,
+    compare_evaluation_sessions,
+    parse_compare_metric,
+)
+from nhx.intake.repository.evaluation_compare import EvaluationCompareRepository
+from nhx.intake.repository.evaluation_rollup import (
+    EvaluationRollup,
+    EvaluationRollupRepository,
+    MissingCreatedAfterError,
+)
 from nhx.intake.repository.evaluation_session import (
     EvaluationSessionPage,
     EvaluationSessionRepository,
@@ -70,10 +82,12 @@ class EvaluationReadService:
         entity_client: EntityClient,
         rollup_repository: EvaluationRollupRepository | None,
         session_repository: EvaluationSessionRepository | None,
+        compare_repository: EvaluationCompareRepository | None = None,
     ) -> None:
         self._entities = entity_client
         self._rollups = rollup_repository
         self._sessions = session_repository
+        self._compare = compare_repository
 
     async def list_evaluations(
         self,
@@ -117,6 +131,7 @@ class EvaluationReadService:
 
         rollups, available = await self._get_rollups(
             workspace=workspace,
+            created_after_by_name={evaluation.name: evaluation.created_at for evaluation in evaluations},
             evaluation_names=[evaluation.name for evaluation in evaluations],
         )
         return EvaluationReadBatch(
@@ -139,7 +154,7 @@ class EvaluationReadService:
         mode: IntakeResponseMode,
         sort_keys: list[tuple[str, bool]] | None,
     ) -> EvaluationSessionPage:
-        await self._get_live_evaluation(workspace=workspace, name=evaluation_name)
+        evaluation = await self._get_live_evaluation(workspace=workspace, name=evaluation_name)
         if self._sessions is None:
             raise EvaluationTelemetryUnavailableError(configured=False)
         status_filter = None
@@ -154,6 +169,7 @@ class EvaluationReadService:
                 evaluation_name=evaluation_name,
                 status=status_filter,
                 test_case_name=test_case_name,
+                created_after=evaluation.created_at,
                 page=page,
                 page_size=page_size,
                 mode=mode,
@@ -169,6 +185,48 @@ class EvaluationReadService:
             )
             raise EvaluationTelemetryUnavailableError(configured=True) from exc
 
+    async def compare_evaluations(
+        self,
+        *,
+        workspace: str,
+        baseline_name: str,
+        candidate_name: str,
+        metric_id: str,
+    ) -> PairedComparison:
+        """Pair two evaluations per test case on one metric and bootstrap the difference.
+
+        The comparison needs telemetry: without ClickHouse there is no per-session
+        metric to pair, so an unavailable store is an error rather than an empty result.
+        """
+        # Parse first so a bad metric fails fast, before any store is touched.
+        metric = parse_compare_metric(metric_id)
+        await self._get_live_evaluation(workspace=workspace, name=baseline_name)
+        await self._get_live_evaluation(workspace=workspace, name=candidate_name)
+        if self._compare is None:
+            raise EvaluationTelemetryUnavailableError(configured=False)
+        try:
+            sessions = await self._compare.get_metric_sessions(
+                workspace=workspace,
+                evaluation_names=[baseline_name, candidate_name],
+                metric=metric,
+            )
+        except Exception as exc:
+            logger.exception(
+                "Evaluation comparison read failed for workspace=%s baseline=%s candidate=%s",
+                _sanitize_for_log(workspace),
+                _sanitize_for_log(baseline_name),
+                _sanitize_for_log(candidate_name),
+            )
+            raise EvaluationTelemetryUnavailableError(configured=True) from exc
+        # The bootstrap is pure CPU over every paired test case. A thread keeps the event loop
+        # scheduling other requests, but it still holds the GIL while it resamples.
+        return await to_thread(
+            compare_evaluation_sessions,
+            (session for session in sessions if session.evaluation_name == baseline_name),
+            (session for session in sessions if session.evaluation_name == candidate_name),
+            metric,
+        )
+
     async def _get_live_evaluation(self, *, workspace: str, name: str) -> Evaluation:
         try:
             evaluation = await self._entities.get(Evaluation, workspace=workspace, name=name)
@@ -183,6 +241,7 @@ class EvaluationReadService:
         *,
         workspace: str,
         evaluation_names: list[str],
+        created_after_by_name: dict[str, datetime | None],
     ) -> tuple[dict[str, EvaluationRollup], bool]:
         if self._rollups is None:
             return {}, False
@@ -191,9 +250,13 @@ class EvaluationReadService:
                 await self._rollups.get_rollups(
                     workspace=workspace,
                     evaluation_names=evaluation_names,
+                    created_after_by_name=created_after_by_name,
                 ),
                 True,
             )
+        except MissingCreatedAfterError:
+            # A caller bug, not a ClickHouse outage.
+            raise
         except Exception:
             logger.exception("Skipping evaluation rollup hydration because ClickHouse is unavailable")
             return {}, False

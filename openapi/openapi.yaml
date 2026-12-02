@@ -434,10 +434,10 @@ paths:
         schema:
           type: integer
           minimum: 1
-          description: Page number to retrieve.
+          description: Page number.
           default: 1
           title: Page
-        description: Page number to retrieve.
+        description: Page number.
       - name: page_size
         in: query
         required: false
@@ -445,10 +445,10 @@ paths:
           type: integer
           maximum: 100
           minimum: 1
-          description: Number of keys to retrieve per page.
+          description: Page size.
           default: 100
           title: Page Size
-        description: Number of keys to retrieve per page.
+        description: Page size.
       responses:
         '200':
           description: Successful Response
@@ -759,24 +759,6 @@ paths:
       description: List all role bindings (Platform Admin only)
       operationId: list_role_bindings_apis_auth_v2_iam_role_bindings_get
       parameters:
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page size.
-          default: 10
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -788,6 +770,27 @@ paths:
           title: Sort
         description: The field to sort by. To sort in decreasing order, use `-` in
           front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 10
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -868,6 +871,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RoleBinding'
+        '404':
+          description: Role binding not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -905,6 +914,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeleteResponse'
+        '404':
+          description: Role binding not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -1107,10 +1122,8 @@ paths:
     get:
       tags:
       - Entity Store
-      summary: Get entity by ID (debug/internal)
+      summary: Get entity by ID
       description: 'Get a specific entity by its unique identifier.
-
-        This endpoint is primarily for debugging and internal use.
 
 
         Example:
@@ -1135,6 +1148,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Entity'
+        '404':
+          description: Entity not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -1184,6 +1203,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceDeletionStatus'
+        '404':
+          description: Workspace deletion not found or not accessible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -1269,27 +1294,6 @@ paths:
         ```'
       operationId: list_workspaces_apis_entities_v2_workspaces_get
       parameters:
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 1
-          description: Page number
-          default: 1
-          title: Page
-        description: Page number
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 1000
-          minimum: 1
-          description: Items per page
-          default: 100
-          title: Page Size
-        description: Items per page
       - name: sort
         in: query
         required: false
@@ -1327,6 +1331,27 @@ paths:
           - Bracket notation: ?filter[name][$like]=value
 
           - Relationship traversal: ?filter[relationship][$exists]=true or ?filter[relationship][field]=value'
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       responses:
         '200':
           description: Successful Response
@@ -1370,6 +1395,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Workspace'
+        '404':
+          description: Workspace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -1380,8 +1411,11 @@ paths:
       tags:
       - Entity Store
       summary: Update workspace
-      description: "Update a workspace's description.\n\nExample:\n```\nPUT /apis/entities/v2/workspaces/ml-team\n\
-        {\n    \"description\": \"Updated description for ML Team\"\n}\n```"
+      description: "Update a workspace's description and/or limits.\n\nSetting `limits`\
+        \ requires the Admin role on the workspace. Omitted fields are unchanged.\n\
+        \nExample:\n```\nPUT /apis/entities/v2/workspaces/ml-team\n{\n    \"description\"\
+        : \"Updated description for ML Team\",\n    \"limits\": {\"max_concurrent_jobs\"\
+        : 50}\n}\n```"
       operationId: update_workspace_apis_entities_v2_workspaces__name__put
       parameters:
       - name: name
@@ -1403,6 +1437,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Workspace'
+        '404':
+          description: Workspace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -1448,6 +1488,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeleteResponse'
+        '404':
+          description: Workspace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -1555,27 +1601,6 @@ paths:
         schema:
           type: string
           title: Entity Type
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 1
-          description: Page number
-          default: 1
-          title: Page
-        description: Page number
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 1000
-          minimum: 1
-          description: Items per page
-          default: 100
-          title: Page Size
-        description: Items per page
       - name: sort
         in: query
         required: false
@@ -1644,6 +1669,27 @@ paths:
           - Bracket notation: ?filter[name][$like]=value
 
           - Relationship traversal: ?filter[relationship][$exists]=true or ?filter[relationship][field]=value'
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       responses:
         '200':
           description: Successful Response
@@ -1653,6 +1699,120 @@ paths:
                 $ref: '#/components/schemas/EntitiesPage'
         '403':
           description: Not allowed to list entities in the requested workspace.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/entities/v2/workspaces/{workspace}/entities/{entity_type}/by-id/{entity_id}:
+    put:
+      tags:
+      - Entity Store
+      summary: Update entity by ID
+      operationId: update_entity_by_id_apis_entities_v2_workspaces__workspace__entities__entity_type__by_id__entity_id__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: entity_type
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Entity Type
+      - name: entity_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Entity Id
+      - name: parent
+        in: query
+        required: false
+        schema:
+          description: Optional parent scope for the selected ID.
+          title: Parent
+          type: string
+        description: Optional parent scope for the selected ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntityUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entity'
+        '422':
+          description: Request validation error, or a referenced resource such as
+            the workspace does not exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntityWriteValidationErrorResponse'
+    delete:
+      tags:
+      - Entity Store
+      summary: Delete entity by ID
+      description: Delete the selected ID while preserving scope and optional version
+        checks.
+      operationId: delete_entity_by_id_apis_entities_v2_workspaces__workspace__entities__entity_type__by_id__entity_id__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: entity_type
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Entity Type
+      - name: entity_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Entity Id
+      - name: parent
+        in: query
+        required: false
+        schema:
+          description: Optional parent scope for the selected ID.
+          title: Parent
+          type: string
+        description: Optional parent scope for the selected ID.
+      - name: expected_db_version
+        in: query
+        required: false
+        schema:
+          description: Delete only this entity version.
+          title: Expected Db Version
+          type: integer
+        description: Delete only this entity version.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteResponse'
+        '403':
+          description: Not allowed to delete entities in the requested workspace.
+        '404':
+          description: Entity not found in the requested scope.
+        '409':
+          description: Entity version conflict.
         '422':
           description: Validation Error
           content:
@@ -1711,6 +1871,12 @@ paths:
                 $ref: '#/components/schemas/Entity'
         '403':
           description: Not allowed to read entities in the requested workspace.
+        '404':
+          description: Entity or workspace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -1776,6 +1942,12 @@ paths:
                 $ref: '#/components/schemas/Entity'
         '403':
           description: Not allowed to update entities in the requested workspace.
+        '404':
+          description: Entity not found or workspace being deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Request validation error, or a referenced resource such as
             the workspace does not exist
@@ -1844,6 +2016,12 @@ paths:
                 $ref: '#/components/schemas/DeleteResponse'
         '403':
           description: Not allowed to delete entities in the requested workspace.
+        '404':
+          description: Entity or workspace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -1986,6 +2164,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceMember'
+        '404':
+          description: Workspace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -2045,6 +2229,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeleteResponse'
+        '404':
+          description: Workspace or member not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -2117,27 +2307,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 1
-          description: Page number
-          default: 1
-          title: Page
-        description: Page number
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 1000
-          minimum: 1
-          description: Items per page
-          default: 100
-          title: Page Size
-        description: Items per page
       - name: sort
         in: query
         required: false
@@ -2175,6 +2344,27 @@ paths:
           - Bracket notation: ?filter[name][$like]=value
 
           - Relationship traversal: ?filter[relationship][$exists]=true or ?filter[relationship][field]=value'
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       responses:
         '200':
           description: Successful Response
@@ -2269,6 +2459,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Project'
+        '404':
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -2310,6 +2506,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeleteResponse'
+        '404':
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -2333,6 +2535,7 @@ paths:
         required: true
         schema:
           type: string
+          pattern: ^[\w\-\+.@:]+$
           title: Workspace
       requestBody:
         required: true
@@ -2372,6 +2575,17 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/FilesetSortField'
+          description: The field to sort by. To sort in decreasing order, use `-`
+            in front of the field name.
+          default: -created_at
+        description: The field to sort by. To sort in decreasing order, use `-` in
+          front of the field name.
       - name: page
         in: query
         required: false
@@ -2393,17 +2607,6 @@ paths:
           default: 10
           title: Page Size
         description: Page size.
-      - name: sort
-        in: query
-        required: false
-        schema:
-          allOf:
-          - $ref: '#/components/schemas/GenericSortField'
-          description: The field to sort by. To sort in decreasing order, use `-`
-            in front of the field name.
-          default: -created_at
-        description: The field to sort by. To sort in decreasing order, use `-` in
-          front of the field name.
       - in: query
         name: filter
         style: deepObject
@@ -2420,6 +2623,106 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FilesetOutputsPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/files/v2/workspaces/{workspace}/filesets/by-id/{fileset_id}:
+    get:
+      tags:
+      - Files
+      summary: Get Fileset by ID
+      operationId: get_fileset_by_id_apis_files_v2_workspaces__workspace__filesets_by_id__fileset_id__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: fileset_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Fileset Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilesetOutput'
+        '404':
+          description: Fileset not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Files
+      summary: Delete Fileset by ID
+      operationId: delete_fileset_by_id_apis_files_v2_workspaces__workspace__filesets_by_id__fileset_id__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: fileset_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Fileset Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilesetOutput'
+        '404':
+          description: Fileset not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '409':
+          description: Fileset is referenced, changed concurrently, or deletion is
+            in progress
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '503':
+          description: Fileset references could not be verified
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
         '422':
           description: Validation Error
           content:
@@ -2502,6 +2805,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FilesetOutput'
+        '404':
+          description: Fileset not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: Fileset is referenced by a model or adapter entity
           content:
@@ -2558,6 +2867,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FilesetOutput'
+        '404':
+          description: Fileset not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -2684,6 +2999,15 @@ paths:
               schema:
                 type: string
                 format: binary
+        '409':
+          description: Upstream object changed; retry the request
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
         '422':
           description: Validation Error
           content:
@@ -2736,7 +3060,8 @@ paths:
       tags:
       - Files
       summary: Upload Fileset Content
-      description: Upload file content to a fileset.
+      description: Upload file content to a fileset. Read-only storage returns HTTP
+        409.
       operationId: upload_file_apis_files_v2_workspaces__workspace__filesets__name_____path__put
       parameters:
       - name: workspace
@@ -2764,6 +3089,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FilesetFileOutput'
+        '409':
+          description: Fileset storage is read-only
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
         '422':
           description: Validation Error
           content:
@@ -2841,7 +3175,7 @@ paths:
 
         Permanently deletes the file from the storage backend.
 
-        Returns metadata about the deleted file.'
+        Returns metadata about the deleted file. Read-only storage returns HTTP 409.'
       operationId: delete_file_apis_files_v2_workspaces__workspace__filesets__name_____path__delete
       parameters:
       - name: workspace
@@ -2869,6 +3203,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FilesetFileOutput'
+        '409':
+          description: Fileset storage is read-only
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
         '422':
           description: Validation Error
           content:
@@ -2953,7 +3296,9 @@ paths:
       description: 'Upload OTLP logs to a specified fileset in JSON or Protobuf format.
 
 
-        Supports both application/json and application/x-protobuf content types.'
+        Supports both application/json and application/x-protobuf content types.
+
+        Read-only storage returns HTTP 409 before reading the request body.'
       operationId: upload_otlp_logs_apis_files_v2_workspaces__workspace__filesets__name__otlp_v1_logs_post
       parameters:
       - name: workspace
@@ -2990,6 +3335,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OtelExportLogsServiceResponse'
+        '409':
+          description: Fileset storage is read-only
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
         '422':
           description: Validation Error
           content:
@@ -3257,24 +3611,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page size.
-          default: 10
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -3286,6 +3622,27 @@ paths:
           default: created_at
         description: The field to sort by. To sort in decreasing order, use `-` in
           front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 10
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -4468,27 +4825,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 1
-          description: Page number (1-indexed).
-          default: 1
-          title: Page
-        description: Page number (1-indexed).
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 200
-          minimum: 1
-          description: Number of results per page.
-          default: 20
-          title: Page Size
-        description: Number of results per page.
       - name: sort
         in: query
         required: false
@@ -4509,6 +4845,27 @@ paths:
           title: Exclude Autoprovisioned
         description: When true, controller-managed (autoprovisioned) passthrough VirtualModels
           are excluded from the results.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          description: Page size.
+          default: 20
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -4749,6 +5106,13 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/AnnotationSortField'
+          default: -created_at
       - name: page
         in: query
         required: false
@@ -4770,13 +5134,6 @@ paths:
           default: 10
           title: Page Size
         description: Page size.
-      - name: sort
-        in: query
-        required: false
-        schema:
-          allOf:
-          - $ref: '#/components/schemas/AnnotationSortField'
-          default: -created_at
       - in: query
         name: filter
         style: deepObject
@@ -4950,27 +5307,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 1
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 1000
-          minimum: 1
-          description: Page size.
-          default: 100
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -4993,6 +5329,27 @@ paths:
           \ tokens.<stat>, or evaluators.<name>.<stat>, where <stat> is one of mean,\
           \ median, p90, p95, p99, sum, count. When omitted, defaults to -created_at\
           \ with pinned evaluations first."
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -5022,6 +5379,79 @@ paths:
           description: Too many evaluations selected to sort in one request
         '503':
           description: Telemetry store unavailable for a metric-based sort or filter
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/intake/v2/workspaces/{workspace}/evaluations/compare:
+    get:
+      tags:
+      - Evaluations
+      summary: Compare Evaluations
+      description: 'Pair two evaluations per test case and compare them on one metric.
+
+
+        Both runs'' attempts are averaged per test case (a failed evaluator result
+        scores
+
+        0; an unscored attempt is omitted), the shared test cases are paired, and
+        the
+
+        response reports the mean paired difference with a 95% bootstrap interval,
+        the
+
+        fraction of resamples favoring the candidate, and the better/same/worse counts.'
+      operationId: compare_evaluations_apis_intake_v2_workspaces__workspace__evaluations_compare_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: baseline
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Name of the baseline Evaluation.
+          title: Baseline
+        description: Name of the baseline Evaluation.
+      - name: candidate
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Name of the candidate Evaluation.
+          title: Candidate
+        description: Name of the candidate Evaluation.
+      - name: metric
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'Metric to compare: an evaluator as ''evaluators.<name>'',
+            or one of ''cost_usd'', ''latency_ms'', ''tokens''. Evaluator scores are
+            higher-is-better; the rollup metrics are lower-is-better.'
+          title: Metric
+        description: 'Metric to compare: an evaluator as ''evaluators.<name>'', or
+          one of ''cost_usd'', ''latency_ms'', ''tokens''. Evaluator scores are higher-is-better;
+          the rollup metrics are lower-is-better.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluationCompareResponse'
+        '400':
+          description: Unsupported metric
+        '404':
+          description: Baseline or candidate Evaluation not found
+        '503':
+          description: Telemetry store unavailable
         '422':
           description: Validation Error
           content:
@@ -5378,27 +5808,6 @@ paths:
         schema:
           type: string
           title: Name
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 1
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 1000
-          minimum: 1
-          description: Page size.
-          default: 100
-          title: Page Size
-        description: Page size.
       - name: mode
         in: query
         required: false
@@ -5432,6 +5841,27 @@ paths:
           \ e.g. '-cost_total_usd,latency_ms'. Fields: test_case_name, started_at,\
           \ ended_at, latency_ms, status, cost_total_usd, tokens. When omitted, sessions\
           \ are ordered by started_at ascending."
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -5514,6 +5944,13 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/EvaluatorResultSortField'
+          default: -created_at
       - name: page
         in: query
         required: false
@@ -5535,13 +5972,6 @@ paths:
           default: 10
           title: Page Size
         description: Page size.
-      - name: sort
-        in: query
-        required: false
-        schema:
-          allOf:
-          - $ref: '#/components/schemas/EvaluatorResultSortField'
-          default: -created_at
       - in: query
         name: filter
         style: deepObject
@@ -5590,6 +6020,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EvaluatorResult'
+        '404':
+          description: Evaluator result not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -5642,6 +6078,22 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          enum:
+          - -created_at
+          - created_at
+          - -updated_at
+          - updated_at
+          - -name
+          - name
+          type: string
+          description: Sort field; prefix with '-' for descending.
+          default: -created_at
+          title: Sort
+        description: Sort field; prefix with '-' for descending.
       - name: page
         in: query
         required: false
@@ -5663,22 +6115,6 @@ paths:
           default: 100
           title: Page Size
         description: Page size.
-      - name: sort
-        in: query
-        required: false
-        schema:
-          enum:
-          - -created_at
-          - created_at
-          - -updated_at
-          - updated_at
-          - -name
-          - name
-          type: string
-          description: Sort field; prefix with '-' for descending.
-          default: -created_at
-          title: Sort
-        description: Sort field; prefix with '-' for descending.
       - in: query
         name: filter
         style: deepObject
@@ -6232,27 +6668,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 1
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 1000
-          minimum: 1
-          description: Page size.
-          default: 10
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -6277,6 +6692,27 @@ paths:
         description: Response mode. summary omits payloads and raw attributes; preview
           includes input and output truncated to 300 characters; detailed returns
           full payloads and raw attributes.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 10
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -6287,7 +6723,8 @@ paths:
         description: Filter spans by session_id, trace_id, parent_span_id, project,
           evaluation_name, test_case_name, source, kind, status, model, tool_name,
           provider, agent_id, agent_name, and started_at. Every field takes one exact
-          value, except started_at, which takes gte and lte.
+          value, except started_at, which takes gte and lte. Use attributes for AND-combined
+          stored span key/value pairs, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}.
       responses:
         '200':
           description: Successful Response
@@ -6324,6 +6761,23 @@ paths:
           - trace_id
           title: By
         description: Comma-separated span fields to group by, e.g. trace_id or session_id,trace_id.
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/SpanGroupSortField'
+          description: Sort groups by size or by start time. Use -started_at for the
+            traces or sessions that began most recently, which answers 'what ran lately'
+            in one call instead of paging through spans. A group's time is its earliest
+            matching span, so this orders by when work started and not by when it
+            was last active.
+          default: -span_count
+        description: Sort groups by size or by start time. Use -started_at for the
+          traces or sessions that began most recently, which answers 'what ran lately'
+          in one call instead of paging through spans. A group's time is its earliest
+          matching span, so this orders by when work started and not by when it was
+          last active.
       - name: page
         in: query
         required: false
@@ -6345,23 +6799,6 @@ paths:
           default: 10
           title: Page Size
         description: Page size.
-      - name: sort
-        in: query
-        required: false
-        schema:
-          allOf:
-          - $ref: '#/components/schemas/SpanGroupSortField'
-          description: Sort groups by size or by start time. Use -started_at for the
-            traces or sessions that began most recently, which answers 'what ran lately'
-            in one call instead of paging through spans. A group's time is its earliest
-            matching span, so this orders by when work started and not by when it
-            was last active.
-          default: -span_count
-        description: Sort groups by size or by start time. Use -started_at for the
-          traces or sessions that began most recently, which answers 'what ran lately'
-          in one call instead of paging through spans. A group's time is its earliest
-          matching span, so this orders by when work started and not by when it was
-          last active.
       - in: query
         name: filter
         style: deepObject
@@ -6414,6 +6851,14 @@ paths:
         schema:
           type: string
           title: Span Id
+      - name: session_id
+        in: query
+        required: false
+        schema:
+          description: Session containing the span. Required for ambiguous span IDs.
+          title: Session Id
+          type: string
+        description: Session containing the span. Required for ambiguous span IDs.
       responses:
         '200':
           description: Successful Response
@@ -6421,6 +6866,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Span'
+        '404':
+          description: Span not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Span ID belongs to multiple sessions; supply session_id.
         '422':
           description: Validation Error
           content:
@@ -6476,27 +6929,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          minimum: 1
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 1000
-          minimum: 1
-          description: Page size.
-          default: 10
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -6521,6 +6953,27 @@ paths:
         description: Response mode. summary returns root-span fields without payloads
           or rollups; preview adds token, cost, and span-count rollups plus 300-character
           input/output previews; detailed returns rollups and full payloads.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 10
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -6528,8 +6981,11 @@ paths:
         explode: true
         schema:
           $ref: '#/components/schemas/TraceFilter'
-        description: Filter root-span-backed traces by id, session_id, root status,
-          root span started_at, evaluation_name, test_case_name, and agent_name.
+        description: 'Filter root-span-backed traces by id, session_id, root status,
+          root span started_at, evaluation_name, test_case_name, and agent_name. Use
+          attributes for stored span key/value pairs: all pairs must match on one
+          live span anywhere in the trace, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}.
+          Returned rollups still cover the entire trace.'
       responses:
         '200':
           description: Successful Response
@@ -6640,6 +7096,15 @@ paths:
         schema:
           type: string
           title: Id
+      - name: session_id
+        in: query
+        required: false
+        schema:
+          description: Session containing the trace. Required for ambiguous trace
+            IDs.
+          title: Session Id
+          type: string
+        description: Session containing the trace. Required for ambiguous trace IDs.
       - name: mode
         in: query
         required: false
@@ -6664,6 +7129,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Trace'
+        '404':
+          description: Trace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Trace ID belongs to multiple sessions; supply session_id.
         '422':
           description: Validation Error
           content:
@@ -6716,6 +7189,7 @@ paths:
         required: true
         schema:
           type: string
+          pattern: ^[\w\-\+.@:]+$
           title: Workspace
       requestBody:
         required: true
@@ -6770,26 +7244,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          exclusiveMinimum: 0
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          exclusiveMinimum: 0
-          description: Page size.
-          default: 10
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -6801,6 +7255,27 @@ paths:
           default: -created_at
         description: The field to sort by. To sort in decreasing order, use `-` in
           front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 10
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -6843,26 +7318,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          exclusiveMinimum: 0
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          exclusiveMinimum: 0
-          description: Page size.
-          default: 25
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -6872,6 +7327,27 @@ paths:
           description: Sort attempts by sequence. Prefix with `-` for descending order.
           default: -seq
         description: Sort attempts by sequence. Prefix with `-` for descending order.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 25
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -7028,12 +7504,19 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/HelixJobSortField'
+          default: created_at
       - name: page
         in: query
         required: false
         schema:
           type: integer
-          exclusiveMinimum: 0
+          minimum: 1
           description: Page number.
           default: 1
           title: Page
@@ -7043,18 +7526,12 @@ paths:
         required: false
         schema:
           type: integer
-          exclusiveMinimum: 0
+          maximum: 1000
+          minimum: 1
           description: Page size.
           default: 25
           title: Page Size
         description: Page size.
-      - name: sort
-        in: query
-        required: false
-        schema:
-          allOf:
-          - $ref: '#/components/schemas/HelixJobSortField'
-          default: created_at
       - in: query
         name: filter
         style: deepObject
@@ -7115,6 +7592,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HelixJobStep'
+        '404':
+          description: Attempt step not found
         '422':
           description: Validation Error
           content:
@@ -7268,6 +7747,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HelixJobTask'
+        '404':
+          description: Attempt or step not found
         '422':
           description: Validation Error
           content:
@@ -7318,6 +7799,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HelixJobTask'
+        '404':
+          description: Attempt step or task not found
         '422':
           description: Validation Error
           content:
@@ -8213,26 +8696,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          exclusiveMinimum: 0
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          exclusiveMinimum: 0
-          description: Page size.
-          default: 25
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -8244,6 +8707,27 @@ paths:
           default: created_at
         description: The field to sort by. To sort in decreasing order, use `-` in
           front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 25
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -8311,11 +8795,23 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          description: The field to sort by. To sort in decreasing order, use `-`
+            in front of the field name.
+          default: created_at
+          title: Sort
+        description: The field to sort by. To sort in decreasing order, use `-` in
+          front of the field name.
       - name: page
         in: query
         required: false
         schema:
           type: integer
+          minimum: 1
           description: Page number.
           default: 1
           title: Page
@@ -8331,17 +8827,6 @@ paths:
           default: 100
           title: Page Size
         description: Page size.
-      - name: sort
-        in: query
-        required: false
-        schema:
-          type: string
-          description: The field to sort by. To sort in decreasing order, use `-`
-            in front of the field name.
-          default: created_at
-          title: Sort
-        description: The field to sort by. To sort in decreasing order, use `-` in
-          front of the field name.
       - in: query
         name: filter
         style: deepObject
@@ -8426,6 +8911,12 @@ paths:
         '204':
           description: Delete adapter by name. The entity store delete uses the adapter's
             stored parent (entity `parent` field).
+        '404':
+          description: Adapter not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -8506,6 +8997,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Adapter'
+        '404':
+          description: Adapter not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -8528,24 +9025,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page size.
-          default: 100
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -8557,6 +9036,27 @@ paths:
           title: Sort
         description: The field to sort by. To sort in decreasing order, use `-` in
           front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -8655,6 +9155,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ModelDeploymentConfig'
+        '404':
+          description: Deployment configuration version not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -8971,24 +9477,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page size.
-          default: 100
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -9011,6 +9499,27 @@ paths:
           title: All Versions
         description: If true, return all versions of each deployment. If false (default),
           return only the latest version.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -9098,6 +9607,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ModelDeployment'
+        '404':
+          description: Deployment version not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -9492,24 +10007,6 @@ paths:
         schema:
           type: string
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page size.
-          default: 100
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -9530,6 +10027,27 @@ paths:
           default: false
           title: Verbose
         description: Whether to include full spec details
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -9539,7 +10057,8 @@ paths:
           $ref: '#/components/schemas/ModelEntityFilter'
         description: Filter models by name, project, workspace, base_model, adapters,
           finetuning_type, prompt, lora_enabled, family, model_providers, description,
-          created_at, and updated_at.
+          metadata fields (display_name, capabilities, input_modalities, output_modalities,
+          context_length, max_output_tokens, parameter_count), created_at, and updated_at.
       responses:
         '200':
           description: Return a list of models
@@ -9825,6 +10344,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EntityWriteValidationErrorResponse'
+        '404':
+          description: Model not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     delete:
       tags:
       - Models
@@ -9850,6 +10375,12 @@ paths:
       responses:
         '204':
           description: Delete model entity
+        '404':
+          description: Model not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -9912,6 +10443,17 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/PromptSort'
+          description: The field to sort by. To sort in decreasing order, use `-`
+            in front of the field name.
+          default: created_at
+        description: The field to sort by. To sort in decreasing order, use `-` in
+          front of the field name.
       - name: page
         in: query
         required: false
@@ -9933,17 +10475,6 @@ paths:
           default: 100
           title: Page Size
         description: Page size.
-      - name: sort
-        in: query
-        required: false
-        schema:
-          allOf:
-          - $ref: '#/components/schemas/PromptSort'
-          description: The field to sort by. To sort in decreasing order, use `-`
-            in front of the field name.
-          default: created_at
-        description: The field to sort by. To sort in decreasing order, use `-` in
-          front of the field name.
       - in: query
         name: filter
         style: deepObject
@@ -10011,12 +10542,16 @@ paths:
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
           title: Workspace
       - name: name
         in: path
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w.+@-]+$
           title: Name
       responses:
         '200':
@@ -10069,6 +10604,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Prompt'
+        '404':
+          description: Prompt not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -10087,16 +10628,26 @@ paths:
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
           title: Workspace
       - name: name
         in: path
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w.+@-]+$
           title: Name
       responses:
         '204':
           description: Delete a prompt
+        '404':
+          description: Prompt not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -10158,25 +10709,9 @@ paths:
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w.+@-]+$
           title: Workspace
-      - name: page
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page number.
-          default: 1
-          title: Page
-        description: Page number.
-      - name: page_size
-        in: query
-        required: false
-        schema:
-          type: integer
-          description: Page size.
-          default: 100
-          title: Page Size
-        description: Page size.
       - name: sort
         in: query
         required: false
@@ -10188,6 +10723,27 @@ paths:
           default: created_at
         description: The field to sort by. To sort in decreasing order, use `-` in
           front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
       - in: query
         name: filter
         style: deepObject
@@ -10225,6 +10781,8 @@ paths:
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
           title: Workspace
       requestBody:
         required: true
@@ -10274,6 +10832,8 @@ paths:
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
           title: Workspace
       - name: name
         in: path
@@ -10323,12 +10883,16 @@ paths:
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
           title: Workspace
       - name: name
         in: path
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w.+@-]+$
           title: Name
       responses:
         '200':
@@ -10361,16 +10925,26 @@ paths:
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
           title: Workspace
       - name: name
         in: path
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w.+@-]+$
           title: Name
       responses:
         '204':
           description: Delete a model provider
+        '404':
+          description: Model provider not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -10447,6 +11021,8 @@ paths:
         required: true
         schema:
           type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
           title: Workspace
       - name: name
         in: path
@@ -10500,6 +11076,7 @@ paths:
         required: true
         schema:
           type: string
+          pattern: ^[\w\-\+.@:]+$
           title: Workspace
       requestBody:
         required: true
@@ -10538,7 +11115,7 @@ paths:
         required: false
         schema:
           type: integer
-          exclusiveMinimum: 0
+          minimum: 1
           description: Page number.
           default: 1
           title: Page
@@ -10548,7 +11125,8 @@ paths:
         required: false
         schema:
           type: integer
-          exclusiveMinimum: 0
+          maximum: 1000
+          minimum: 1
           description: Page size.
           default: 10
           title: Page Size
@@ -10643,6 +11221,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HelixSecretResponse'
+        '404':
+          description: Secret not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -10671,6 +11255,12 @@ paths:
       responses:
         '204':
           description: Successful Response
+        '404':
+          description: Secret not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -12260,6 +12850,7 @@ components:
       enum:
       - OPENAI_CHAT
       - ANTHROPIC_MESSAGES
+      - SYSTEMONE
       title: BackendFormat
       description: Inference backend API wire formats understood by IGW and middleware
         plugins.
@@ -13363,6 +13954,11 @@ components:
           - $ref: '#/components/schemas/ModelSpec'
           description: Detailed specification for the model - Automatically generated
             by the platform at creation when fileset provided.
+        metadata:
+          allOf:
+          - $ref: '#/components/schemas/ModelMetadata'
+          description: Descriptive model details such as capabilities, modalities,
+            and context length.
         finetuning_type:
           allOf:
           - $ref: '#/components/schemas/FinetuningType'
@@ -14019,6 +14615,12 @@ components:
           description: 'Whether to allow the creation of the volume if it does not
             exist (default: false).'
           default: false
+        read_only:
+          type: boolean
+          title: Read Only
+          description: 'Mount the volume read-only in the job container, so job code
+            cannot change what it holds (default: false).'
+          default: false
       type: object
       required:
       - volume_name
@@ -14320,6 +14922,104 @@ components:
       required:
       - detail
       title: ErrorResponse
+    EvaluationCompareResponse:
+      properties:
+        workspace:
+          type: string
+          title: Workspace
+        baseline:
+          type: string
+          title: Baseline
+          description: Name of the baseline Evaluation.
+        candidate:
+          type: string
+          title: Candidate
+          description: Name of the candidate Evaluation.
+        metric:
+          type: string
+          title: Metric
+          description: 'The compared metric: ''evaluators.<name>'', ''cost_usd'',
+            ''latency_ms'', or ''tokens''.'
+        higher_is_better:
+          type: boolean
+          title: Higher Is Better
+          description: 'Direction of the metric: true when a higher value is better
+            (evaluator scores), false when lower is better (cost, latency, tokens).'
+        n_pairs:
+          type: integer
+          title: N Pairs
+          description: Test cases present on both sides, i.e. the pairs compared.
+        better:
+          type: integer
+          title: Better
+          description: Paired test cases where the candidate is better.
+        same:
+          type: integer
+          title: Same
+          description: Paired test cases within a 1e-9 absolute difference of the
+            baseline.
+        worse:
+          type: integer
+          title: Worse
+          description: Paired test cases where the candidate is worse.
+        mean_paired_difference:
+          title: Mean Paired Difference
+          description: Mean of the per-test-case differences, signed candidate minus
+            baseline. Null when no test case is shared.
+          nullable: true
+          type: number
+        interval_low:
+          title: Interval Low
+          description: Lower bound of the 95% bootstrap interval of the mean paired
+            difference.
+          nullable: true
+          type: number
+        interval_high:
+          title: Interval High
+          description: Upper bound of the 95% bootstrap interval of the mean paired
+            difference.
+          nullable: true
+          type: number
+        p_candidate_better:
+          title: P Candidate Better
+          description: Fraction of bootstrap resamples whose mean paired difference
+            favors the candidate under the metric's direction. Resamples within 1e-9
+            of zero are ties and count as neither better nor worse, so 1 minus this
+            value is not the chance the candidate is worse. Null when no test case
+            is shared.
+          nullable: true
+          type: number
+        interval_caveat:
+          title: Interval Caveat
+          description: 'Plain-language caveat about the interval: absent pairs, or
+            a small pair count, make it a weak estimate.'
+          nullable: true
+          type: string
+      type: object
+      required:
+      - workspace
+      - baseline
+      - candidate
+      - metric
+      - higher_is_better
+      - n_pairs
+      - better
+      - same
+      - worse
+      title: EvaluationCompareResponse
+      description: 'Paired baseline-vs-candidate comparison of one metric across shared
+        test cases.
+
+
+        Differences are signed ``candidate - baseline``. ``interval_low``/``interval_high``
+
+        bound a 95% bootstrap interval over the paired test-case mean differences,
+        and
+
+        ``p_candidate_better`` is the fraction of resamples whose mean favors the
+        candidate
+
+        under the metric''s direction. All three are null when no test case is shared.'
     EvaluationContext:
       properties:
         evaluation_name:
@@ -15410,6 +16110,52 @@ components:
       - name
       title: ExperimentUpdateRequest
       description: Request body for updating an Experiment.
+    F5GuardrailsRailConfig:
+      properties:
+        api_url:
+          type: string
+          title: Api Url
+          description: Base URL for the F5 Guardrails API.
+          default: https://us1.calypsoai.app
+        fail_open:
+          type: boolean
+          title: Fail Open
+          description: If True, allow content through when the F5 Guardrails API is
+            unreachable or returns an error. This changes the security posture of
+            the rail and should be reviewed as part of the guardrails config.
+          default: false
+        max_retries:
+          type: integer
+          minimum: 0.0
+          title: Max Retries
+          description: Number of additional attempts after receiving HTTP 429 from
+            the F5 Guardrails API. Total attempts equal max_retries + 1. Set to 0
+            to disable rate-limit retries.
+          default: 2
+        max_retry_after_seconds:
+          type: number
+          minimum: 0.0
+          title: Max Retry After Seconds
+          description: Upper bound (in seconds) on how long to honor a Retry-After
+            header returned by the F5 Guardrails API. Larger values are clamped to
+            this cap to prevent unbounded waits.
+          default: 30.0
+        retry_backoff_seconds:
+          type: number
+          minimum: 0.0
+          title: Retry Backoff Seconds
+          description: Base delay (in seconds) used with exponential backoff when
+            a 429 response has no usable Retry-After header. The delay for attempt
+            N (zero-indexed) is retry_backoff_seconds * 2**N, still clamped to max_retry_after_seconds.
+          default: 1.0
+      type: object
+      title: F5GuardrailsRailConfig
+      description: 'Configuration for the F5 Guardrails integration.
+
+
+        Note: The API key is intentionally not part of this config. It is a secret
+
+        and must be provided via the F5_GUARDRAILS_API_KEY environment variable.'
     FactCheckingRailConfig:
       properties:
         parameters:
@@ -15711,6 +16457,26 @@ components:
       - generic
       - model
       title: FilesetPurpose
+    FilesetSortField:
+      type: string
+      enum:
+      - created_at
+      - -created_at
+      - updated_at
+      - -updated_at
+      - name
+      - -name
+      - storage_type
+      - -storage_type
+      title: FilesetSortField
+      description: 'Sort options for listing filesets.
+
+
+        Extends the generic entity sorts with ``storage_type``, which orders by the
+
+        storage backend recorded on the fileset. Prefix a field with ``-`` for
+
+        descending order.'
     FinetuningType:
       type: string
       enum:
@@ -15847,6 +16613,8 @@ components:
           type: string
         threshold:
           type: number
+          maximum: 1.0
+          minimum: 0.0
           title: Threshold
           description: Confidence threshold for entity detection (0.0 to 1.0).
           default: 0.5
@@ -16166,6 +16934,28 @@ components:
           type: boolean
           title: Dialog
           description: Whether the dialog rails are enabled or not.
+          default: true
+        tool_output:
+          anyOf:
+          - type: boolean
+          - items:
+              type: string
+            type: array
+          title: Tool Output
+          description: Whether the tool output rails are enabled or not. If a list
+            of names is specified, then only the specified tool output rails will
+            be applied.
+          default: true
+        tool_input:
+          anyOf:
+          - type: boolean
+          - items:
+              type: string
+            type: array
+          title: Tool Input
+          description: Whether the tool input rails are enabled or not. If a list
+            of names is specified, then only the specified tool input rails will be
+            applied.
           default: true
       type: object
       title: GenerationRailsOptions
@@ -17056,8 +17846,8 @@ components:
           type: string
           title: Id
         attempt_id:
-          type: string
           title: Attempt Id
+          type: string
         name:
           type: string
           title: Name
@@ -17089,7 +17879,7 @@ components:
         fileset:
           type: string
           title: Fileset
-          description: Fileset ID for storing job artifacts
+          description: Fileset name for storing job artifacts
         output_location:
           title: Output Location
           description: Caller-supplied artifact fileset; None when the fileset was
@@ -17126,7 +17916,6 @@ components:
       type: object
       required:
       - id
-      - attempt_id
       - name
       - workspace
       - source
@@ -17278,6 +18067,8 @@ components:
     HelixJobStatus:
       type: string
       enum:
+      - creation_pending
+      - deletion_pending
       - created
       - queued
       - pending
@@ -18869,6 +19660,22 @@ components:
           description: The name of the model use for the LLM call.
           default: unknown
           type: string
+        request_id:
+          title: Request Id
+          description: The unique identifier assigned to the request by the downstream
+            model inference service.
+          type: string
+        llm_provider_name:
+          title: Llm Provider Name
+          description: The provider of the model used for the LLM call, e.g. 'openai',
+            'nvidia'.
+          default: unknown
+          type: string
+        from_cache:
+          type: boolean
+          title: From Cache
+          description: Whether this response was retrieved from cache.
+          default: false
       type: object
       title: LLMCallInfo
     LabelAnnotation:
@@ -19387,6 +20194,15 @@ components:
           title: Num Shared Experts
           description: Number of shared experts (replicated, not sharded by EP)
           default: 0
+        shared_expert_ffn_size:
+          title: Shared Expert Ffn Size
+          description: FFN size for shared experts (if different from expert_ffn_size)
+          type: integer
+        expert_latent_size:
+          title: Expert Latent Size
+          description: Width the routed experts run in when narrower than hidden_size
+            (latent MoE).
+          type: integer
       type: object
       required:
       - num_experts
@@ -19455,6 +20271,16 @@ components:
       type: object
       title: ModelCacheConfig
       description: Configuration for model caching.
+    ModelCapability:
+      type: string
+      enum:
+      - tool_calling
+      - reasoning
+      - structured_output
+      - embedding
+      - reranking
+      title: ModelCapability
+      description: A capability a model advertises beyond plain text generation.
     ModelDeployment:
       properties:
         id:
@@ -19909,6 +20735,11 @@ components:
           allOf:
           - $ref: '#/components/schemas/ModelSpec'
           description: Detailed specification for the model
+        metadata:
+          allOf:
+          - $ref: '#/components/schemas/ModelMetadata'
+          description: Descriptive model details such as capabilities, modalities,
+            and context length.
         finetuning_type:
           allOf:
           - $ref: '#/components/schemas/FinetuningType'
@@ -20052,9 +20883,69 @@ components:
           description: Filter by model architecture family (e.g. 'llama', 'mixtral').
           title: Family
         model_providers:
-          description: Filter models served by this ModelProvider, in the form {workspace}/{provider_name}.
+          anyOf:
+          - type: string
+          - items:
+              type: string
+            type: array
+          description: Filter models served by a ModelProvider, in the form {workspace}/{provider_name}.
+            A name without a workspace is looked up in the workspace being listed.
+            A list matches models served by all of them; use $in for any and $nin
+            for none, e.g. filter[model_providers][$in]=default/a&filter[model_providers][$in]=default/b.
           title: Model Providers
-          type: string
+        display_name:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Filter by the display name in the model's metadata.
+          title: Display Name
+        capabilities:
+          anyOf:
+          - $ref: '#/components/schemas/ModelCapability'
+          - items:
+              $ref: '#/components/schemas/ModelCapability'
+            type: array
+          description: Filter models whose metadata lists this capability, e.g. 'tool_calling'.
+            A list matches models with all of them; use $in for any and $nin for none.
+          title: Capabilities
+        input_modalities:
+          anyOf:
+          - $ref: '#/components/schemas/ModelModality'
+          - items:
+              $ref: '#/components/schemas/ModelModality'
+            type: array
+          description: Filter models whose metadata says they accept this modality,
+            e.g. 'image'. A list matches models that accept all of them; use $in for
+            any and $nin for none.
+          title: Input Modalities
+        output_modalities:
+          anyOf:
+          - $ref: '#/components/schemas/ModelModality'
+          - items:
+              $ref: '#/components/schemas/ModelModality'
+            type: array
+          description: Filter models whose metadata says they produce this modality.
+            A list matches models that produce all of them; use $in for any and $nin
+            for none.
+          title: Output Modalities
+        context_length:
+          anyOf:
+          - $ref: '#/components/schemas/NumberFilter'
+          - type: integer
+          description: Filter by context window in tokens, e.g. filter[context_length][$gte]=128000.
+          title: Context Length
+        max_output_tokens:
+          anyOf:
+          - $ref: '#/components/schemas/NumberFilter'
+          - type: integer
+          description: Filter by maximum output tokens, e.g. filter[max_output_tokens][$gte]=8192.
+          title: Max Output Tokens
+        parameter_count:
+          anyOf:
+          - $ref: '#/components/schemas/NumberFilter'
+          - type: integer
+          description: Filter by total parameter count, e.g. filter[parameter_count][$lte]=10000000000.
+          title: Parameter Count
         created_at:
           allOf:
           - $ref: '#/components/schemas/DatetimeFilter'
@@ -20100,6 +20991,67 @@ components:
       required:
       - data
       title: ModelEntitysPage
+    ModelMetadata:
+      properties:
+        display_name:
+          title: Display Name
+          description: Human-readable model name.
+          type: string
+          maxLength: 255
+        description:
+          title: Description
+          description: Summary of what the model is for.
+          type: string
+          maxLength: 4000
+        capabilities:
+          items:
+            $ref: '#/components/schemas/ModelCapability'
+          type: array
+          title: Capabilities
+          description: Capabilities the model supports, such as tool calling or reasoning.
+        input_modalities:
+          items:
+            $ref: '#/components/schemas/ModelModality'
+          type: array
+          title: Input Modalities
+          description: Content types the model accepts.
+        output_modalities:
+          items:
+            $ref: '#/components/schemas/ModelModality'
+          type: array
+          title: Output Modalities
+          description: Content types the model produces.
+        parameter_count:
+          title: Parameter Count
+          description: Total number of model parameters.
+          type: integer
+          minimum: 0.0
+        context_length:
+          title: Context Length
+          description: Maximum context window, in tokens.
+          type: integer
+          minimum: 0.0
+        max_output_tokens:
+          title: Max Output Tokens
+          description: Maximum tokens in a single response.
+          type: integer
+          minimum: 0.0
+        sources:
+          items:
+            type: string
+          type: array
+          title: Sources
+          description: Metadata sources that contributed these values. Empty means
+            the metadata was set by hand, and automatic enrichment leaves it unchanged.
+        refreshed_at:
+          title: Refreshed At
+          description: When the metadata was last fetched.
+          type: string
+          format: date-time
+      type: object
+      title: ModelMetadata
+      description: Descriptive details about a model, gathered from the services that
+        serve it.
     ModelMetadataContent:
       properties:
         tool_calling:
@@ -20112,6 +21064,16 @@ components:
         Contains tool calling configuration that is merged into the ModelSpec
 
         during checkpoint analysis.'
+    ModelModality:
+      type: string
+      enum:
+      - text
+      - image
+      - audio
+      - video
+      - pdf
+      title: ModelModality
+      description: A kind of content a model accepts or produces.
     ModelParameters:
       properties:
         base_url:
@@ -20428,6 +21390,14 @@ components:
           type: string
           title: Family
           description: Model architecture family (e.g., 'llama', 'mixtral', 'gpt2')
+        architectures:
+          title: Architectures
+          description: Architectures declared in the checkpoint's top-level config.json.
+            For a multimodal checkpoint this names the whole model (e.g., 'NemotronH_Omni_Reasoning_V3'),
+            while the other fields describe its language model.
+          items:
+            type: string
+          type: array
         num_layers:
           type: integer
           title: Num Layers
@@ -20481,6 +21451,41 @@ components:
           allOf:
           - $ref: '#/components/schemas/SlidingWindowConfig'
           description: Sliding window attention config if applicable
+        has_vision_tower:
+          type: boolean
+          title: Has Vision Tower
+          description: True when the checkpoint config contains a vision tower.
+          default: false
+        vision_patch_size:
+          title: Vision Patch Size
+          description: Side length, in pixels, of one image token. Read from the checkpoint
+            vision config as patch_size times the spatial merge. None when the checkpoint
+            does not declare a patch size.
+          type: integer
+        vision_processor_keys:
+          title: Vision Processor Keys
+          description: Keys in the image processor's config file (processor_config.json
+            or preprocessor_config.json). A job's processor_arguments are checked
+            against these. None for a text checkpoint, a checkpoint without a processor
+            config, or a spec registered before this field.
+          items:
+            type: string
+          type: array
+        has_audio_tower:
+          type: boolean
+          title: Has Audio Tower
+          description: True when the checkpoint config contains an audio tower.
+          default: false
+        num_experts:
+          title: Num Experts
+          description: Routed expert count when the checkpoint declares more than
+            one. None for a dense model.
+          type: integer
+        num_nextn_predict_layers:
+          title: Num Nextn Predict Layers
+          description: Multi-token prediction depth declared by the checkpoint. None
+            when the config has no such field.
+          type: integer
         linear_layers:
           title: Linear Layers
           description: List of all linear/Conv1D layers with their dimensions. Used
@@ -20998,6 +22003,15 @@ components:
           items:
             type: string
           type: array
+        num_gpus:
+          title: Num Gpus
+          description: GPUs requested for a gpu step of this profile that does not
+            declare its own resources.num_gpus; a gpu step with neither asks for one.
+            cpu steps never request a GPU, as on the docker and k8s backends. A GPU
+            sandbox keeps the k8s default /dev/shm, since OpenShell has no shm sizing;
+            a step's shm_size is ignored.
+          type: integer
+          minimum: 1.0
         egress_proxy:
           title: Egress Proxy
           description: 'HTTP proxy URL injected as HTTP_PROXY/HTTPS_PROXY for the
@@ -21902,6 +22916,10 @@ components:
           allOf:
           - $ref: '#/components/schemas/ClavataRailConfig'
           description: Configuration for Clavata.
+        f5:
+          allOf:
+          - $ref: '#/components/schemas/F5GuardrailsRailConfig'
+          description: Configuration for F5 Guardrails.
         crowdstrike_aidr:
           allOf:
           - $ref: '#/components/schemas/CrowdStrikeAIDRRailConfig'
@@ -22158,6 +23176,7 @@ components:
       properties:
         principal:
           type: string
+          maxLength: 256
           title: Principal
           description: The principal identifier (email, user ID, or group ID)
         workspace:
@@ -22165,6 +23184,7 @@ components:
           description: The workspace this binding applies to. None for platform-level
             roles.
           type: string
+          pattern: ^[\w\-\+.@:]+$
         role:
           type: string
           title: Role
@@ -22584,6 +23604,23 @@ components:
       title: SpanEvaluationContext
     SpanFilter:
       properties:
+        attributes:
+          description: 'Exact, type-sensitive matches on stored span attribute keys,
+            e.g. {"label.source":"relay","label.task":"pick-place"}. All pairs must
+            match on the same span. Use string, number, or boolean values; null, arrays,
+            and non-equality operators are unsupported. For number and boolean values,
+            use a top-level JSON-encoded filter rather than deepObject bracket serialization
+            (including the generated web SDK''s default object serialization). Bracket
+            values are strings, except empty or comma-containing values: use top-level
+            JSON for those too. Keys address the stored attribute bags, not source
+            aliases or fields inside serialized JSON.'
+          title: Attributes
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: number
+            - type: boolean
+          type: object
         session_id:
           description: Filter by span session id.
           title: Session Id
@@ -22793,8 +23830,8 @@ components:
           type: string
           pattern: ^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$
           title: Job Id Label
-          description: Label key on peer pods whose value must equal the job ID, e.g.
-            'nemo-rl-job-id'.
+          description: Label key on peer pods whose value must equal the job's unique
+            ID (its entity UUID, NEMO_JOB_UID), not its name, e.g. 'nemo-rl-job-id'.
         tcp_ports:
           items:
             type: integer
@@ -22810,7 +23847,7 @@ components:
       - tcp_ports
       title: StepIngressRule
       description: Ingress into the step's pods from peer pods that carry this job's
-        ID under ``job_id_label``.
+        unique ID under ``job_id_label``.
     StepLifecycle:
       properties:
         staleness_timeout_seconds:
@@ -23300,6 +24337,23 @@ components:
       title: Trace
     TraceFilter:
       properties:
+        attributes:
+          description: 'Exact, type-sensitive matches on stored span attribute keys,
+            e.g. {"label.source":"relay","label.task":"pick-place"}. All pairs must
+            match on the same span. Use string, number, or boolean values; null, arrays,
+            and non-equality operators are unsupported. For number and boolean values,
+            use a top-level JSON-encoded filter rather than deepObject bracket serialization
+            (including the generated web SDK''s default object serialization). Bracket
+            values are strings, except empty or comma-containing values: use top-level
+            JSON for those too. Keys address the stored attribute bags, not source
+            aliases or fields inside serialized JSON.'
+          title: Attributes
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: number
+            - type: boolean
+          type: object
         id:
           description: Filter by canonical Intake trace id.
           title: Id
@@ -23661,6 +24715,12 @@ components:
           allOf:
           - $ref: '#/components/schemas/ModelSpec'
           description: Detailed specification for the model
+        metadata:
+          allOf:
+          - $ref: '#/components/schemas/ModelMetadata'
+          description: Descriptive model details such as capabilities, modalities,
+            and context length. Send null to clear it.
+          nullable: true
         fileset:
           title: Fileset
           description: 'A set of checkpoint files, configs, and other auxiliary info
@@ -24534,6 +25594,10 @@ components:
           title: Description
           description: Optional description
           type: string
+        limits:
+          allOf:
+          - $ref: '#/components/schemas/WorkspaceLimits'
+          description: Optional per-workspace resource limits
         created_at:
           type: string
           format: date-time
@@ -24604,11 +25668,33 @@ components:
           title: Description
           description: Optional description of the workspace
           type: string
+        limits:
+          allOf:
+          - $ref: '#/components/schemas/WorkspaceLimits'
+          description: Optional per-workspace limits. Only persisted when provided;
+            requires a platform admin.
       type: object
       required:
       - name
       title: WorkspaceInput
       description: Schema for creating a new workspace.
+    WorkspaceLimits:
+      properties:
+        max_concurrent_jobs:
+          title: Max Concurrent Jobs
+          description: Maximum number of jobs the workspace may have admitted concurrently.
+            When unset, the Jobs service default applies.
+          type: integer
+          minimum: 1.0
+      additionalProperties: false
+      type: object
+      title: WorkspaceLimits
+      description: 'Optional per-workspace resource limits.
+
+
+        A field left unset means "use the platform default"; the consumer applies
+
+        that default, it is never written back to the workspace record.'
     WorkspaceMember:
       properties:
         principal:
@@ -24640,6 +25726,7 @@ components:
       properties:
         principal:
           type: string
+          maxLength: 256
           title: Principal
           description: The principal identifier (email, user ID, or group ID)
           examples:
@@ -24697,6 +25784,11 @@ components:
           title: Description
           description: Updated description
           type: string
+        limits:
+          allOf:
+          - $ref: '#/components/schemas/WorkspaceLimits'
+          description: Updated per-workspace limits. Omit to leave unchanged; requires
+            workspace Admin.
       type: object
       title: WorkspaceUpdate
       description: Schema for updating a workspace.
@@ -24728,8 +25820,9 @@ components:
     HelixBearer:
       type: http
       scheme: bearer
-      description: Supply a raw Helix access token. The Authorization header's Bearer
-        prefix is added automatically.
+      description: 'Send `Authorization: Bearer <token>` when setting the HTTP header
+        directly (for example, with curl). In a bearer-auth token field, supply only
+        the raw Helix access token; the client adds the Bearer prefix.'
       x-fern-bearer:
         name: accessToken
         env: NHX_ACCESS_TOKEN

@@ -16,7 +16,9 @@ from nemo_helix_plugin.intake.types import (
     AtifCreateRequest,
     ChatCompletionsIngestRequest,
     ChatCompletionsIngestResponse,
+    CompareEvaluationsQueryParams,
     DirectSpansIngestRequest,
+    EvaluationCompareResponse,
     EvaluationCreateRequest,
     EvaluationPatchRequest,
     EvaluationResponse,
@@ -33,6 +35,7 @@ from nemo_helix_plugin.intake.types import (
     ListSpanGroupsQueryParams,
     ListSpansQueryParams,
     ListTracesQueryParams,
+    RetrieveSpanQueryParams,
     RetrieveTraceQueryParams,
     Session,
     Span,
@@ -129,6 +132,15 @@ def list_evaluations(
 ) -> Paginated[EvaluationResponse]: ...
 
 
+@get(f"{_INTAKE_BASE}/evaluations/compare")
+@abstractmethod
+def compare_evaluations(
+    *,
+    workspace: str | None = None,
+    query_params: CompareEvaluationsQueryParams,
+) -> EvaluationCompareResponse: ...
+
+
 @get(f"{_INTAKE_BASE}/evaluations/{{name}}")
 @abstractmethod
 def get_evaluation(*, workspace: str | None = None, name: str) -> EvaluationResponse: ...
@@ -170,7 +182,9 @@ def list_evaluator_results_for_span(*, workspace: str | None = None, span_id: st
 
 @get(f"{_INTAKE_BASE}/spans/{{span_id}}")
 @abstractmethod
-def get_span(*, workspace: str | None = None, span_id: str) -> Span: ...
+def get_span(
+    *, workspace: str | None = None, span_id: str, query_params: RetrieveSpanQueryParams | None = None
+) -> Span: ...
 
 
 @get(f"{_INTAKE_BASE}/annotations")

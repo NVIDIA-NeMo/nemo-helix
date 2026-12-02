@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  Root as DataViewRoot,
+  type Root as DataViewRoot,
   EditColumnsMenu,
 } from '@nemo/common/src/components/DataView/internal';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
@@ -354,7 +354,11 @@ export const EvaluationSessionsDataView: FC<EvaluationSessionsDataViewProps> = (
                 onClearFilters={dataViewState.resetFilters}
               />
             ) : (
-              <EntityEmptyState entity="evaluationSessions" variant="first-use" />
+              <EntityEmptyState
+                entity="evaluationSessions"
+                variant="first-use"
+                workspace={workspace}
+              />
             ),
         },
       }}

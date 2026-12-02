@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
+import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ROUTES } from '@studio/constants/routes';
-import { gateInferenceProviderRoutes } from '@studio/routes/utils';
+import { iconColorClass } from '@studio/routes/constants';
+import { getWorkspaceInferenceProvidersRoute } from '@studio/routes/utils';
 import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
@@ -13,10 +15,21 @@ const InferenceProvidersListRoute = lazy(() =>
   }))
 );
 
-export const inferenceProviderRoutes: RouteObject[] = gateInferenceProviderRoutes([
+export const inferenceProviderRoutes: RouteObject[] = [
   {
     path: ROUTES.workspace.inferenceProviders,
     element: <InferenceProvidersListRoute />,
     errorElement: <RouteErrorPanel title="Inference Providers" />,
   },
-]);
+];
+
+const InferenceProvidersIcon = ENTITY_ICONS.inferenceProviders;
+
+export const getInferenceProviderSideNavItems = (workspace: string) => [
+  {
+    id: 'inference-providers',
+    slotIcon: <InferenceProvidersIcon className={iconColorClass} />,
+    slotLabel: 'Inference Providers',
+    href: getWorkspaceInferenceProvidersRoute(workspace),
+  },
+];

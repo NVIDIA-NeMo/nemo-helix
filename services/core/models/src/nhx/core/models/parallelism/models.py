@@ -20,6 +20,7 @@ from typing import Any, Optional
 import torch
 import yaml
 from huggingface_hub import hf_hub_download
+from nhx.core.models.parallelism.checkpoint import iter_config_blocks
 from nhx.core.models.schemas import (
     MambaConfig,
     ModelSpec,
@@ -216,8 +217,18 @@ def detect_moe_config_from_cfg(cfg: PretrainedConfig) -> Optional[MoEConfig]:
     """
     Detect and return MoE configuration if present.
 
-    Uses config attributes rather than family name checks.
+    Uses config attributes rather than family name checks. Experts may sit on a
+    nested language config (Nemotron Omni keeps them on ``text_config``), so the
+    root is searched first and then those nested blocks.
     """
+    for block in iter_config_blocks(cfg):
+        found = _detect_moe_on_block(block)
+        if found is not None:
+            return found
+    return None
+
+
+def _detect_moe_on_block(cfg: Any) -> Optional[MoEConfig]:
     # Check various expert count attributes (different models use different names)
     num_experts = (
         getattr(cfg, "num_local_experts", None)
@@ -246,10 +257,14 @@ def detect_moe_config_from_cfg(cfg: PretrainedConfig) -> Optional[MoEConfig]:
         # Some models have MoE only in certain layers
         # DeepSeek V3 uses moe_layer_freq to determine which layers have MoE
         moe_layer_freq = getattr(cfg, "moe_layer_freq", None)
+        layer_types = _layer_type_counts(cfg)
         if moe_layer_freq is not None and moe_layer_freq > 0:
             # If moe_layer_freq=1, all layers have MoE
             # If moe_layer_freq=2, every other layer has MoE
             num_expert_layers = cfg.num_hidden_layers // moe_layer_freq
+        elif layer_types is not None and layer_types.get("moe", 0) > 0:
+            # Hybrid stacks (Nemotron-H) name each layer's block; only the "moe" blocks hold experts.
+            num_expert_layers = layer_types["moe"]
         else:
             num_expert_layers = getattr(cfg, "num_expert_layers", None) or cfg.num_hidden_layers
 
@@ -259,13 +274,19 @@ def detect_moe_config_from_cfg(cfg: PretrainedConfig) -> Optional[MoEConfig]:
         # Check for shared experts (DeepSeek V3 has shared + routed experts)
         # Shared experts are replicated (not sharded by EP)
         num_shared_experts = getattr(cfg, "n_shared_experts", 0)
+        shared_expert_ffn_size = getattr(cfg, "moe_shared_expert_intermediate_size", None)
+
+        # Latent MoE (Nemotron-H Super) runs the routed experts in a smaller space than hidden_size.
+        expert_latent_size = getattr(cfg, "moe_latent_size", None)
 
         return MoEConfig(
             num_experts=int(num_experts),
             num_experts_per_tok=int(experts_per_tok),
             num_expert_layers=int(num_expert_layers),
             expert_ffn_size=int(expert_ffn_size) if expert_ffn_size is not None else None,
-            num_shared_experts=int(num_shared_experts),
+            num_shared_experts=int(num_shared_experts or 0),
+            shared_expert_ffn_size=int(shared_expert_ffn_size) if shared_expert_ffn_size else None,
+            expert_latent_size=int(expert_latent_size) if expert_latent_size else None,
         )
 
     return None
@@ -309,10 +330,35 @@ def detect_sliding_window_from_cfg(cfg: PretrainedConfig) -> Optional[SlidingWin
     return None
 
 
-def detect_interleaved_mamba_from_cfg(cfg: PretrainedConfig) -> MambaConfig:
-    """Detect interleaved Mamba architecture (e.g., Nemotron-Nano-9B)."""
+# Layer block names differ across Nemotron-H generations and Transformers releases; fold them to one vocabulary.
+_LAYER_TYPE_ALIASES = {
+    "mamba": "mamba",
+    "linear_attention": "mamba",
+    "m": "mamba",
+    "attention": "attention",
+    "full_attention": "attention",
+    "*": "attention",
+    "mlp": "mlp",
+    "-": "mlp",
+    "moe": "moe",
+    "e": "moe",
+}
 
-    layer_counts = Counter(cfg.layers_block_type)
+
+def _layer_type_counts(cfg: Any) -> Optional[Counter]:
+    """Count a config's per-layer blocks as mamba/attention/mlp/moe, or None when it does not list them."""
+    layer_types = getattr(cfg, "layers_block_type", None)
+    if not isinstance(layer_types, (list, tuple)) or not layer_types:
+        return None
+    return Counter(
+        _LAYER_TYPE_ALIASES.get(str(layer_type).lower(), str(layer_type).lower()) for layer_type in layer_types
+    )
+
+
+def detect_interleaved_mamba_from_cfg(cfg: PretrainedConfig) -> MambaConfig:
+    """Detect interleaved Mamba architecture (e.g., Nemotron-Nano-9B, Nemotron-H Super)."""
+
+    layer_counts = _layer_type_counts(cfg) or Counter()
     num_mamba_layers = layer_counts.get("mamba", 0)
     num_attn_layers_from_type = layer_counts.get("attention", 0)
     num_mlp_layers = layer_counts.get("mlp", 0)

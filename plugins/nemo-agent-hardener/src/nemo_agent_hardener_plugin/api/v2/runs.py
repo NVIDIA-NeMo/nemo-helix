@@ -11,6 +11,7 @@ on the wire as at rest, so it is returned directly.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import tomllib
 from typing import Any
@@ -31,12 +32,16 @@ from nemo_agent_hardener_plugin.authz import scope
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest, AgentHardenerRun
 from nemo_agent_hardener_plugin.jobs.defenses import compose_defense
 from nemo_agents_plugin.entities import Agent
+from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
+    NemoEntityConflictError,
     NemoEntityNotFoundError,
     get_entity_client,
 )
+from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.openapi_utils import generate_openapi_extra_params
 from nemo_helix_plugin.log_utils import sanitize_for_log
 
@@ -50,6 +55,41 @@ router = APIRouter()
 
 _run_filter_dep = make_filter_dep(RunFilter)
 
+# Run reads must not wait out the client's 60 s default when Jobs hangs.
+_JOB_STATUS_TIMEOUT_S = 5.0
+
+
+async def _reconcile_run(run: AgentHardenerRun, entity_client: NemoEntitiesClient) -> AgentHardenerRun:
+    """Repair cancelled runs even when the worker never started or was killed.
+
+    Cancellation uses the existing failed terminal state. Never replace a real
+    worker outcome; optimistic locking also protects concurrent finalization.
+    """
+    if run.status != "running" or not run.job_id:
+        return run
+    try:
+        # Bound only the lookup: a lookup that times out never reaches the update below.
+        async with asyncio.timeout(_JOB_STATUS_TIMEOUT_S):
+            async with get_async_nemo_client(as_service="agent-hardener", internal=True) as async_client:
+                jobs_client = AsyncJobsClient.from_client(async_client)
+                response = await jobs_client.get_job_status(name=run.job_id, workspace=run.workspace)
+        if response.data().status != "cancelled":
+            return run
+        updated = run.model_copy(
+            update={"status": "failed", "error_message": "Run job cancelled.", "summary": "Run job cancelled."}
+        )
+        return await entity_client.update(updated)
+    except NemoEntityConflictError:
+        try:
+            return await entity_client.get(AgentHardenerRun, name=run.name, workspace=run.workspace)
+        except Exception:
+            logger.warning("Failed to refresh agent-hardener run '%s'", sanitize_for_log(run.name), exc_info=True)
+            return run
+    except Exception:
+        # A transient Jobs outage must not make existing run results unreadable.
+        logger.warning("Failed to reconcile agent-hardener run '%s'", sanitize_for_log(run.name), exc_info=True)
+        return run
+
 
 @router.get(
     "/runs",
@@ -60,8 +100,7 @@ _run_filter_dep = make_filter_dep(RunFilter)
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerRunPerms.LIST])
 async def list_runs(
     workspace: str,
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=100),
+    page_params: PageParams = Depends(make_page_dep(default_size=20, max_size=100)),
     sort: str = Query(default="-created_at"),
     filter: RunFilter = Depends(_run_filter_dep),
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
@@ -72,16 +111,26 @@ async def list_runs(
         result = await entity_client.list(
             AgentHardenerRun,
             workspace=workspace,
-            page=page,
-            page_size=page_size,
+            page=page_params.page,
+            page_size=page_params.page_size,
             sort=sort,
             filter_obj=filter_dict or None,
         )
     except Exception as exc:
         logger.exception("Failed to list agent-hardener runs in workspace '%s'", sanitize_for_log(workspace))
         raise HTTPException(status_code=500, detail="Failed to list agent-hardener runs.") from exc
+    # Bound Jobs traffic while avoiding one network round trip at a time for
+    # pages with many active runs. Filtering/pagination describe the store
+    # snapshot selected above; a repaired row can leave that filter on the next poll.
+    semaphore = asyncio.Semaphore(5)
+
+    async def reconcile(run: AgentHardenerRun) -> AgentHardenerRun:
+        async with semaphore:
+            return await _reconcile_run(run, entity_client)
+
+    reconciled = await asyncio.gather(*(reconcile(run) for run in result.data))
     return {
-        "data": [run.model_dump(mode="json") for run in result.data],
+        "data": [run.model_dump(mode="json") for run in reconciled],
         "pagination": result.pagination.model_dump() if result.pagination else None,
         "sort": sort,
         "filter": filter or None,
@@ -98,7 +147,8 @@ async def get_run(
 ) -> AgentHardenerRun:
     """Get a single war-game run by name."""
     try:
-        return await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
+        run = await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
+        return await _reconcile_run(run, entity_client)
     except NemoEntityNotFoundError as exc:
         raise HTTPException(
             status_code=404,
@@ -295,11 +345,16 @@ async def delete_run(
 ) -> None:
     """Delete a war-game run record. The underlying platform job is cancelled/deleted separately."""
     try:
-        await entity_client.delete(AgentHardenerRun, name=name, workspace=workspace)
+        _delete_target = await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
+        await entity_client.delete_by_id(
+            AgentHardenerRun, _delete_target.id, expected_db_version=_delete_target.db_version
+        )
     except NemoEntityNotFoundError as exc:
         raise HTTPException(
             status_code=404, detail=f"AgentHardenerRun '{name}' not found in workspace '{workspace}'."
         ) from exc
+    except NemoEntityConflictError as exc:
+        raise HTTPException(status_code=409, detail="Run changed during deletion; refresh and retry.") from exc
     except Exception as exc:
         logger.exception("Failed to delete agent-hardener run '%s'", sanitize_for_log(name))
         raise HTTPException(status_code=500, detail="Failed to delete agent-hardener run.") from exc

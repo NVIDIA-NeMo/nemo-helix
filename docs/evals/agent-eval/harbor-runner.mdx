@@ -15,6 +15,13 @@ the verifier rewards through agent-eval — the same
 [`AgentEvaluator`](/documentation/evaluate-models/agent-eval) and the same result and bundle as the
 [quickstart](/documentation/evaluate-models/agent-eval/quickstart). Only the runner changes.
 
+<Tip>
+
+To run Harbor tasks on a Kubernetes deployment instead of Docker, see
+[Run a Harbor Task Suite on Kubernetes](/documentation/evaluate-models/agent-eval/harbor-kubernetes).
+
+</Tip>
+
 <Warning>
 
 Unlike the quickstart, this runner is **not** zero-dependency — it shells out to Harbor and Docker:
@@ -25,7 +32,7 @@ Unlike the quickstart, this runner is **not** zero-dependency — it shells out 
   `nemo-helix`'s own; a source checkout resolves up to 3.14.
 - **A Docker-compatible container runtime** — Harbor invokes the `docker` executable on `PATH`
   (`docker info` must succeed) and uses `docker compose`.
-- **Harbor** `>=0.23,<0.24` — see [Install Harbor](#install-harbor).
+- **Harbor** `>=0.24,<0.25` — see [Install Harbor](#install-harbor).
 
 </Warning>
 
@@ -48,7 +55,7 @@ To add Harbor to an environment you already have, install it against the same co
 declares:
 
 ```bash
-uv pip install "harbor>=0.23,<0.25"
+uv pip install "harbor>=0.24,<0.25"
 ```
 
 Use `pip install` in place of `uv pip install` if you prefer; both work here.
@@ -533,8 +540,7 @@ Submit it from your NeMo Helix source checkout. Save the response so polling can
 generated job name (`jq` is required):
 
 ```bash
-uv run nemo evals agent-evaluate \
-  --base-url http://localhost:8080 \
+uv run nemo --base-url http://localhost:8080 evals agent-evaluate \
   --workspace default \
   --profile default \
   --spec-file harbor-eval.json > harbor-job.json
@@ -555,7 +561,7 @@ Poll every two seconds until the job completes or reaches an unsuccessful termin
 ```bash
 JOB_NAME=$(jq -er '.name' harbor-job.json)
 while true; do
-  STATUS=$(uv run nemo jobs get-status "$JOB_NAME" --workspace default -f json | jq -er '.status') || break
+  STATUS=$(uv run nemo --base-url http://localhost:8080 jobs get-status "$JOB_NAME" --workspace default -f json | jq -er '.status') || break
   printf '%s\n' "$STATUS"
   case "$STATUS" in
     completed|error|cancelled) break ;;
@@ -662,7 +668,7 @@ Loose wrapper source through `agent_dir` is supported only by standalone `nhx-ev
 It is not supported by submitted `nemo-evals` plugin jobs.
 
 For example, NeMo Fabric's
-[`FabricAgent`](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.5.0/sdk/python/nemo-fabric-runtime/src/nemo_fabric/integrations/harbor/fabric_agent.py)
+[`FabricAgent`](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.6.0/sdk/python/nemo-fabric-runtime/src/nemo_fabric/integrations/harbor/fabric_agent.py)
 is one of Harbor's [existing agents](https://www.harborframework.com/docs/agents#existing-agents);
 its constructor requires `fabric_adapter_id` and accepts `fabric_package` and `fabric_telemetry`. For a
 complete, runnable version with a Nemotron model, see
@@ -674,7 +680,7 @@ config = HarborRuntimeConfig(
     agent_import_path="nemo_fabric.integrations.harbor:FabricAgent",
     agent_kwargs={
         "fabric_adapter_id": "nvidia.fabric.codex",
-        "fabric_package": "nemo-fabric[codex]==0.5.0",
+        "fabric_package": "nemo-fabric[codex]==0.7.0",
         "fabric_telemetry": "relay",
     },
 )
@@ -695,7 +701,7 @@ source directory:
     "source": {"import_path": "nemo_fabric.integrations.harbor:FabricAgent"},
     "agent_kwargs": {
       "fabric_adapter_id": "nvidia.fabric.codex",
-      "fabric_package": "nemo-fabric[codex]==0.5.0"
+      "fabric_package": "nemo-fabric[codex]==0.7.0"
     },
     "env_secrets": {
       "OPENAI_API_KEY": "my-workspace/openai-key"
@@ -745,6 +751,7 @@ from nemo_evals.jobs.agent_spec import HarborBuiltinAgentSource, HarborGatewayMo
 from nhx_evals_sdk.values import ModelRef
 
 target = HarborRunnerTarget(
+    closed_book=True,
     source=HarborBuiltinAgentSource(
         name="codex", model=HarborGatewayModel(ref=ModelRef("my-workspace/closed-book-model"))
     ),
@@ -811,16 +818,17 @@ before any trial runs unless every virtual model the agent can reach, including 
 virtual model lists in `routes_to`, ends its `request_middleware` with `nemo-evals-closed-book`.
 Without the label, the same virtual models serve the run open.
 
-A taskset run on Kubernetes labels the run closed-book itself for tasks whose agent runs with
+A taskset run on Kubernetes is closed-book only when labelled so. Tasks whose agent runs with
 `network_mode = "no-network"`, whether set under `[environment]`, `[agent]` or one of the task's
-steps. Their sandbox still reaches the agent's model route, so a closed-book run, labelled or not, is
-refused at submit, naming those tasks, unless every model the agent calls through the gateway, and
+steps, don't label it: their sandbox still reaches the agent's model route, so such a run is
+open-book by default, and submit warns once per run. A labelled taskset run is
+refused at submit unless every model the agent calls through the gateway, and
 each virtual model those list in `routes_to`, is a virtual model whose `request_middleware` ends with
 `nemo-evals-closed-book`, and you can read each one. For a built-in agent that's the virtual model its
 `model` names as a `ref`; for a registered agent it's each shared and harness model whose `base_url`
 is a gateway route. Agents that call no model, `oracle` and `nop`, are exempt. A built-in agent with a
-model by `name`, an imported agent, and a registered agent with no gateway model are refused for such
-tasks, since evals can't check where their model calls go.
+model by `name`, an imported agent, and a registered agent with no gateway model are refused for a
+labelled run, since evals can't check where their model calls go.
 
 ## How scoring works
 
@@ -915,6 +923,24 @@ a2: reward=0.8, error=RuntimeError
 
 The error changes `a2`'s status and error rollup; it does not discard or replace its finite reward.
 
+## Keep task outputs
+
+A task's container is removed when its trial ends. To keep files the task produces, such as generated
+media or checkpoints, list their container paths in `artifacts`:
+
+```json
+"target": {
+    "kind": "harbor",
+    "artifacts": ["/workspace/scratch"]
+}
+```
+
+Harbor copies each path out of the task container after the trial, mirroring it under the trial's
+`artifacts/` directory, so `/workspace/scratch/video.mp4` lands at `artifacts/workspace/scratch/video.mp4`.
+Files written to `/logs/artifacts/` are collected without being listed. A platform job saves them with the
+rest of Harbor's output under `evidence/harbor/` in the `agent-eval-results` result. Only regular files are
+uploaded; symbolic links are skipped.
+
 ## Attempts and concurrency
 
 - **`n_attempts`** — desired attempts per task. On resume, Harbor runs only the missing attempts.
@@ -952,6 +978,22 @@ To remove them:
 ```bash
 docker image prune --all --filter label=nemo.agent-layer
 ```
+
+### On Kubernetes
+
+A Kubernetes run reuses installs the same way, through Builder:
+
+1. Submit starts one agent layer for each task in the run: the task's image with the run's agent installed. Tasks whose environments hold the same files share one Builder build, so each install runs once per environment.
+2. Each task waits for its own layer, then runs on it. Its trials' setup only confirms the install, and the run opens no setup egress for them.
+3. If a layer fails, or isn't ready within `evals.runs.harbor.agent_layer_wait_seconds` (30 minutes by default), the task runs on its own image and its trials install the agent during setup.
+
+A task whose `[environment]` network is `no-network` or an allowlist gets no layer, and its trials install the agent during setup. A layer's install runs in a Builder build, which can reach more of the network than that task's setup can.
+
+A layer expires after the `timeout_seconds` of the run that started it. A later run then builds a new one, from a Builder build no older than its own `timeout_seconds`.
+
+To turn Kubernetes layers off, set `evals.runs.harbor.agent_layers: false`.
+
+Builder pushes layers to repositories named `<repository_prefix>/<workspace>/harbor-agent-<key>`, and deletes none of them. To reclaim the space, add a lifecycle rule to your registry for repositories that match `*/harbor-agent-*`. Keep each image for at least twice `evals.runs.max_timeout_seconds`, plus `evals.runs.queue_timeout_seconds`, plus `evals.runs.max_timeout_seconds` again. With the defaults, that's 11 days. A rule that deletes a layer sooner can remove an image that a queued or running task still needs.
 
 ## Retries
 

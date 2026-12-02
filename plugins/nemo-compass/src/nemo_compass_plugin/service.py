@@ -12,7 +12,7 @@ from typing import ClassVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from nemo_compass_plugin._perms import AnalysisConfigPerms, AnalysisRunStatusPerms, InsightPerms
-from nemo_compass_plugin.analysis_runs import router as analysis_runs_router
+from nemo_compass_plugin.analyst import CompassAnalyst
 from nemo_compass_plugin.authz import scope
 from nemo_compass_plugin.entities import (
     AnalysisConfig,
@@ -31,7 +31,13 @@ from nemo_compass_plugin.schema import (
     UpdateAnalysisRunStatusRequest,
     UpdateInsightRequest,
 )
+from nemo_helix_plugin.agents.client import AsyncAgentsClient
+from nemo_helix_plugin.agents.types import PluginManagedAgentSpec, RegisterAgentRequest
+from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import ConflictError, NemoHTTPError, NemoTransportError
+from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import (
     EntityValidationError as NemoEntityValidationError,
 )
@@ -41,6 +47,7 @@ from nemo_helix_plugin.entity_client import (
     NemoEntityNotFoundError,
     get_entity_client,
 )
+from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import PaginationData
 from nemo_helix_plugin.service import NemoService, RouterSpec
 from nhx.intake.entities.experiments import ExperimentGroup
@@ -88,12 +95,6 @@ class CompassService(NemoService):
                 description="Machine-written state for periodic insights analysis.",
                 prefix="/v2/workspaces/{workspace}",
             ),
-            RouterSpec(
-                analysis_runs_router,
-                tag="Compass Analysis Runs",
-                description="Submit Compass analysis runs backed by generic execute-agent jobs.",
-                prefix="/v2/workspaces/{workspace}",
-            ),
         ]
 
 
@@ -123,6 +124,7 @@ def _build_insights_router() -> APIRouter:
         """Create a new Insight. The store auto-generates the slug name."""
         insight = Insight(
             workspace=workspace,
+            compass_id=body.compass_id,
             title=body.title,
             agent=body.agent,
             description=body.description,
@@ -151,8 +153,7 @@ def _build_insights_router() -> APIRouter:
     async def list_insights(
         workspace: str,
         spans_service: SpansServiceDep,
-        page: int = Query(default=1, ge=1, description="Page number (1-indexed)."),
-        page_size: int = Query(default=20, ge=1, le=100, description="Items per page."),
+        page_params: PageParams = Depends(make_page_dep(default_size=20, max_size=100)),
         sort: str = Query(
             default="-created_at",
             description="Sort field. Prefix with '-' for descending (e.g. '-created_at').",
@@ -172,8 +173,8 @@ def _build_insights_router() -> APIRouter:
             result = await entity_client.list(
                 Insight,
                 workspace=workspace,
-                page=page,
-                page_size=page_size,
+                page=page_params.page,
+                page_size=page_params.page_size,
                 sort=sort,
                 filter_obj=filter_obj or None,
             )
@@ -293,13 +294,7 @@ def _build_insights_router() -> APIRouter:
         """Delete an Insight by its store-assigned id. Returns 204 on success."""
         insight = await _get_insight(entity_client, workspace=workspace, insight_id=insight_id)
         try:
-            await entity_client.delete(
-                Insight,
-                insight.name,
-                workspace=workspace,
-                parent=insight.parent,
-                expected_db_version=insight.db_version,
-            )
+            await entity_client.delete_by_id(Insight, insight.id, expected_db_version=insight.db_version)
         except NemoEntityNotFoundError as exc:
             raise _insight_not_found(insight_id, workspace) from exc
         except NemoEntityConflictError as exc:
@@ -404,6 +399,37 @@ async def _get_or_create_analysis_run_status(
         return await entity_client.get(AnalysisRunStatus, name=agent, workspace=workspace)
 
 
+async def _ensure_compass_agent(client: AsyncNemoClient, *, workspace: str) -> None:
+    """Create the workspace's Compass agent, as the caller, unless it has one.
+
+    Saving an analysis config is how a workspace starts using Compass, so the
+    CLI and Studio share this one path to the agent its runs need. Best effort:
+    a caller who may configure analysis but not create agents still gets the
+    config saved, and the scheduler reports the missing agent on the config's
+    run status.
+    """
+    try:
+        if await CompassAnalyst.find_agent(workspace=workspace, client=client) is not None:
+            return
+        await AsyncAgentsClient.from_client(client).register_agent(
+            workspace=workspace,
+            body=RegisterAgentRequest(
+                name=CompassAnalyst.default_name,
+                plugin_managed_agent=PluginManagedAgentSpec(type=CompassAnalyst.type_id),
+            ),
+        )
+    except ConflictError:
+        # Created concurrently, or the name is taken by another agent; in the
+        # latter case the scheduler reports the missing Compass agent.
+        logger.info("Compass agent not created in workspace '%s': conflict", sanitize_for_log(workspace))
+    except (NemoHTTPError, NemoTransportError) as exc:
+        logger.warning(
+            "Could not create the Compass agent in workspace '%s': %s",
+            sanitize_for_log(workspace),
+            sanitize_for_log(exc),
+        )
+
+
 def _build_analysis_configs_router() -> APIRouter:
     router = APIRouter()
 
@@ -419,8 +445,15 @@ def _build_analysis_configs_router() -> APIRouter:
         agent: str,
         body: EnableAnalysisConfigRequest,
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
+        client: AsyncNemoClient = Depends(get_nemo_client),
     ) -> AnalysisConfig:
-        """Enable periodic insights analysis for one agent."""
+        """Enable periodic insights analysis for one agent.
+
+        Also creates the workspace's Compass agent (`compass.analyst`) if it has none.
+        That is best effort: if the caller may not create agents, the config is still
+        saved, and the scheduler reports the missing agent on the analysis status.
+        """
+        await _ensure_compass_agent(client, workspace=workspace)
         config, created = await _get_or_create_analysis_config(
             entity_client,
             workspace=workspace,
@@ -476,8 +509,7 @@ def _build_analysis_configs_router() -> APIRouter:
     @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AnalysisConfigPerms.LIST])
     async def list_analysis_configs(
         workspace: str,
-        page: int = Query(default=1, ge=1, description="Page number (1-indexed)."),
-        page_size: int = Query(default=20, ge=1, le=100, description="Items per page."),
+        page_params: PageParams = Depends(make_page_dep(default_size=20, max_size=100)),
         sort: str = Query(default="-created_at", description="Sort field."),
         enabled: bool | None = Query(default=None, description="Filter by enabled state."),
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
@@ -491,8 +523,8 @@ def _build_analysis_configs_router() -> APIRouter:
             result = await entity_client.list(
                 AnalysisConfig,
                 workspace=workspace,
-                page=page,
-                page_size=page_size,
+                page=page_params.page,
+                page_size=page_params.page_size,
                 sort=sort,
                 filter_obj=filter_obj or None,
             )
@@ -541,8 +573,14 @@ def _build_analysis_configs_router() -> APIRouter:
         agent: str,
         body: UpdateAnalysisConfigRequest,
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
+        client: AsyncNemoClient = Depends(get_nemo_client),
     ) -> AnalysisConfig:
-        """Partially update periodic analysis state for one agent."""
+        """Partially update periodic analysis state for one agent.
+
+        Also creates the workspace's Compass agent (`compass.analyst`) if it has none.
+        That is best effort: if the caller may not create agents, the config is still
+        saved, and the scheduler reports the missing agent on the analysis status.
+        """
         try:
             config = await entity_client.get(AnalysisConfig, name=agent, workspace=workspace)
         except NemoEntityNotFoundError as exc:
@@ -553,6 +591,7 @@ def _build_analysis_configs_router() -> APIRouter:
 
         for field, value in body.model_dump(exclude_unset=True).items():
             setattr(config, field, value)
+        await _ensure_compass_agent(client, workspace=workspace)
 
         try:
             return await entity_client.update(config)
@@ -577,8 +616,7 @@ def _build_analysis_run_statuses_router() -> APIRouter:
     @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AnalysisRunStatusPerms.LIST])
     async def list_analysis_run_statuses(
         workspace: str,
-        page: int = Query(default=1, ge=1, description="Page number (1-indexed)."),
-        page_size: int = Query(default=20, ge=1, le=100, description="Items per page."),
+        page_params: PageParams = Depends(make_page_dep(default_size=20, max_size=100)),
         sort: str = Query(default="-updated_at", description="Sort field."),
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
     ) -> AnalysisRunStatusPage:
@@ -587,8 +625,8 @@ def _build_analysis_run_statuses_router() -> APIRouter:
             result = await entity_client.list(
                 AnalysisRunStatus,
                 workspace=workspace,
-                page=page,
-                page_size=page_size,
+                page=page_params.page,
+                page_size=page_params.page_size,
                 sort=sort,
             )
         except Exception as exc:

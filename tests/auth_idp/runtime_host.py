@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
-import subprocess
 from dataclasses import replace
+from os import kill
 from pathlib import Path
+from subprocess import TimeoutExpired
+from subprocess import run as run_process
 
 import httpx
 from nemo_helix_ext.client.tls import NHX_CLIENT_SSL_CERT_FILE_ENVVAR, HttpxTLSConfig
@@ -116,11 +118,11 @@ class HostAuthIdpRuntime:
             raise AssertionError(f"invalid Kubernetes port-forward PID file: {forward.pid_file}")
         pid = int(pid_text)
         try:
-            os.kill(pid, 0)
+            kill(pid, 0)
         except ProcessLookupError as exc:
             log_tail = _log_tail(forward.log_file)
             raise AssertionError(f"Kubernetes gateway port-forward {pid} exited\n{log_tail}") from exc
-        command = subprocess.run(
+        command = run_process(
             ["ps", "-p", str(pid), "-o", "args="],
             check=False,
             capture_output=True,
@@ -282,6 +284,67 @@ class HostAuthIdpRuntime:
 
     def cleanup(self) -> None:
         return
+
+    def collect_deployment_diagnostics(self, *, workspace: str, name: str) -> None:
+        """Capture workload and sidecar failures before the contract deletes them."""
+        output = Path(os.environ.get("E2E_SERVICES_LOG_DIR", "docker/logs")) / "deployments" / name
+        output.mkdir(parents=True, exist_ok=True)
+        selector = f"nemo.nvidia.com/deployment-workspace={workspace},nemo.nvidia.com/deployment-name={name}"
+
+        def capture(filename: str, command: list[str]) -> str:
+            try:
+                result = run_process(command, capture_output=True, text=True, timeout=30, check=False)
+            except TimeoutExpired as exc:
+                streams = [
+                    stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream or ""
+                    for stream in (exc.stdout, exc.stderr)
+                ]
+                (output / filename).write_text(
+                    "\n".join(
+                        (
+                            f"command: {command!r}",
+                            f"timeout: {exc.timeout}s",
+                            "stdout:",
+                            streams[0],
+                            "stderr:",
+                            streams[1],
+                        )
+                    ),
+                    encoding="utf-8",
+                )
+                return ""
+            (output / filename).write_text(result.stdout + result.stderr, encoding="utf-8")
+            return result.stdout if result.returncode == 0 else ""
+
+        if self.context.port_forward is not None:
+            kubectl = [
+                "kubectl",
+                "--context",
+                self.context.port_forward.kubernetes_context,
+                "-n",
+                self.context.port_forward.namespace,
+            ]
+            capture("describe.txt", [*kubectl, "describe", "pods", "-l", selector])
+            capture("logs.txt", [*kubectl, "logs", "-l", selector, "--all-containers", "--prefix", "--tail=200"])
+            capture(
+                "previous.txt",
+                [*kubectl, "logs", "-l", selector, "--all-containers", "--prefix", "--previous", "--tail=200"],
+            )
+        else:
+            containers = capture(
+                "containers.txt",
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    f"label=nemo.nvidia.com/deployment-workspace={workspace}",
+                    "--filter",
+                    f"label=nemo.nvidia.com/deployment-name={name}",
+                ],
+            )
+            for container in containers.splitlines():
+                capture(f"{container}.log", ["docker", "logs", "--tail=200", container])
 
     def _token_for_grant(self, grant: dict[str, str] | None, description: str) -> TokenSet:
         if grant is None:

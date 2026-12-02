@@ -123,14 +123,25 @@ class SandboxSpec(BaseModel):
     ephemeral_storage: str | None = None
 
 
+class SandboxMount(BaseModel):
+    """Files mounted read-only into a sandbox at ``target``, which the build's ``RUN`` instructions read there."""
+
+    source: ContextSource
+    target: str
+
+
 class SandboxImage(BaseModel):
     image: str = Field(description="The `ContainerImage` row name.")
     platform: str
-    dockerfile: str = Field(description="Dockerfile path, relative to the group's context.")
+    dockerfile: str = Field(
+        description="Dockerfile path, relative to the group's context, or absolute inside one of its mounts."
+    )
 
 
 class SandboxGroup(BaseModel):
     source: ContextSource
+    #: Unset in a config from before mounts existed: none.
+    mounts: list[SandboxMount] = Field(default_factory=list)
     images: list[SandboxImage] = Field(min_length=1)
 
 
@@ -179,3 +190,27 @@ class PushStepConfig(BaseModel):
                 if not ref.startswith(f"{self.registry}/"):
                     raise ValueError(f"{ref} is not on {self.registry}")
         return self
+
+
+#: Where the remote build step finds the build service's credential, when the deployment names one.
+REMOTE_CREDENTIAL_ENV = "NHX_BUILD_REMOTE_CREDENTIAL"
+
+
+class RemoteBuildImage(BaseModel):
+    name: str = Field(description="The `ContainerImage` row name.")
+    source: ContextSource
+    platform: str
+    registry: str
+    repository: str
+    tag: str = Field(description="The system tag the service publishes the image under.")
+    labels: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value, description="The spec's `labels`."
+    )
+
+
+class RemoteBuildStepConfig(BaseModel):
+    images: list[RemoteBuildImage] = Field(min_length=1)
+    build_timeout_seconds: int = Field(gt=0)
+    settings: dict[str, str] = Field(default_factory=dict, description="`builder.remote.settings`, for the client.")
+    #: Whether a credential secret is configured: the step then refuses to run without it.
+    uses_credential: bool = False

@@ -7,8 +7,9 @@ Before you write job JSON for a named model, start from a benchmarked recipe in 
 
 | Backend | Library | Ref (matches the training image) | Applicable recipes |
 |---|---|---|---|
-| `automodel` | [Automodel](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.6.0/examples) | `r0.6.0` | `examples/llm_finetune/<family>/`, `examples/llm_kd/` |
+| `automodel` | [Automodel](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.7.0/examples) | `r0.7.0` | `examples/llm_finetune/<family>/`, `examples/llm_kd/` |
 | `rl` | [NeMo-RL](https://github.com/NVIDIA-NeMo/RL/tree/r0.8.0/examples/configs) | `r0.8.0` | `examples/configs/recipes/llm/*-fsdp2*`, `*-automodel*`, and the base configs they extend. Customizer trains on `AutomodelPolicyWorker`, so `*-megatron*` recipes do not apply. |
+| any (serving and end-to-end) | [Nemotron usage cookbooks](https://github.com/NVIDIA-NeMo/Nemotron/tree/main/usage-cookbook) | `main` | `usage-cookbook/<model>/`: the model team's tested `vllm serve` commands per GPU type, and end-to-end fine-tune-and-serve walkthroughs. Use them for deployment flags, the checkpoint to serve, and dataset prep. Translate their training configs through the field maps below like any recipe. |
 
 ## Workflow
 
@@ -24,26 +25,39 @@ Nemotron 3.5 Lightning 30B-A3B and Nemotron 3 Nano 30B-A3B share the `NemotronH`
 
 | Model | Method | Recipe |
 |---|---|---|
-| Nemotron 3.5 Lightning / 3 Nano 30B-A3B | LoRA, 4 GPUs, EP 4 | Automodel [`customizer_nemotron_nano_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/customizer_nemotron_nano_peft.yaml), [`nemotron_nano_v3_hellaswag_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/nemotron_nano_v3_hellaswag_peft.yaml) |
-| | LoRA + sequence packing | Automodel [`customizer_nemotron_nano_peft_packing.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/customizer_nemotron_nano_peft_packing.yaml) |
-| | LoRA, 1 GPU | Automodel [`nemotron_nano_v3_singlegpu_lora.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/nemotron_nano_v3_singlegpu_lora.yaml) |
-| | Full SFT, 8 GPUs, EP 8 | Automodel [`customizer_nemotron_nano_full_sft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/customizer_nemotron_nano_full_sft.yaml), [`customizer_nemotron_nano_full_sft_chat.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/customizer_nemotron_nano_full_sft_chat.yaml) |
+| Nemotron 3.5 Lightning / 3 Nano 30B-A3B | LoRA, 4 GPUs, EP 4 | Automodel [`customizer_nemotron_nano_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/customizer_nemotron_nano_peft.yaml), [`nemotron_nano_v3_hellaswag_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/nemotron_nano_v3_hellaswag_peft.yaml) |
+| | LoRA + sequence packing | Automodel [`customizer_nemotron_nano_peft_packing.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/customizer_nemotron_nano_peft_packing.yaml) |
+| | LoRA, 1 GPU | Automodel [`nemotron_nano_v3_singlegpu_lora.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/nemotron_nano_v3_singlegpu_lora.yaml) |
+| | Full SFT, 8 GPUs, EP 8 | Automodel [`customizer_nemotron_nano_full_sft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/customizer_nemotron_nano_full_sft.yaml), [`customizer_nemotron_nano_full_sft_chat.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/customizer_nemotron_nano_full_sft_chat.yaml) |
 | | GRPO (DAPO), Lightning | NeMo-RL [`dapo-nanov3.5-30BA3B-4n8g-automodel.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/recipes/llm/dapo-nanov3.5-30BA3B-4n8g-automodel.yaml) |
 | | GRPO LoRA / full weight | NeMo-RL [`grpo-nanov3-30BA3B-2n8g-fsdp2-lora.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/recipes/llm/grpo-nanov3-30BA3B-2n8g-fsdp2-lora.yaml), [`grpo-nanov3-30BA3B-1n8g-fsdp2.v2.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/recipes/llm/grpo-nanov3-30BA3B-1n8g-fsdp2.v2.yaml) |
-| | DPO | NeMo-RL [`dpo-nanov3-30B3AB-1n8g-fsdp8ep8-automodel.v2.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/recipes/llm/dpo-nanov3-30B3AB-1n8g-fsdp8ep8-automodel.v2.yaml). Only LR, β, batch, and length transfer, because customizer DPO has no `expert_parallel_size`. |
-| Nemotron 3 Super 120B-A12B | LoRA / full SFT | Automodel [`nemotron_super_v3_hellaswag_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/nemotron_super_v3_hellaswag_peft.yaml), [`nemotron_super_v3_hellaswag.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/nemotron_super_v3_hellaswag.yaml) |
+| | DPO | NeMo-RL [`dpo-nanov3-30B3AB-1n8g-fsdp8ep8-automodel.v2.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/recipes/llm/dpo-nanov3-30B3AB-1n8g-fsdp8ep8-automodel.v2.yaml). LR, β, batch, length, and `expert_parallel_size` transfer. |
+| Nemotron 3 Super 120B-A12B | LoRA / full SFT | Automodel [`nemotron_super_v3_hellaswag_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/nemotron_super_v3_hellaswag_peft.yaml), [`nemotron_super_v3_hellaswag.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/nemotron_super_v3_hellaswag.yaml) |
 | | GRPO | NeMo-RL [`grpo-nemotron3-super-120BA12B-16n8g-automodel-ep8.v2.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/recipes/llm/grpo-nemotron3-super-120BA12B-16n8g-automodel-ep8.v2.yaml) |
-| Nemotron 3 Ultra | LoRA | Automodel [`nemotron_ultra_v3_hellaswag_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/nemotron_ultra_v3_hellaswag_peft.yaml) |
-| Nemotron Nano 9B v2 | LoRA / full SFT | Automodel [`nemotron_nano_9b_squad_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/nemotron_nano_9b_squad_peft.yaml), [`nemotron_nano_9b_squad.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron/nemotron_nano_9b_squad.yaml) |
+| Nemotron 3.5 Super VL 120B-A12B | LoRA (CORD-v2, rank 64, 8 GPUs, EP 8) | Automodel [`nemotron_3_5_super_vl_cord_v2_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/vlm_finetune/nemotron_3_5_super_vl/nemotron_3_5_super_vl_cord_v2_peft.yaml) |
+| | Full SFT, text-only, 4 nodes | Automodel [`nemotron_3_5_super_vl_tulu3_text_100steps.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/vlm_finetune/nemotron_3_5_super_vl/nemotron_3_5_super_vl_tulu3_text_100steps.yaml) |
+| | Three finance LoRA adapters, then serving them together | Cookbook [`lora-finance/`](https://github.com/NVIDIA-NeMo/Nemotron/tree/main/usage-cookbook/Nemotron-3.5-Super-VL/lora-finance) (this skill's `scripts/import_finance.py` reproduces its data prep) |
+| | Serving (vLLM flags per GPU type, BF16 vs NVFP4) | Cookbook [`vllm_cookbook.ipynb`](https://github.com/NVIDIA-NeMo/Nemotron/blob/main/usage-cookbook/Nemotron-3.5-Super-VL/vllm_cookbook.ipynb) |
+| Nemotron 3 Ultra | LoRA | Automodel [`nemotron_ultra_v3_hellaswag_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/nemotron_ultra_v3_hellaswag_peft.yaml) |
+| Nemotron Nano 9B v2 | LoRA / full SFT | Automodel [`nemotron_nano_9b_squad_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/nemotron_nano_9b_squad_peft.yaml), [`nemotron_nano_9b_squad.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron/nemotron_nano_9b_squad.yaml) |
 | Nemotron Nano 12B v2 | GRPO | NeMo-RL [`grpo-nano-v2-12b-2n8g-fsdp2tp1.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/recipes/llm/grpo-nano-v2-12b-2n8g-fsdp2tp1.yaml) |
-| Nemotron Flash 1B | LoRA / full SFT | Automodel [`nemotron_flash_1b_squad_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron_flash/nemotron_flash_1b_squad_peft.yaml), [`nemotron_flash_1b_squad.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/nemotron_flash/nemotron_flash_1b_squad.yaml) |
+| Nemotron Flash 1B | LoRA / full SFT | Automodel [`nemotron_flash_1b_squad_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron_flash/nemotron_flash_1b_squad_peft.yaml), [`nemotron_flash_1b_squad.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/nemotron_flash/nemotron_flash_1b_squad.yaml) |
 
-All of [`examples/llm_finetune/nemotron/`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.6.0/examples/llm_finetune/nemotron) also covers Llama-Nemotron 8B / 49B.
+The Automodel Super VL recipes load the released BF16 checkpoint, `nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16`. Keep the recipe's training values and point the job at the user's model entity for that checkpoint.
+
+The CORD recipe's `step_scheduler.max_steps` of 400 is the training length. `ci.max_steps` of 2 is the smoke cap step 5 says to drop. Here `max_steps` only shortens a run (`min(max_steps, epochs × steps_per_epoch)`, and `epochs` defaults to 1), so submit `epochs` 4 and leave `max_steps` unset: 800 rows at global batch 8 is 100 steps per epoch.
+
+| Profile | Source | What to submit |
+|---|---|---|
+| Super VL CORD-v2 LoRA | Upstream Automodel reference. Not yet measured on the platform. | BF16 checkpoint, `trust_remote_code`, rank 64, alpha 128, vision tower frozen by the compiler, expert parallel 8, tensor parallel 1, 8x 80 GB, global batch 8, `epochs` 4, learning rate 2e-4, full fileset. Do not set `max_steps`. Deploy with the Super VL LoRA flags, `--max-lora-rank 64`, `--max-loras 2`, `disk_size` at least `300Gi`, 4 GPUs. |
+| Super VL finance LoRA | Upstream cookbook hardware. Headline scores were not captured. | Same 8-GPU shape, or 4x GB200. One adapter per fileset: `finance-ocr`, `finance-reasoning`, `finance-code`. |
+| Super VL CLEVR GRPO | Upstream NeMo RL guide. Do not scale it to 8 GPUs. | 16 nodes of 4x GB200, training expert parallel 4, vLLM tensor parallel 4 and expert parallel 4, `limit_mm_per_prompt.image` 2, prompt `nemotron-omni`, `hf_config_overrides.num_nextn_predict_layers` 0. valA accuracy 0.57 / 0.77 / 0.84 at steps 0 / 10 / 20. |
+All of [`examples/llm_finetune/nemotron/`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.7.0/examples/llm_finetune/nemotron) also covers Llama-Nemotron 8B / 49B.
 
 **Nemotron gotchas**
 
 - **Hopper or Blackwell only.** Nemotron customization is supported on NVIDIA Hopper or Blackwell era GPUs (H100, H200, B100, B200). Check the GPUs of the profile you will train on before you submit (`troubleshooting.md` § **GPUs and training image**): Hopper has compute capability 9.0, Blackwell 10.0 and up. Set `training.execution_profile` if the default GPU profile is neither. If the platform has no such GPUs, tell the user rather than submitting.
-- Train the **BF16** checkpoint. Automodel `r0.6.0` dequantizes FP8 and GPT-OSS MXFP4 base checkpoints, but not ModelOpt NVFP4 (`…-NVFP4`). Use NVFP4 for inference only.
+- Train the **BF16** checkpoint. Automodel `r0.7.0` dequantizes FP8 and GPT-OSS MXFP4 base checkpoints, but not ModelOpt NVFP4 (`…-NVFP4`). Use NVFP4 for inference only.
 - Set `lora.exclude_modules: ["*.out_proj"]`. Mamba `out_proj` runs through a fused kernel that LoRA cannot wrap.
 - MoE layout: `parallelism.expert_parallel_size` equal to the GPU count, `tensor_parallel_size: 1` (`hyperparameters-automodel.md` § `parallelism`).
 - Lightning and Nano v3 default to reasoning mode. For short-answer eval, send `"chat_template_kwargs": {"enable_thinking": false}`.
@@ -53,11 +67,24 @@ All of [`examples/llm_finetune/nemotron/`](https://github.com/NVIDIA-NeMo/Automo
 
 | Need | Where |
 |---|---|
-| Any family on automodel | [`examples/llm_finetune/<family>/`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.6.0/examples/llm_finetune), e.g. [`qwen/qwen3_0p6b_hellaswag.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/qwen/qwen3_0p6b_hellaswag.yaml), [`qwen/qwen3_0p6b_hellaswag_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.6.0/examples/llm_finetune/qwen/qwen3_0p6b_hellaswag_peft.yaml) |
-| Knowledge distillation | Automodel [`examples/llm_kd/`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.6.0/examples/llm_kd). `kd_ratio` → `distillation_ratio`, `kd_loss_fn.temperature` → `distillation_temperature` |
+| Any family on automodel | [`examples/llm_finetune/<family>/`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.7.0/examples/llm_finetune), e.g. [`qwen/qwen3_0p6b_hellaswag.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/qwen/qwen3_0p6b_hellaswag.yaml), [`qwen/qwen3_0p6b_hellaswag_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/examples/llm_finetune/qwen/qwen3_0p6b_hellaswag_peft.yaml) |
+| Knowledge distillation | Automodel [`examples/llm_kd/`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.7.0/examples/llm_kd). `kd_ratio` → `distillation_ratio`, `kd_loss_fn.temperature` → `distillation_temperature` |
 | DPO, small dense models | NeMo-RL base [`dpo.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/dpo.yaml) |
 | GRPO, small dense models | NeMo-RL [`grpo-qwen3-8B-base-1n8g-fsdp2-lora.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/recipes/llm/grpo-qwen3-8B-base-1n8g-fsdp2-lora.yaml) (the skill's GRPO default), base [`grpo_math_1B.yaml`](https://github.com/NVIDIA-NeMo/RL/blob/r0.8.0/examples/configs/grpo_math_1B.yaml) |
-| Embedding / rerank | Automodel [`examples/retrieval/`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.6.0/examples/retrieval) — route through `nemo-retrieval-recipes` |
+| Embedding / rerank | Automodel [`examples/retrieval/`](https://github.com/NVIDIA-NeMo/Automodel/tree/r0.7.0/examples/retrieval) — route through `nemo-retrieval-recipes` |
+
+### Qwen3-VL-8B-Instruct on one GPU
+
+For a vision LoRA job without a cluster, use `Qwen/Qwen3-VL-8B-Instruct` on one 48 GB GPU. Full-weight SFT does not fit that GPU. CORD ran on this checkpoint on the platform. Use the finance and CLEVR settings below for a 1-GPU experiment on this same checkpoint.
+
+- **CORD:** rank 16, alpha 32, `max_seq_length` 8192, `processor_arguments` `{"size": {"longest_edge": 2621440, "shortest_edge": 65536}}`, `activation_checkpointing` true, global batch 8, micro batch 1, learning rate 1e-5, one epoch, first 300 train and 30 validation rows (`import_cord.py --train-limit 300 --validation-limit 30`), deploy `gpu` 1 and `--max-model-len 8192`. `processor_arguments` bounds the pixels and `max_seq_length` is the token cap; together they keep the run inside 48 GB.
+- **Image size rule (any VLM):** each processor bounds image size through its own keys, so set them in `processor_arguments` and read the valid keys from the model spec's `vision_processor_keys`. Qwen3-VL reads `size` as pixel areas, and an image costs `longest_edge / vision_patch_size²` tokens (patch size from the model spec: 32 for Qwen3-VL). Keep that below half of `max_seq_length`, so the other half holds the prompt and label. Nemotron 3.5 Super VL reads `min_num_patches` and `max_num_patches` instead. The platform does not check the token count, so work it out yourself.
+- **Finance OCR:** rank 16, alpha 32, global batch 4, about 200 rows, `attn_implementation` `sdpa`.
+- **CLEVR:** LoRA rank 16, colocated vLLM, `vllm_gpu_memory_utilization` 0.4, sequence length 2048, 512 new tokens, 32/16 split, `--prompt qwen`, tool agent `max_rollout_turns` 2 and `inline_tool_output_images` true.
+
+### Nemotron 3.5 Bolt E4B (vision) on one GPU
+
+Bolt is `gemma4_text` (`Gemma4ForConditionalGeneration`, about 3.6B parameters, vision tower, patch size 16). The Super VL vLLM flags and the Nemotron gotchas above do not apply. Use the Qwen3-VL-8B CORD recipe without `processor_arguments` and deploy `gpu` 1 with `--max-model-len 8192`; 5 steps used about 18 GB. Check `vision_processor_keys` in its model spec before setting any processor argument. Start any VLM not listed here from the Qwen3-VL-8B recipe, and apply the image size rule.
 
 ## Field mapping — Automodel YAML → `automodel` job JSON
 
@@ -99,7 +126,7 @@ All fields go under `training` unless noted.
 | `policy.max_total_sequence_length` | `max_seq_length` |
 | `policy.optimizer.kwargs.lr` / `weight_decay` / `eps` | `learning_rate` / `weight_decay` / `adam_eps` |
 | `policy.scheduler` min LR / warmup | `min_learning_rate` / `warmup_steps` |
-| `policy.automodel_cfg.{tensor,context,expert}_parallel_size` | `parallelism.*` (`expert_parallel_size` is GRPO-only) |
+| `policy.automodel_cfg.{tensor,context,expert}_parallel_size` | `parallelism.*` |
 | `policy.automodel_cfg.activation_checkpointing` | `activation_checkpointing` |
 | `policy.automodel_cfg.lora_cfg.{dim,alpha,dropout,exclude_modules}` | `finetuning_type: "lora"` + `lora.{rank,alpha,dropout,exclude_modules}` (GRPO-only) |
 | `policy.generation.temperature` / `max_new_tokens` / `top_k` | `temperature` / `max_new_tokens` / `top_k` |

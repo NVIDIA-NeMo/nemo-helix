@@ -11,12 +11,14 @@ import pytest
 from nemo_builder_plugin.entities import ContainerImage, Provenance
 from nemo_builder_plugin.schema import (
     MAX_BUILD_SPECS,
+    BuildMount,
     BuildOutput,
     BuildSet,
     BuildSpec,
     FileSetSource,
     ImageSource,
 )
+from nemo_builder_plugin.submit import request_digest
 from pydantic import ValidationError
 
 _DIGEST = "sha256:" + "b" * 64
@@ -42,6 +44,43 @@ class TestDockerfileStaysWithinContext:
     def test_does_not_escape_and_names_a_file(self, bad: str) -> None:
         with pytest.raises(ValidationError, match="dockerfile"):
             _spec("x", dockerfile=bad)
+
+
+class TestMounts:
+    @pytest.mark.parametrize("good", ["/opt/tool", "/opt/a/b", "/tools"])
+    def test_a_mount_goes_at_an_absolute_path(self, good: str) -> None:
+        assert BuildMount(source=FileSetSource(fileset="tools"), target=good).target == good
+
+    @pytest.mark.parametrize(
+        "bad", ["/", "opt/tool", "/opt/../etc", "/opt/tool/", "//opt", "/kaniko", "/kaniko/x", "/nhx-work/out", "/proc"]
+    )
+    def test_a_mount_stays_out_of_the_sandboxs_own_paths(self, bad: str) -> None:
+        with pytest.raises(ValidationError, match="target"):
+            BuildMount(source=FileSetSource(fileset="tools"), target=bad)
+
+    def test_mounts_may_not_nest(self) -> None:
+        mounts = [
+            BuildMount(source=FileSetSource(fileset="tools-a"), target="/opt/tool"),
+            BuildMount(source=FileSetSource(fileset="tools-b"), target="/opt/tool/agent"),
+        ]
+        with pytest.raises(ValidationError, match="overlap"):
+            BuildSpec(source=FileSetSource(fileset="fs-a"), mounts=mounts)
+
+    def test_a_dockerfile_may_be_a_file_in_a_mount(self) -> None:
+        mounts = [BuildMount(source=FileSetSource(fileset="tools-a"), target="/opt/tool")]
+        spec = BuildSpec(source=FileSetSource(fileset="fs-a"), mounts=mounts, dockerfile="/opt/tool/Dockerfile")
+        assert spec.dockerfile == "/opt/tool/Dockerfile"
+
+    @pytest.mark.parametrize("bad", ["/opt/tool", "/opt/other/Dockerfile", "/opt/tool/../x", "/opt/toolbox/Dockerfile"])
+    def test_an_absolute_dockerfile_must_be_inside_a_mount(self, bad: str) -> None:
+        mounts = [BuildMount(source=FileSetSource(fileset="tools-a"), target="/opt/tool")]
+        with pytest.raises(ValidationError, match="dockerfile"):
+            BuildSpec(source=FileSetSource(fileset="fs-a"), mounts=mounts, dockerfile=bad)
+
+    def test_a_copy_has_no_mounts(self) -> None:
+        mount = BuildMount(source=FileSetSource(fileset="tools-a"), target="/opt/tool")
+        with pytest.raises(ValidationError, match="no mounts"):
+            BuildSpec(source=ImageSource(image="ubuntu:24.04"), mounts=[mount])
 
 
 class TestSourcePaths:
@@ -148,6 +187,10 @@ class TestBuildSet:
     def test_revision_is_required_and_one_based(self) -> None:
         with pytest.raises(ValidationError, match="revision"):
             BuildSet(name="demo", revision=0, build_specs=[_spec("a")])
+        for too_big in (2**63, 10**20):
+            with pytest.raises(ValidationError, match="revision"):
+                BuildSet(name="demo", revision=too_big, build_specs=[_spec("a")])
+        assert BuildSet(name="demo", revision=2**63 - 1, build_specs=[_spec("a")])
         with pytest.raises(ValidationError, match="revision"):
             BuildSet.model_validate({"name": "demo", "build_specs": [_spec("a").model_dump()]})
 
@@ -283,3 +326,30 @@ def test_the_spec_schema_takes_every_spelling_a_spec_does(platform: str) -> None
     pattern = next(option["pattern"] for option in schema.get("anyOf", [schema]) if "pattern" in option)
 
     assert re.fullmatch(pattern, platform)
+
+
+class TestLabels:
+    def test_a_role_label_is_main_or_helper(self) -> None:
+        labels = {"role": "helper", "team": "evals"}
+        assert BuildSpec.model_validate({**_spec("x").model_dump(), "labels": labels}).labels == labels
+        with pytest.raises(ValidationError):
+            BuildSpec.model_validate({**_spec("x").model_dump(), "labels": {"role": "sidecar"}})
+
+    def test_role_main_is_the_same_request_as_no_role(self) -> None:
+        before = BuildSet(name="demo", revision=1, build_specs=[_spec("a")])
+        main = BuildSet.model_validate(
+            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "labels": {"role": "main"}}]}
+        )
+        assert main.build_specs[0].labels == {}
+        assert request_digest(main) == request_digest(before)
+
+    def test_a_spec_without_labels_keeps_its_request_digest(self) -> None:
+        before = BuildSet(name="demo", revision=1, build_specs=[_spec("a")])
+        assert "labels" not in before.model_dump(mode="json")["build_specs"][0]
+        same = BuildSet.model_validate(
+            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "labels": {}}]}
+        )
+        helper = BuildSet.model_validate(
+            {**before.model_dump(), "build_specs": [{**_spec("a").model_dump(), "labels": {"role": "helper"}}]}
+        )
+        assert request_digest(same) == request_digest(before) != request_digest(helper)

@@ -33,7 +33,7 @@ from enum import Enum, StrEnum
 from typing import Any, Literal, NotRequired, Self, TypedDict
 
 from nemo_helix_plugin.inference_middleware import BackendFormat
-from pydantic import AnyUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # ---------------------------------------------------------------------------
 # Inlined constants
@@ -240,6 +240,13 @@ class MoEConfig(BaseModel):
     num_expert_layers: int = Field(description="Number of layers with MoE")
     expert_ffn_size: int | None = Field(default=None, description="FFN size for experts (if different from main FFN)")
     num_shared_experts: int = Field(default=0, description="Number of shared experts (replicated, not sharded by EP)")
+    shared_expert_ffn_size: int | None = Field(
+        default=None, description="FFN size for shared experts (if different from expert_ffn_size)"
+    )
+    expert_latent_size: int | None = Field(
+        default=None,
+        description="Width the routed experts run in when narrower than hidden_size (latent MoE).",
+    )
 
 
 class MambaConfig(BaseModel):
@@ -283,6 +290,51 @@ class ToolCallConfig(BaseModel):
     )
 
 
+class ModelCapability(StrEnum):
+    """A capability a model advertises beyond plain text generation."""
+
+    TOOL_CALLING = "tool_calling"
+    REASONING = "reasoning"
+    STRUCTURED_OUTPUT = "structured_output"
+    EMBEDDING = "embedding"
+    RERANKING = "reranking"
+
+
+class ModelModality(StrEnum):
+    """A kind of content a model accepts or produces."""
+
+    TEXT = "text"
+    IMAGE = "image"
+    AUDIO = "audio"
+    VIDEO = "video"
+    PDF = "pdf"
+
+
+class ModelMetadata(BaseModel):
+    """Descriptive details about a model, gathered from the services that serve it."""
+
+    display_name: str | None = Field(default=None, description="Human-readable model name.", max_length=_MAX_LEN_255)
+    description: str | None = Field(default=None, description="Summary of what the model is for.", max_length=4000)
+    capabilities: list[ModelCapability] = Field(
+        default_factory=list, description="Capabilities the model supports, such as tool calling or reasoning."
+    )
+    input_modalities: list[ModelModality] = Field(default_factory=list, description="Content types the model accepts.")
+    output_modalities: list[ModelModality] = Field(
+        default_factory=list, description="Content types the model produces."
+    )
+    parameter_count: int | None = Field(default=None, ge=0, description="Total number of model parameters.")
+    context_length: int | None = Field(default=None, ge=0, description="Maximum context window, in tokens.")
+    max_output_tokens: int | None = Field(default=None, ge=0, description="Maximum tokens in a single response.")
+    sources: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Metadata sources that contributed these values. Empty means the metadata was set by hand, "
+            "and automatic enrichment leaves it unchanged."
+        ),
+    )
+    refreshed_at: AwareDatetime | None = Field(default=None, description="When the metadata was last fetched.")
+
+
 class LinearLayerSpec(BaseModel):
     """Specification for a single linear layer in the model."""
 
@@ -319,6 +371,12 @@ class ModelSpec(BaseModel):
     # Basic model information
     checkpoint_model_name: str = Field(description="Checkpoint Model identifier or model path")
     family: str = Field(description="Model architecture family (e.g., 'llama', 'mixtral', 'gpt2')")
+    architectures: list[str] | None = Field(
+        default=None,
+        description="Architectures declared in the checkpoint's top-level config.json. For a multimodal "
+        "checkpoint this names the whole model (e.g., 'NemotronH_Omni_Reasoning_V3'), while the other fields "
+        "describe its language model.",
+    )
 
     # Architecture dimensions
     num_layers: int = Field(description="Number of transformer layers")
@@ -339,6 +397,33 @@ class ModelSpec(BaseModel):
     mamba_config: MambaConfig | None = Field(default=None, description="Mamba/SSM configuration if applicable")
     sliding_window_config: SlidingWindowConfig | None = Field(
         default=None, description="Sliding window attention config if applicable"
+    )
+    has_vision_tower: bool = Field(
+        default=False,
+        description="True when the checkpoint config contains a vision tower.",
+    )
+    vision_patch_size: int | None = Field(
+        default=None,
+        description="Side length, in pixels, of one image token. Read from the checkpoint vision config as "
+        "patch_size times the spatial merge. None when the checkpoint does not declare a patch size.",
+    )
+    vision_processor_keys: list[str] | None = Field(
+        default=None,
+        description="Keys in the image processor's config file (processor_config.json or preprocessor_config.json). "
+        "A job's processor_arguments are checked against these. None for a text checkpoint, a checkpoint "
+        "without a processor config, or a spec registered before this field.",
+    )
+    has_audio_tower: bool = Field(
+        default=False,
+        description="True when the checkpoint config contains an audio tower.",
+    )
+    num_experts: int | None = Field(
+        default=None,
+        description="Routed expert count when the checkpoint declares more than one. None for a dense model.",
+    )
+    num_nextn_predict_layers: int | None = Field(
+        default=None,
+        description="Multi-token prediction depth declared by the checkpoint. None when the config has no such field.",
     )
 
     # LoRA-specific metadata (pre-computed to avoid model instantiation)
@@ -968,6 +1053,9 @@ class ModelEntity(ModelEntityBaseModel):
         max_length=1000,
     )
     spec: ModelSpec | None = Field(default=None, description="Detailed specification for the model")
+    metadata: ModelMetadata | None = Field(
+        default=None, description="Descriptive model details such as capabilities, modalities, and context length."
+    )
     finetuning_type: FinetuningType | None = Field(None, description="Set for full weight finetuned models")
     fileset: str | None = stored_fileset_field(
         None,
@@ -1029,6 +1117,9 @@ class CreateModelEntityRequest(BaseModel):
     spec: ModelSpec | None = Field(
         default=None,
         description="Detailed specification for the model - Automatically generated by the platform at creation when fileset provided.",
+    )
+    metadata: ModelMetadata | None = Field(
+        default=None, description="Descriptive model details such as capabilities, modalities, and context length."
     )
     finetuning_type: FinetuningType | None = Field(None, description="Set for full weight finetuned models")
     fileset: str | None = fileset_ref_field(
@@ -1123,6 +1214,11 @@ class UpdateModelEntityRequest(BaseModel):
         max_length=1000,
     )
     spec: ModelSpec | None = Field(default=None, description="Detailed specification for the model")
+    metadata: ModelMetadata | None = Field(
+        default=None,
+        description="Descriptive model details such as capabilities, modalities, and context length. Send null to clear it.",
+        json_schema_extra={"nullable": True},
+    )
     fileset: str | None = fileset_ref_field(
         None,
         "A set of checkpoint files, configs, and other auxiliary info associated with this model.",

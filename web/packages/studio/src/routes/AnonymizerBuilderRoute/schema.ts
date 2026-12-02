@@ -14,6 +14,7 @@ import type {
   RunJobRequest,
   SelectedModelsOverrides,
 } from '@nemo/sdk/generated/anonymizer/schema';
+import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import {
   activeRolesForStrategy,
   ANNOTATE_DEFAULT_TEMPLATE,
@@ -39,13 +40,13 @@ import {
   REWRITE_DEFAULT_MAX_REPAIR_ROUNDS,
   REWRITE_MIN_MAX_REPAIR_ROUNDS,
   REWRITE_ROLES,
-  REWRITE_STRATEGY,
   RISK_TOLERANCE_DEFAULT,
   RISK_TOLERANCE_ORDER,
   SOURCE_TYPE_DATASET,
   STRATEGY_ANNOTATE,
   STRATEGY_HASH,
   STRATEGY_REDACT,
+  STRATEGY_REWRITE,
   STRATEGY_SUBSTITUTE,
   supportsSamplingParams,
 } from '@studio/routes/AnonymizerBuilderRoute/constants';
@@ -56,7 +57,7 @@ export const roleModelSchema = z.object({
   modelId: z.string(),
   model: z.string(),
   provider: z.string(),
-  params: z.record(z.string(), z.unknown()).optional(),
+  params: z.custom<Partial<InferenceParams>>().optional(),
 });
 
 export const anonymizerFormSchema = z
@@ -234,7 +235,7 @@ const buildDetectConfig = (
  */
 const buildRoleParams = (
   role: string,
-  overrides: Record<string, unknown> = {}
+  overrides: Partial<InferenceParams> = {}
 ): Record<string, unknown> => {
   if (!supportsSamplingParams(role)) {
     const kept = Object.entries(overrides).filter(
@@ -257,7 +258,7 @@ export const buildAnonymizerJobRequest = (
   defaultEntityLabels: string[] = []
 ): RunJobRequest => {
   const config: AnonymizerConfig =
-    form.strategy === REWRITE_STRATEGY
+    form.strategy === STRATEGY_REWRITE
       ? { rewrite: buildRewriteConfig(form) }
       : { replace: buildReplaceConfig(form) };
 
@@ -301,10 +302,10 @@ export const buildAnonymizerJobRequest = (
     );
 
   const selectedModels: SelectedModelsOverrides = { detection: toRoleMap(DETECTION_ROLES) };
-  if (form.strategy === REWRITE_STRATEGY) {
+  if (form.strategy === STRATEGY_REWRITE) {
     selectedModels.rewrite = toRoleMap(REWRITE_ROLES);
   }
-  if (form.strategy === REWRITE_STRATEGY || form.strategy === STRATEGY_SUBSTITUTE) {
+  if (form.strategy === STRATEGY_REWRITE || form.strategy === STRATEGY_SUBSTITUTE) {
     selectedModels.replace = { [REPLACE_ROLE]: aliasForRole[REPLACE_ROLE] };
   }
 

@@ -54,6 +54,7 @@ from nemo_helix_plugin.auth.workload_delegations import (
     WorkloadDelegationEntity,
     WorkloadDelegationLookupScope,
     WorkloadDelegationScope,
+    WorkloadDelegationValidationError,
     parse_opaque_docker_proof_token,
     verify_opaque_docker_proof_token_hash,
 )
@@ -62,6 +63,7 @@ from nemo_helix_plugin.auth.workload_identity import (
     WORKLOAD_IDENTITY_VOLUME_PATH,
     build_docker_opaque_workload_delegation,
 )
+from nemo_helix_plugin.capabilities import ProbeResult
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 from requests.exceptions import ConnectionError as RequestsConnectionError
@@ -91,11 +93,17 @@ def _workload_identity_config(*, token_expiration_seconds: int = 900) -> Deploym
 
 def _workload_store() -> MagicMock:
     store = MagicMock()
-    store.register = AsyncMock()
-    store.revoke = AsyncMock()
-    store.revoke_by_workload = AsyncMock(return_value=[])
+
+    def save(entity: WorkloadDelegationEntity, *, require_opaque_subject_token_hash: bool) -> WorkloadDelegationEntity:
+        saved = entity.model_copy()
+        saved._id = "workload-delegation-test"
+        return saved
+
+    store.register = AsyncMock(side_effect=save)
+    store.revoke_by_id = AsyncMock()
+    store.revoke_by_workload = AsyncMock(return_value=None)
     store.list_by_workload = AsyncMock(return_value=[])
-    store.update = AsyncMock()
+    store.renew = AsyncMock()
     return store
 
 
@@ -113,7 +121,9 @@ def _docker_workload_delegation(*, expires_in_seconds: int) -> WorkloadDelegatio
         ttl_seconds_active=900,
     )
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in_seconds)
-    return delegation.model_copy(update={"expires_at": expires_at})
+    saved = delegation.model_copy(update={"expires_at": expires_at})
+    saved._id = "grant-server"
+    return saved
 
 
 def test_init_raises_missing_dependency_when_docker_daemon_unavailable(mock_client: MagicMock) -> None:
@@ -121,7 +131,11 @@ def test_init_raises_missing_dependency_when_docker_daemon_unavailable(mock_clie
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", side_effect=DockerException("Error while fetching server API version")),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch(
+            "nemo_deployments_plugin.backends.docker.backend._docker_from_env",
+            side_effect=DockerException("Error while fetching server API version"),
+        ),
     ):
         with pytest.raises(MissingBackendDependencyError, match="Docker daemon is unavailable"):
             DockerDeploymentBackend(mock_client, {"docker_timeout": 5, "pull_images": False})
@@ -134,7 +148,8 @@ def test_init_raises_missing_dependency_when_docker_ping_fails(mock_client: Magi
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=client),
     ):
         with pytest.raises(MissingBackendDependencyError, match="Docker daemon is unavailable"):
             DockerDeploymentBackend(mock_client, {"docker_timeout": 5, "pull_images": False})
@@ -173,7 +188,8 @@ async def test_create_deployment_mounts_executor_additional_volumes(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -300,16 +316,15 @@ async def test_create_deployment_uses_workload_identity_token_ttl(
 
 
 @pytest.mark.asyncio
-async def test_create_deployment_mounts_workload_identity_on_auth_proxy_sidecar(
+async def test_create_deployment_automatically_mounts_workload_identity_on_auth_proxy_sidecar(
     docker_backend: DockerDeploymentBackend,
     mock_entities: AsyncMock,
     mock_docker_client: MagicMock,
 ) -> None:
     config = _workload_identity_config().model_copy(
         update={
-            "auth_proxy_sidecar": True,
-            "auth_proxy_sidecar_identity": "agents",
-            "auth_proxy_sidecar_on_behalf_of": "user:alice",
+            "auth_proxy_sidecar": False,
+            "workload_identity": None,
         }
     )
     workload_store = _workload_store()
@@ -321,6 +336,8 @@ async def test_create_deployment_mounts_workload_identity_on_auth_proxy_sidecar(
 
     with (
         patch("nemo_deployments_plugin.auth_proxy.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", return_value=True),
         patch(
             "nemo_deployments_plugin.backends.workload_identity.is_workload_identity_token_exchange_enabled",
             return_value=True,
@@ -415,9 +432,8 @@ async def test_create_one_shot_recreate_cleans_prior_workload_identity_before_re
 
     async def revoke_by_workload(
         scope: WorkloadDelegationLookupScope,
-    ) -> list[WorkloadDelegationEntity]:
+    ) -> None:
         order.append("revoke")
-        return []
 
     def list_volumes(*, filters: dict[str, list[str]]) -> list[MagicMock]:
         order.append("cleanup-volumes")
@@ -427,8 +443,11 @@ async def test_create_one_shot_recreate_cleans_prior_workload_identity_before_re
         delegation: WorkloadDelegationEntity,
         *,
         require_opaque_subject_token_hash: bool,
-    ) -> None:
+    ) -> WorkloadDelegationEntity:
         order.append("register")
+        saved = delegation.model_copy()
+        saved._id = "workload-delegation-test"
+        return saved
 
     workload_store.revoke_by_workload.side_effect = revoke_by_workload
     workload_store.register.side_effect = register_delegation
@@ -630,7 +649,7 @@ async def test_refresh_workload_identity_delegation_skips_distant_expiry(
 
     await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
 
-    workload_store.update.assert_not_awaited()
+    workload_store.renew.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -649,18 +668,19 @@ async def test_refresh_workload_identity_delegation_extends_near_expiry(
     with patch.object(docker_backend, "_write_workload_identity_subject_token", writer):
         await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
 
-    workload_store.update.assert_awaited_once()
-    updated = workload_store.update.await_args.args[0]
-    assert workload_store.update.await_args.kwargs == {"expected_db_version": delegation.db_version}
-    assert updated.expires_at > original_expires_at
-    assert updated.opaque_subject_token_hash != original_hash
+    workload_store.renew.assert_awaited_once()
+    renewed_args = workload_store.renew.await_args
+    assert renewed_args.args == (delegation.id,)
+    assert renewed_args.kwargs["expected_db_version"] == delegation.db_version
+    assert renewed_args.kwargs["expires_at"] > original_expires_at
+    assert renewed_args.kwargs["opaque_subject_token_hash"] != original_hash
     writer.assert_awaited_once()
     await_args = writer.await_args
     assert await_args is not None
     written_token = await_args.args[1]
     parsed = parse_opaque_docker_proof_token(written_token)
     assert parsed.delegation_name == delegation.name
-    assert verify_opaque_docker_proof_token_hash(parsed.secret, updated.opaque_subject_token_hash)
+    assert verify_opaque_docker_proof_token_hash(parsed.secret, renewed_args.kwargs["opaque_subject_token_hash"])
 
 
 @pytest.mark.asyncio
@@ -678,7 +698,7 @@ async def test_refresh_workload_identity_delegation_handles_naive_expiry(
     with patch.object(docker_backend, "_write_workload_identity_subject_token", AsyncMock()):
         await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
 
-    workload_store.update.assert_awaited_once()
+    workload_store.renew.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -688,6 +708,7 @@ async def test_refresh_workload_identity_delegation_continues_after_row_failure(
     config = _workload_identity_config()
     first = _docker_workload_delegation(expires_in_seconds=60)
     second = _docker_workload_delegation(expires_in_seconds=60).model_copy(update={"workload_generation": "worker"})
+    second._id = "grant-worker"
     workload_store = _workload_store()
     workload_store.list_by_workload.return_value = [first, second]
     docker_backend._workload_delegations = workload_store
@@ -697,8 +718,8 @@ async def test_refresh_workload_identity_delegation_continues_after_row_failure(
         await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
 
     assert writer.await_count == 2
-    workload_store.update.assert_awaited_once()
-    assert workload_store.update.await_args.args[0].workload_generation == "worker"
+    workload_store.renew.assert_awaited_once()
+    assert workload_store.renew.await_args.args == (second.id,)
 
 
 @pytest.mark.asyncio
@@ -709,14 +730,14 @@ async def test_refresh_workload_identity_delegation_skips_stale_conflict(
     delegation = _docker_workload_delegation(expires_in_seconds=60)
     workload_store = _workload_store()
     workload_store.list_by_workload.return_value = [delegation]
-    workload_store.update.side_effect = WorkloadDelegationConflictError("stale")
+    workload_store.renew.side_effect = WorkloadDelegationConflictError("stale")
     docker_backend._workload_delegations = workload_store
 
     with patch.object(docker_backend, "_write_workload_identity_subject_token", AsyncMock()):
         await docker_backend._refresh_workload_delegations_for_config(workspace="default", name="srv", config=config)
 
-    workload_store.update.assert_awaited_once()
-    assert workload_store.update.await_args.kwargs == {"expected_db_version": delegation.db_version}
+    workload_store.renew.assert_awaited_once()
+    assert workload_store.renew.await_args.kwargs["expected_db_version"] == delegation.db_version
 
 
 @pytest.mark.asyncio
@@ -729,7 +750,8 @@ async def test_create_deployment_uses_executor_default_network(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -764,7 +786,8 @@ async def test_create_deployment_backend_config_network_overrides_executor_defau
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -806,7 +829,8 @@ async def test_create_deployment_network_endpoint_mode_reports_container_url(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -881,10 +905,12 @@ def _delivered_files(put_archive: MagicMock) -> dict[str, bytes]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sidecar_count", [0, 1, 2])
 async def test_create_deployment_delivers_config_files_before_start(
     docker_backend: DockerDeploymentBackend,
     mock_entities: AsyncMock,
     mock_docker_client: MagicMock,
+    sidecar_count: int,
 ) -> None:
     """``config_files`` land in the container's filesystem before it starts.
 
@@ -893,10 +919,22 @@ async def test_create_deployment_delivers_config_files_before_start(
     delivery entirely used to be silent, and delivering it late
     fails the same way.
     """
-    mock_entities.get.return_value = config_files_config()
+    config = config_files_config()
+    config = config.model_copy(
+        update={
+            "containers": [
+                *config.containers,
+                *(
+                    config.containers[0].model_copy(update={"name": f"sidecar-{index}"})
+                    for index in range(sidecar_count)
+                ),
+            ]
+        }
+    )
+    mock_entities.get.return_value = config
     mock_docker_client.containers.get.side_effect = NotFound("missing")
-    created = MagicMock(id="abc123")
-    mock_docker_client.containers.create.return_value = created
+    containers = [MagicMock(id=f"container-{index}") for index in range(sidecar_count + 1)]
+    mock_docker_client.containers.create.side_effect = containers
 
     update = await docker_backend.create_deployment(
         workspace="default",
@@ -907,9 +945,11 @@ async def test_create_deployment_delivers_config_files_before_start(
     )
 
     assert update.status == "STARTING"
-    assert _delivered_files(created.put_archive) == {"/tmp/nemo/config.yaml": b"workflow:\n  _type: react_agent\n"}
-    method_order = [name for name, _, _ in created.mock_calls]
-    assert method_order.index("put_archive") < method_order.index("start")
+    assert mock_docker_client.containers.create.call_count == len(containers)
+    for created in containers:
+        assert _delivered_files(created.put_archive) == {"/tmp/nemo/config.yaml": b"workflow:\n  _type: react_agent\n"}
+        method_order = [name for name, _, _ in created.mock_calls]
+        assert method_order.index("put_archive") < method_order.index("start")
 
 
 @pytest.mark.asyncio
@@ -1203,7 +1243,8 @@ async def test_create_falls_back_to_local_image_when_pull_fails(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         # pull_images enabled so the pull path runs
         backend = DockerDeploymentBackend(mock_client, {"docker_timeout": 60, "pull_images": True})
@@ -1241,7 +1282,8 @@ async def test_create_fails_when_pull_fails_and_no_local_image(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(mock_client, {"docker_timeout": 60, "pull_images": True})
         backend._client = mock_docker_client
@@ -1305,7 +1347,8 @@ async def test_delete_scoped_deployment_does_not_remove_foreign_primary(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -1363,7 +1406,8 @@ async def test_create_lora_group_does_not_remove_foreign_stale_init_container(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -1573,7 +1617,8 @@ async def test_read_status_network_endpoint_mode_probes_container_url(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -1911,7 +1956,8 @@ async def test_read_status_treats_foreign_container_as_missing(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=gpu_pool),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -2050,7 +2096,8 @@ async def test_create_never_job_uses_configured_oneshot_observe_timeout(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -2317,7 +2364,8 @@ async def test_list_managed_deployment_names_scopes_docker_query(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -2357,7 +2405,8 @@ async def test_get_logs_treats_foreign_container_as_missing(
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
         patch("nemo_deployments_plugin.backends.docker.backend.get_shared_gpu_pool", return_value=None),
-        patch("docker.from_env", return_value=mock_docker_client),
+        patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
+        patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
         backend = DockerDeploymentBackend(
             mock_client,
@@ -2398,3 +2447,60 @@ async def test_create_volume_bound(
     )
 
     assert update.status == "BOUND"
+
+
+@pytest.mark.parametrize(
+    ("shm_size", "expected"),
+    [("32Gi", 32 * 2**30), ("8G", 8 * 10**9), ("1Ti", 2**40), ("512Mi", 512 * 2**20), (None, None)],
+)
+def test_build_run_kwargs_sizes_dev_shm(
+    docker_backend: DockerDeploymentBackend, shm_size: str | None, expected: str | None
+) -> None:
+    config = sample_config().model_copy(update={"shm_size": shm_size})
+    run_kwargs = docker_backend._build_run_kwargs(
+        workspace="default",
+        config=config,
+        container=config.containers[0],
+        name="srv",
+        labels={},
+        host_ports={},
+        gpu_ids=[],
+        network=None,
+    )
+    assert run_kwargs.get("shm_size") == expected
+
+
+@pytest.mark.asyncio
+async def test_cleanup_prepared_identity_revokes_exact_saved_grant(docker_backend: DockerDeploymentBackend) -> None:
+    store = _workload_store()
+    docker_backend._workload_delegations = store
+    with patch.object(docker_backend, "_remove_workload_identity_volume", new_callable=AsyncMock) as remove:
+        await docker_backend._cleanup_prepared_workload_identity(("old-volume", "old-grant"), reason="failed start")
+    store.revoke_by_id.assert_awaited_once_with("old-grant")
+    remove.assert_awaited_once_with("old-volume")
+
+
+@pytest.mark.asyncio
+async def test_audience_change_requires_recreation_before_proof_write(docker_backend: DockerDeploymentBackend) -> None:
+    config = _workload_identity_config()
+    delegation = _docker_workload_delegation(expires_in_seconds=60)
+    old_hash = delegation.opaque_subject_token_hash
+    old_expiry = delegation.expires_at
+    store = _workload_store()
+    docker_backend._workload_delegations = store
+    with (
+        patch(
+            "nemo_deployments_plugin.backends.docker.backend.get_workload_delegation_audience",
+            return_value="new-audience",
+        ),
+        patch.object(docker_backend, "_write_workload_identity_subject_token", new_callable=AsyncMock) as writer,
+        pytest.raises(WorkloadDelegationValidationError, match="recreate the deployment"),
+    ):
+        await docker_backend._refresh_docker_workload_delegation(
+            workspace="default", name="srv", config=config, delegation=delegation, now=datetime.now(timezone.utc)
+        )
+    writer.assert_not_awaited()
+    store.renew.assert_not_awaited()
+    assert delegation.workload_audience == "nemo-helix"
+    assert delegation.opaque_subject_token_hash == old_hash
+    assert delegation.expires_at == old_expiry

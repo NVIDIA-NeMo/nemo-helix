@@ -235,10 +235,11 @@ class TestAgentDeploymentEntity:
         assert data["_auth_context"]["principal_id"] == "user:alice"
         assert data["_auth_context"]["principal_email"] == "alice@example.com"
 
-    def test_auth_context_schema_is_nullable(self) -> None:
+    def test_response_schema_preserves_nullable_fields(self) -> None:
         schema = AgentDeployment.model_json_schema(mode="serialization")
 
         assert schema["properties"]["auth_context"]["nullable"] is True
+        assert schema["properties"]["gateway_read_timeout_seconds"]["type"] == ["integer", "null"]
 
 
 # ---------------------------------------------------------------------------
@@ -268,6 +269,7 @@ class TestAgentSessionEntity:
         session = AgentSession(name="session", workspace="default", deployment_id="deployment-id")
 
         assert session.status is SessionStatus.ACTIVE
+        assert session.session_uuid == ""
         assert session.first_active_at is None
         assert session.last_active_at is None
         assert session.expires_at is None
@@ -350,11 +352,14 @@ class TestAgentSessionEntity:
 
     def test_entity_serialises_as_api_response(self) -> None:
         session = AgentSession(name="session", workspace="default", deployment_id="deployment-id")
-        session._id = "session-id"
+        session._id = "agent-session-RFppQd3GgwudZJeKDx5t8K"
         session._created_at = NOW
 
         data = session.model_dump()
-        assert data["id"] == "session-id"
+        assert data["id"] == "agent-session-RFppQd3GgwudZJeKDx5t8K"
+        assert data["session_uuid"] == "c46d3588-d205-497f-b96b-37f938263064"
+        assert "session_uuid" not in session._get_data_fields()
+        assert AgentSession.model_json_schema(mode="serialization")["properties"]["session_uuid"]["readOnly"]
         assert data["name"] == "session"
         assert data["workspace"] == "default"
         assert data["deployment_id"] == "deployment-id"

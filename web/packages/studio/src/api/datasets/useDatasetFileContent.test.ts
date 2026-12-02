@@ -30,11 +30,7 @@ vi.mock('@nemo/sdk/generated/fetchers/platform', () => ({
 }));
 
 vi.mock('hyparquet', () => ({
-  parquetRead: vi.fn(
-    async (options: { onComplete?: (rows: Record<string, unknown>[]) => void }) => {
-      options.onComplete?.([{ id: 9007199254740993n, label: 'large-int' }]);
-    }
-  ),
+  parquetReadObjects: vi.fn(async () => [{ id: 9007199254740993n, label: 'large-int' }]),
 }));
 
 describe('useDatasetFileContent gate', () => {
@@ -149,5 +145,21 @@ describe('useDatasetFileContent gate', () => {
     await expect((queryFn as () => Promise<string>)()).resolves.toBe(
       '{"id":"9007199254740993","label":"large-int"}\n'
     );
+  });
+
+  it('decodes an uppercase .PARQUET file as parquet, downloading its original path', async () => {
+    const { filesDownloadFile } = await import('@nemo/sdk/generated/platform/files');
+    vi.mocked(filesDownloadFile).mockClear();
+    vi.mocked(filesDownloadFile).mockResolvedValueOnce(new Blob(['parquet-bytes']));
+
+    const { queryFn } = datasetFileContentQueryOptions({
+      ...baseParams,
+      path: 'data/SAMPLE.PARQUET',
+    });
+
+    await expect((queryFn as () => Promise<string>)()).resolves.toBe(
+      '{"id":"9007199254740993","label":"large-int"}\n'
+    );
+    expect(filesDownloadFile).toHaveBeenCalledWith('ws', 'ds', 'data/SAMPLE.PARQUET');
   });
 });
