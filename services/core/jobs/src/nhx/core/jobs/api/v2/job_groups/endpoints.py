@@ -11,7 +11,9 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.jobs.types import HelixJobListSortField
+from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 from nhx.common.api.common import Page, PaginationData
+from nhx.common.api.filter import ComparisonOperation, FilterOperator
 from nhx.common.auth import AuthClient, AuthContext, get_auth_client
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.entities import ALL_WORKSPACES
@@ -176,10 +178,12 @@ async def create_job_group(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
-@router.get("", dependencies=[Depends(require_wildcard_permission("jobs.list"))])
+@router.get("", response_model_exclude_unset=True)
 async def list_job_groups(
     workspace: str,
     store: Store,
+    auth: Annotated[AuthClient, Depends(get_auth_client)],
+    client: Annotated[AsyncNemoClient, Depends(get_nemo_client)],
     page: PageNumber = 1,
     page_size: PageSize = 10,
     sort: HelixJobListSortField = HelixJobListSortField.CREATED_AT_DESC,
@@ -192,9 +196,30 @@ async def list_job_groups(
             sort_field = "-submission.source"
         case _:
             sort_field = sort.value
+    workspace_filter = None
+    if workspace == ALL_WORKSPACES and auth.auth_enabled:
+        # Discover candidates as the Jobs service, then check grants for the caller.
+        service_client = get_async_nemo_client(as_service="jobs", internal=True, http_client=client.http_client)
+        workspaces = AsyncWorkspacesClient.from_client(service_client)
+        candidates = {item.name async for item in (await workspaces.list_workspaces(query_params={"page_size": 100}))}
+        if auth.principal.on_behalf_of:
+            allowed = await auth.filter_workspaces(candidates, subject=["jobs.list"])
+        else:
+            allowed = await auth.filter_workspaces(candidates, actor=["jobs.list"])
+        if not allowed:
+            return Page(
+                data=[],
+                pagination=PaginationData(
+                    page=page, page_size=page_size, current_page_size=0, total_pages=0, total_results=0
+                ),
+                sort=sort,
+            )
+        workspace_filter = ComparisonOperation(field="workspace", operator=FilterOperator.IN, value=sorted(allowed))
+
     groups = await store.list(
         HelixJobGroup,
         workspace=workspace,
+        filter_operation=workspace_filter,
         page=page,
         page_size=page_size,
         sort=sort_field,
@@ -225,7 +250,11 @@ def member_response(index: int, member: JobGroupMemberState) -> JobGroupMemberRe
     )
 
 
-@router.get("/{identifier}/members", dependencies=[Depends(require_wildcard_permission("jobs.read"))])
+@router.get(
+    "/{identifier}/members",
+    dependencies=[Depends(require_wildcard_permission("jobs.read"))],
+    response_model_exclude_unset=True,
+)
 async def list_job_group_members(
     workspace: str,
     identifier: str,

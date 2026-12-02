@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from jsonschema import Draft202012Validator
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.entities.types import EntityCreateInput
 from nhx.common.api.utils import tweak_spec
 from nhx.common.auth import AuthClient, Principal, get_auth_client
@@ -69,6 +71,9 @@ async def groups_client(
     app.dependency_overrides[endpoints.get_job_group_store] = lambda: mock_store
     app.dependency_overrides[get_auth_client] = lambda: auth
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        app.dependency_overrides[endpoints.get_nemo_client] = lambda: AsyncNemoClient(
+            base_url="http://test", http_client=client
+        )
         yield client
 
 
@@ -96,6 +101,27 @@ async def test_submission_saves_only_the_group(groups_client: AsyncClient, mock_
         {"index": 1, "job_id": None, "attempt_id": None, "status": "pending", "reason": None}
     ]
     assert page.json()["pagination"]["total_results"] == 2
+
+
+async def test_job_group_pages_match_exported_response_schemas(groups_client: AsyncClient) -> None:
+    created = await groups_client.post(GROUPS, json=SUBMISSION)
+    assert created.status_code == 201
+    group_id = created.json()["id"]
+    exported = tweak_spec((await groups_client.get("/openapi.json")).json())
+    for route, path in (
+        ("/v2/workspaces/{workspace}/job-groups", GROUPS),
+        ("/v2/workspaces/{workspace}/job-groups/{identifier}/members", f"{GROUPS}/{group_id}/members"),
+    ):
+        response = await groups_client.get(path)
+        assert response.status_code == 200
+        body = response.json()
+        assert "filter" not in body
+        schema = exported["paths"][route]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        Draft202012Validator({"components": exported["components"], **schema}).validate(body)
+        if route.endswith("/members"):
+            assert "sort" not in body
+            assert body["data"][0]["job_id"] is None
+            assert body["data"][0]["attempt_id"] is None
 
 
 @pytest.mark.parametrize("extra_members, status_code", [(0, 201), (1, 422)])
