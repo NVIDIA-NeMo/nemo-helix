@@ -143,6 +143,22 @@ describe('readFilePreview', () => {
     );
   });
 
+  it('caps text by UTF-8 bytes, not characters', () => {
+    const line = `${'é'.repeat(99)}\n`;
+    const text = line.repeat(FILE_PREVIEW_MAX_BYTES / 100);
+
+    const capped = capPreviewText(text);
+
+    expect(new TextEncoder().encode(capped).length).toBeLessThanOrEqual(FILE_PREVIEW_MAX_BYTES);
+    expect(capped.endsWith('\n')).toBe(true);
+  });
+
+  it('drops a character split by the byte cap when there is no line to cut at', () => {
+    expect(capPreviewText(`${'x'.repeat(FILE_PREVIEW_MAX_BYTES - 1)}é`)).toBe(
+      'x'.repeat(FILE_PREVIEW_MAX_BYTES - 1)
+    );
+  });
+
   it('returns null for binary content behind a text extension', async () => {
     expect(await readFilePreview(new Blob(['GGUF\0\0\0']), 'model.gguf')).toBeNull();
   });

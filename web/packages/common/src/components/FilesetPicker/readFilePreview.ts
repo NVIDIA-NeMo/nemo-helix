@@ -16,10 +16,11 @@ function trimToLastLine(text: string): string {
 }
 
 export function capPreviewText(text: string): string {
-  if (text.length <= FILE_PREVIEW_MAX_BYTES) {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= FILE_PREVIEW_MAX_BYTES) {
     return text;
   }
-  return trimToLastLine(text.slice(0, FILE_PREVIEW_MAX_BYTES));
+  return trimToLastLine(new TextDecoder().decode(bytes.subarray(0, FILE_PREVIEW_MAX_BYTES)));
 }
 
 export async function readFilePreview(blob: Blob, path: string): Promise<string | null> {
