@@ -47,6 +47,7 @@ from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
 from nhx_evals_sdk.agent_eval.progress import tell
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
+from nhx_evals_sdk.inference import deep_merge
 from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field
 from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S
@@ -124,11 +125,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
         }
 
     # Merged last so an explicit override wins over the derived binding, matching the CLI ordering.
-    for key, value in target.hydra_params.items():
-        if isinstance(value, dict) and isinstance(config.get(key), dict):
-            config[key] = {**config[key], **value}
-        else:
-            config[key] = value
+    config = deep_merge(config, target.hydra_params)
 
     if has_staged_environment(target):
         # Gym does not read this key. The host uses it to rebuild config_paths.

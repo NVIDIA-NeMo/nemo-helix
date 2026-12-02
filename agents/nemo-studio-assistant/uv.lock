@@ -1860,7 +1860,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "kubernetes", marker = "extra == 'k8s'", specifier = ">=30.1.0" },
     { name = "nemo-helix-plugin", editable = "../../packages/nemo_helix_plugin" },
-    { name = "openshell", marker = "extra == 'openshell'", url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" },
+    { name = "openshell", marker = "extra == 'openshell'", url = "https://github.com/ai-openshell/openshell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pyyaml", specifier = ">=6.0" },

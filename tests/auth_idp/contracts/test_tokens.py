@@ -65,7 +65,9 @@ def test_provider_e2e_setup_token_authenticates_as_oidc_access_token(auth_idp_ca
     expected_email = token.claims.get("email")
 
     assert authenticated["principal"] == token.claims["sub"]
-    if expected_email is None:
+    if not expected_email:
+        # Some IdPs (e.g. authentik users without an email) emit `email: ""`;
+        # the auth service normalizes that to no email.
         assert authenticated.get("email") in (None, "")
     else:
         assert authenticated["email"] == expected_email

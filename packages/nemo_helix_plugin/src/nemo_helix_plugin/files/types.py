@@ -11,13 +11,13 @@ import from here, so there is one source of truth.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, Self, TypedDict
 
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN, NAME_PATTERN_DESCRIPTION
 from nemo_helix_plugin.files.metadata import FilesetMetadata
-from nemo_helix_plugin.files.storage_config import StorageConfig
+from nemo_helix_plugin.files.storage_config import GitLookupStorageConfig, StorageConfig
 from nemo_helix_plugin.schema import Page
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class FilesetPurpose(StrEnum):
@@ -194,3 +194,60 @@ class OtlpExportLogsPartialSuccess(BaseModel):
 
 class OtlpExportLogsResponse(BaseModel):
     partial_success: OtlpExportLogsPartialSuccess | None = Field(default=None, alias="partialSuccess")
+
+
+# ---------------------------------------------------------------------------
+# Git repository preview types
+# ---------------------------------------------------------------------------
+
+
+class SshHostKey(BaseModel):
+    key_type: str = Field(description="Key algorithm, e.g. 'ssh-ed25519'")
+    fingerprint: str = Field(description="SHA256 fingerprint, in the form ssh prints it")
+    known_hosts_line: str = Field(
+        description="The key as a known_hosts line. Store only the line of the key whose fingerprint was confirmed"
+    )
+
+
+class FindGitRepositoryFilesRequest(BaseModel):
+    storage: GitLookupStorageConfig = Field(
+        description="The storage a git fileset would be created with. Leave known_hosts empty to get the host's "
+        "keys; that needs only the url."
+    )
+    file_name: str | None = Field(
+        default=None,
+        min_length=1,
+        pattern=r"^[^/]+$",
+        description="A file name, without a directory, to look for anywhere under the storage path. "
+        "Required with known_hosts.",
+    )
+
+    @model_validator(mode="after")
+    def require_what_reading_needs(self) -> Self:
+        if not self.storage.known_hosts.strip():
+            return self
+        missing = [
+            name
+            for name, value in (("storage.ssh_key_secret", self.storage.ssh_key_secret), ("file_name", self.file_name))
+            if value is None
+        ]
+        if missing:
+            raise ValueError(f"{' and '.join(missing)} must be set when storage.known_hosts is set")
+        return self
+
+
+class FindGitRepositoryFilesResponse(BaseModel):
+    host_keys: list[SshHostKey] = Field(
+        default_factory=list,
+        description="Set when the storage had no known_hosts: the keys the host presents, ed25519 first. "
+        "Each was fetched over its own unverified connection, so confirm one key's fingerprint and repeat the "
+        "request with only that key's known_hosts_line. The repository is not read.",
+    )
+    revision: str | None = Field(
+        default=None, description="The commit SHA the storage's revision resolved to. Unset when host_keys is set."
+    )
+    paths: list[str] = Field(
+        default_factory=list,
+        description="Paths of every file with that name, relative to the storage path. Empty when host_keys is set: "
+        "the repository was not read, so an empty list then says nothing about its files.",
+    )

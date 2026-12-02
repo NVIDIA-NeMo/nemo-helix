@@ -15,7 +15,7 @@ import type {
 import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
-const NOT_READY_REFETCH_MS = 15_000;
+export const NOT_READY_REFETCH_MS = 15_000;
 
 const shouldPoll = (provider: ModelProvider | undefined, modelEntityIds: readonly string[]) => {
   if (!provider) return false;

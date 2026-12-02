@@ -146,4 +146,20 @@ describe('useDatasetFileContent gate', () => {
       '{"id":"9007199254740993","label":"large-int"}\n'
     );
   });
+
+  it('decodes an uppercase .PARQUET file as parquet, downloading its original path', async () => {
+    const { filesDownloadFile } = await import('@nemo/sdk/generated/platform/files');
+    vi.mocked(filesDownloadFile).mockClear();
+    vi.mocked(filesDownloadFile).mockResolvedValueOnce(new Blob(['parquet-bytes']));
+
+    const { queryFn } = datasetFileContentQueryOptions({
+      ...baseParams,
+      path: 'data/SAMPLE.PARQUET',
+    });
+
+    await expect((queryFn as () => Promise<string>)()).resolves.toBe(
+      '{"id":"9007199254740993","label":"large-int"}\n'
+    );
+    expect(filesDownloadFile).toHaveBeenCalledWith('ws', 'ds', 'data/SAMPLE.PARQUET');
+  });
 });

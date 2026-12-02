@@ -69,6 +69,13 @@ _UPSTREAM_REGISTRY_PREFIXES = ("", "docker.io/", "index.docker.io/")
 _NUMERIC_TAG = re.compile(r"\d+(\.\d+)+")
 _DATA_IDENTITY_FILE = ".nhx-clickhouse-identity"
 _DATA_INSTANCE_FILE_PREFIX = f"{_DATA_IDENTITY_FILE}-"
+# The availability probe (docker-py's API version lookup and the ping) fails fast, so a stopped or
+# wedged daemon surfaces guidance within seconds.
+_DOCKER_PROBE_TIMEOUT_SECONDS: Final = 10
+# Later calls wait on the daemon's own work. Creating a container right after a cold pull of the
+# ~1 GB ClickHouse image, on a daemon busy with other clients, has taken over 10 seconds in CI.
+# docker-py sends the pull itself without a timeout.
+_DOCKER_OPERATION_TIMEOUT_SECONDS: Final = 120
 _READINESS_TIMEOUT_SECONDS = 60.0
 _READINESS_POLL_SECONDS = 0.5
 _CLICKHOUSE_HTTP_LOGGER_NAMES = (
@@ -318,8 +325,10 @@ def remove_local_clickhouse(
 def _connect_docker() -> DockerClient:
     client: DockerClient | None = None
     try:
-        client = docker_from_env(timeout=10)
+        client = docker_from_env(timeout=_DOCKER_PROBE_TIMEOUT_SECONDS)
         client.ping()
+        # requests applies the timeout per call, so this covers every call after the probe.
+        client.api.timeout = _DOCKER_OPERATION_TIMEOUT_SECONDS
         return client
     except (DockerException, RequestsConnectionError, RequestsTimeout, OSError) as exc:
         if client is not None:
