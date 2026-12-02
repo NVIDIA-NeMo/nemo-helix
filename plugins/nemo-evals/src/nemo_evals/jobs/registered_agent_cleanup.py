@@ -6,7 +6,7 @@
 import logging
 
 from nemo_evals.jobs.agent_files_snapshot import discard_registered_agent_files, discard_registered_agent_files_sync
-from nemo_evals.jobs.agent_spec import Target, registered_agent_files_receipt, registered_agent_source
+from nemo_evals.jobs.agent_spec import Target, agent_files_receipt, registered_agent_source
 from nemo_evals.jobs.utils import run_with_isolated_async_client
 from nemo_evals.schema_migrations import migrate_schema_agent_target, migrate_schema_agent_target_sync
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
@@ -19,7 +19,7 @@ async def discard_snapshot(target: Target | None, files: AsyncFilesClient) -> No
     """Upgrade and discard a legacy snapshot without masking the operation's outcome."""
     try:
         target = await migrate_schema_agent_target(target, files_client=files)
-        receipt = registered_agent_files_receipt(target)
+        receipt = agent_files_receipt(target)
         if receipt is not None:
             await discard_registered_agent_files(files, receipt)
     except Exception:
@@ -38,7 +38,7 @@ def discard_snapshot_sync(target: Target | None, client: NemoClient | AsyncNemoC
         return
     try:
         target = migrate_schema_agent_target_sync(target, files_client=FilesClient.from_client(client))
-        receipt = registered_agent_files_receipt(target)
+        receipt = agent_files_receipt(target)
         if receipt is not None:
             discard_registered_agent_files_sync(client, receipt)
     except Exception:

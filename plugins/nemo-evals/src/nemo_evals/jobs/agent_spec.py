@@ -785,13 +785,13 @@ def registered_agent_config_needs_files(config: Mapping[str, Any]) -> bool:
     return bool(skills.get("paths") or discovery.get("local_paths"))
 
 
-def registered_agent_files(target: FabricRunnerTarget | HarborRunnerTarget | GymRunnerTarget) -> FilesetRef | None:
+def agent_files(target: FabricRunnerTarget | HarborRunnerTarget | GymRunnerTarget) -> FilesetRef | None:
     """The FileSet a registered agent's files are staged from: the snapshot resolution took, if it took one."""
     source = registered_agent_source(target)
     return source.files if source is not None else None
 
 
-def registered_agent_files_receipt(
+def agent_files_receipt(
     target: Target | None,
 ) -> FilesetReceipt | None:
     """Return a recorded snapshot allocation after the caller has upgraded any legacy reference."""

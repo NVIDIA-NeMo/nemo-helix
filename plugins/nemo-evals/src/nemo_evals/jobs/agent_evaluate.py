@@ -59,9 +59,9 @@ from nemo_evals.jobs.agent_spec import (
     ModelTarget,
     RegisteredAgentSource,
     Target,
+    agent_files,
+    agent_files_receipt,
     registered_agent_config,
-    registered_agent_files,
-    registered_agent_files_receipt,
     validate_task_collection,
 )
 from nemo_evals.jobs.attempt_tasks import load_attempt_tasks
@@ -234,7 +234,7 @@ def _require_fabric_env_secrets_resolved(target: FabricRunnerTarget) -> None:
 
 def _staged_agent_files(target: FabricRunnerTarget | HarborRunnerTarget, ctx: JobContext) -> Path | None:
     """Where the preceding staging step put a registered agent's Ethos files, once it is verified present."""
-    fileset = registered_agent_files(target)
+    fileset = agent_files(target)
     if fileset is None:
         return None
     staged = ctx.storage.persistent / ENVIRONMENT_STORAGE_DIR
@@ -249,7 +249,7 @@ def _staged_agent_files(target: FabricRunnerTarget | HarborRunnerTarget, ctx: Jo
 async def _discard_resolved_agent_files(target: object, async_sdk: AsyncHelixClient | None) -> None:
     """Delete the registered agent's files snapshot resolution took, for a submission that creates no job."""
     snapshot = (
-        registered_agent_files_receipt(target)
+        agent_files_receipt(target)
         if isinstance(target, (FabricRunnerTarget, HarborRunnerTarget, GymRunnerTarget))
         else None
     )

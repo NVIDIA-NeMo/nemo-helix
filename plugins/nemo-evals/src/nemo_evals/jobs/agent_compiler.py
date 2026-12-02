@@ -26,8 +26,8 @@ from nemo_evals.jobs.agent_spec import (
     HarborRunnerTarget,
     ModelTarget,
     RegisteredAgentSource,
+    agent_files,
     registered_agent_config,
-    registered_agent_files,
 )
 from nemo_evals.jobs.attempt_tasks import step_config_without_tasks
 from nemo_evals.jobs.environment_stage import EnvironmentStageSpec
@@ -273,7 +273,7 @@ def _staged_fileset(spec: AgentEvalSpec) -> EnvironmentStageSpec | None:
             agent_config = registered_agent_config(target) or {}
             return EnvironmentStageSpec(
                 environment=target.environment,
-                agent_files=registered_agent_files(target),
+                agent_files=agent_files(target),
                 gym_registered_agent=GymRegisteredAgentPackageSpec(
                     agent=target.source.agent,
                     resolved_config=agent_config,
@@ -282,7 +282,7 @@ def _staged_fileset(spec: AgentEvalSpec) -> EnvironmentStageSpec | None:
             )
         return EnvironmentStageSpec(environment=target.environment) if target.environment is not None else None
     if isinstance(target, (FabricRunnerTarget, HarborRunnerTarget)):
-        files = registered_agent_files(target)
+        files = agent_files(target)
         return EnvironmentStageSpec(environment=files) if files is not None else None
     return None
 
