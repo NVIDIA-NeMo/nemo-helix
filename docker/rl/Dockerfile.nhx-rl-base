@@ -330,12 +330,15 @@ RUN cp /tmp/nhx-nemo-rl-lock/pyproject.toml /tmp/nhx-nemo-rl-lock/uv.lock /opt/n
 # raises on anything else, but the vLLM 0.32.0 override above ships that layer
 # natively. The final-layernorm patch makes the port a no-op on native sources. Drop it once the
 # RL pin carries a vLLM >= 0.32 aware _patch_vllm_radio_final_layernorm.
+# nemo-rl-vllm-renderers-chat-utils.patch: vLLM 0.32 moved chat_utils.py to
+# vllm/renderers/, which the pinned fork still imports from entrypoints.
 RUN --mount=type=bind,source=docker/rl/patches,target=/tmp/patches,readonly \
     git -C /opt/nemo-rl apply --verbose \
     /tmp/patches/nemo-rl-verifiers-pin.patch \
     /tmp/patches/nemo-rl-prefetch-wrapper-dir.patch \
     /tmp/patches/automodel-nemotron-v3-canonical-block-types.patch \
-    /tmp/patches/nemo-rl-vllm-native-final-layernorm.patch
+    /tmp/patches/nemo-rl-vllm-native-final-layernorm.patch \
+    /tmp/patches/nemo-rl-vllm-renderers-chat-utils.patch
 
 # Editable root only. Dependencies were installed by the syncs above.
 RUN <<"EOF" bash -eu
