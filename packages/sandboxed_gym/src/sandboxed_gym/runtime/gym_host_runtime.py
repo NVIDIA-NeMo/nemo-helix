@@ -128,7 +128,7 @@ _SERVER_TYPE_KEYS = ("responses_api_agents", "responses_api_models", "resources_
 _CUSTOM_SERVER_SUBDIRS = (CUSTOM_RESOURCES_SERVER_SUBDIR, CUSTOM_AGENT_SUBDIR, CUSTOM_ENVIRONMENT_SERVER_SUBDIR)
 COMPONENT_VENV_DIRNAME = ".venv"
 COMPONENT_VENV_ROOT_SUBDIR = "gym_venvs"
-UV_CACHE_FALLBACK_SUBDIR = "uv_cache"
+UV_CACHE_FALLBACK_PREFIX = "uv_cache-"
 UV_OFFLINE_ENV_KEY = "UV_OFFLINE"
 #: Set by an evaluation that wants each failed rollout back as Gym's failure row (``_ng_failure_class`` and
 #: the ``_ng_failure_*`` fields) instead of an error that fails every rollout in the batch. Off unless
@@ -911,15 +911,19 @@ def _ensure_writable_uv_dirs(global_config: dict[str, Any], work_path: str) -> N
     venv_root = global_config.get(UV_VENV_DIR_KEY)
     if venv_root:
         _writable_component_venv_root(venv_root, work_path, global_config)
-    # The wheels-v1 install runs uv directly, so it reads UV_CACHE_DIR rather than Gym's config.
-    cache_dir = global_config.get(UV_CACHE_DIR_KEY) or os.environ.get("UV_CACHE_DIR")
-    if cache_dir and not _is_writable_dir(Path(cache_dir)):
+    # Gym reads its config; the wheels-v1 install runs uv directly and reads UV_CACHE_DIR. The two
+    # can name different caches, so both must end up writable.
+    configured = global_config.get(UV_CACHE_DIR_KEY)
+    read_only = [d for d in (configured, os.environ.get("UV_CACHE_DIR")) if d and not _is_writable_dir(Path(d))]
+    if not read_only:
+        return
+    cache_dir = configured if configured and configured not in read_only else None
+    if cache_dir is None:
         # ponytail: the fallback starts empty, so the image's warm cache is not reused and
         # packages download again. Upgrade path: seed it from the baked cache.
-        fallback = Path(tempfile.gettempdir(), UV_CACHE_FALLBACK_SUBDIR)
-        fallback.mkdir(parents=True, exist_ok=True)
-        global_config[UV_CACHE_DIR_KEY] = os.environ["UV_CACHE_DIR"] = str(fallback)
-        print(f"gym-host: {cache_dir} is read-only; the uv cache lives under {fallback}", flush=True)
+        cache_dir = tempfile.mkdtemp(prefix=UV_CACHE_FALLBACK_PREFIX)
+        print(f"gym-host: {', '.join(read_only)} is read-only; the uv cache lives under {cache_dir}", flush=True)
+    global_config[UV_CACHE_DIR_KEY] = os.environ["UV_CACHE_DIR"] = cache_dir
 
 
 def _writable_component_venv_root(configured_root: str, work_path: str, global_config: dict[str, Any]) -> Path:

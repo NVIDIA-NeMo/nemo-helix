@@ -2728,8 +2728,6 @@ def test_read_only_uv_dirs_move_under_work_for_every_package_format(tmp_path, mo
     local_tmp = tmp_path / "local-tmp"
     local_tmp.mkdir()
     monkeypatch.setattr(runtime.tempfile, "tempdir", str(local_tmp))
-    # Local temp, not the work mount: that may be NFS, where uv's source builds can't clean up.
-    fallback_cache = str(local_tmp / runtime.UV_CACHE_FALLBACK_SUBDIR)
     config = {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
     monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
 
@@ -2738,16 +2736,28 @@ def test_read_only_uv_dirs_move_under_work_for_every_package_format(tmp_path, mo
     mirrored_root = work / runtime.COMPONENT_VENV_ROOT_SUBDIR
     assert config[runtime.UV_VENV_DIR_KEY] == str(mirrored_root)
     assert (mirrored_root / "resources_servers" / "mcqa").resolve() == baked.resolve()
-    assert config[runtime.UV_CACHE_DIR_KEY] == fallback_cache
-    assert Path(fallback_cache).is_dir()
+    # A fresh directory in local temp, not the work mount: that may be NFS, where uv's source
+    # builds can't clean up, and a fixed name could already belong to another uid.
+    fallback_cache = Path(config[runtime.UV_CACHE_DIR_KEY])
+    assert fallback_cache.parent == local_tmp and fallback_cache.name.startswith(runtime.UV_CACHE_FALLBACK_PREFIX)
+    assert fallback_cache.is_dir()
     # The wheels-v1 install runs uv directly, so the environment must move too.
-    assert runtime.os.environ["UV_CACHE_DIR"] == fallback_cache
+    assert runtime.os.environ["UV_CACHE_DIR"] == str(fallback_cache)
 
     # A cache named only by the image's environment is redirected as well.
     env_only: dict[str, str] = {}
     monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
     runtime._ensure_writable_uv_dirs(env_only, str(work))
-    assert env_only == {runtime.UV_CACHE_DIR_KEY: fallback_cache}
+    assert Path(env_only[runtime.UV_CACHE_DIR_KEY]).parent == local_tmp
+    assert runtime.os.environ["UV_CACHE_DIR"] == env_only[runtime.UV_CACHE_DIR_KEY]
+
+    # A writable configured cache is kept, and the read-only environment cache follows it.
+    writable_cache = tmp_path / "configured-cache"
+    mixed = {runtime.UV_CACHE_DIR_KEY: str(writable_cache)}
+    monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
+    runtime._ensure_writable_uv_dirs(mixed, str(work))
+    assert mixed == {runtime.UV_CACHE_DIR_KEY: str(writable_cache)}
+    assert runtime.os.environ["UV_CACHE_DIR"] == str(writable_cache)
 
     # Writable locations, as on a root-run host, are left alone.
     read_only.clear()
