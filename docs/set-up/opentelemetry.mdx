@@ -113,10 +113,7 @@ operate independently of the Python logging handler.
 
 ### Kubernetes resource attributes
 
-Kubernetes metadata lets you filter API logs by namespace and identify the emitting pod. Use the
-metadata your collector supplies. When the collector needs a pod identifier, send
-`k8s.pod.uid` using one of the following methods.
-
+Kubernetes metadata lets you filter API logs by namespace and identify the emitting pod.
 Configure the collector's Kubernetes Attributes Processor in the OTLP logs pipeline to match
 records by the `k8s.pod.uid` resource attribute and add `k8s.namespace.name` and `k8s.pod.name`.
 [OpenTelemetry collector pod association](https://opentelemetry.io/docs/platforms/kubernetes/collector/components/#kubernetes-attributes-processor)
@@ -141,38 +138,21 @@ spec:
     addK8sUIDAttributes: true
 ```
 
-Add these annotations to your Helm values to select the resource and target the API container.
+Enable `api.otelSdkInjection` in your Helm values and reference an existing `Instrumentation`
+resource by name in the release namespace or by `namespace/name` in another namespace.
+SDK-only injection is off by default and works independently of `api.serviceMonitor.enabled`.
+When enabled, the chart sets the `inject-sdk` and `container-names` annotations on the API Pod
+template to select the resource and target the `nhx-api` container.
 
 ```yaml
 api:
-  podAnnotations:
-    instrumentation.opentelemetry.io/inject-sdk: helix-api-sdk
-    instrumentation.opentelemetry.io/container-names: nhx-api
+  otelSdkInjection:
+    enabled: true
+    instrumentationRef: helix-api-sdk
 ```
 
-If you previously configured the Downward API example below, remove the manual
-`NHX_K8S_POD_UID` variable and the `k8s.pod.uid` entry in `OTEL_RESOURCE_ATTRIBUTES`. Keep any other
-attribute pairs. After the rollout, verify that the SDK resource has the new pod's UID and that
-the logs show the expected namespace and pod name.
-
-#### Set the pod UID with the Kubernetes Downward API
-
-To supply the UID through Helm values, expose the API pod's `metadata.uid` with a Downward API
-field reference. [Kubernetes Downward API fields](https://kubernetes.io/docs/concepts/workloads/pods/downward-api/#information-available-via-fieldref)
-
-```yaml
-api:
-  env:
-    NHX_K8S_POD_UID:
-      valueFrom:
-        fieldRef:
-          fieldPath: metadata.uid
-    OTEL_RESOURCE_ATTRIBUTES: "k8s.pod.uid=$(NHX_K8S_POD_UID)"
-```
-
-Keep one `OTEL_RESOURCE_ATTRIBUTES` definition for the API container and include any existing
-attribute pairs in it. The chart renders `NHX_K8S_POD_UID` before `OTEL_RESOURCE_ATTRIBUTES`, so
-Kubernetes can expand the reference.
+After the rollout, verify that the SDK resource has the new pod's UID and that the logs show
+the expected namespace and pod name.
 
 ## GenAI workload telemetry
 

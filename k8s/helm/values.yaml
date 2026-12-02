@@ -1057,6 +1057,11 @@ api:
   annotations: {}
   # -- Annotations to add to the API service pod.
   podAnnotations: {}
+  otelSdkInjection:
+    # -- Opt in to OpenTelemetry Operator SDK environment injection for the API container.
+    enabled: false
+    # -- Existing OpenTelemetry Instrumentation resource to use when enabled, as name or namespace/name.
+    instrumentationRef: ""
   # -- Labels for the API service pod.
   podLabels: {}
   # -- Pod-level security context settings for the API service.
