@@ -44,7 +44,8 @@ const preview: Preview = {
       const initialPath = (context.parameters?.router?.initialPath as string) ?? '/';
 
       return (
-        <ThemeProvider global density="standard" theme={theme}>
+        // Keyed: a global ThemeProvider only writes its class to <html> when it mounts.
+        <ThemeProvider key={theme} global density="standard" theme={theme}>
           <MemoryRouter initialEntries={[initialPath]}>
             <QueryClientProvider client={queryClient}>
               <div id="app" style={{ minHeight: '100vh', padding: '1rem' }}>
