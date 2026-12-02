@@ -48,7 +48,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1562,8 +1562,13 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 "Validate deployment", lambda: CreateDeploymentRequest.model_validate(payload)
             )
 
+            agents_command = ["nemo"]
+            if context_name := typer_ctx.find_root().params.get("context_name"):
+                agents_command += ["--context", context_name]
+            agents_command += ["--base-url", base_url, "agents"]
+
             def recovery_command() -> str:
-                args = ["nemo", "agents", "redeploy", "--agent", agent, "--agent-config", str(agent_config)]
+                args = [*agents_command, "redeploy", "--agent", agent, "--agent-config", str(agent_config)]
                 args += ["--workspace", workspace, "--mode", deployment_request.deployment_mode]
                 if name:
                     args += ["--name", name]
@@ -1592,9 +1597,9 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 return shlex.join(args)
 
             if named_deployment is not None and named_deployment["status"] == "failed":
-                raise click.ClickException(
-                    f"{_failed_deployment_hint(workspace, named_deployment['name'])}\n  {recovery_command()}"
-                )
+                hint = _failed_deployment_hint(agents_command, workspace, named_deployment["name"])
+                typer.echo(f"Error: {hint}\n  {recovery_command()}", err=True)
+                raise typer.Exit(code=1)
 
             live = [dep for dep in existing if dep.get("status") in _LIVE_DEPLOYMENT_STATUSES]
 
@@ -1631,7 +1636,11 @@ def _register_platform_commands(app: typer.Typer) -> None:
                         "GET agent API",
                         lambda: asyncio.run(
                             _wait_for_deployment_deletion(
-                                async_client, workspace, named_deployment["name"], timeout=timeout
+                                async_client,
+                                workspace,
+                                named_deployment["name"],
+                                timeout=timeout,
+                                agents_command=agents_command,
                             )
                         ),
                     )
@@ -1642,23 +1651,21 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 )
                 raise
 
-            # 5. Delete the agent entity (idempotent: a 404 means already gone).
-            #    Preserves the {agent}-ethos fileset. Only a not-found is swallowed;
-            #    any other failure (403/409/500) propagates rather than being masked
-            #    as "already absent" and marching on to a misleading recreate.
-            if _run_sdk(
-                "DELETE agent API",
-                lambda: _delete_agent_entity_if_present(
-                    client, agent_name=agent, workspace=workspace, lock_params=lock_params
-                ),
-            ):
-                typer.echo(f"Deleted agent entity '{agent}'.")
-            else:
-                typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
-
-            # 6. Recreate the agent from the new config (re-uploads the ethos fileset).
-            stage = "recreate"
+            stage = "delete"
             try:
+                # 5. Delete the agent entity, preserving its ethos fileset.
+                if _run_sdk(
+                    "DELETE agent API",
+                    lambda: _delete_agent_entity_if_present(
+                        client, agent_name=agent, workspace=workspace, lock_params=lock_params
+                    ),
+                ):
+                    typer.echo(f"Deleted agent entity '{agent}'.")
+                else:
+                    typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
+
+                # 6. Recreate the agent from the new config.
+                stage = "recreate"
                 _register_agent_from_validated_config(
                     name=agent,
                     description=description,
@@ -1683,7 +1690,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 )
             except (typer.Exit, RedeployLockLost):
                 typer.echo(
-                    f"Redeploy failed during {stage} after agent {agent!r} was torn down. "
+                    f"Redeploy of agent {agent!r} failed during {stage}. "
                     f"Check whether another redeploy finished before retrying:\n  {recovery_command()}",
                     err=True,
                 )
@@ -1703,8 +1710,8 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 )
                 return
 
-            success = _wait_for_deployment(client, workspace, deployment_name, timeout=timeout)
-            raise typer.Exit(code=0 if success else 1)
+            if not _wait_for_deployment(client, workspace, deployment_name, timeout=timeout):
+                raise typer.Exit(code=1)
 
     @app.command(rich_help_panel="Agent Resources")
     def logs(
@@ -2580,8 +2587,8 @@ def _project_deployment_display_endpoints(response: Any) -> None:
                 item.endpoint = address
 
 
-def _failed_deployment_hint(workspace: str, name: str) -> str:
-    command = shlex.join(["nemo", "agents", "undeploy", name, "--workspace", workspace])
+def _failed_deployment_hint(agents_command: list[str], workspace: str, name: str) -> str:
+    command = shlex.join([*agents_command, "undeploy", name, "--workspace", workspace])
     return f"Deployment {name!r} has failed. Run `{command}` before retrying redeploy."
 
 
@@ -2605,17 +2612,29 @@ def _redeploy_lock(
         lambda: client.acquire_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
     )
     lease = RedeployLease(client, workspace, agent, lock_id, started)
-    try:
-        yield {"redeploy_lock_id": lock_id}
-    finally:
+
+    def stop_and_release() -> None:
         lease.stop()
         _run_sdk(
             "Release redeploy lock",
             lambda: client.release_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
         )
 
+    try:
+        yield {"redeploy_lock_id": lock_id}
+        lease.check()
+    except BaseException:
+        # A failed release must not replace the error that stopped the command.
+        with suppress(Exception):
+            stop_and_release()
+        raise
+    else:
+        stop_and_release()
 
-async def _wait_for_deployment_deletion(client: AsyncAgentsClient, workspace: str, name: str, *, timeout: int) -> None:
+
+async def _wait_for_deployment_deletion(
+    client: AsyncAgentsClient, workspace: str, name: str, *, timeout: int, agents_command: list[str]
+) -> None:
     """Wait at most timeout seconds for the controller to release the name."""
     typer.echo(f"Waiting for deployment '{name}' to be deleted...")
     deadline = monotonic() + timeout
@@ -2630,7 +2649,7 @@ async def _wait_for_deployment_deletion(client: AsyncAgentsClient, workspace: st
                         return
                     break
                 if deployment.status == "failed":
-                    typer.echo(_failed_deployment_hint(workspace, name), err=True)
+                    typer.echo(_failed_deployment_hint(agents_command, workspace, name), err=True)
                     raise typer.Exit(code=1)
                 await asyncio.sleep(2)
     except TimeoutError:

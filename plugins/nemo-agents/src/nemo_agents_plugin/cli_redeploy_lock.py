@@ -43,7 +43,7 @@ class RedeployLease:
         self._thread = Thread(target=self._renew, daemon=True, name="redeploy-lock")
         self._thread.start()
 
-    def _check(self) -> None:
+    def check(self) -> None:
         confirmed = self._confirmed_at
         if confirmed is not None:
             steady, wall = confirmed
@@ -53,14 +53,14 @@ class RedeployLease:
         raise RedeployLockLost()
 
     def _before_request(self, request: httpx.Request) -> None:
-        self._check()
+        self.check()
 
     def _renew(self) -> None:
         try:
             while not self._stop.wait(_RENEW_INTERVAL_SECONDS):
                 started = lease_timestamp()
                 self._renew_lock()
-                self._check()
+                self.check()
                 self._confirmed_at = started
         except Exception:
             self._confirmed_at = None
@@ -72,4 +72,3 @@ class RedeployLease:
         self._hooks.remove(self._before_request)
         if self._thread.is_alive():
             raise RedeployLockLost()
-        self._check()
