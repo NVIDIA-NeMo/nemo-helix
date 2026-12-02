@@ -650,6 +650,44 @@ def test_delegated_wildcard_reads_preserve_existing_admission(
     assert result[0]["result"]["allowed"] is True
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize(
+    ("principal", "principals", "allowed"),
+    [
+        ("user", {"*": {"workspaces": {"system": ["Viewer"]}}}, True),
+        ("user", {}, False),
+        ("user", {"*": {"workspaces": {"system": ["Viewer"]}}, "user": {"workspaces": {"private": ["Admin"]}}}, True),
+        ("service:default", {}, True),
+        ("service:limited", {"service:limited": {"workspaces": {"system": ["Viewer"]}}}, False),
+        ("platform-admin", {}, True),
+    ],
+    ids=["seeded-viewer", "no-seed", "workspace-admin-with-seed", "service-default", "service-explicit-role", "admin"],
+)
+def test_direct_wildcard_reads_require_route_permission_in_system(
+    policy: OPAPolicy,
+    policy_data: dict[str, Any],
+    method: str,
+    principal: str,
+    principals: dict[str, Any],
+    allowed: bool,
+) -> None:
+    # The seeded wildcard Viewer binding on "system" is what lets users list across workspaces.
+    policy_data["authz"]["principals"].update(principals)
+    limited = principal == "service:limited"
+    if limited and method == "HEAD":
+        pytest.skip("the entities route declares no HEAD contract")
+    if limited:
+        # Viewer lacks the permission on a route only ServiceEntityStore holds.
+        path = "/apis/entities/v2/workspaces/-/entities/example"
+    elif method == "HEAD":
+        path = "/apis/files/v2/workspaces/-/filesets/example/-/file.txt"
+    else:
+        path = "/apis/models/v2/workspaces/-/models"
+    policy.set_data(policy_data)
+    result = policy.evaluate({"principal_id": principal, "method": method, "path": path}, entrypoint=0)
+    assert result[0]["result"]["allowed"] is allowed
+
+
 @pytest.mark.parametrize("actor_allowed", [True, False])
 @pytest.mark.parametrize("subject", ["non-member", "platform-admin"])
 def test_delegated_cross_workspace_reads_keep_actor_requirements(
