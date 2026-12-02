@@ -86,6 +86,30 @@ class TestConfigRegistry(unittest.TestCase):
             # Verify the coroutine was for refresh_all
             assert captured_coro is not None
 
+    def test_stale_entry_does_not_start_second_refresh_while_one_runs(self):
+        stale_entry = ConfigCacheEntry(
+            key="test-key",
+            config=self.mock_config,
+            config_ids=[self.mock_config_id],
+            created_at=datetime.now(timezone.utc) - timedelta(seconds=50),
+        )
+        key = self.config_registry._generate_cache_key(config_ids=[self.mock_config_id])
+        self.config_registry._configs[key] = stale_entry
+        running_task = MagicMock()
+        running_task.done.return_value = False
+
+        def close_coro(coro):
+            coro.close()
+            return running_task
+
+        with patch(
+            "nhx.guardrails.app.services.configs.registry.create_task", side_effect=close_coro
+        ) as mock_create_task:
+            self.config_registry.get_cache_entry(config_ids=[self.mock_config_id])
+            self.config_registry.get_cache_entry(config_ids=[self.mock_config_id])
+
+            mock_create_task.assert_called_once()
+
 
 class TestConfigRegistryAsync(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
