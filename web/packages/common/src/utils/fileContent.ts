@@ -22,15 +22,10 @@ export interface FetchFileContentParams {
   path: string;
   /** Rows for parquet, bytes (inclusive) for anything else. */
   range?: [number, number];
-  /**
-   * Load the entire file (no preview cap) so its content can be safely edited and written
-   * back. Refuses files larger than {@link EDITOR_MAX_BYTES}. Ignored when `range` is set.
-   * @defaultValue false — callers get the size-capped preview.
-   */
+  /** The whole file, for editing; refuses files over {@link EDITOR_MAX_BYTES}. Ignored with `range`. */
   fullContent?: boolean;
 }
 
-/** Null for a missing or malformed header, so a partial number like `123garbage` reads as unknown. */
 function parseContentLength(header: string | null): number | null {
   if (header === null || !/^\d+$/.test(header)) {
     return null;
@@ -42,10 +37,7 @@ function parseContentLength(header: string | null): number | null {
   return size;
 }
 
-/**
- * Text content of a fileset file. Without `range` or `fullContent`, text over
- * {@link FILE_PREVIEW_MAX_BYTES} is cut at its last full line. Parquet is decoded to JSONL.
- */
+/** Without `range` or `fullContent`, text over {@link FILE_PREVIEW_MAX_BYTES} is cut at its last full line. */
 export async function fetchFileContent({
   workspace,
   name,
@@ -80,7 +72,6 @@ export async function fetchFileContent({
     }
   }
 
-  // Match the extension in any case (`DATA.PARQUET`); the download keeps the original path.
   if (path.toLowerCase().endsWith('.parquet')) {
     try {
       const blob = await filesDownloadFile(workspace, name, path);
