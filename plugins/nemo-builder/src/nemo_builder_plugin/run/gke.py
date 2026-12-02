@@ -38,7 +38,8 @@ from nemo_builder_plugin.steps import RemoteBuildStepConfig
 
 logger = logging.getLogger(__name__)
 
-DOCKER = "gcr.io/cloud-builders/docker"
+#: Pinned: Docker 23 and later build with BuildKit, which `RUN --mount` and heredocs need.
+DOCKER = "gcr.io/cloud-builders/docker:24.0.9"
 #: The statuses a build ends in without success. Any other, STATUS_UNKNOWN or none included, may still run.
 ENDED = ("FAILURE", "INTERNAL_ERROR", "TIMEOUT", "CANCELLED", "EXPIRED")
 #: The only platform built: Cloud Build's workers are amd64, and the build sets up no emulation.
@@ -47,7 +48,10 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
 BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
 PREFIX = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
-SERVICE_ACCOUNT = re.compile(r"[a-z0-9][a-z0-9-]*@[a-z][a-z0-9-]*\.iam\.gserviceaccount\.com")
+#: An account of its own, `<name>@<project>.iam`, or one of Google's defaults: Compute Engine's or Cloud Build's.
+SERVICE_ACCOUNT = re.compile(
+    r"[a-z0-9][a-z0-9-]*@(?:(?P<project>[a-z][a-z0-9-]*)\.iam|developer|cloudbuild)\.gserviceaccount\.com"
+)
 REGION = re.compile(r"[a-z]+(-[a-z]+)+[0-9]+")
 MACHINE_TYPE = re.compile(r"[A-Z0-9_]+")
 #: Cloud Build's own bounds on a build's disk and its timeout.
@@ -69,7 +73,8 @@ class Settings:
     #: Where contexts are uploaded, as ``gs://<bucket>/<prefix>/<sha256>.tar.gz``.
     bucket: str
     prefix: str = "nhx-build-contexts"
-    #: The Google service account email builds run as. Unset: the project's default Cloud Build account.
+    #: The Google service account email builds run as, from this project or another. Unset: the project's default
+    #: Cloud Build account.
     service_account: str | None = None
     #: Cloud Build's regional endpoint, as ``us-central1``. Unset: the global one.
     region: str | None = None
@@ -110,7 +115,7 @@ class Settings:
             project=required("project", PROJECT, "a Google Cloud project ID"),
             bucket=required("bucket", BUCKET, "a Cloud Storage bucket name"),
             service_account=checked(
-                "service_account", SERVICE_ACCOUNT, "a service account email, under .iam.gserviceaccount.com"
+                "service_account", SERVICE_ACCOUNT, "a service account email, ending in .gserviceaccount.com"
             ),
             region=checked("region", REGION, "a Cloud Build region, such as us-central1"),
             machine_type=checked("machine_type", MACHINE_TYPE, "a Cloud Build machine type, such as E2_HIGHCPU_8"),
@@ -126,6 +131,13 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _account_project(settings: Settings) -> str:
+    """The project that owns the build's account: named in its email, which may be another project's. A default
+    account's email names a project number instead, so it is taken as the build project's own."""
+    match = SERVICE_ACCOUNT.fullmatch(settings.service_account or "")
+    return match["project"] if match and match["project"] else settings.project
+
+
 def build_tag(key: str) -> str:
     """The tag that finds a build again. A tag is short and lowercase, and the driver's key need not be: so a hash."""
     return "nhx-" + hashlib.sha256(key.encode()).hexdigest()[:40]
@@ -135,7 +147,9 @@ def _outcome(found: dict[str, Any]) -> Status:
     """How a build stands. ``start`` and ``status`` both judge a build by this."""
     state = found.get("status")
     if state in ENDED:
-        detail = found.get("statusDetail")
+        # A failed step is described in failureInfo, with statusDetail unset.
+        failure = found.get("failureInfo")
+        detail = found.get("statusDetail") or (failure.get("detail") if isinstance(failure, dict) else None)
         return Failed(": ".join(str(part) for part in (state, detail) if part)[:300])
     if state != "SUCCESS":
         # Unknown is not ended: the driver's deadline bounds a build that never reports more.
@@ -214,7 +228,7 @@ class GkeBuildService:
         }
         if self._settings.service_account:
             body["serviceAccount"] = (
-                f"projects/{self._settings.project}/serviceAccounts/{self._settings.service_account}"
+                f"projects/{_account_project(self._settings)}/serviceAccounts/{self._settings.service_account}"
             )
         return body
 

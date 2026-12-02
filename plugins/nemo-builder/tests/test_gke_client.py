@@ -208,7 +208,10 @@ def test_start_creates_one_build_and_a_repeat_rejoins_it(tmp_path: Path) -> None
     assert json.loads(create.content) == {
         "source": {"storageSource": {"bucket": "my-bucket", "object": context.removeprefix("gs://my-bucket/")}},
         "steps": [
-            {"name": "gcr.io/cloud-builders/docker", "args": ["build", "--platform", "linux/amd64", "-t", TARGET, "."]}
+            {
+                "name": "gcr.io/cloud-builders/docker:24.0.9",
+                "args": ["build", "--platform", "linux/amd64", "-t", TARGET, "."],
+            }
         ],
         "images": [TARGET],
         "timeout": "600s",
@@ -246,6 +249,24 @@ def test_optional_settings_shape_the_build_and_its_endpoint(tmp_path: Path) -> N
     body = json.loads(fake.sent("POST", "/builds")[0].content)
     assert body["serviceAccount"] == "projects/my-project/serviceAccounts/builds@my-project.iam.gserviceaccount.com"
     assert body["options"] == {"logging": "CLOUD_LOGGING_ONLY", "machineType": "E2_HIGHCPU_8", "diskSizeGb": "200"}
+
+
+@pytest.mark.parametrize(
+    ("account", "owner"),
+    [
+        ("builds@my-project.iam.gserviceaccount.com", "my-project"),
+        ("builds@other-project.iam.gserviceaccount.com", "other-project"),
+        ("123456789-compute@developer.gserviceaccount.com", "my-project"),
+        ("123456789@cloudbuild.gserviceaccount.com", "my-project"),
+    ],
+)
+def test_the_build_account_is_named_under_the_project_its_email_names(tmp_path: Path, account: str, owner: str) -> None:
+    fake = FakeGoogle()
+    settings = Settings.from_settings({"project": "my-project", "bucket": "my-bucket", "service_account": account})
+    service, one = make_service(fake, settings=settings), build(tmp_path)
+    service.start(one, service.upload_context(one))
+    body = json.loads(fake.sent("POST", "/builds")[0].content)
+    assert body["serviceAccount"] == f"projects/{owner}/serviceAccounts/{account}"
 
 
 def test_labels_are_ignored(tmp_path: Path) -> None:
@@ -327,6 +348,11 @@ def test_status_reports_why_a_build_failed(tmp_path: Path) -> None:
     assert service.status(build_id) == Failed(
         'FAILURE: Build step 0 "gcr.io/cloud-builders/docker" failed: exit status 1'
     )
+    # As Cloud Build reports a failed step: in failureInfo, with no statusDetail.
+    fake.finish(build_id, "FAILURE")
+    fake.builds[build_id]["failureInfo"] = {"type": "USER_BUILD_STEP", "detail": "build step 0 failed"}
+    assert service.status(build_id) == Failed("FAILURE: build step 0 failed")
+    fake.builds[build_id].pop("failureInfo")
     fake.finish(build_id, "TIMEOUT")
     assert service.status(build_id) == Failed("TIMEOUT")
     fake.finish(build_id, "SUCCESS")
@@ -513,6 +539,7 @@ def test_settings_are_read_and_checked() -> None:
         ({**base, "prefix": "a/../b"}, "settings.prefix"),
         ({**base, "service_account": "builds@example.com"}, "settings.service_account must be"),
         ({**base, "service_account": "builds@x.iam.gserviceaccount.com.evil"}, "settings.service_account must be"),
+        ({**base, "service_account": "builds@evil.gserviceaccount.com"}, "settings.service_account must be"),
         ({**base, "region": "global/x"}, "settings.region must be"),
         ({**base, "machine_type": "e2-highcpu-8"}, "settings.machine_type must be"),
         ({**base, "disk_size_gb": "0"}, "settings.disk_size_gb"),

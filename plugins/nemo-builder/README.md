@@ -836,7 +836,7 @@ builder:
       project: my-project               # the project that runs the builds
       bucket: my-bucket                 # where contexts are uploaded
       prefix: nhx-build-contexts        # optional
-      service_account: builds@my-project.iam.gserviceaccount.com   # optional; the account builds run as
+      service_account: builds@my-project.iam.gserviceaccount.com   # optional; the account builds run as, from any project
       region: us-central1               # optional; Cloud Build's regional endpoint, else the global one
       machine_type: E2_HIGHCPU_8        # optional; Cloud Build's machine type
       disk_size_gb: "200"               # optional, up to 4000; disk for the base image and layers
@@ -864,10 +864,21 @@ users who trust each other. Let only the step's service account create objects u
 context is found by its hash, and an object already there is not checked. Set a lifecycle rule on the
 bucket to delete old contexts.
 
+The step's Google identity belongs to the Kubernetes service account the profile's pods run as, not
+to the builder. Jobs can't yet limit a profile to one plugin, so anyone who can submit a job on
+`remote.profile` can run their own image there, get the same token from the metadata server, and use
+it: upload to the bucket and start any Cloud Build build the project allows. Give the step's account
+only the roles listed above, on its own bucket and repository, and give the build's account nothing
+more than it needs.
+
 `build_timeout_seconds` may be at most 86400, Cloud Build's limit. Only `linux/amd64` is built:
 Cloud Build's workers are amd64 and the build sets up no emulation, so an image for another platform
 fails before its upload. The build applies the context's `.dockerignore`, but ignored files are still
 uploaded.
+
+Cloud Build's workers run Docker 20.10. The build uses BuildKit, so `RUN --mount` works, but the
+20.10 Dockerfile parser doesn't know heredocs: a Dockerfile that uses them needs a
+`# syntax=docker/dockerfile:1` first line.
 
 **What the driver does.** For each image still `queued` or `pending`, it uploads the context,
 starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels
