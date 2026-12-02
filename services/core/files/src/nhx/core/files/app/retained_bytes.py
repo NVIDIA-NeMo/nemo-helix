@@ -18,6 +18,8 @@ from opentelemetry.metrics import CallbackOptions, Meter, Observation
 
 logger = logging.getLogger(__name__)
 _JOB_BYTES_EVENT = "nhx.files.job.retained_bytes"
+_INVENTORY_INTERVAL_SECONDS = 60
+_JOB_SNAPSHOT_INTERVAL_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -29,20 +31,15 @@ class _InventorySnapshot:
 class JobRetainedBytesReporter:
     """Emit periodic per-Job snapshots through the configured OTel log provider."""
 
-    def __init__(
-        self,
-        load_inventory: Callable[[], Awaitable[JobArtifactInventory]],
-        interval: float,
-    ) -> None:
+    def __init__(self, load_inventory: Callable[[], Awaitable[JobArtifactInventory]]) -> None:
         self._load_inventory = load_inventory
-        self._interval = interval
-        self._next_refresh = 0.0
+        self._next_snapshot = 0.0
 
     async def prepare(self) -> JobArtifactInventory | None:
         now = time.monotonic()
-        if now < self._next_refresh or get_otel_event_logger(__name__) is None:
+        if now < self._next_snapshot or get_otel_event_logger(__name__) is None:
             return None
-        self._next_refresh = now + self._interval
+        self._next_snapshot = now + _JOB_SNAPSHOT_INTERVAL_SECONDS
         try:
             return await self._load_inventory()
         except Exception as error:
@@ -70,6 +67,8 @@ class JobRetainedBytesReporter:
                     separators=(",", ":"),
                 ),
             )
+        # Measure the interval from publication to account for time spent scanning storage.
+        self._next_snapshot = time.monotonic() + _JOB_SNAPSHOT_INTERVAL_SECONDS
 
 
 class RetainedBytesInventory:
@@ -122,7 +121,7 @@ class RetainedBytesInventory:
         if reporter is not None and jobs is not None:
             reporter.publish(jobs, timestamp)
 
-    async def run(self, interval: float) -> None:
+    async def run(self) -> None:
         while True:
             await self.refresh()
-            await asyncio.sleep(interval)
+            await asyncio.sleep(_INVENTORY_INTERVAL_SECONDS)

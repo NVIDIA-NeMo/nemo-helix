@@ -55,6 +55,7 @@ from nhx.studio.config import StudioConfig
 from nhx.unsloth.config import UnslothConfig
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
+from ruamel.yaml.scalarstring import SingleQuotedScalarString
 
 # Repo root (parent of script/) — used for default output paths
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -227,6 +228,9 @@ def _to_commented_map(value: Any, info_tree: dict[str, Any], key_indent: int = 2
                 # Key not in tree (e.g. backend name); use parent's dict_value_trees per key, else this tree
                 tree_for_value = info_tree.get("dict_value_trees", {}).get(k) or info_tree
                 v = _to_commented_map(v, tree_for_value, key_indent=key_indent + 2)
+        elif isinstance(v, str) and v.lower() in {"yes", "no", "on", "off"}:
+            # The application reads config with PyYAML, which treats these plain scalars as booleans.
+            v = SingleQuotedScalarString(v)
         cm[k] = v
         comment = _format_comment(
             info.get("description", ""),
