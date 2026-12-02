@@ -4,8 +4,12 @@
 import type { DownloadFilesetFile } from '@nemo/common/src/api/filesets/filesetPages';
 import { downloadFilePreview } from '@nemo/common/src/components/FilesetPicker/downloadFilePreview';
 import { FilesetFilePreviewCore } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewCore';
-import { readFilePreview } from '@nemo/common/src/components/FilesetPicker/readFilePreview';
+import {
+  PARQUET_PREVIEW_MAX_ROWS,
+  readFilePreview,
+} from '@nemo/common/src/components/FilesetPicker/readFilePreview';
 import { FILE_PREVIEW_MAX_BYTES } from '@nemo/common/src/utils/filePreview';
+import { readParquetObjects } from '@nemo/common/src/utils/parseRecords';
 import { customFetch } from '@nemo/sdk/generated/fetchers/platform';
 import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
@@ -18,6 +22,7 @@ vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
   filesDownloadFile: vi.fn(),
 }));
 vi.mock('@nemo/sdk/generated/fetchers/platform', () => ({ customFetch: vi.fn() }));
+vi.mock('@nemo/common/src/utils/parseRecords', () => ({ readParquetObjects: vi.fn() }));
 vi.mock('@nemo/sdk/src/utils/platformRequest', () => ({ platformFetch: vi.fn() }));
 
 const renderPreview = (
@@ -115,6 +120,18 @@ describe('readFilePreview', () => {
     const text = await readFilePreview(blob, 'one-line.json');
 
     expect(text).toBe('x'.repeat(FILE_PREVIEW_MAX_BYTES - 1));
+  });
+
+  it('reads only the first parquet rows and caps their JSONL at the last full line', async () => {
+    const row = { text: 'x'.repeat(1000) };
+    vi.mocked(readParquetObjects).mockResolvedValue(Array.from({ length: 600 }, () => row));
+    const blob = new Blob(['PAR1']);
+
+    const text = await readFilePreview(blob, 'train.parquet');
+
+    expect(readParquetObjects).toHaveBeenCalledWith(blob, { rowEnd: PARQUET_PREVIEW_MAX_ROWS });
+    const line = `${JSON.stringify(row)}\n`;
+    expect(text).toBe(line.repeat(Math.floor(FILE_PREVIEW_MAX_BYTES / line.length)));
   });
 
   it('returns null for binary content behind a text extension', async () => {

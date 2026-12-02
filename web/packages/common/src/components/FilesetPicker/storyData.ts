@@ -137,6 +137,10 @@ export const STORY_FILE_CONTENT: Record<string, string> = {
     chatLine('Where are invoices?', 'Invoices are under Billing, grouped by month.'),
   ].join('\n')}\n`,
   'validation.jsonl': `${chatLine('How do I change my email?', 'Go to Account and edit the email field.')}\n`,
+  'train/chat-00001.jsonl': `${[
+    chatLine('Can I pause my subscription?', 'Yes. Open Billing and choose Pause.'),
+    chatLine('How do I add a teammate?', 'Go to Team and select Invite.'),
+  ].join('\n')}\n`,
 };
 
 const filePathOf = (request: Request) =>
