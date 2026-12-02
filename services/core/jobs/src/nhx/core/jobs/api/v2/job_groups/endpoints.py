@@ -27,6 +27,7 @@ from nhx.core.jobs.api.v2.jobs.schemas import get_model_id
 from nhx.core.jobs.app.dispatcher import JobEnvironmentValidationError, generate_job_name, validate_job_environment
 from nhx.core.jobs.config import profiles
 from nhx.core.jobs.job_groups import (
+    MAX_JOB_GROUP_SUBMISSION_BYTES,
     CreateJobGroupRequest,
     HelixJobGroup,
     JobGroupControllerState,
@@ -142,6 +143,21 @@ async def create_job_group(
         validate_job_environment(template, workspace)
     except JobEnvironmentValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    submission = JobGroupSubmission(
+        source=request.source,
+        template=template,
+        spec=request.spec,
+        members=request.members,
+        max_concurrent_jobs=request.max_concurrent_jobs,
+        fail_fast=request.fail_fast,
+        default_timeout_seconds=request.default_timeout_seconds,
+    )
+    if len(submission.model_dump_json().encode("utf-8")) > MAX_JOB_GROUP_SUBMISSION_BYTES:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="The serialized JobGroup submission must be at most 2 MiB.",
+        )
+
     group = HelixJobGroup(
         workspace=workspace,
         name=request.name or generate_job_name(request.source, get_model_id("jobgroup")[-8:]),
@@ -149,15 +165,7 @@ async def create_job_group(
         description=request.description,
         custom_fields=request.custom_fields,
         ownership=request.ownership,
-        submission=JobGroupSubmission(
-            source=request.source,
-            template=template,
-            spec=request.spec,
-            members=request.members,
-            max_concurrent_jobs=request.max_concurrent_jobs,
-            fail_fast=request.fail_fast,
-            default_timeout_seconds=request.default_timeout_seconds,
-        ),
+        submission=submission,
         controller_state=JobGroupControllerState(),
     ).with_auth_context(AuthContext.from_principal(auth.principal))
     try:

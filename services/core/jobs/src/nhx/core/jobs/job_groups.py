@@ -34,6 +34,10 @@ def _preserve_nullable_properties(schema: dict[str, Any]) -> None:
         prop["type"] = [value["type"], "null"]
 
 
+MAX_JOB_GROUP_MEMBERS = 5_000
+MAX_JOB_GROUP_SUBMISSION_BYTES = 2 * 1024 * 1024
+
+
 class JobGroupMember(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra=_preserve_nullable_properties)
 
@@ -59,6 +63,7 @@ class JobGroupSubmission(BaseModel):
 class CreateJobGroupRequest(JobGroupSubmission):
     model_config = ConfigDict(regex_engine="python-re", json_schema_extra=_preserve_nullable_properties)
 
+    members: list[JobGroupMember] = Field(min_length=1, max_length=MAX_JOB_GROUP_MEMBERS)
     name: JobName | None = None
     description: str | None = None
     project: str | None = None

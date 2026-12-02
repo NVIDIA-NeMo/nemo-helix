@@ -20,11 +20,14 @@ from nhx.core.jobs.controllers.backends.subprocess import (
 )
 from nhx.core.jobs.entities import HelixJob
 from nhx.core.jobs.job_groups import (
+    MAX_JOB_GROUP_MEMBERS,
+    MAX_JOB_GROUP_SUBMISSION_BYTES,
     HelixJobGroup,
     JobGroupControllerState,
     JobGroupMemberOutcome,
     JobGroupMemberState,
     JobGroupStatus,
+    JobGroupSubmission,
     group_member_job_name,
 )
 
@@ -93,6 +96,32 @@ async def test_submission_saves_only_the_group(groups_client: AsyncClient, mock_
         {"index": 1, "job_id": None, "attempt_id": None, "status": "pending", "reason": None}
     ]
     assert page.json()["pagination"]["total_results"] == 2
+
+
+@pytest.mark.parametrize("extra_members, status_code", [(0, 201), (1, 422)])
+async def test_submission_member_limit(groups_client: AsyncClient, extra_members: int, status_code: int) -> None:
+    members = [{} for _ in range(MAX_JOB_GROUP_MEMBERS + extra_members)]
+    response = await groups_client.post(GROUPS, json={**SUBMISSION, "members": members})
+
+    assert response.status_code == status_code
+    if not extra_members:
+        assert response.json()["member_count"] == MAX_JOB_GROUP_MEMBERS
+
+
+@pytest.mark.parametrize("extra_bytes, status_code", [(0, 201), (1, 422)])
+async def test_submission_size_limit_uses_utf8_bytes(
+    groups_client: AsyncClient, extra_bytes: int, status_code: int
+) -> None:
+    fields = {key: value for key, value in SUBMISSION.items() if key in JobGroupSubmission.model_fields}
+    empty = JobGroupSubmission.model_validate({**fields, "spec": {"value": ""}})
+    remaining = MAX_JOB_GROUP_SUBMISSION_BYTES - len(empty.model_dump_json().encode("utf-8")) + extra_bytes
+    value = "é" * (remaining // 2) + "x" * (remaining % 2)
+
+    response = await groups_client.post(GROUPS, json={**SUBMISSION, "spec": {"value": value}})
+
+    assert response.status_code == status_code
+    if extra_bytes:
+        assert "at most 2 MiB" in response.json()["detail"]
 
 
 async def test_submission_rejects_invalid_workspace(groups_client: AsyncClient) -> None:

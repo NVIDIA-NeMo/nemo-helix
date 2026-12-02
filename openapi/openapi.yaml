@@ -14435,6 +14435,7 @@ components:
           items:
             $ref: '#/components/schemas/JobGroupMember'
           type: array
+          maxItems: 5000
           minItems: 1
           title: Members
         max_concurrent_jobs:
