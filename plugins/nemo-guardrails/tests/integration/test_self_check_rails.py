@@ -158,7 +158,7 @@ class TestSelfCheck:
             pytest.param([], "responses", {"input": USER_INPUT}, id="unguarded"),
         ],
     )
-    def test_only_unguarded_models_forward_non_chat_requests(
+    def test_only_unguarded_models_forward_non_chat_posts(
         self, igw_plugin_harness: IGWPluginHarness, rail_types: list[RailType], endpoint: str, payload: dict[str, Any]
     ) -> None:
         harness = igw_plugin_harness
@@ -192,6 +192,36 @@ class TestSelfCheck:
         else:
             assert response.status_code == 200
             assert response.json()["id"] == "resp_1"
+
+    @pytest.mark.parametrize(
+        ("endpoint", "body"), [("v1/models", {"data": [{"id": "model_1"}]}), ("v1/responses/resp_1", {"id": "resp_1"})]
+    )
+    def test_guarded_model_forwards_get(
+        self, igw_plugin_harness: IGWPluginHarness, endpoint: str, body: dict[str, Any]
+    ) -> None:
+        harness = igw_plugin_harness
+        names = make_guardrails_test_data_names(workspace=harness.workspace)
+        model = names.main_model_served_name
+        harness.add_provider(workspace=harness.workspace, served_models={model: model})
+        harness.mock_nim.expect_request(f"/{endpoint}", method="GET").respond_with_json(body)
+        config = make_guardrail_config(
+            harness.workspace,
+            names.guardrail_config_name,
+            data=self._config_data(rail_types=[RailType.INPUT, RailType.OUTPUT], main_base_url=harness.nim_base_url),
+        )
+        with harness.load_plugin(GUARDRAILS_PLUGIN_NAME):
+            harness.add_virtual_model(
+                workspace=harness.workspace,
+                name=names.request_virtual_model_name,
+                default_model_entity=names.main_model_entity_ref,
+                request_middleware=[make_middleware_call(config)],
+                response_middleware=[make_middleware_call(config)],
+            )
+            base = f"/apis/inference-gateway/v2/workspaces/{harness.workspace}/model"
+            response = harness.test_client.get(f"{base}/{names.request_virtual_model_name}/-/{endpoint}")
+
+        assert response.status_code == 200
+        assert response.json() == body
 
     @pytest.mark.parametrize(
         "expected_blocked_response",

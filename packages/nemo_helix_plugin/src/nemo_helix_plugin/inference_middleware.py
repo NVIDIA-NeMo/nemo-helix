@@ -350,6 +350,7 @@ class InferenceMiddlewareContext:
         virtual_model_name: Name of the :class:`VirtualModel` being served
             (``"workspace/name"`` format not included here — just the ``name``).
         workspace: Workspace owning the VirtualModel.
+        method: HTTP method of the incoming request.
         original_request: The request as IGW received it, after seeding
             ``body["model"]`` from ``VirtualModel.default_model_entity`` but before
             any request middleware plugin ran. Read-only by convention.
@@ -386,6 +387,7 @@ class InferenceMiddlewareContext:
     provider_calls_back_as_caller: bool = False
     response_body_annotations: dict[str, Any] = field(default_factory=dict)
     request_nemo_client: AsyncNemoClient | None = None
+    method: str = "POST"
     _state: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
 
     def state(self, plugin_name: str) -> PluginStateNamespace:
@@ -412,6 +414,7 @@ class InferenceAccessRequest:
     Attributes:
         request_id: The call's ``X-Request-ID``, or the id IGW generated for it.
         workspace: The workspace in the request path.
+        method: HTTP method of the incoming request.
         path: The URI after the route's ``/-/``, e.g. ``v1/responses``.
         headers: The caller's headers, credentials included.
         virtual_model_id: ``"workspace/name"`` of the VirtualModel serving the call; read it with
@@ -431,6 +434,7 @@ class InferenceAccessRequest:
     requested_model: str | None = None
     provider_name: str | None = None
     middleware_names: frozenset[str] = frozenset()
+    method: str = "POST"
 
 
 @dataclass

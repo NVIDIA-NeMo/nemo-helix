@@ -156,6 +156,7 @@ async def provider_proxy(
             request_id=request.headers.get("x-request-id") or str(uuid.uuid4()),
             workspace=workspace,
             path=trailing_uri,
+            method=request.method,
             headers=dict(request.headers),
             provider_name=name,
         ),

@@ -120,9 +120,9 @@ def set_guardrails_library_log_level() -> None:
         library_logger.setLevel(platform_log_level)
 
 
-def _require_chat_completions(path: str) -> None:
-    if path.lstrip("/") not in ("v1/chat/completions", "chat/completions"):
-        raise InferenceMiddlewareError("Guarded models only support /v1/chat/completions.", status_code=400)
+def _require_chat_completions_for_post(method: str, path: str) -> None:
+    if method == "POST" and path.lstrip("/") not in ("v1/chat/completions", "chat/completions"):
+        raise InferenceMiddlewareError("Use POST /v1/chat/completions for guarded models.", status_code=400)
 
 
 def is_streaming_response_result(result: ResponseResult) -> TypeIs[AsyncIterator[dict[str, Any]]]:
@@ -390,7 +390,7 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
 
     async def check_access(self, request: InferenceAccessRequest) -> None:
         if PLUGIN_NAME in request.middleware_names:
-            _require_chat_completions(request.path)
+            _require_chat_completions_for_post(request.method, request.path)
 
     async def process_request(
         self,
@@ -399,7 +399,7 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         middleware_config: GuardrailConfigSource,
     ) -> InferenceRequest | ImmediateResponse:
         # Input rails may have been enabled after the request passed its access check.
-        _require_chat_completions(ctx.original_request.path)
+        _require_chat_completions_for_post(ctx.method, ctx.original_request.path)
         source = middleware_config
         provenance = provenance_of(source)
         # ``provenance.label`` (with ``updated_at``) is what we log;
@@ -512,7 +512,7 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         middleware_config: GuardrailConfigSource,
     ) -> InferenceResponse:
         # Output rails may have been enabled after the request passed its access check.
-        _require_chat_completions(ctx.original_request.path)
+        _require_chat_completions_for_post(ctx.method, ctx.original_request.path)
         # ``ctx.original_request`` is the request as IGW received it, before any
         # request middleware ran. Output rails operate against that snapshot so
         # later middleware can't hide content from us by mutating the body.
