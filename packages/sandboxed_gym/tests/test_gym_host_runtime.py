@@ -31,6 +31,7 @@ from sandboxed_gym.environment_package import (
     NativeV1Package,
     WheelsV1Manifest,
     WheelsV1Package,
+    load_environment_package,
 )
 from sandboxed_gym.runtime import gym_host_runtime as runtime
 from sandboxed_gym.runtime.agent_bundle import AGENT_BUNDLE_FEATURE
@@ -825,6 +826,32 @@ def test_packaged_server_is_staged_onto_the_gym_checkout_and_searched_first(tmp_
     roots = runtime.os.environ[runtime.NEMO_GYM_EXTRA_ROOTS_ENV_KEY].split(os.pathsep)
     assert roots[0] == str(image.resolve())
     assert roots[1] == str(loaded.root)
+
+
+def test_environment_server_stages_without_a_packaged_agent_or_resources_server(tmp_path, monkeypatch):
+    package = tmp_path / "package"
+    _write_manifest(package, format="native-v1", config_paths=["responses_api_agents/default/configs/task.yaml"])
+    server = Path("environment_servers/default")
+    (package / server).mkdir(parents=True)
+    (package / server / "app.py").write_text("# packaged environment server\n")
+    (package / server / "requirements.txt").write_text("nemo-gym @ ../../\n")
+    checkout = tmp_path / "Gym"
+    (checkout / server).mkdir(parents=True)
+    (checkout / server / "pyproject.toml").touch()
+    builtin = checkout / "environment_servers/other/app.py"
+    builtin.parent.mkdir()
+    builtin.write_text("# image server\n")
+    unmarked = package / "environment_servers/other/app.py"
+    unmarked.parent.mkdir()
+    unmarked.write_text("# missing install marker\n")
+    monkeypatch.setenv(runtime.IMAGE_GYM_SRC_ENV_KEY, str(checkout))
+
+    loaded = load_environment_package(package)
+    assert runtime._stage_packaged_servers_into_gym_checkout(loaded)
+    assert (checkout / server / "app.py").read_text() == "# packaged environment server\n"
+    assert (checkout / server / "requirements.txt").read_text() == "nemo-gym @ ../../\n"
+    assert not (checkout / server / "pyproject.toml").exists()
+    assert builtin.read_text() == "# image server\n"
 
 
 def test_a_reference_only_server_does_not_replace_the_image_checkout(tmp_path, monkeypatch):
@@ -2578,17 +2605,16 @@ def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path
     Gym skips a component's venv build when the venv path already holds bin/python and
     bin/activate, so each package server's venv path is pointed at the container venv.
     """
-    package = _wheels_package_with_servers(
-        tmp_path, monkeypatch, servers=("resources_servers/custom", "responses_api_agents/custom_agent")
-    )
+    servers = ("resources_servers/custom", "responses_api_agents/custom_agent", "environment_servers/custom_env")
+    package = _wheels_package_with_servers(tmp_path, monkeypatch, servers=servers)
     container_venv = _fake_container_venv(tmp_path, monkeypatch)
     venv_root = tmp_path / "gym_venvs"
     config = {runtime.SKIP_VENV_IF_PRESENT_KEY: True, runtime.UV_VENV_DIR_KEY: str(venv_root)}
 
     runtime._link_wheels_v1_component_venvs(package, config, str(tmp_path / "work"))
 
-    for kind, name in (("resources_servers", "custom"), ("responses_api_agents", "custom_agent")):
-        venv_path = venv_root / kind / name / runtime.COMPONENT_VENV_DIRNAME
+    for server in servers:
+        venv_path = venv_root / server / runtime.COMPONENT_VENV_DIRNAME
         assert venv_path.is_symlink()
         assert venv_path.resolve() == container_venv.resolve()
         # What Gym's skip check looks for.

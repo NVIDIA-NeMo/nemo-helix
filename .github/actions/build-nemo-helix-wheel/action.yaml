@@ -87,6 +87,7 @@ runs:
         python-version: ${{ inputs.python-version }}
         enable-cache: true
         prune-cache: false
+        save-cache: ${{ github.ref == 'refs/heads/main' }}
         cache-dependency-glob: ${{ inputs.source-root }}/uv.lock
 
     # Resolve early, before pnpm/node setup, so bad cadence/label/timestamp

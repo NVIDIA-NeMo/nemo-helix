@@ -6199,14 +6199,11 @@ export declare const CreateSecretModal: FC<CreateSecretModalProps>;
 type DeleteVerb = 'delete' | 'remove';
 interface DeleteModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   onDelete: () => boolean | Promise<boolean>;
-  title?: string;
-  entity?: string;
+  entity: string;
   entityPlural?: string;
-  ids?: readonly string[];
+  ids: readonly string[];
   verb?: DeleteVerb;
-  description?: string;
-  confirmationText?: string;
-  simpleConfirm?: boolean;
+  description: string;
   successText?: string;
   errorText?: string;
   suppressResultToasts?: boolean;
@@ -10045,6 +10042,7 @@ export declare const StudioDataView: <DataType>({ attributes, children, makeColu
 type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal?: AbortSignal) => Promise<FilesetOutputsPage>;
 type RetrieveFileset = (workspace: string, name: string, signal?: AbortSignal) => Promise<FilesetOutput>;
 type ListFilesetFiles = (workspace: string, name: string, params?: FilesListFilesetFilesParams, signal?: AbortSignal) => Promise<ListFilesetFilesResponse>;
+type UploadFilesetFile = (workspace: string, name: string, path: string, body: Blob, signal?: AbortSignal) => Promise<FilesetFileOutput>;
 //#endregion
 //#region src/components/FilesetPicker/types.d.ts
 interface FilesetPickerNoun {
@@ -10094,6 +10092,8 @@ interface FilesetFilePickerCoreProps extends Omit<FilesetPickerCoreProps, 'value
   acceptedFileExtensions?: readonly string[];
   /** Shown on the file field once a fileset is picked, otherwise on the fileset field. */
   errorText?: string;
+  /** Offers an upload when the picked fileset is local. */
+  uploadFile?: UploadFilesetFile;
 }
 /** Takes its fetchers so plugins can run it on `host.sdk`; Studio code uses `FilesetFilePicker`. */
 declare const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps>;
@@ -11790,4 +11790,4 @@ export declare const CJobLaunchableStatuses: HelixJobStatus$1[];
 export declare const CJobTerminalStatuses: HelixJobStatus$1[];
 export declare const HelixJobTerminalStatuses: HelixJobStatus$1[];
 //#endregion
-export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };
+export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };

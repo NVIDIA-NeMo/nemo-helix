@@ -43,6 +43,10 @@ env:
   # the wheels hosted as GitHub Release assets (openshell, data-designer-retrieval-sdg). With many
   # parallel jobs, those downloads intermittently come back as an XML error page and uv fails with
   # "Invalid zip file structure".
+  # Those steps also save only on main (`save-cache`). An unpruned cache is 170-950 MB, and a cache
+  # saved under a PR ref is visible only to that PR, so per-PR saves filled the repo's cache storage
+  # and evicted other caches. PRs and merge groups restore main's cache instead. The key changes
+  # only with uv.lock, and a uv.lock change runs these jobs on the main push that saves it.
 
 jobs:
   changes:
@@ -741,6 +745,7 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           python-version: "3.13"
           cache-dependency-glob: uv.lock
       - name: Set up web dependencies
@@ -830,6 +835,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run tools unit tests
         run: uv run pytest tools -v --junit-xml=report.xml
@@ -888,6 +894,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run unit tests
         run: make test-unit-ci
@@ -982,6 +989,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run automodel tests
         run: uv run --frozen --group automodel-tests pytest services/automodel/tests -v
@@ -1009,6 +1017,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       # The OpenSandbox server extension is tested against the real opensandbox-server package, which only
       # the opt-in `opensandbox-ext` group installs; without it these tests skip themselves.
@@ -1080,6 +1089,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           # Partial sync: keep its cache apart so it cannot win the shared full-workspace key.
           cache-suffix: fabric-wheel-smoke
           cache-dependency-glob: uv.lock
@@ -1155,6 +1165,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           # Partial sync: keep its cache apart so it cannot win the shared full-workspace key.
           cache-suffix: evals-sdk-closure
           cache-dependency-glob: uv.lock
@@ -1212,6 +1223,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Log in to Docker Hub
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
@@ -1311,6 +1323,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run evaluator integration tests
         run: >-
@@ -1361,6 +1374,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       # The script starts both platforms with `uv run` at once; sync first so they don't both build the environment.
       - name: Sync Python environment
@@ -1428,6 +1442,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Harbor taskset integration
         id: harbor-integration
@@ -1482,15 +1497,29 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run auth-idp static tests
         run: |
           set -euo pipefail
+          # The authentik and zitadel charts download from GitHub Releases, which intermittently
+          # fails to serve an asset, so retry those builds instead of failing the job.
+          retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              if [ "${attempt}" -lt 3 ]; then
+                echo "::warning::'$*' failed on attempt ${attempt} of 3; retrying"
+                sleep $((attempt * 15))
+              fi
+            done
+            return 1
+          }
           docker pull docker.io/envoyproxy/envoy:v1.37.0
           docker pull envoyproxy/envoy:v1.36.2
           helm dependency build k8s/helm
-          helm dependency build contrib/auth/authentik/helm
-          helm dependency build contrib/auth/zitadel/helm
+          retry helm dependency build contrib/auth/authentik/helm
+          retry helm dependency build contrib/auth/zitadel/helm
           uv run --frozen --group auth-idp-e2e pytest tests/auth_idp/static -v
         env:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
@@ -1775,6 +1804,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Mini-SWE-Agent integration tests
         run: make test-agents-mini-swe-agent
@@ -1806,6 +1836,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run NOOA integration tests
         run: make test-agents-nooa
@@ -1837,6 +1868,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Claude Code integration tests
         run: make test-agents-claude
@@ -1868,6 +1900,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Codex integration tests
         run: make test-agents-codex
@@ -1899,6 +1932,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Hermes integration tests
         run: make test-agents-hermes
@@ -1968,6 +2002,7 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run OpenShell deployment backend tests
         if: >-
@@ -2038,6 +2073,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Bootstrap Python environment
         working-directory: nemo-helix

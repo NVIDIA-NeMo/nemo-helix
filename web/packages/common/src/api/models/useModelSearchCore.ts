@@ -7,7 +7,7 @@ import {
   MODEL_CAPABILITY_OPTIONS,
   MODEL_INPUT_MODALITY_OPTIONS,
   MODEL_SIZE_OPTIONS,
-  modelSizeFilter,
+  modelMetadataFilter,
   withSelectedOptions,
   type ModelFilterControls,
   type ModelFilterOption,
@@ -129,16 +129,13 @@ export const useModelSearchCore = ({
   const query = useMemo(() => {
     const trimmed = search.trim();
     const { providers, capabilities, inputModalities, sizes } = filters;
-    const parameterCount = sizes?.length ? modelSizeFilter(sizes) : undefined;
     const merged: Omit<ModelSearchFilter, 'parameter_count'> & {
       parameter_count?: ModelSearchFilter['parameter_count'] | ParameterCountFilter;
     } = {
       ...filter,
       ...(trimmed ? { name: { $like: toLikeOperand(trimmed) } } : {}),
       ...(providers?.length ? { model_providers: providerFilter(providers) } : {}),
-      ...(capabilities?.length ? { capabilities: { $in: capabilities } } : {}),
-      ...(inputModalities?.length ? { input_modalities: { $in: inputModalities } } : {}),
-      ...(parameterCount ? { parameter_count: parameterCount } : {}),
+      ...modelMetadataFilter({ capabilities, inputModalities, sizes }),
     };
     return {
       page_size: pageSize,

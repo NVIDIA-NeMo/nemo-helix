@@ -43,8 +43,13 @@ UNSUPPORTED_ADAPTER_FIELDS = (
     "mica",
     "kasa_config",
     "megatron_config",
+    # PEFT maps adapter layer i onto an original layer through this list, so the planner would put the
+    # deltas on the wrong layers.
+    "layer_replication",
 )
 PEFT_KEY_PREFIX = "base_model.model."
+# Named chat templates, such as tool_use.jinja, that transformers selects by name when tools are passed.
+ADDITIONAL_CHAT_TEMPLATES_DIR = "additional_chat_templates"
 
 
 class ShardMergeUnsupported(Exception):  # noqa: N818 - a refusal, not an error
@@ -309,6 +314,20 @@ def _merge_with_peft(weight, tensors: AdapterTensors, adapter: dict, config: dic
     return holder.merge_and_unload().layer.weight.data
 
 
+def copy_checkpoint_files(base: Path, output_path: Path) -> None:
+    """Copy what a merged checkpoint keeps of *base* besides the shards: its root files and named chat templates.
+
+    Hidden entries, safetensors files (the shards are rewritten from the plan) and any other directory are left out.
+    """
+    for entry in base.iterdir():
+        if entry.name.startswith("."):
+            continue
+        if entry.is_dir() and entry.name == ADDITIONAL_CHAT_TEMPLATES_DIR:
+            shutil.copytree(entry, output_path / entry.name, dirs_exist_ok=True)
+        elif entry.is_file() and entry.suffix != ".safetensors":
+            shutil.copyfile(entry, output_path / entry.name)
+
+
 def merge_into_shards(plan: ShardMergePlan, output_path: Path) -> None:
     """Write the base checkpoint to *output_path* with the adapter merged in; shards without adapted tensors are copied."""
     import torch  # ty: ignore[unresolved-import]
@@ -317,9 +336,7 @@ def merge_into_shards(plan: ShardMergePlan, output_path: Path) -> None:
 
     output_path = Path(output_path)
     output_path.mkdir(parents=True, exist_ok=True)
-    for entry in plan.base.iterdir():
-        if entry.is_file() and entry.suffix != ".safetensors" and not entry.name.startswith("."):
-            shutil.copyfile(entry, output_path / entry.name)
+    copy_checkpoint_files(plan.base, output_path)
 
     with safe_open(plan.adapter_weights, framework="pt") as handle:
         adapters = {

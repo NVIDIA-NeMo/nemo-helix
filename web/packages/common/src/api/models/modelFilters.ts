@@ -122,6 +122,26 @@ export const modelSizeFilter = (
   return { $or: JSON.stringify(ranges) };
 };
 
+export interface ModelMetadataFilter {
+  capabilities?: { $in: ModelCapability[] };
+  input_modalities?: { $in: ModelModality[] };
+  parameter_count?: ParameterCountFilter;
+}
+
+/** Models API filter for the capability, input modality, and size selections; each matches any selected value. */
+export const modelMetadataFilter = ({
+  capabilities,
+  inputModalities,
+  sizes,
+}: Omit<ModelFilterValues, 'providers'>): ModelMetadataFilter => {
+  const parameterCount = sizes?.length ? modelSizeFilter(sizes) : undefined;
+  return {
+    ...(capabilities?.length ? { capabilities: { $in: capabilities } } : {}),
+    ...(inputModalities?.length ? { input_modalities: { $in: inputModalities } } : {}),
+    ...(parameterCount ? { parameter_count: parameterCount } : {}),
+  };
+};
+
 export const withSelectedOptions = (
   options: ModelFilterOption[],
   selected: readonly string[] = []

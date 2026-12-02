@@ -25,6 +25,9 @@ from nemo_helix_plugin.jobs.routes import add_job_routes
 from nemo_helix_plugin.service import RouterSpec
 from nhx.customization_common.service.platform_client import CUSTOMIZATION_JOB_SOURCE
 
+#: Spec marker of Automodel LoRA merge jobs. They share the customization job source with training jobs.
+MERGE_JOB_DISCRIMINATOR = "automodel-merge"
+
 
 class BaseContributor:
     """Registers a backend's routes/CLI/authz under the customization router."""
@@ -85,6 +88,9 @@ class BaseContributor:
             ],
             default_profile=config.default_training_execution_profile,
             authz=AuthzScope("customization").child(self.name, "jobs"),
+            # A training route must not get, cancel, delete or rerun a merge job: the caller may hold
+            # this backend's job permissions but not the merge ones.
+            excluded_job_discriminator=MERGE_JOB_DISCRIMINATOR,
         )
 
         return [

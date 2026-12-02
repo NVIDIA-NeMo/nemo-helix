@@ -7,9 +7,10 @@ import {
 } from '@nemo/common/src/api/models/modelPages';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import type { ResourceRef } from '@nemo/common/src/types';
-import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import type { Adapter, ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { FinetuningType } from '@nemo/sdk/generated/platform/schema/FinetuningType';
 import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
+import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 
 const DEFAULT_WORKSPACE = 'default';
 
@@ -204,6 +205,39 @@ const DEPLOYMENT_TERMINAL_DISABLED: ReadonlySet<ModelDeploymentStatus> = new Set
   ModelDeploymentStatus.LOST,
   ModelDeploymentStatus.DELETING,
 ]);
+
+const PROVIDER_FAILED: ReadonlySet<ModelProviderStatus> = new Set([
+  ModelProviderStatus.ERROR,
+  ModelProviderStatus.LOST,
+  ModelProviderStatus.DELETING,
+  ModelProviderStatus.DELETED,
+]);
+
+const PROVIDER_STARTING: ReadonlySet<ModelProviderStatus> = new Set([
+  ModelProviderStatus.CREATED,
+  ModelProviderStatus.PENDING,
+]);
+
+export interface ProviderChatStatus {
+  readonly status: ModelChatStatus;
+  readonly reason?: string;
+}
+
+export function getProviderChatStatus({
+  workspace,
+  name,
+  status,
+  status_message: message,
+}: ModelProvider): ProviderChatStatus {
+  if (status && PROVIDER_FAILED.has(status)) {
+    const detail = message?.trim() ? `: ${message.trim()}` : '.';
+    return { status: 'disabled', reason: `Provider ${workspace}/${name} is ${status}${detail}` };
+  }
+  if (status && PROVIDER_STARTING.has(status)) {
+    return { status: 'pending' };
+  }
+  return { status: 'enabled' };
+}
 
 export type GetModelEntityChatStatusOptions = {
   /**

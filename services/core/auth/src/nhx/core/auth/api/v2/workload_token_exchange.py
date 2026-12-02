@@ -24,7 +24,12 @@ from httpx import AsyncClient
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
-from nhx.common.auth.token_claims import groups_from_claim
+from nhx.common.auth.token_claims import (
+    SUBJECT_ALIASES_CLAIM,
+    groups_from_claim,
+    is_unverified_email_subject,
+    trusted_email_from_claims,
+)
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
     KUBERNETES_POD_UID_REFERENCE_NAME,
@@ -682,11 +687,13 @@ async def _normalize_verified_subject_token(
     subject = claims.get("sub")
     if not isinstance(subject, str) or not subject:
         raise jwt.InvalidTokenError("Subject token did not include a subject")
+    if is_unverified_email_subject(config, "sub", claims):
+        raise jwt.InvalidTokenError("Subject token subject is an unverified email")
 
     return VerifiedSubjectToken(
         subject=subject,
         groups=_subject_groups_from_claims(claims),
-        email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+        email=trusted_email_from_claims(config, claims),
         bound_reference=decoded.bound_reference,
     )
 
@@ -762,6 +769,8 @@ def _build_delegated_claims(
         claims["email"] = delegated_principal.email
     if delegated_principal.groups:
         claims["groups"] = ",".join(delegated_principal.groups)
+    if delegated_principal.authz_aliases:
+        claims[SUBJECT_ALIASES_CLAIM] = list(delegated_principal.authz_aliases)
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:

@@ -12,7 +12,7 @@
 # nhx-python-dev-base-builder - runtime base + dev tools for building native extensions
 #######
 
-ARG NHX_PYTHON_IMAGE=python:3.13.16-slim-trixie
+ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
 # Nothing in this stage may come from the build context. A registry-cache read can match a RUN
 # that follows a COPY of changed files only when no earlier step took build-context input, and
 # nhx-python-deps-base relies on that to keep its third-party install cached.
