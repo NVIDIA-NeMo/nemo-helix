@@ -183,6 +183,18 @@ def test_an_agent_given_no_mcp_servers_is_not_asked_what_it_supports(monkeypatch
     assert HarborBuiltinAgentSource(name="terminus-2").mcp_servers == []
 
 
+def test_an_agent_whose_module_cannot_be_imported_is_refused(monkeypatch):
+    """An import error raised as it is gets past validation and comes back as a server error."""
+
+    def lookup(name: str) -> None:
+        raise ImportError("No module named 'litellm'")
+
+    monkeypatch.setattr("nemo_evals.jobs.agent_spec.harbor_agent_capabilities", lookup)
+
+    with pytest.raises(ValidationError, match="'terminus-2' can't be loaded.*No module named 'litellm'"):
+        HarborBuiltinAgentSource.model_validate({"name": "terminus-2", **HARBOR_BUILTIN_AGENT_VALUES})
+
+
 def test_harbor_unset_trial_concurrency_stays_optional_on_the_wire():
     target = runner_to_target(HarborAgentTaskRunner(config=HarborRuntimeConfig(agent_name="oracle")))
     assert isinstance(target, HarborRunnerTarget)
