@@ -321,12 +321,11 @@ verify-node-version: verify-pnpm ## Verify pnpm and Node.js satisfy Studio's pac
 	@$(FLOX_EXEC) bash script/verify-node-version.sh
 
 .PHONY: bootstrap-studio
-bootstrap-studio: verify-node-version ## Install web dependencies and build Studio and plugin UI assets for FastAPI
+bootstrap-studio: verify-node-version ## Install web dependencies and build Studio assets for FastAPI
 	@echo "~~~~~~"
 	@echo "installing Studio web dependencies and building FastAPI assets"
 	cd web && CI=true $(PNPM) install --frozen-lockfile
 	cd web && $(PNPM) --filter nemo-studio-ui build:fastapi
-	$(MAKE) build-plugin-web
 
 .PHONY: build-plugin-web
 build-plugin-web: verify-node-version ## Build Studio plugin web UIs into plugins/*/src/*/web/dist
@@ -351,13 +350,20 @@ bootstrap-plugins: .venv ## Install editable plugin packages not covered by the 
 	fi
 
 .PHONY: bootstrap
-bootstrap: bootstrap-python ## Bootstrap the local dev environment, including Studio assets
+bootstrap: bootstrap-python ## Bootstrap the local dev environment, including Studio and plugin UI assets
 	@if ! $(MAKE) bootstrap-studio; then \
 		echo ""; \
 		echo "warning: optional Studio asset bootstrap did not complete."; \
 		echo "Studio will be unavailable at http://localhost:8080/studio/ until assets are built."; \
 		echo "Check the output above, then rerun:"; \
 		echo "  make bootstrap-studio"; \
+	fi
+	@if ! $(MAKE) build-plugin-web; then \
+		echo ""; \
+		echo "warning: optional plugin UI build did not complete."; \
+		echo "Plugin pages such as Agent Hardening will be missing from Studio until they are built."; \
+		echo "Check the output above, then rerun:"; \
+		echo "  make build-plugin-web"; \
 	fi
 	@echo "bootstrap completed"
 	@$(BOOTSTRAP_ACTIVATION_REMINDER)

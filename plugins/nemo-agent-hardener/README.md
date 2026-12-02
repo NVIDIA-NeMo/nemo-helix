@@ -258,7 +258,7 @@ uv run nemo agents register --name react-agent \
 
 The UI ships **inside this plugin** as a Studio plugin bundle, so there is no feature flag to set:
 installing the plugin is what puts it in Studio. From a source checkout, build the bundle first with
-`make build-plugin-web` (or `make bootstrap-studio`). Studio discovers it through the `nemo.studio`
+`make build-plugin-web` (`make bootstrap` runs it too). Studio discovers it through the `nemo.studio`
 entry point, serves the bundle at `/plugin-ui/agent-hardener/index.js`, and renders it inside its own
 React tree.
 
@@ -270,8 +270,9 @@ uv run nemo services run --service-group all --controllers models,jobs \
 ```
 
 Open **http://localhost:8080/studio/** → **Safety → Agent Hardening**. If the entry is missing,
-confirm the plugin is installed (`curl -s localhost:8080/apis/plugins`), that
-`make build-plugin-web` has run, and hard-reload (⌘⇧R).
+confirm the plugin is installed (`curl -s localhost:8080/apis/plugins`) and that
+`make build-plugin-web` has run. Studio looks for plugin bundles only at startup, so restart
+`nemo services run` after building, then hard-reload (⌘⇧R).
 
 1. **Manifests → New Manifest** — pick `react-agent`, accept the detected port and secrets, add any
    **egress** hosts the agent calls (same rule as the CLI, see the warning above), **Create**.
@@ -514,7 +515,7 @@ pnpm typecheck && pnpm lint && pnpm test
 ```
 
 Don't commit `dist/index.js`. Like Studio's own assets, it is built when it's needed:
-`make bootstrap-studio` (or `make build-plugin-web`) builds it locally, the API image builds it
+`make build-plugin-web` (also run by `make bootstrap`) builds it locally, the API image builds it
 in Docker, and CI typechecks, lints, tests and builds the UI whenever `web/` changes.
 
 Two things to keep in mind when editing it:

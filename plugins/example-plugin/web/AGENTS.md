@@ -107,7 +107,8 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
   prompts, endpoint, and citation behavior specific to its feature.
 - **Types come from source**, via `paths` in `tsconfig.json`; `@nemo/common` is
   unpublished, so there is nothing to install. `src/env.d.ts` declares the `*.css`
-  side-effect imports those sources carry.
+  side-effect imports and the `*.svg?react` icon modules those sources carry;
+  without the svg declaration, typecheck fails on `@nemo/common`'s model icons.
 - **Out-of-tree plugins vendor a generated `.d.ts` instead.** A plugin living in
   its own repository can't use `paths` into these sources — resolving them needs
   this workspace's `node_modules`, including the unpublished `@nemo/sdk`. The
@@ -221,7 +222,7 @@ pnpm typecheck       # tsc --noEmit, incl. the shared-UI types from @nemo/common
 grep -oE 'from *"[^"]*"' ../src/<pkg>/web/dist/index.js | sort -u
 ```
 
-`dist/` is built, never committed. `make build-plugin-web` (also run by `make bootstrap-studio`)
+`dist/` is built, never committed. `make build-plugin-web` (also run by `make bootstrap`)
 builds every `plugins/*/web`. The API image builds them in the `plugin-artifacts` stage of
 `docker/base/Dockerfile.nhx-studio-ui`. CI's "Plugin web UIs" job runs `typecheck`, `lint`,
 `test:ci` and `build` for each plugin whose `web/` changed, or for all of them when

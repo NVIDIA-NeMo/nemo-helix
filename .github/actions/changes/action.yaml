@@ -279,6 +279,7 @@ runs:
             - 'web/pnpm-lock.yaml'
             - 'web/pnpm-workspace.yaml'
             - 'openapi/**'
+            - 'plugins/*/openapi/**'
             - '.nvmrc'
             - 'tools/nodejs/**'
             - 'script/build-plugin-web.sh'
