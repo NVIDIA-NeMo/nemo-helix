@@ -1,7 +1,34 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { BINARY_FILE_EXTENSIONS, IMAGE_FILE_EXTENSIONS } from '@studio/api/datasets/constants';
+export const IMAGE_FILE_EXTENSIONS = new Set([
+  'avif',
+  'bmp',
+  'gif',
+  'ico',
+  'jpeg',
+  'jpg',
+  'png',
+  'svg',
+  'webp',
+]);
+
+// A fast path, not a registry: callers still detect binary content behind other extensions.
+export const BINARY_FILE_EXTENSIONS = new Set([
+  ...IMAGE_FILE_EXTENSIONS,
+  'zip',
+  'tar',
+  'gz',
+  'pt',
+  'pth',
+  'safetensors',
+  'pkl',
+  'bin',
+  'npy',
+  'npz',
+  'h5',
+  'pdf',
+]);
 
 function getExtension(path: string): string | undefined {
   return path.split('.').at(-1)?.toLowerCase();
