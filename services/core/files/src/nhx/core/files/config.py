@@ -85,9 +85,10 @@ class FilesConfig(create_service_config_class("files")):  # type: ignore
 
     git_cache_cleanup_grace_seconds: int = Field(
         default=86400,
-        ge=0,
+        ge=300,
         description="How long an unused Git fileset cache entry is kept after it was last written, so a fileset "
-        "created soon after a lookup of the same repository still finds it.",
+        "created soon after a lookup of the same repository still finds it. At least 300, so a cache entry or "
+        "fetch repository that is still in use is never removed.",
     )
 
     hf_retry_attempts: int = Field(

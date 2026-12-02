@@ -8,6 +8,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,10 +29,16 @@ from nhx.core.files.exceptions import NotFoundError
 logger = logging.getLogger(__name__)
 
 _FILESET_PAGE_SIZE = 1000
+_REFERENCES_MAX_AGE_SECONDS = 60.0
 _CACHE_KEY = re.compile(
     rf"(?P<entry>{re.escape(GIT_CACHE_PREFIX)}/(?P<digest>[0-9a-f]{{32}})/commits/[0-9a-f]{{40}}/[0-9a-f]{{16}})"
-    r"(?:\.json|/files/.+)"
+    r"(?:\.json|/files/.+)",
+    re.DOTALL,
 )
+
+
+class FilesetsChangedWhileListingError(RuntimeError):
+    pass
 
 
 @dataclass
@@ -51,17 +58,11 @@ class GitCacheReferences:
     def protects(self, entry: str, digest: str) -> bool:
         return entry in self.commit_keys or digest in self.unpinned_digests
 
-    def __or__(self, other: "GitCacheReferences") -> "GitCacheReferences":
-        return GitCacheReferences(
-            self.commit_keys | other.commit_keys,
-            self.url_digests | other.url_digests,
-            self.unpinned_digests | other.unpinned_digests,
-        )
-
 
 async def git_cache_references(entity_client: EntityClient) -> GitCacheReferences:
     references = GitCacheReferences()
     page = 1
+    total_results: int | None = None
     while True:
         result = await entity_client.list(
             Fileset,
@@ -71,6 +72,11 @@ async def git_cache_references(entity_client: EntityClient) -> GitCacheReference
             page=page,
             page_size=_FILESET_PAGE_SIZE,
         )
+        if total_results is None:
+            total_results = result.pagination.total_results
+        elif result.pagination.total_results != total_results:
+            # Offset pages shift when a fileset is added or deleted, so one may never be returned.
+            raise FilesetsChangedWhileListingError("Git filesets changed while they were being listed")
         for fileset in result.data:
             if isinstance(fileset.storage, GitStorageConfig):
                 references.add(fileset.storage)
@@ -99,13 +105,12 @@ def _idle_since(entry: _Entry, cutoff: float) -> bool:
 
 
 async def _remove_entry(store: StorageImpl, key: str, entry: _Entry) -> None:
-    # The listing goes last, so an interrupted removal leaves the entry visible to the next sweep.
-    for info in sorted(entry.files, key=lambda info: info.path.endswith(".json")):
-        try:
+    listing = f"{key}.json"
+    # The listing goes last, so cached files never outlive the listing that names them.
+    for info in sorted(entry.files, key=lambda info: info.path == listing):
+        with suppress(NotFoundError):
             await store.delete(info.path)
-        except NotFoundError:
-            pass
-    forget_listing(f"{key}.json")
+    forget_listing(listing)
 
 
 async def sweep_git_cache(
@@ -115,21 +120,23 @@ async def sweep_git_cache(
     grace_seconds: float,
     fetch_root: Path | None = None,
     now: Callable[[], float] = time.time,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Remove cache entries no Git fileset references and nothing has written within the grace period."""
-    before = await load_references()
     cutoff = now() - grace_seconds
     entries = _cache_entries(await store.list_files(f"{GIT_CACHE_PREFIX}/"))
-    candidates = {
-        key: entry
-        for key, entry in entries.items()
-        if not before.protects(key, entry.digest) and _idle_since(entry, cutoff)
-    }
-    # Read again, so a fileset created while the cache was listed keeps its entry.
-    references = before | await load_references()
+    references = await load_references()
+    read_at = clock()
+
+    async def fresh_references() -> GitCacheReferences:
+        nonlocal references, read_at
+        if clock() - read_at > _REFERENCES_MAX_AGE_SECONDS:
+            references = await load_references()
+            read_at = clock()
+        return references
+
     removed = 0
-    for key, entry in candidates.items():
-        if references.protects(key, entry.digest):
+    for key, entry in entries.items():
+        if not _idle_since(entry, cutoff) or (await fresh_references()).protects(key, entry.digest):
             continue
         try:
             await _remove_entry(store, key, entry)
@@ -138,7 +145,7 @@ async def sweep_git_cache(
             continue
         removed += 1
     if fetch_root is not None:
-        await prune_unreferenced_fetch_repositories(fetch_root, references.url_digests, cutoff)
+        await prune_unreferenced_fetch_repositories(fetch_root, (await fresh_references()).url_digests, cutoff)
     return removed
 
 

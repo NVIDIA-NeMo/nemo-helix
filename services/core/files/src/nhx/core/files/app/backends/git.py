@@ -463,7 +463,10 @@ async def _prune_fetch_repositories(root: Path, keep: Path) -> None:
 
 
 async def prune_unreferenced_fetch_repositories(root: Path, referenced_digests: set[str], cutoff: float) -> int:
-    return await _remove_idle_repositories(root, cutoff, lambda repo: repo.name in referenced_digests)
+    # Dot-prefixed directories are _init_repository staging; the idle prune removes abandoned ones.
+    return await _remove_idle_repositories(
+        root, cutoff, lambda repo: repo.name.startswith(".") or repo.name in referenced_digests
+    )
 
 
 def forget_listing(key: str) -> None:
