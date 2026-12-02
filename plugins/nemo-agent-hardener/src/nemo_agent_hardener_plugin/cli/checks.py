@@ -58,7 +58,7 @@ def openshell_gateway_ok() -> tuple[bool, str]:
     if which("openshell") is None:
         return False, (
             "openshell CLI not found — install it: "
-            "curl -LsSf https://raw.githubusercontent.com/NVIDIA/OpenShell/main/install.sh | sh"
+            "curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | sh"
         )
     try:
         proc = run(
