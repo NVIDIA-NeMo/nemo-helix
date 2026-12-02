@@ -4,11 +4,10 @@
 import logging
 from typing import Any, Literal
 
-from nemo_helix_plugin.jobs.image import get_qualified_image
 from nhx.common.config import Runtime, create_service_config_class, get_platform_config, get_service_config
 from nhx.core.models.controllers.backends.deployments_plugin.config import DeploymentsPluginBackendConfigModel
 from nhx.core.models.controllers.backends.registry import BackendConfig
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -397,6 +396,18 @@ def default_trusted_ngc_models() -> list[str]:
     ]
 
 
+class MetadataControllerConfig(BaseModel):
+    """Configuration for the controller that keeps ``ModelEntity.metadata`` filled in."""
+
+    interval_seconds: float = Field(default=300.0, gt=0, description="Seconds between metadata reconcile cycles.")
+    refresh_interval_seconds: float = Field(
+        default=86400.0,
+        gt=0,
+        description="Seconds before a model's metadata, or a lookup that found nothing, is fetched again.",
+    )
+    request_timeout_seconds: float = Field(default=15.0, gt=0, description="Timeout for each metadata request.")
+
+
 class TrustRemoteCodeConfig(BaseModel):
     hf_allow_list: list[str] = Field(
         default_factory=default_trusted_hf_models,
@@ -428,15 +439,11 @@ class ModelsConfig(create_service_config_class("models")):  # type: ignore
     Contains both API and Controller configurations.
     """
 
-    huggingface_model_puller: str = Field(
-        default_factory=lambda: get_qualified_image("nhx-api"),
-        description="Image used to pull model weights. Its entrypoint is overridden to the "
-        "Hugging Face CLI ('hf download ...'), so any image with the 'hf' CLI on PATH works. "
-        "Defaults to the platform's nhx-api image (registry/tag from platform config); override "
-        "to use a different puller image.",
-    )
     controller: ControllerConfig = Field(
         default_factory=ControllerConfig, description="Controller service configuration"
+    )
+    metadata: MetadataControllerConfig = Field(
+        default_factory=MetadataControllerConfig, description="Model metadata controller configuration"
     )
     parallelism: ParallelismConfig = Field(
         default_factory=ParallelismConfig,
@@ -450,6 +457,15 @@ class ModelsConfig(create_service_config_class("models")):  # type: ignore
         default_factory=ToolCallPluginConfig,
         description="Configuration for tool_call_plugin in the models service",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_removed_puller_image(cls, values: Any) -> Any:
+        if isinstance(values, dict) and "huggingface_model_puller" in values:
+            raise ValueError(
+                "models.huggingface_model_puller was removed. Delete it to use the platform's nhx-api image."
+            )
+        return values
 
 
 # Module-level singleton instances

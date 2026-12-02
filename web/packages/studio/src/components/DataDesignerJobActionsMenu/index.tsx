@@ -3,16 +3,18 @@
 
 import { type ActionMenuItem, ActionsMenu } from '@nemo/common/src/components/ActionsMenu';
 import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
 import {
   getDataDesignerListCreateJobsQueryKey,
   useDataDesignerCancelCreateJob,
+  useDataDesignerDeleteCreateJob,
 } from '@nemo/sdk/generated/data-designer/data-designer';
 import type { CreateJob as DataDesignerJob } from '@nemo/sdk/generated/data-designer/schema';
-import { DeleteJobModal } from '@studio/components/dataViews/DataDesignerJobsDataView/DeleteJobModal';
 import { buildClonedJobRequest } from '@studio/components/NewDataDesignerJobForm/utils';
+import { getDeleteJobsDescription } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getDataDesignerJobBuildRoute, getDataDesignerJobDetailsRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
@@ -77,6 +79,29 @@ export const DataDesignerJobActionsMenu: FC<DataDesignerJobActionsMenuProps> = (
     await cancelJobMutation.mutateAsync({ workspace: job.workspace, name: job.name });
   }, [job.workspace, job.name, cancelJobMutation]);
 
+  const deleteJobMutation = useDataDesignerDeleteCreateJob({
+    mutation: {
+      onSuccess: () =>
+        queryClient.resetQueries({
+          queryKey: getDataDesignerListCreateJobsQueryKey(workspace),
+        }),
+    },
+  });
+
+  const handleDelete = async () => {
+    if (job.workspace && job.name) {
+      try {
+        await deleteJobMutation.mutateAsync({ workspace: job.workspace, name: job.name });
+      } catch (error) {
+        throw new Error(
+          `Failed to delete job "${job.name}": ${error instanceof Error ? error.message : 'Unknown error'}`
+        );
+      }
+    }
+    onDeleted?.();
+    return true;
+  };
+
   const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
 
   const actions: ActionMenuItem[] = [
@@ -124,10 +149,13 @@ export const DataDesignerJobActionsMenu: FC<DataDesignerJobActionsMenuProps> = (
         <QuickActionsMenuRoot actions={actions} deleteAction={deleteAction} />
       )}
       {showDeleteModal && (
-        <DeleteJobModal
-          jobs={[job]}
+        <DeleteConfirmationModal
+          open
+          entity="Data Designer job"
+          ids={[job.name]}
+          description={getDeleteJobsDescription(1)}
+          onDelete={handleDelete}
           onClose={() => setShowDeleteModal(false)}
-          onDeleted={onDeleted}
         />
       )}
       {showCancelModal && (

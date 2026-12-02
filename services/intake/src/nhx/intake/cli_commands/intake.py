@@ -21,10 +21,13 @@ from nemo_helix_plugin.cli_input import (
 from nemo_helix_plugin.cli_kwargs import build_kwargs, merge_filter_dict
 from nemo_helix_plugin.cli_options import (
     OUTPUT_FORMAT_FLAGS,
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 from nemo_helix_plugin.cli_output import (
@@ -45,6 +48,7 @@ from nemo_helix_plugin.intake.types import (
     ANNOTATION_INPUT_ADAPTER,
     AtifCreateRequest,
     ChatCompletionsIngestRequest,
+    CompareEvaluationsQueryParams,
     DirectSpansIngestRequest,
     EvaluatorResultCreateRequest,
     ListAnnotationsQueryParams,
@@ -66,6 +70,7 @@ from nhx.intake.cli_commands.transcript import (
 
 app = create_typer_app(name="intake", help="Intake operations")
 annotations_app = create_typer_app(name="annotations", help="Manage annotations")
+evaluations_app = create_typer_app(name="evaluations", help="Manage evaluations")
 evaluator_results_app = create_typer_app(name="evaluator_results", help="Manage evaluator_results")
 ingest_app = create_typer_app(name="ingest", help="Ingest operations")
 ingest_atif_app = create_typer_app(name="atif", help="Manage atif")
@@ -78,6 +83,7 @@ spans_groups_app = create_typer_app(name="groups", help="Manage groups")
 traces_app = create_typer_app(name="traces", help="Manage traces")
 
 app.add_typer(annotations_app, name="annotations")
+app.add_typer(evaluations_app, name="evaluations")
 app.add_typer(evaluator_results_app, name="evaluator-results")
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(sessions_app, name="sessions")
@@ -257,14 +263,14 @@ def list_traces(
             help="Response mode. summary returns root-span fields without payloads or rollups; preview adds token, cost, and span-count rollups plus 300-character input/output previews; detailed returns rollups and full payloads.",
         ),
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["started_at", "-started_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Traces"""
     state = cli_state(ctx)
@@ -513,14 +519,14 @@ def list_spans(
             help="Response mode. summary omits payloads and raw attributes; preview includes input and output truncated to 300 characters; detailed returns full payloads and raw attributes.",
         ),
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["started_at", "-started_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Spans"""
     state = cli_state(ctx)
@@ -649,8 +655,8 @@ def list_groups(
         str | None, typer.Option("--filter.tool-name", rich_help_panel="Filter Options")
     ] = None,
     filter_trace_id: Annotated[str | None, typer.Option("--filter.trace-id", rich_help_panel="Filter Options")] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         Literal["span_count", "-span_count", "started_at", "-started_at"] | None,
         typer.Option(
@@ -662,7 +668,7 @@ def list_groups(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Span Groups"""
     state = cli_state(ctx)
@@ -757,6 +763,50 @@ def list_span_evaluator_results(
         timestamp_format=state.get_timestamp_format(),
         stream=stream,
     )
+
+
+@evaluations_app.command("compare")
+@collect_warnings
+@handle_errors
+def compare_evaluations(
+    ctx: typer.Context,
+    baseline: Annotated[str, typer.Argument(help="Name of the baseline Evaluation.")],
+    candidate: Annotated[str, typer.Argument(help="Name of the candidate Evaluation.")],
+    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    metric: Annotated[
+        str,
+        typer.Option(
+            "--metric",
+            help=(
+                "Metric to compare: an evaluator as 'evaluators.<name>', or one of 'cost_usd', "
+                "'latency_ms', 'tokens'. Evaluator scores are higher-is-better; the rollup "
+                "metrics are lower-is-better."
+            ),
+        ),
+    ] = ...,  # ty: ignore[invalid-parameter-default]
+    output_format: EntityOutputFormatOption = None,
+) -> None:
+    """Compare two evaluations per test case on one metric.
+
+    Both runs' attempts are averaged per test case (a failed evaluator result scores 0;
+    an unscored attempt is omitted), the shared test cases are paired, and the result
+    reports the better/same/worse counts, the mean paired difference, a 95% bootstrap
+    interval over the paired mean differences, and P(candidate better).
+    """
+    state = cli_state(ctx)
+    resolved_output_format = state.get_output_format(output_format)
+
+    query_params: CompareEvaluationsQueryParams = {
+        "baseline": baseline,
+        "candidate": candidate,
+        "metric": metric,
+    }
+    kwargs = build_kwargs(workspace=workspace, query_params=query_params)
+    if handle_code_generation(IntakeClient, "compare_evaluations", kwargs, resolved_output_format, state):
+        return
+
+    result = state.typed_client(IntakeClient).compare_evaluations(workspace=workspace, query_params=query_params)
+    _format_entity(state, result, resolved_output_format)
 
 
 # ---------------------------------------------------------------------------
@@ -897,14 +947,14 @@ def list_annotations(
     filter_value_text: Annotated[
         str | None, typer.Option("--filter.value-text", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["created_at", "-created_at"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Annotations"""
     state = cli_state(ctx)
@@ -1125,14 +1175,14 @@ def list_evaluator_results(
         str | None, typer.Option("--filter.session-id", rich_help_panel="Filter Options")
     ] = None,
     filter_span_id: Annotated[str | None, typer.Option("--filter.span-id", rich_help_panel="Filter Options")] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number.")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Page size.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[Literal["created_at", "-created_at", "value", "-value"] | None, typer.Option("--sort")] = None,
     output_format: ListOutputFormatOption = None,
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List Evaluator Results"""
     state = cli_state(ctx)

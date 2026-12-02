@@ -6,7 +6,15 @@ import {
   SUBTLE_TOOL_ICONS,
   TOOL_ICONS,
   TOOL_LABELS,
+  TOOL_NAME_ALIASES,
+  TOOL_RUNNING_ACTIONS,
 } from '@nemo/common/src/components/AssistantChat/toolCall/constants';
+import {
+  FILE_CONTENT_ARG_KEYS,
+  inferFileChangeFromArgs,
+  NEW_STRING_ARG_KEYS,
+  OLD_STRING_ARG_KEYS,
+} from '@nemo/common/src/components/AssistantChat/toolCall/fileChangeShape';
 import type {
   FileChangeSummary,
   SubtleToolAction,
@@ -22,6 +30,33 @@ import type { NvidiaGuiIconProps } from '@nemo/icons';
 import { WindowTerminal } from '@nemo/icons/icons';
 import type { FC } from 'react';
 
+const normalizeToolName = (toolName: string): string =>
+  toolName
+    .replace(/^mcp__.+?__/, '')
+    .toLowerCase()
+    .replace(/[_-]/g, '');
+
+const BUILT_IN_TOOL_NAMES = new Map(
+  [
+    ...Object.keys(TOOL_LABELS),
+    ...Object.keys(TOOL_RUNNING_ACTIONS),
+    ...Object.keys(SUBTLE_TOOL_ICONS),
+    ...Object.keys(TOOL_NAME_ALIASES),
+  ].flatMap((name) =>
+    [name, ...(TOOL_NAME_ALIASES[name] ?? [])].map(
+      (alias) => [normalizeToolName(alias), name] as const
+    )
+  )
+);
+
+/**
+ * Resolves a tool name to the built-in tool it matches, ignoring case, `_`, `-`, an
+ * `mcp__<server>__` prefix, and aliases: `mcp__browser__web_search` resolves to `WebSearch`.
+ * Returns the name unchanged when it matches no built-in tool.
+ */
+export const resolveToolName = (toolName: string): string =>
+  BUILT_IN_TOOL_NAMES.get(normalizeToolName(toolName)) ?? toolName;
+
 const getStringArg = (args: AssistantToolArgs, keys: string[]): string | undefined => {
   for (const key of keys) {
     const value = args[key];
@@ -30,7 +65,10 @@ const getStringArg = (args: AssistantToolArgs, keys: string[]): string | undefin
   return undefined;
 };
 
-const getRawStringArg = (args: Record<string, unknown>, keys: string[]): string | undefined => {
+const getRawStringArg = (
+  args: Record<string, unknown>,
+  keys: readonly string[]
+): string | undefined => {
   for (const key of keys) {
     const value = args[key];
     if (typeof value === 'string') return value;
@@ -138,16 +176,9 @@ const getLineCount = (content: string): number => {
 };
 
 const getEditStats = (args: Record<string, unknown>): { additions: number; deletions: number } => ({
-  additions: getLineCount(getRawStringArg(args, ['new_string']) ?? ''),
-  deletions: getLineCount(getRawStringArg(args, ['old_string']) ?? ''),
+  additions: getLineCount(getRawStringArg(args, NEW_STRING_ARG_KEYS) ?? ''),
+  deletions: getLineCount(getRawStringArg(args, OLD_STRING_ARG_KEYS) ?? ''),
 });
-
-export const splitCollapsedThinkingParagraphs = (text: string): readonly string[] =>
-  text
-    .trim()
-    .split(/\n\s*\n/)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean);
 
 const getAskUserQuestionSummary = (args: AssistantToolArgs): string | undefined => {
   const questions = args.questions;
@@ -166,11 +197,36 @@ const formatArgs = (args: AssistantToolArgs, argsText: string): string => {
   return JSON.stringify(args, null, 2);
 };
 
+/** `rawToolName` is the name as the agent emitted it; it may be an alias of a built-in tool. */
 export const getFileChangeSummary = (
-  toolName: string,
+  rawToolName: string,
   args: AssistantToolArgs,
   argsText: string
 ): FileChangeSummary | undefined => {
+  const toolName = resolveToolName(rawToolName);
+  const inferred = inferFileChangeFromArgs(rawToolName, args, toolName);
+  if (inferred) {
+    if (inferred.kind === 'write') {
+      const content = getRawStringArg(args, FILE_CONTENT_ARG_KEYS) ?? '';
+      return {
+        action: 'Wrote',
+        additions: getLineCount(content),
+        deletions: 0,
+        inferred: true,
+        path: inferred.path,
+        reviewContent: content,
+      };
+    }
+
+    return {
+      action: 'Edited',
+      ...getEditStats(args),
+      inferred: true,
+      path: inferred.path,
+      reviewContent: formatArgs(args, argsText),
+    };
+  }
+
   const path = getStringArg(args, ['file_path', 'path']);
   if (!path) return undefined;
 
@@ -371,10 +427,11 @@ export const getSubtleToolGroupActions = (args: AssistantToolArgs): readonly Sub
   }
 
   return actions.filter(isPlainObject).flatMap((action, index): SubtleToolAction[] => {
-    const toolName = getRawStringArg(action, ['toolName'])?.trim();
-    if (!toolName) {
+    const rawToolName = getRawStringArg(action, ['toolName'])?.trim();
+    if (!rawToolName) {
       return [];
     }
+    const toolName = resolveToolName(rawToolName);
     const actionArgs = isPlainObject(action.args) ? toAssistantToolArgs(action.args) : {};
     if (!getSubtleToolMessage(toolName, actionArgs)) {
       return [];

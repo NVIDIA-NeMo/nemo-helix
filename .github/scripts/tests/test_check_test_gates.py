@@ -111,8 +111,7 @@ def test_thing():
 def test_a_gate_named_by_a_constant_is_reported(tmp_path: Path, read: str) -> None:
     """Naming the variable once is ordinary style, and the repository already does it.
 
-    ``e2e/files/test_storage_backends.py`` gates on ``HF_TOKEN_ENV`` and the scaled-evals migration
-    tests on ``TEST_DSN_ENV``. Reading only string literals at the call site would report green over
+    ``e2e/files/test_storage_backends.py`` gates on ``HF_TOKEN_ENV``. Reading only string literals at the call site would report green over
     every one of them, which is the failure this check exists to prevent.
     """
     tests = tmp_path / "pkg" / "tests"

@@ -84,6 +84,7 @@ spec:
             {{- end }}
             - name: NHX_CONFIG_FILE_PATH
               value: /etc/nhx/config.yaml
+            {{- if include "nhx-api.intakeEnabled" . }}
             - name: NHX_INTAKE_CLICKHOUSE_URL
               value: {{ include "nemo-common.clickhouse.url" . | quote }}
             - name: NHX_INTAKE_CLICKHOUSE_USER
@@ -95,6 +96,7 @@ spec:
                   key: {{ include "nemo-common.clickhouse.passwordKey" . | quote }}
             - name: NHX_INTAKE_CLICKHOUSE_DATABASE
               value: {{ include "nemo-common.clickhouse.database" . | quote }}
+            {{- end }}
             - name: NHX_BASE_URL
               {{- if include "nemo-helix.embeddedPdpEnabled" . }}
               value: {{ include "nemo-helix.apiLoopbackBaseUrl" . | quote }}

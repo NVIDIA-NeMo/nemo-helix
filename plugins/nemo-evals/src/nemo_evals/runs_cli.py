@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 from harbor.registry.client.git_repo import GitRepoRegistryClient
@@ -45,6 +45,7 @@ from nemo_evals.taskset_runs.controller import MAX_BUNDLE_ATTEMPTS
 from nemo_evals.taskset_runs.entities import SETTLED_MEMBER_PHASES, MemberPhase
 from nemo_evals.taskset_runs.identifiers import bundle_job_name
 from nemo_evals.taskset_runs.progress import TasksetRunProgress
+from nemo_helix_plugin.cli_options import page_option, page_size_option
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nemo_helix_plugin.jobs.archive import safe_extract_tar
@@ -1343,8 +1344,8 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
     def list_(
         active: bool = typer.Option(False, "--active", help="Only accepted and running runs."),
         mine: bool = typer.Option(False, "--mine", help="Only runs you created."),
-        page: int = typer.Option(1, "--page", min=1, help="One-based page number."),
-        page_size: int = typer.Option(20, "--page-size", min=1, max=1000, help="Runs per page."),
+        page: Annotated[int, page_option()] = 1,
+        page_size: Annotated[int, page_size_option()] = 20,
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace of the runs; default: configured."),
         output_json: bool = typer.Option(False, "--json", help="Print the API page as JSON."),
     ) -> None:
@@ -1401,8 +1402,8 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
     def tasks(
         run_id: str = typer.Argument(..., help="Run name, e.g. run-7f3a…"),
         phase: MemberPhase | None = typer.Option(None, "--phase", help="Only tasks in this phase."),
-        page: int = typer.Option(1, "--page", min=1, help="One-based page number."),
-        page_size: int = typer.Option(100, "--page-size", min=1, max=1000, help="Tasks per page."),
+        page: Annotated[int, page_option()] = 1,
+        page_size: Annotated[int, page_size_option()] = 100,
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace of the run; default: configured."),
         output_json: bool = typer.Option(False, "--json", help="Print the API page as JSON."),
     ) -> None:

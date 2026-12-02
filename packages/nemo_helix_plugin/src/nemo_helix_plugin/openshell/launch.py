@@ -13,13 +13,34 @@ import signal
 from contextlib import suppress
 
 import uvicorn
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.client.auth_proxy import build_auth_proxy_app
 
 
-async def run(command: list[str], *, upstream: str, principal: str, on_behalf_of: str, port: int) -> int:
+async def run(
+    command: list[str],
+    *,
+    upstream: str,
+    principal: str,
+    on_behalf_of: str,
+    port: int,
+    creator_context: AuthContext | None = None,
+) -> int:
+    headers = {"X-NHX-Principal-Id": f"service:{principal}", "X-NHX-Principal-On-Behalf-Of": on_behalf_of}
+    if creator_context is not None:
+        if creator_context.principal_id != on_behalf_of:
+            raise ValueError("Proxy delegation does not match captured creator context")
+        if creator_context.principal_groups:
+            headers["X-NHX-Principal-On-Behalf-Of-Groups"] = ",".join(creator_context.principal_groups)
+        if creator_context.principal_email:
+            headers["X-NHX-Principal-On-Behalf-Of-Email"] = creator_context.principal_email
+        if creator_context.principal_account_id:
+            headers["X-NHX-Subject-Account-Id"] = creator_context.principal_account_id
+        if creator_context.principal_authz_aliases:
+            headers["X-NHX-Subject-Aliases"] = ",".join(creator_context.principal_authz_aliases)
     app = build_auth_proxy_app(
         base_url=upstream,
-        headers={"X-NHX-Principal-Id": f"service:{principal}", "X-NHX-Principal-On-Behalf-Of": on_behalf_of},
+        headers=headers,
     )
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=3)
@@ -81,6 +102,7 @@ def main() -> None:
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--principal", required=True)
     parser.add_argument("--on-behalf-of", required=True)
+    parser.add_argument("--creator-context")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -95,6 +117,7 @@ def main() -> None:
                 principal=args.principal,
                 on_behalf_of=args.on_behalf_of,
                 port=args.port,
+                creator_context=AuthContext.model_validate_json(args.creator_context) if args.creator_context else None,
             )
         )
     )

@@ -30,14 +30,10 @@ interface DetailActionsProps {
   status?: HelixJobStatus;
   /** Training backend of this job, needed to target the correct per-backend cancel endpoint. */
   backend?: CustomizationBackend;
-  /** Job name (from the route). */
   name: string;
   job?: CustomizationJob;
 }
 
-/**
- * This component renders the primary top-level CTAs for the customization job details page.
- */
 export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, job }) => {
   const toast = useToast();
   const navigate = useNavigate();
@@ -131,7 +127,6 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
                 {
                   label: isCancelling ? 'Cancelling…' : 'Cancel Job',
                   icon: <Cancel />,
-                  danger: !isCancelling,
                   disabled: isCancelling || !backend,
                   onSelect: cancelJob,
                 },

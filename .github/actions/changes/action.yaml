@@ -7,6 +7,9 @@ description: >
   Outputs boolean flags that downstream jobs use to decide whether to run.
 
 outputs:
+  release-packages:
+    description: "'true' if the release catalog workflow changed"
+    value: ${{ steps.filter.outputs.release-packages }}
   openapi:
     description: "'true' if any file under openapi/ changed"
     value: ${{ steps.filter.outputs.openapi }}
@@ -31,9 +34,12 @@ outputs:
   evaluator-integration:
     description: "'true' if anything the evaluator integration tests exercise changed"
     value: ${{ steps.filter.outputs.evaluator-integration }}
-  scaled-evals:
-    description: "'true' if the temporary scaled-evals plugin changed"
-    value: ${{ steps.filter.outputs.scaled-evals }}
+  nhx-sandbox-ext:
+    description: "'true' if nhx-sandbox's OpenSandbox extension or Harbor runner tests need to run"
+    value: ${{ steps.filter.outputs.nhx-sandbox-ext }}
+  automodel:
+    description: "'true' if the automodel service or the customization code its tests import changed"
+    value: ${{ steps.filter.outputs.automodel }}
   e2e:
     description: "'true' if any e2e test files changed"
     value: ${{ steps.filter.outputs.e2e }}
@@ -73,6 +79,9 @@ outputs:
   deployments-openshell:
     description: "'true' if OpenShell deployment or credential authorization dependencies changed"
     value: ${{ steps.filter.outputs.deployments-openshell }}
+  go:
+    description: "'true' if Go source, modules, or Go CI configuration changed"
+    value: ${{ steps.filter.outputs.go }}
   jobs-openshell:
     description: "'true' if the jobs service or jobs-launcher changed (OpenShell job backend coverage)"
     value: ${{ steps.filter.outputs.jobs-openshell }}
@@ -85,6 +94,18 @@ outputs:
   cpu-smoke:
     description: "'true' if CPU smoke image or Kubernetes smoke test inputs changed"
     value: ${{ steps.filter.outputs.deps == 'true' || steps.filter.outputs.docker == 'true' || steps.filter.outputs.docker-scripts == 'true' || steps.filter.outputs.helm == 'true' || steps.filter.outputs.openapi == 'true' || steps.filter.outputs.python-runtime == 'true' || steps.filter.outputs.web-studio == 'true' || steps.filter.outputs.k8s-smoke == 'true' }}
+  cpu-api:
+    description: "'true' if API build inputs changed"
+    value: ${{ steps.filter.outputs.cpu-shared == 'true' || steps.filter.outputs.deps == 'true' || steps.filter.outputs.docker-scripts == 'true' || steps.filter.outputs.helm == 'true' || steps.filter.outputs.openapi == 'true' || steps.filter.outputs.python-runtime == 'true' || steps.filter.outputs.web-studio == 'true' || steps.filter.outputs.k8s-smoke == 'true' || steps.filter.outputs.api-docker == 'true' }}
+  cpu-tasks:
+    description: "'true' if shared task image inputs changed"
+    value: ${{ steps.filter.outputs.cpu-shared == 'true' || steps.filter.outputs.deps == 'true' || steps.filter.outputs.helm == 'true' || steps.filter.outputs.openapi == 'true' || steps.filter.outputs.python-runtime == 'true' || steps.filter.outputs.k8s-smoke == 'true' || steps.filter.outputs.tasks-docker == 'true' }}
+  cpu-build-tools:
+    description: "'true' if build tooling image inputs changed"
+    value: ${{ steps.filter.outputs.cpu-shared == 'true' || steps.filter.outputs.deps == 'true' || steps.filter.outputs.helm == 'true' || steps.filter.outputs.openapi == 'true' || steps.filter.outputs.python-runtime == 'true' || steps.filter.outputs.tooling-docker == 'true' }}
+  cpu-gym-host:
+    description: "'true' if Gym host build inputs changed"
+    value: ${{ steps.filter.outputs.cpu-shared == 'true' || steps.filter.outputs.helm == 'true' || steps.filter.outputs.k8s-smoke == 'true' || steps.filter.outputs.gym-host-docker == 'true' }}
   auth-idp:
     description: "'true' if auth-idp tests or their containerized E2E harness inputs changed"
     value: ${{ steps.filter.outputs.auth-idp == 'true' }}
@@ -106,6 +127,8 @@ runs:
       uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d
       with:
         filters: |
+          release-packages:
+            - '.github/workflows/release.yaml'
           openapi:
             - 'openapi/**'
             - 'plugins/*/openapi/**'
@@ -124,6 +147,7 @@ runs:
           deps:
             - 'pyproject.toml'
             - 'uv.lock'
+            - 'third_party/wheels/**'  # vendored wheels that uv.lock installs by path
             - '.pre-commit-config.yaml'
             - '.flox/**'
             - 'tools/common/**'
@@ -153,9 +177,11 @@ runs:
             - 'plugins/nemo-evals/src/nemo_evals/api/**'
             - 'plugins/nemo-evals/src/nemo_evals/task_refs.py'
             - 'plugins/nemo-evals/src/nemo_evals/task_identity.py'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/evals/**'  # test_harbor_taskset.py imports the evals client
             - 'packages/nhx_evals_sdk/src/nhx_evals_sdk/agent_eval/**'
             - 'packages/nhx_evals_sdk/tests/agent_eval/test_harbor_*.py'
             - 'packages/nhx_evals_sdk/pyproject.toml'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/evals/client.py'
             - 'plugins/nemo-evals/tests/integration/test_harbor_*.py'
             - 'plugins/nemo-evals/tests/integration/conftest.py'
             - 'plugins/nemo-evals/examples/harbor_taskset/**'
@@ -205,24 +231,19 @@ runs:
             - 'uv.lock'  # locked versions installed for the package
             - '.github/workflows/ci.yaml'  # smoke job definition
             - '.github/actions/changes/action.yaml'  # this filter (self-coverage)
-          scaled-evals:
-            - 'plugins/_temporary-scaled-evals/**'
+          automodel:
+            - 'services/automodel/**'
+            - 'packages/nhx_customization_common/**'
+            # services/automodel/tests import these packages too.
             - 'packages/nemo_helix_plugin/**'
-            - 'packages/nhx_platform_runner/**'
+            - 'packages/nhx_common/**'
+            - 'plugins/nemo-automodel/**'
+            - '.github/workflows/ci.yaml'  # the automodel-tests job definition
+            - '.github/actions/changes/action.yaml'  # this filter (self-coverage)
+          nhx-sandbox-ext:
             - 'packages/nhx_sandbox/**'
-            - 'services/core/entities/**'
-            - 'services/core/auth/src/nhx/core/auth/app/embedded_pdp/**'
-            - 'services/core/auth/src/nhx/core/auth/app/policies/**'
-            - 'services/core/auth/src/nhx/core/auth/app/scope_families.py'
-            - 'services/core/auth/src/nhx/core/auth/assets/static-authz.yaml'
-            - 'script/build_policy_wasm.sh'
-            # test_files_backend.py imports these from outside the plugin tree.
-            - 'packages/filesets/src/filesets/resources.py'
-            - 'packages/nhx_testing/src/nhx/testing/**'
-            - 'services/core/files/src/nhx/core/files/service.py'
-            - 'services/core/secrets/src/nhx/core/secrets/service.py'
-            # test_service_storage_auth_integration.py imports EntitiesService.
-            - 'services/core/entities/src/nhx/core/entities/service.py'
+            - '.github/workflows/ci.yaml'  # the python-unit-test-nhx-sandbox-ext job definition
+            - '.github/actions/changes/action.yaml'  # this filter (self-coverage)
           e2e:
             - 'e2e/**'
           docs:
@@ -254,6 +275,50 @@ runs:
           docker-scripts:
             - 'script/install_duckdb_extensions.sh'
             - 'script/build_policy_wasm.sh'
+          cpu-shared:
+            - 'docker-bake.hcl'
+            - '.dockerignore'
+            - 'Makefile'
+            - 'docker/Dockerfile.bake'
+            - 'docker/base/Dockerfile.nhx-python-base'
+            - 'docker/scripts/**'
+            - 'docker/removals/**'
+            - '.github/workflows/build-cpu-smoke-images.yaml'
+            - '.github/actions/bake-cache-branch/**'
+            - '.github/actions/free-disk-space/**'
+            - '.github/actions/changes/action.yaml'
+            - '.github/workflows/ci.yaml'
+          api-docker:
+            - 'docker/Dockerfile.nhx-api'
+            - 'docker/base/Dockerfile.nhx-workspace'
+            - 'docker/base/Dockerfile.nhx-studio-ui'
+            - 'docker/base/Dockerfile.nhx-jobs-launcher'
+            - 'docker/base/Dockerfile.policy-wasm'
+            - 'docker/fastembed-cache-empty/**'
+            - 'skills/**'
+            - 'README.md'
+          tasks-docker:
+            - 'docker/Dockerfile.nhx-tasks'
+            - 'docker/Dockerfile.nhx-gym-tasks'
+            - 'docker/Dockerfile.nhx-agent-hardener-tasks'
+            - 'docker/base/Dockerfile.nhx-workspace'
+            - 'docker/base/Dockerfile.nhx-jobs-launcher'
+            - 'docker/locks/nhx-gym-tasks/**'
+            - 'docker/locks/nhx-agent-hardener-tasks/**'
+            - 'skills/**'
+            - 'README.md'
+          tooling-docker:
+            - 'docker/builder/**'
+            - 'docker/Dockerfile.nhx-agent-installer'
+            - 'docker/base/Dockerfile.nhx-workspace'
+            - 'docker/sources/**'
+            - 'skills/**'
+            - 'README.md'
+          gym-host-docker:
+            - 'docker/gym-host/**'
+            - 'docker/locks/nhx-gym-host/**'
+            - 'packages/nhx_build_tools/**'
+            - 'packages/sandboxed_gym/**'
           helm:
             - 'k8s/**'
             - 'tools/lint/lint-helm.sh'
@@ -287,6 +352,18 @@ runs:
             - 'services/core/entities/**'
             - 'services/core/secrets/**'
             - 'services/core/jobs/src/nhx/core/jobs/controllers/backends/openshell/**'
+          go:
+            - '**/*.go'
+            - '**/go.mod'
+            - '**/go.sum'
+            - '**/go.work'
+            - '**/go.work.sum'
+            - '**/testdata/**'
+            - '.github/scripts/go-modules.sh'
+            - 'docker/base/Dockerfile.nhx-jobs-launcher'
+            - 'tools/go/**'
+            - '.github/workflows/ci.yaml'
+            - '.github/actions/changes/**'
           jobs-openshell:
             - 'services/core/jobs/**'
             - 'packages/nemo_helix_plugin/**'
@@ -351,3 +428,11 @@ runs:
             - 'tests/auth_idp/**'
             - 'e2e/**'
             - 'contrib/auth/**'
+            - 'plugins/nemo-deployments/**'
+            - 'services/core/auth/**'
+            - 'packages/nhx_common/src/nhx/common/auth/**'
+            - 'packages/nhx_common/src/nhx/common/config/**'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/auth/**'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/client/**'
+            - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/config.py'
+            - 'packages/nemo_helix_ext/src/nemo_helix_ext/auth/**'

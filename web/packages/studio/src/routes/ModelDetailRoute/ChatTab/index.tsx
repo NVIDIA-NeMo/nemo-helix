@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import { Stack } from '@nvidia/foundations-react-core';
 import { Loading } from '@studio/components/Layouts/Loading';
-import { ModelChatTab } from '@studio/components/ModelChatTab';
+import { ChatUnavailable } from '@studio/components/ModelChat/ChatUnavailable';
 import { ComparePlayground } from '@studio/components/ModelCompareChat/ComparePlayground';
 import { useCompareModels } from '@studio/hooks/useCompareModels';
 import { useModelChatAvailability } from '@studio/hooks/useModelChatAvailability';
@@ -15,8 +16,8 @@ export interface ChatTabProps {
 }
 
 /**
- * The Playground's compare view, with this model locked in as the baseline. Until it can be
- * chatted with, falls back to the plain chat tab, which explains what to deploy.
+ * The Playground's compare view, with this model locked in as the baseline. While it can't be
+ * chatted with, the baseline panel stays mounted, disabled, and explains why.
  */
 export const ChatTab: FC<ChatTabProps> = ({ model, adapter }) => {
   const { modelChatStatus, isLoading, isAdapterUnserved } = useModelChatAvailability(model, {
@@ -35,11 +36,15 @@ export const ChatTab: FC<ChatTabProps> = ({ model, adapter }) => {
     return <Loading />;
   }
 
-  if (isAdapterUnserved || modelChatStatus !== 'enabled') {
+  if (isAdapterUnserved) {
     return (
-      <div className="mx-auto h-full w-full max-w-[768px]">
-        <ModelChatTab model={model} adapter={adapter} />
-      </div>
+      <Stack justify="center" align="center" className="w-full flex-1">
+        <ChatUnavailable
+          status={modelChatStatus}
+          isAdapterUnserved
+          deployModelRef={`${model.workspace}/${model.name}`}
+        />
+      </Stack>
     );
   }
 

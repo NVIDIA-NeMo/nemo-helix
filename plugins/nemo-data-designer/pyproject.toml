@@ -77,9 +77,10 @@ nemo-helix-plugin = [
   "openai>=1.109.1",
   "pydantic>=2.12.0",
   "pydantic-settings>=2.8.1",
-  "pyjwt>=2.13.0",
+  "pyjwt>=2.15.1",
   "pyyaml>=6.0.2",
   "typer>=0.20.0,<0.26",
+  "uvicorn>=0.32.1",
 ]
 
 [build-system]
@@ -98,12 +99,10 @@ nemo-helix-plugin = { workspace = true }
 data-designer-nemo = { workspace = true }
 nhx-build-tools = { workspace = true }
 nhx-customization-common = { workspace = true }
-data-designer-retrieval-sdg = { index = "data-designer-plugins" }
-
-[[tool.uv.index]]
-name = "data-designer-plugins"
-url = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/"
-explicit = true
+# Vendored: its only other host is a GitHub Release asset, which intermittently
+# serves an error page to CI. To bump it, replace the wheel, update both path sources
+# and the `==` pin in the nemo-data-designer-plugin `retrieval-sdg` extra, then relock.
+data-designer-retrieval-sdg = { path = "../../third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
