@@ -31,7 +31,7 @@ _AUTH_HEADER_FORBIDDEN_CHARS = frozenset("{}\r\n")
 
 
 def render_auth_header(secret_value: str, auth_header_format: str | None) -> tuple[str, str]:
-    """Render a literal auth header, rejecting invalid formats without echoing them."""
+    """Render a literal auth header, validating placeholder syntax without echoing invalid input."""
     template = auth_header_format or _DEFAULT_AUTH_HEADER_FORMAT
     parts = _AUTH_SECRET_PLACEHOLDER_RE.split(template)
     if len(parts) != 2 or any(_AUTH_HEADER_FORBIDDEN_CHARS.intersection(part) for part in parts):
