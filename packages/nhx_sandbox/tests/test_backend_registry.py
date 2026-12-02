@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Creating backends by name, so a runner configured with a name gets the backend an installed package registered."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from importlib.metadata import EntryPoint
+from pathlib import Path
+from typing import Any
+
+import pytest
+from nhx_sandbox.backends import registry
+from nhx_sandbox.backends.local import LocalProcessBackend
+from nhx_sandbox.backends.registry import ENTRY_POINT_GROUP, backend_names, create_backend
+from nhx_sandbox.core.backend import SandboxSpec
+
+_THIS_MODULE = __name__
+#: The options each call to ``create_recording_backend`` received, in order.
+RECEIVED_OPTIONS: list[Mapping[str, Any]] = []
+
+
+async def create_recording_backend(options: Mapping[str, Any]) -> LocalProcessBackend:
+    """A factory registered under a test name, which records the options it was given."""
+    RECEIVED_OPTIONS.append(options)
+    return LocalProcessBackend()
+
+
+async def create_wrong_type(options: Mapping[str, Any]) -> object:
+    """A broken factory, as a buggy third-party package might register."""
+    return object()
+
+
+NOT_A_FACTORY = "a registration that points at data, not a function"
+
+
+def _registering(monkeypatch: pytest.MonkeyPatch, *registrations: tuple[str, str]) -> None:
+    """Make the group hold exactly ``registrations``, as (name, target) pairs, whatever is really installed."""
+    found = [EntryPoint(name=name, value=value, group=ENTRY_POINT_GROUP) for name, value in registrations]
+    monkeypatch.setattr(registry, "entry_points", lambda group: [ep for ep in found if ep.group == group])
+
+
+async def test_the_installed_local_backend_is_created_by_name(tmp_path: Path) -> None:
+    """nhx-sandbox's own registration, read from its installed metadata, so a packaging slip fails here."""
+    assert "local" in backend_names()
+
+    backend = await create_backend("local", {"base_dir": str(tmp_path)})
+    try:
+        assert isinstance(backend, LocalProcessBackend)
+        await backend.create(SandboxSpec(image="local"))
+        assert len(list(tmp_path.iterdir())) == 1, "the base_dir option didn't reach the backend"
+    finally:
+        await backend.aclose()
+
+
+async def test_the_local_backend_refuses_an_unknown_option() -> None:
+    """A misspelt option must fail, not leave the backend quietly using its default."""
+    with pytest.raises(ValueError, match="base_dirr"):
+        await create_backend("local", {"base_dirr": "/tmp"})
+
+
+async def test_options_reach_the_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    _registering(monkeypatch, ("recording", f"{_THIS_MODULE}:create_recording_backend"))
+    RECEIVED_OPTIONS.clear()
+
+    backend = await create_backend("recording", {"region": "test"})
+    await backend.aclose()
+
+    assert RECEIVED_OPTIONS == [{"region": "test"}]
+
+
+async def test_an_unknown_name_lists_what_is_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _registering(monkeypatch, ("recording", f"{_THIS_MODULE}:create_recording_backend"))
+
+    with pytest.raises(ValueError, match=r"'missing'.*installed: recording"):
+        await create_backend("missing")
+
+
+async def test_the_same_registration_found_twice_counts_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An editable install beside a built one shows the same entry point twice; that isn't a conflict."""
+    target = f"{_THIS_MODULE}:create_recording_backend"
+    _registering(monkeypatch, ("recording", target), ("recording", target))
+
+    assert backend_names() == ["recording"]
+
+
+async def test_two_packages_claiming_one_name_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Which one won would depend on path order, so neither is opened."""
+    _registering(
+        monkeypatch,
+        ("recording", f"{_THIS_MODULE}:create_recording_backend"),
+        ("recording", f"{_THIS_MODULE}:create_wrong_type"),
+    )
+
+    with pytest.raises(ValueError, match="registered twice"):
+        await create_backend("recording")
+
+
+@pytest.mark.parametrize("target", ["create_wrong_type", "NOT_A_FACTORY"])
+async def test_a_registration_that_does_not_produce_a_backend_is_refused(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    _registering(monkeypatch, ("broken", f"{_THIS_MODULE}:{target}"))
+
+    with pytest.raises(TypeError, match="broken"):
+        await create_backend("broken")

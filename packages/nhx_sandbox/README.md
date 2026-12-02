@@ -15,7 +15,8 @@ One interface for every sandbox backend, so Harbor environments and Gym brokers 
 - `nhx_sandbox.core.errors`: the errors backends raise in place of their SDKs' own, and how a runner should treat each one: retry the call (`TransientBackendError`), retry the trial (`SandboxLost`, `ExecInterrupted`) or refuse the task (`UnsupportedOperation`).
 - `nhx_sandbox.core.archive`: the gzipped tar format directories move in, with safe extraction.
 - `nhx_sandbox.conformance`: `run_suite` checks a live backend against the interface's promises, including that egress is denied by default. It runs against the local backend in CI.
-- `nhx_sandbox.backends.local:LocalProcessBackend`: sandboxes as local temporary directories. It isolates nothing and exists for tests.
+- `nhx_sandbox.backends.registry`: `create_backend(name, options)` creates a backend by name, from the `nhx_sandbox.backends` entry-point group, so a runner configured with a name gets whichever installed package registered it. A package adds a backend with `<name> = "<module>:<factory>"` under `[project.entry-points."nhx_sandbox.backends"]`, where the factory is an async function that takes the options and returns the backend. Options hold no secrets; a backend that needs credentials reads them from files.
+- `nhx_sandbox.backends.local:LocalProcessBackend`: sandboxes as local temporary directories, registered as `local` (option: `base_dir`). It isolates nothing and exists for tests.
 
 ## Egress and OpenSandbox
 
