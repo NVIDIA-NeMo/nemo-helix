@@ -343,7 +343,7 @@ describe('useFilesetValidation', () => {
     const rows = [{ prompt: 'a' }];
 
     it('does not run a column check, and blocks validity, while no source column resolves', async () => {
-      const run = vi.fn(() => true);
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const { result } = setup({
         ...base,
         checks: [check('input-col', run, { column: 'input' })],
@@ -357,7 +357,7 @@ describe('useFilesetValidation', () => {
     });
 
     it('runs a column check once the mapping resolves it, handing the check the rows and resolver', async () => {
-      const run = vi.fn(() => true);
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const { result } = setup({
         ...base,
         checks: [check('input-col', run, { column: 'input' })],
@@ -367,7 +367,7 @@ describe('useFilesetValidation', () => {
 
       await waitFor(() => expect(result.current.isValid).toBe(true));
       expect(run).toHaveBeenCalledTimes(1);
-      const context = run.mock.calls[0][0];
+      const context = run.mock.calls[0]?.[0];
       expect(context.resolveColumn('input')).toBe('prompt');
       expect(context.resolveColumn('reference')).toBeUndefined();
       expect(context.rows).toBe(rows);
@@ -403,7 +403,7 @@ describe('useFilesetValidation', () => {
     });
 
     it('reruns when the mapping changes and sees the new mapping', async () => {
-      const run = vi.fn(() => true);
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const checks = [
         check('input-col', run, { column: 'input' }),
         check('reference-col', run, { column: 'reference' }),
@@ -419,11 +419,11 @@ describe('useFilesetValidation', () => {
         expect(states(result)).toEqual({ 'input-col': 'passed', 'reference-col': 'passed' })
       );
       expect(run).toHaveBeenCalledTimes(3);
-      expect(run.mock.calls[2][0].resolveColumn('reference')).toBe('completion');
+      expect(run.mock.calls[2]?.[0].resolveColumn('reference')).toBe('completion');
     });
 
     it('does not restart when a render brings the same pairs in a fresh object', async () => {
-      const run = vi.fn(() => true);
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const make = () => [check('input-col', run, { column: 'input' })];
       const { result, rerender } = setup({
         ...base,
@@ -434,7 +434,7 @@ describe('useFilesetValidation', () => {
       await waitFor(() => expect(result.current.isValid).toBe(true));
 
       rerender({ ...base, checks: make(), rows, mapping: { input: 'prompt' } });
-      await act(async () => {});
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
       expect(run).toHaveBeenCalledTimes(1);
       expect(result.current.status).toBe('settled');
@@ -442,7 +442,7 @@ describe('useFilesetValidation', () => {
     });
 
     it('reruns once for a new rows array even with the same contents', async () => {
-      const run = vi.fn(() => true);
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const checks = [check('input-col', run, { column: 'input' })];
       const mapping = { input: 'prompt' };
       const { result, rerender } = setup({ ...base, checks, rows, mapping });
@@ -455,11 +455,11 @@ describe('useFilesetValidation', () => {
       await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
       await waitFor(() => expect(result.current.isValid).toBe(true));
       expect(run).toHaveBeenCalledTimes(2);
-      expect(run.mock.calls[1][0].rows).toBe(fresh);
+      expect(run.mock.calls[1]?.[0].rows).toBe(fresh);
     });
 
     it('leaves a column check not checked while no file is chosen', async () => {
-      const run = vi.fn(() => true);
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const { result } = setup({
         checks: [check('listing'), check('input-col', run, { column: 'input' })],
         fileset: fileset('one'),
@@ -475,13 +475,13 @@ describe('useFilesetValidation', () => {
     });
 
     it('stays idle with every check not checked while the rows are not loaded', async () => {
-      const run = vi.fn(() => true);
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const { result } = setup({
         ...base,
         checks: [check('listing', run), check('input-col', run, { column: 'input' })],
         mapping: { input: 'prompt' },
       });
-      await act(async () => {});
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
       expect(run).not.toHaveBeenCalled();
       expect(result.current.status).toBe('idle');
@@ -490,7 +490,7 @@ describe('useFilesetValidation', () => {
     });
 
     it('does not wait for rows when no check needs a column', async () => {
-      const run = vi.fn(() => true);
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const { result } = setup({ ...base, checks: [check('a', run)] });
 
       await waitFor(() => expect(result.current.status).toBe('settled'));
