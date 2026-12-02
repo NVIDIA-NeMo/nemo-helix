@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -111,7 +112,12 @@ def make_service(
 
 
 def tar_of(path: Path) -> Path:
-    with tarfile.open(path, "w:gz") as tar:
+    # A fixed gzip mtime: the same files always pack to the same bytes, so to the same hash.
+    with (
+        path.open("wb") as raw,
+        gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w") as tar,
+    ):
         data = b"FROM python:3.12-slim\n"
         info = tarfile.TarInfo("Dockerfile")
         info.size = len(data)
