@@ -4,10 +4,13 @@
 """Attribute filtering against real ClickHouse, including child-span trace matching."""
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from nhx.intake.repository.clickhouse.span import SPAN_INSERT_COLUMNS
+from nhx.intake.repository.clickhouse.trace import _trace_index_sql
+from nhx.intake.spans.domain import RawSpanAttributeFilter, TraceListFilter
 
 
 @pytest.mark.parametrize("mode", ["summary", "preview", "detailed"])
@@ -103,6 +106,124 @@ def test_attribute_filters_match_one_span_and_keep_full_trace_rollups(
     assert metrics.status_code == 200, metrics.text
     assert metrics.json()["data"][0]["run_count"] == 2
     assert metrics.json()["data"][0]["input_tokens"]["sum"] == 7
+
+
+def test_attribute_qualification_uses_root_window_without_truncating_child_matches(
+    client: TestClient, make_otlp_request
+):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    lower = now - timedelta(minutes=30)
+    upper = now - timedelta(minutes=10)
+    # The selected root's matching child may be outside the root window. Conversely,
+    # a child inside the window cannot qualify a root that started before/after it.
+    for index, (session, root_minutes, child_minutes) in enumerate(
+        [
+            ("selected-late-child", 20, 5),
+            ("selected-inside-child", 25, 15),
+            ("excluded-old-root", 50, 15),
+            ("excluded-new-root", 1, 0),
+        ],
+        start=1,
+    ):
+        specs = [
+            {
+                "span_id": "0000000000000001",
+                "name": session,
+                "start_time_unix_nano": int((now - timedelta(minutes=root_minutes)).timestamp() * 1_000_000_000),
+                "attributes": {"gen_ai.conversation.id": session},
+            },
+            {
+                "span_id": "0000000000000002",
+                "parent_span_id": "0000000000000001",
+                "name": "matching-child",
+                "start_time_unix_nano": int((now - timedelta(minutes=child_minutes)).timestamp() * 1_000_000_000),
+                "attributes": {"gen_ai.conversation.id": session, "label.source": "relay"},
+            },
+        ]
+        response = client.post(
+            "/apis/intake/v2/workspaces/default/ingest/otlp/v1/traces",
+            content=make_otlp_request(specs, trace_id=f"{index:032x}"),
+            headers={"Content-Type": "application/x-protobuf"},
+        )
+        assert response.status_code == 200, response.text
+    criteria = {
+        "attributes": {"label.source": "relay"},
+        "started_at": {"$gte": lower.isoformat(), "$lte": upper.isoformat()},
+    }
+    traces = client.get("/apis/intake/v2/workspaces/default/traces", params={"filter": json.dumps(criteria)})
+    assert traces.status_code == 200, traces.text
+    assert traces.json()["pagination"]["total_results"] == 2
+    assert {trace["session_id"] for trace in traces.json()["data"]} == {"selected-late-child", "selected-inside-child"}
+    metrics = client.get(
+        "/apis/intake/v2/workspaces/default/traces/metrics", params={"filter": json.dumps(criteria), "bucket": "total"}
+    )
+    assert metrics.status_code == 200, metrics.text
+    assert metrics.json()["data"][0]["run_count"] == 2
+
+
+def test_bounded_attribute_query_prunes_retained_span_sessions(
+    client: TestClient, make_otlp_request, clickhouse_client, run_async
+):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    for index, (session, age) in enumerate([("retained", 20), ("selected", 1)], start=1):
+        timestamp = int((now - timedelta(days=age)).timestamp() * 1_000_000_000)
+        response = client.post(
+            "/apis/intake/v2/workspaces/default/ingest/otlp/v1/traces",
+            content=make_otlp_request(
+                [
+                    {
+                        "span_id": "0000000000000001",
+                        "start_time_unix_nano": timestamp,
+                        "attributes": {"gen_ai.conversation.id": session},
+                    },
+                    {
+                        "span_id": "0000000000000002",
+                        "parent_span_id": "0000000000000001",
+                        "start_time_unix_nano": timestamp + 1_000_000,
+                        "attributes": {"gen_ai.conversation.id": session, "label.source": "relay"},
+                    },
+                ],
+                trace_id=f"{index:032x}",
+            ),
+            headers={"Content-Type": "application/x-protobuf"},
+        )
+        assert response.status_code == 200, response.text
+    spans_table = f"{clickhouse_client.database}.spans"
+    select_columns = ", ".join(
+        "toString(copies.number + 1000)" if column == "external_span_id" else f"retained_span.{column}"
+        for column in SPAN_INSERT_COLUMNS
+    )
+    run_async(
+        clickhouse_client.command(
+            f"INSERT INTO {spans_table} ({', '.join(SPAN_INSERT_COLUMNS)}) SELECT {select_columns} "
+            f"FROM {spans_table} AS retained_span FINAL "
+            "CROSS JOIN numbers(20000) AS copies WHERE session_id = 'retained' "
+            "AND external_span_id = '0000000000000002'"
+        )
+    )
+    roots_sql, parameters = _trace_index_sql(
+        f"{clickhouse_client.database}.trace_index",
+        TraceListFilter(
+            workspace="default",
+            started_at_gte=now - timedelta(days=7),
+            raw_attribute_filters=[RawSpanAttributeFilter(key="label.source", value="relay")],
+        ),
+        mode="summary",
+        spans_table=spans_table,
+    )
+    bounded = run_async(clickhouse_client.query(f"SELECT count() FROM ({roots_sql})", parameters=parameters))
+    unscoped = run_async(
+        clickhouse_client.query(
+            f"SELECT count() FROM {spans_table} FINAL WHERE workspace = 'default' AND is_deleted = 0 "
+            "AND mapContains(attributes_string, 'label.source') AND attributes_string['label.source'] = 'relay'"
+        )
+    )
+    assert bounded.result_rows == [(1,)]
+    assert unscoped.result_rows == [(20002,)]
+    bounded_reads = int(bounded.summary["read_rows"])
+    unscoped_reads = int(unscoped.summary["read_rows"])
+    print(f"attribute qualification: bounded read_rows={bounded_reads}; unscoped read_rows={unscoped_reads}")
+    assert bounded_reads < unscoped_reads
 
 
 @pytest.mark.parametrize("value", [0, False, "0"])

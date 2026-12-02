@@ -25,6 +25,9 @@ class AttributeFilter(BaseModel):
             "Exact, type-sensitive matches on stored span attribute keys, e.g. "
             '{"label.source":"relay","label.task":"pick-place"}. All pairs must match on the same span. '
             "Use string, number, or boolean values; null, arrays, and non-equality operators are unsupported. "
+            "For number and boolean values, use a top-level JSON-encoded filter rather than deepObject bracket "
+            "serialization (including the generated web SDK's default object serialization). Bracket values "
+            "are strings, except empty or comma-containing values: use top-level JSON for those too. "
             "Keys address the stored attribute bags, not source aliases or fields inside serialized JSON."
         ),
     )

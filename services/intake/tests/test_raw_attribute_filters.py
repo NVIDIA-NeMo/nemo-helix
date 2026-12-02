@@ -133,3 +133,38 @@ async def test_trace_matching_is_scoped_and_deduplicated_before_pagination():
     assert "raw_attr_0_value" in span_where and "raw_attr_1_value" in span_where
     assert "sumIf" not in sql
     assert parameters["workspace"] == "workspace-a"
+    assert "FROM trace_index AS trace_roots FINAL" in sql
+    assert "session_id IN (SELECT session_id FROM attribute_trace_candidates)" in span_where
+    assert "trace_id IN (SELECT trace_id FROM attribute_trace_candidates)" in span_where
+    assert "(SELECT source_format, trace_id, session_id FROM attribute_trace_candidates)" in span_where
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,builder", [(SpanFilter, _span_filter), (TraceFilter, _trace_filter)])
+@pytest.mark.parametrize("value", ["", "a,b", "{literal}", "[literal]"])
+async def test_special_literal_strings_require_top_level_json(model, builder, value):
+    with pytest.raises(HTTPException) as caught:
+        builder("workspace-a", await _parse(model, {"filter[attributes][k]": value}))
+    assert caught.value.status_code == 400
+    filters = builder("workspace-a", await _parse(model, {"filter": json.dumps({"attributes": {"k": value}})}))
+    assert filters.raw_attribute_filters[0].value == value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [5, False])
+async def test_deep_object_transport_does_not_preserve_numeric_or_boolean_types(value):
+    wire_value = "false" if value is False else "5"
+    bracket = _span_filter("workspace-a", await _parse(SpanFilter, {"filter[attributes][k]": wire_value}))
+    typed = _span_filter("workspace-a", await _parse(SpanFilter, {"filter": json.dumps({"attributes": {"k": value}})}))
+    assert isinstance(bracket.raw_attribute_filters[0].value, str)
+    assert bracket.raw_attribute_filters[0].value == wire_value
+    assert not isinstance(typed.raw_attribute_filters[0].value, str)
+    assert typed.raw_attribute_filters[0].value == value
+
+
+@pytest.mark.parametrize("model", [SpanFilter, TraceFilter])
+def test_schema_documents_deep_object_transport_limitations(model):
+    attributes = model.model_json_schema()["properties"]["attributes"]
+    assert "top-level JSON-encoded filter" in attributes["description"]
+    assert "generated web SDK" in attributes["description"]
+    assert "empty or comma-containing" in attributes["description"]

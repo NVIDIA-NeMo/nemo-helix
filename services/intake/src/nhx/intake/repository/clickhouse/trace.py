@@ -452,7 +452,9 @@ def _trace_index_sql(
     mode: TraceMode,
     spans_table: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    where_sql, parameters = _trace_index_where(filters, qualifier="trace_roots", spans_table=spans_table)
+    where_sql, parameters = _trace_index_where(
+        filters, qualifier="trace_roots", spans_table=spans_table, trace_index_table=table
+    )
     select_columns, select_parameters = _trace_index_select_columns(mode=mode)
     parameters.update(select_parameters)
     query = f"""
@@ -594,7 +596,11 @@ _TRACE_INDEX_FILTER_COLUMNS = {
 
 
 def _trace_index_where(
-    filters: TraceListFilter, *, qualifier: str, spans_table: str | None = None
+    filters: TraceListFilter,
+    *,
+    qualifier: str,
+    spans_table: str | None = None,
+    trace_index_table: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     def column(name: str) -> str:
         return f"{qualifier}.{name}"
@@ -630,13 +636,28 @@ def _trace_index_where(
         parameters[parameter_name] = value
 
     if filters.raw_attribute_filters:
-        if spans_table is None:
-            raise ValueError("Span attribute filtering requires the spans table.")
+        if spans_table is None or trace_index_table is None:
+            raise ValueError("Span attribute filtering requires the spans and trace index tables.")
         raw_clauses, raw_parameters = raw_attribute_where(filters.raw_attribute_filters)
         parameters.update(raw_parameters)
         span_clauses = ["workspace = %(workspace)s", "is_deleted = 0", *raw_clauses]
-        # Restrict by session/trace when supplied, but not root time or status:
-        # attributes may be on a child span with a different timestamp/status.
+        # Select candidate identities through the root filters first. Session IDs
+        # engage the spans primary key and trace IDs its bloom index, even when a
+        # caller supplied only a root time window (including the metrics default).
+        # Do not copy root timestamp bounds onto children: a child can start after
+        # the root's upper bound, or before the root under distributed clock skew.
+        candidate_roots_sql = (
+            f"SELECT DISTINCT source_format, trace_id, session_id "
+            f"FROM {trace_index_table} AS {qualifier} FINAL WHERE {' AND '.join(clauses)}"
+        )
+        span_clauses.extend(
+            [
+                "session_id IN (SELECT session_id FROM attribute_trace_candidates)",
+                "trace_id IN (SELECT trace_id FROM attribute_trace_candidates)",
+                "(source_format, trace_id, session_id) IN "
+                "(SELECT source_format, trace_id, session_id FROM attribute_trace_candidates)",
+            ]
+        )
         if filters.session_id is not None:
             span_clauses.append("session_id = %(session_id)s")
         if filters.trace_ids is not None:
@@ -645,7 +666,8 @@ def _trace_index_where(
             span_clauses.append("source_format = %(source_format)s")
         clauses.append(
             f"({column('source_format')}, {column('trace_id')}, {column('session_id')}) IN "
-            f"(SELECT source_format, trace_id, session_id FROM {spans_table} FINAL "
+            f"(WITH attribute_trace_candidates AS ({candidate_roots_sql}) "
+            f"SELECT source_format, trace_id, session_id FROM {spans_table} FINAL "
             f"WHERE {' AND '.join(span_clauses)})"
         )
 
@@ -757,7 +779,9 @@ def _metric_roots_sql(
 ) -> tuple[str, dict[str, Any]]:
     """Build the deduplicated root-span CTE the metric buckets group over."""
 
-    where_sql, parameters = _trace_index_where(filters, qualifier="trace_roots", spans_table=spans_table)
+    where_sql, parameters = _trace_index_where(
+        filters, qualifier="trace_roots", spans_table=spans_table, trace_index_table=trace_index_table
+    )
     query = f"""
         SELECT
             trace_roots.workspace AS workspace,
