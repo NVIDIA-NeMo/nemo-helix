@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getFilesetFileQueryKey } from '@nemo/common/src/api/filesets/filesetPages';
+import { getFilesetFileContentQueryKey } from '@nemo/common/src/api/filesets/filesetPages';
 import { FileContentPreview } from '@nemo/common/src/components/FileContentPreview';
 import type { LoadFilePreview } from '@nemo/common/src/components/FilesetPicker/types';
 import { isBinaryExtension } from '@nemo/common/src/utils/binaryFile';
@@ -24,7 +24,7 @@ export const FilesetFilePreviewBody: FC<FilesetFilePreviewBodyProps> = ({
 }) => {
   const binary = isBinaryExtension(filePath);
   const preview = useQuery({
-    queryKey: [...getFilesetFileQueryKey(workspace, filesetName, filePath), 'preview'],
+    queryKey: [...getFilesetFileContentQueryKey(workspace, filesetName, filePath), 'preview'],
     queryFn: ({ signal }) => loadContent(workspace, filesetName, filePath, signal),
     enabled: !binary,
     staleTime: Infinity,

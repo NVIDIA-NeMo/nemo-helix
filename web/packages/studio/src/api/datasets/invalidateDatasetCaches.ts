@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getFilesetFileContentQueryKey } from '@nemo/common/src/api/filesets/filesetPages';
 import {
   getFilesListFilesetFilesQueryKey,
   getFilesListFilesetsQueryKey,
@@ -9,9 +10,6 @@ import {
 import { queryClient } from '@studio/api/queryClient';
 
 type Scope = 'list' | 'detail' | 'files' | 'content';
-
-export const getDatasetFileContentQueryKey = (workspace: string, name: string, path?: string) =>
-  path ? ['fileset-content', workspace, name, path] : ['fileset-content', workspace, name];
 
 /**
  * Invalidates dataset (fileset) query caches using the SDK query keys.
@@ -46,7 +44,7 @@ export function invalidateDatasetCaches(
   if (scopes.includes('content') && name) {
     ops.push(
       queryClient.invalidateQueries({
-        queryKey: getDatasetFileContentQueryKey(workspace, name, path),
+        queryKey: getFilesetFileContentQueryKey(workspace, name, path),
       })
     );
   }
@@ -82,7 +80,7 @@ export function resetDatasetCaches(
   if (scopes.includes('content') && name) {
     ops.push(
       queryClient.resetQueries({
-        queryKey: getDatasetFileContentQueryKey(workspace, name, path),
+        queryKey: getFilesetFileContentQueryKey(workspace, name, path),
       })
     );
   }

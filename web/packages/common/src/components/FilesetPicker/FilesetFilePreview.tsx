@@ -5,7 +5,10 @@ import {
   FilesetFilePreviewPanel,
   type FilesetFilePreviewPanelProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewPanel';
-import { PARQUET_PREVIEW_MAX_ROWS } from '@nemo/common/src/components/FilesetPicker/readFilePreview';
+import {
+  capPreviewText,
+  PARQUET_PREVIEW_MAX_ROWS,
+} from '@nemo/common/src/components/FilesetPicker/readFilePreview';
 import type { LoadFilePreview } from '@nemo/common/src/components/FilesetPicker/types';
 import { fetchFileContent } from '@nemo/common/src/utils/fileContent';
 import type { FC } from 'react';
@@ -19,7 +22,7 @@ const loadFilePreview: LoadFilePreview = async (workspace, filesetName, filePath
   if (text.includes('\0')) {
     return null;
   }
-  return text;
+  return capPreviewText(text);
 };
 
 export type FilesetFilePreviewProps = Omit<FilesetFilePreviewPanelProps, 'loadContent'>;

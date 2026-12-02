@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  getFilesetFileQueryKey,
+  getFilesetFileContentQueryKey,
   type ListFilesetFiles,
   type ListFilesets,
   type RetrieveFileset,
@@ -257,7 +257,10 @@ describe('FilesetFilePickerCore uploads', () => {
 
   it('refreshes a cached preview of the path it uploads to', async () => {
     const queryClient = testQueryClient();
-    const previewKey = [...getFilesetFileQueryKey('default', 'eval-a', 'new.csv'), 'preview'];
+    const previewKey = [
+      ...getFilesetFileContentQueryKey('default', 'eval-a', 'new.csv'),
+      'preview',
+    ];
     queryClient.setQueryData(previewKey, 'old rows');
     uploadFile.mockResolvedValue(file('new.csv'));
     const onValue = vi.fn();

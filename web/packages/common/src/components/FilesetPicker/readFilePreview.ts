@@ -15,17 +15,20 @@ function trimToLastLine(text: string): string {
   return text.slice(0, lastNewline + 1);
 }
 
+export function capPreviewText(text: string): string {
+  if (text.length <= FILE_PREVIEW_MAX_BYTES) {
+    return text;
+  }
+  return trimToLastLine(text.slice(0, FILE_PREVIEW_MAX_BYTES));
+}
+
 export async function readFilePreview(blob: Blob, path: string): Promise<string | null> {
   if (path.toLowerCase().endsWith('.parquet')) {
     const rows = await readParquetObjects(blob, { rowEnd: PARQUET_PREVIEW_MAX_ROWS });
     if (rows.length === 0) {
       return '';
     }
-    const jsonl = `${toJsonl(rows)}\n`;
-    if (jsonl.length <= FILE_PREVIEW_MAX_BYTES) {
-      return jsonl;
-    }
-    return trimToLastLine(jsonl.slice(0, FILE_PREVIEW_MAX_BYTES));
+    return capPreviewText(`${toJsonl(rows)}\n`);
   }
   const truncated = blob.size > FILE_PREVIEW_MAX_BYTES;
   const text = await blob.slice(0, FILE_PREVIEW_MAX_BYTES).text();

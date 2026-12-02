@@ -5,6 +5,7 @@ import type { DownloadFilesetFile } from '@nemo/common/src/api/filesets/filesetP
 import { FilesetFilePreview } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreview';
 import { FilesetFilePreviewCore } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewCore';
 import {
+  capPreviewText,
   PARQUET_PREVIEW_MAX_ROWS,
   readFilePreview,
 } from '@nemo/common/src/components/FilesetPicker/readFilePreview';
@@ -131,6 +132,15 @@ describe('readFilePreview', () => {
     expect(readParquetObjects).toHaveBeenCalledWith(blob, { rowEnd: PARQUET_PREVIEW_MAX_ROWS });
     const line = `${JSON.stringify(row)}\n`;
     expect(text).toBe(line.repeat(Math.floor(FILE_PREVIEW_MAX_BYTES / line.length)));
+  });
+
+  it('caps text with capPreviewText the same way', () => {
+    const line = `${'x'.repeat(99)}\n`;
+
+    expect(capPreviewText(line)).toBe(line);
+    expect(capPreviewText(line.repeat(FILE_PREVIEW_MAX_BYTES / 100 + 10))).toBe(
+      line.repeat(Math.floor(FILE_PREVIEW_MAX_BYTES / 100))
+    );
   });
 
   it('returns null for binary content behind a text extension', async () => {
