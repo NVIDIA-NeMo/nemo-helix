@@ -160,7 +160,7 @@ export const useDeploymentTarget = (
           ...(mode === 'k8s' && pushTo ? { registry: pushTo } : {}),
         };
       }
-      const latest = mode === 'k8s' ? (lastBuild.published ?? latestImage) : latestImage;
+      const latest = mode === 'k8s' ? lastBuild.published || latestImage : latestImage;
       const tag = source === 'latest' ? latest : image.trim();
       return { mode, buildImage: false, ...(tag ? { image: tag } : {}) };
     },
