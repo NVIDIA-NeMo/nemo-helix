@@ -104,6 +104,7 @@ from nemo_helix_plugin.agents.types import (
     ListSessionsQueryParams,
     PluginManagedAgentSpec,
     PluginManagedAgentTypeInfo,
+    RedeployLockQueryParams,
     RegisterAgentRequest,
 )
 from nemo_helix_plugin.cli import NemoCLI
@@ -1147,7 +1148,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             registration=registration,
             agent_config=agent_config,
             workspace=workspace,
-            base_url=base_url,
+            client=_agents_client(base_url, workspace),
         )
         typer.echo(json.dumps(resp, indent=2))
 
@@ -1210,7 +1211,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
         workspace = resolve_cli_workspace(typer_ctx, workspace)
         base_url = _resolve_base_url()
         confirm_destructive(f"Delete agent '{name}'?", yes=yes)
-        _delete_agent_entity(agent_name=name, workspace=workspace, base_url=base_url)
+        _delete_agent_entity(agent_name=name, workspace=workspace, client=_agents_client(base_url, workspace))
         typer.echo(f"Agent '{name}' deleted.")
 
     @app.command(rich_help_panel="Agent Resources")
@@ -1461,6 +1462,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
         client = _agents_client(base_url, workspace)
 
         available_modes = _list_deployment_modes(client, workspace)
+        lock_params: RedeployLockQueryParams | None = None
         if available_modes.supports_redeploy_locks:
             lock_id = str(uuid4())
             started = lease_timestamp()
@@ -1468,6 +1470,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 "Acquire redeploy lock",
                 lambda: client.acquire_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
             )
+            lock_params = {"redeploy_lock_id": lock_id}
             lease = RedeployLease(client, workspace, agent, lock_id, started)
 
             def release_lock() -> None:
@@ -1627,7 +1630,9 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 dep_name = dep["name"]
                 _run_sdk(
                     "DELETE agent API",
-                    lambda dep_name=dep_name: client.delete_deployment(workspace=workspace, name=dep_name).data(),
+                    lambda dep_name=dep_name: client.delete_deployment(
+                        workspace=workspace, name=dep_name, query_params=lock_params
+                    ).data(),
                 )
             typer.echo(f"Undeployed {len(live)} deployment(s) for agent '{agent}'.")
         else:
@@ -1655,7 +1660,12 @@ def _register_platform_commands(app: typer.Typer) -> None:
         #    Preserves the {agent}-ethos fileset. Only a not-found is swallowed;
         #    any other failure (403/409/500) propagates rather than being masked
         #    as "already absent" and marching on to a misleading recreate.
-        if _delete_agent_entity_if_present(client, agent_name=agent, workspace=workspace):
+        if _run_sdk(
+            "DELETE agent API",
+            lambda: _delete_agent_entity_if_present(
+                client, agent_name=agent, workspace=workspace, lock_params=lock_params
+            ),
+        ):
             typer.echo(f"Deleted agent entity '{agent}'.")
         else:
             typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
@@ -1672,7 +1682,8 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 registration=registration,
                 agent_config=agent_config,
                 workspace=workspace,
-                base_url=base_url,
+                client=client,
+                lock_params=lock_params,
             )
             typer.echo(f"Recreated agent '{agent}'.")
 
@@ -1680,7 +1691,9 @@ def _register_platform_commands(app: typer.Typer) -> None:
             stage = "deploy"
             resp = _run_sdk(
                 "POST agent API",
-                lambda: _json_from_response(client.create_deployment(workspace=workspace, body=deployment_request)),
+                lambda: _json_from_response(
+                    client.create_deployment(workspace=workspace, body=deployment_request, query_params=lock_params)
+                ),
             )
         except typer.Exit:
             typer.echo(
@@ -3576,7 +3589,8 @@ def _register_agent_from_validated_config(
     registration: AgentRegistration,
     agent_config: Path | None,
     workspace: str,
-    base_url: str,
+    client: AgentsClient,
+    lock_params: RedeployLockQueryParams | None = None,
 ) -> Any:
     """Register the agent entity and (for spec agents) upload its Ethos fileset.
 
@@ -3592,11 +3606,12 @@ def _register_agent_from_validated_config(
         payload["labels"] = labels
     if agent_config is not None:
         payload.update(config=config_dict, config_format=config_format)
-    client = _agents_client(base_url, workspace)
     resp = _run_sdk(
         "POST agent API",
         lambda: _json_from_response(
-            client.register_agent(workspace=workspace, body=RegisterAgentRequest.model_validate(payload))
+            client.register_agent(
+                workspace=workspace, body=RegisterAgentRequest.model_validate(payload), query_params=lock_params
+            )
         ),
     )
     if agent_config is not None and config_dict and config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT:
@@ -3617,7 +3632,8 @@ def _register_agent_from_validated_config(
                 _delete_agent_entity(
                     agent_name=name,
                     workspace=workspace,
-                    base_url=base_url,
+                    client=client,
+                    lock_params=lock_params,
                 )
             # ``typer.Exit`` subclasses ``Exception``, so this also covers
             # the exit raised by ``_run_sdk`` on an HTTP error.
@@ -3706,7 +3722,9 @@ def _upload_ethos_fileset(
         )
 
 
-def _delete_agent_entity(*, agent_name: str, workspace: str, base_url: str) -> None:
+def _delete_agent_entity(
+    *, agent_name: str, workspace: str, client: AgentsClient, lock_params: RedeployLockQueryParams | None = None
+) -> None:
     """Delete the agent entity, leaving the ``{agent}-ethos`` fileset in place.
 
     The fileset outlives the agent on purpose: it is the canonical home of
@@ -3715,14 +3733,15 @@ def _delete_agent_entity(*, agent_name: str, workspace: str, base_url: str) -> N
     Deleting the fileset here would destroy that durable contract, so the
     executable artifacts it also carries are left behind instead.
     """
-    client = _agents_client(base_url, workspace)
     _run_sdk(
         "DELETE agent API",
-        lambda: client.delete_agent(workspace=workspace, name=agent_name).data(),
+        lambda: client.delete_agent(workspace=workspace, name=agent_name, query_params=lock_params).data(),
     )
 
 
-def _delete_agent_entity_if_present(client: AgentsClient, *, agent_name: str, workspace: str) -> bool:
+def _delete_agent_entity_if_present(
+    client: AgentsClient, *, agent_name: str, workspace: str, lock_params: RedeployLockQueryParams | None = None
+) -> bool:
     """Delete the agent entity, treating an already-absent entity as success.
 
     Idempotent by catching ONLY a not-found (404) — every other failure
@@ -3734,7 +3753,7 @@ def _delete_agent_entity_if_present(client: AgentsClient, *, agent_name: str, wo
     the entity was already absent.
     """
     try:
-        client.delete_agent(workspace=workspace, name=agent_name).data()
+        client.delete_agent(workspace=workspace, name=agent_name, query_params=lock_params).data()
     except PluginNotFoundError:
         return False
     return True

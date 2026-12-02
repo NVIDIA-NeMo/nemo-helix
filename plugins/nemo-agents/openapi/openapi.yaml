@@ -69,6 +69,13 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: redeploy_lock_id
+        in: query
+        required: false
+        schema:
+          title: Redeploy Lock Id
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:
@@ -215,6 +222,13 @@ paths:
         schema:
           type: string
           title: Name
+      - name: redeploy_lock_id
+        in: query
+        required: false
+        schema:
+          title: Redeploy Lock Id
+          type: string
+          format: uuid
       responses:
         '204':
           description: Successful Response
@@ -525,6 +539,13 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: redeploy_lock_id
+        in: query
+        required: false
+        schema:
+          title: Redeploy Lock Id
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:
@@ -656,6 +677,13 @@ paths:
         schema:
           type: string
           title: Name
+      - name: redeploy_lock_id
+        in: query
+        required: false
+        schema:
+          title: Redeploy Lock Id
+          type: string
+          format: uuid
       responses:
         '204':
           description: Successful Response

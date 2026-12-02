@@ -21,6 +21,7 @@ from nemo_agents_plugin.agent_config import AgentConfig
 from nemo_agents_plugin.agent_config_formats import AgentConfigFormatError, validate_agent_config
 from nemo_agents_plugin.api.v2._perms import AgentPerms
 from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
+from nemo_agents_plugin.api.v2.redeploy_lock import require_redeploy_lock
 from nemo_agents_plugin.authz import scope
 from nemo_agents_plugin.context_schema import check_context_schema
 from nemo_agents_plugin.entities import (
@@ -157,10 +158,11 @@ async def register_agent(
     body: RegisterAgentRequest,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
     files_client: AsyncFilesClient = Depends(get_files_client),
+    redeploy_lock_id: UUID | None = None,
 ) -> Agent:
     """Register an agent: from a config, or of a plugin-managed agent type."""
     if body.plugin_managed_agent is not None:
-        return await _register_plugin_managed_agent(workspace, body, entity_client)
+        return await _register_plugin_managed_agent(workspace, body, entity_client, redeploy_lock_id)
 
     config = _validate_agent_config_for_register(body)
     _validate_run_declarations(body, config)
@@ -178,11 +180,11 @@ async def register_agent(
         post_run_actions=body.post_run_actions,
         reference=reference,
     )
-    return await _create_agent(agent, entity_client)
+    return await _create_agent(agent, entity_client, redeploy_lock_id)
 
 
 async def _register_plugin_managed_agent(
-    workspace: str, body: RegisterAgentRequest, entity_client: NemoEntitiesClient
+    workspace: str, body: RegisterAgentRequest, entity_client: NemoEntitiesClient, redeploy_lock_id: UUID | None
 ) -> Agent:
     """Store an agent of a plugin-managed type: its name and type, with no config of its own."""
     assert body.plugin_managed_agent is not None
@@ -213,7 +215,7 @@ async def _register_plugin_managed_agent(
         config_format=NEMO_AGENTS_SPEC_CONFIG_FORMAT,
         plugin_managed_agent=body.plugin_managed_agent,
     )
-    saved = await _create_agent(agent, entity_client)
+    saved = await _create_agent(agent, entity_client, redeploy_lock_id)
     return derive_agent_of_type(saved, type_cls)
 
 
@@ -240,7 +242,9 @@ async def _find_agent_of_type(type_id: str, *, workspace: str, entity_client: Ne
     return result.data[0] if result.data else None
 
 
-async def _create_agent(agent: Agent, entity_client: NemoEntitiesClient) -> Agent:
+async def _create_agent(agent: Agent, entity_client: NemoEntitiesClient, redeploy_lock_id: UUID | None) -> Agent:
+    if redeploy_lock_id is not None:
+        await require_redeploy_lock(entity_client, agent.workspace, agent.name, redeploy_lock_id)
     try:
         return await entity_client.create(agent)
     except NemoEntityConflictError as exc:
@@ -355,6 +359,7 @@ async def delete_agent(
     workspace: str,
     name: str,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    redeploy_lock_id: UUID | None = None,
 ) -> None:
     """Delete an agent by name.
 
@@ -363,9 +368,14 @@ async def delete_agent(
     before deleting the agent.
     """
     try:
-        _delete_target = await entity_client.get(Agent, name=name, workspace=workspace)
-    except NemoEntityNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"Agent '{name}' not found in workspace '{workspace}'.") from exc
+        target = await entity_client.get(Agent, name=name, workspace=workspace)
+    except NemoEntityNotFoundError:
+        target = None
+
+    # Resolve the immutable target before checking ownership so takeover cannot redirect the delete.
+    await require_redeploy_lock(entity_client, workspace, name, redeploy_lock_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{name}' not found in workspace '{workspace}'.")
 
     # Check for live deployments that would be orphaned by this deletion.
     try:
@@ -388,7 +398,7 @@ async def delete_agent(
         )
 
     try:
-        await entity_client.delete_by_id(Agent, _delete_target.id, expected_db_version=_delete_target.db_version)
+        await entity_client.delete_by_id(Agent, target.id, expected_db_version=target.db_version)
     except NemoEntityNotFoundError as exc:
         raise HTTPException(
             status_code=404,

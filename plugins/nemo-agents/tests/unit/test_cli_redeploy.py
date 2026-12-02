@@ -84,6 +84,7 @@ class _Recorder:
         self._create_agent_status = create_agent_status
         self.supports_locks = True
         self.locked = False
+        self.lock_id: str | None = None
         self.renewed = Event()
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -105,6 +106,7 @@ class _Recorder:
             if self.locked:
                 return httpx.Response(409, json={"detail": "Redeploy already in progress"})
             self.locked = True
+            self.lock_id = path.rsplit("/", 1)[1]
             return httpx.Response(204)
         if req.method == "PATCH" and "/redeploy-locks/" in path:
             self.renewed.set()
@@ -112,6 +114,8 @@ class _Recorder:
         if req.method == "DELETE" and "/redeploy-locks/" in path:
             self.locked = False
             return httpx.Response(204)
+        if req.method in {"DELETE", "POST"} and path.startswith("/apis/agents/v2/"):
+            assert req.url.params.get("redeploy_lock_id") == self.lock_id
         # GET /deployments (list, for auto-detect + live filter)
         if req.method == "GET" and path.endswith("/deployments"):
             return httpx.Response(200, json=_page(self.deployments))

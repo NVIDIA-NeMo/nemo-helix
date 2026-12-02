@@ -44,6 +44,7 @@ from nemo_helix_plugin.agents.types import (
     LogLine,
     PluginManagedAgentTypeInfo,
     PostRunActionInfo,
+    RedeployLockQueryParams,
     RegisterAgentRequest,
     SampleAgentStreamEvent,
 )
@@ -103,12 +104,20 @@ def _get_agent_on_conflict(body: RegisterAgentRequest, workspace: str | None) ->
 
 @post(_AGENTS, get_on_conflict=_get_agent_on_conflict)
 @abstractmethod
-def register_agent(*, workspace: str | None = None, body: RegisterAgentRequest, exist_ok: bool = False) -> Agent: ...
+def register_agent(
+    *,
+    workspace: str | None = None,
+    body: RegisterAgentRequest,
+    exist_ok: bool = False,
+    query_params: RedeployLockQueryParams | None = None,
+) -> Agent: ...
 
 
 @delete(f"{_AGENTS}/{{name}}")
 @abstractmethod
-def delete_agent(*, workspace: str | None = None, name: str) -> None: ...
+def delete_agent(
+    *, workspace: str | None = None, name: str, query_params: RedeployLockQueryParams | None = None
+) -> None: ...
 
 
 @put(f"{_AGENTS}/{{name}}/redeploy-locks/{{lock_id}}")
@@ -145,12 +154,19 @@ def list_deployments(
 
 @post(_DEPLOYMENTS)
 @abstractmethod
-def create_deployment(*, workspace: str | None = None, body: CreateAgentDeploymentRequest) -> AgentDeployment: ...
+def create_deployment(
+    *,
+    workspace: str | None = None,
+    body: CreateAgentDeploymentRequest,
+    query_params: RedeployLockQueryParams | None = None,
+) -> AgentDeployment: ...
 
 
 @delete(f"{_DEPLOYMENTS}/{{name}}")
 @abstractmethod
-def delete_deployment(*, workspace: str | None = None, name: str) -> None: ...
+def delete_deployment(
+    *, workspace: str | None = None, name: str, query_params: RedeployLockQueryParams | None = None
+) -> None: ...
 
 
 @get(f"{_PREFIX}/deployment-modes")

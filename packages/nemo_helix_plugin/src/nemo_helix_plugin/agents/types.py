@@ -767,6 +767,10 @@ AgentJobStatusResponse = HelixJobStatusResponse
 AgentJobLog = HelixJobLog
 
 
+class RedeployLockQueryParams(TypedDict):
+    redeploy_lock_id: str
+
+
 class ListAgentsQueryParams(TypedDict, total=False):
     page: NotRequired[int]
     page_size: NotRequired[int]

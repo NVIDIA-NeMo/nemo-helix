@@ -392,7 +392,7 @@ Omit `--name` to generate a new name. To reuse a name, the CLI waits for the old
 `--timeout` applies separately to deletion and startup (300 seconds each by default). `--no-wait` skips
 only the startup wait. If deletion times out, the agent stays registered. Once the deployment is gone, run the printed recovery command.
 
-Run one redeploy per agent per workspace. Servers with locking reject overlapping redeploys before teardown.
+Run one redeploy per agent per workspace. While a redeploy holds the lock, competing redeploy, delete, and undeploy requests return HTTP 409.
 If the CLI crashes, its lock expires after 60 seconds without renewal. For failures after teardown,
 follow the recovery command the CLI prints.
 
