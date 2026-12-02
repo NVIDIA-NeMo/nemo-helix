@@ -692,6 +692,13 @@ target "nhx-studio-ui" {
   cache-from = maybe_registry_cache_from("nhx-studio-ui")
 }
 
+target "nhx-plugin-ui" {
+  inherits   = ["nhx-studio-ui"]
+  target     = "plugin-artifacts"
+  cache-to   = maybe_registry_cache_to("nhx-plugin-ui")
+  cache-from = maybe_registry_cache_from("nhx-plugin-ui")
+}
+
 target "nhx-gpu-base" {
   target     = "nhx-gpu-base"
   context    = "."
@@ -760,6 +767,7 @@ target "nhx-api-docker" {
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
+    nhx-plugin-ui             = "target:nhx-plugin-ui"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
@@ -788,6 +796,7 @@ target "nhx-agents-deepagents-e2e-docker" {
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
+    nhx-plugin-ui             = "target:nhx-plugin-ui"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
