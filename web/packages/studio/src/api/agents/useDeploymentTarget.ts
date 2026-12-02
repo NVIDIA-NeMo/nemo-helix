@@ -128,10 +128,18 @@ export const useDeploymentTarget = (
     [imageSources, hasDefaultImage]
   );
 
+  const resolveMode = useCallback(
+    (requested: DeploymentMode) =>
+      modes.includes(requested) ? requested : (modes[0] ?? requested),
+    [modes]
+  );
+
   const blocksSubmit = useCallback(
     (mode: DeploymentMode) =>
-      isLoading || discoveryError !== null || (mode !== 'subprocess' && isAgentLoading),
-    [isLoading, discoveryError, isAgentLoading]
+      isLoading ||
+      discoveryError !== null ||
+      (resolveMode(mode) !== 'subprocess' && isAgentLoading),
+    [isLoading, discoveryError, isAgentLoading, resolveMode]
   );
 
   const plan = useCallback(
@@ -141,7 +149,7 @@ export const useDeploymentTarget = (
       image,
       registry,
     }: DeploymentTargetFormData): DeploymentPlan => {
-      const mode = modes.includes(deploymentMode) ? deploymentMode : (modes[0] ?? deploymentMode);
+      const mode = resolveMode(deploymentMode);
       if (mode === 'subprocess') return { mode, buildImage: false };
       const source = resolveImageSource(mode, imageSource);
       if (source === 'build') {
@@ -152,10 +160,11 @@ export const useDeploymentTarget = (
           ...(mode === 'k8s' && pushTo ? { registry: pushTo } : {}),
         };
       }
-      const tag = source === 'latest' ? latestImage : image.trim();
+      const latest = mode === 'k8s' ? (lastBuild.published ?? latestImage) : latestImage;
+      const tag = source === 'latest' ? latest : image.trim();
       return { mode, buildImage: false, ...(tag ? { image: tag } : {}) };
     },
-    [modes, resolveImageSource, latestImage]
+    [resolveMode, resolveImageSource, latestImage, lastBuild.published]
   );
 
   return {
