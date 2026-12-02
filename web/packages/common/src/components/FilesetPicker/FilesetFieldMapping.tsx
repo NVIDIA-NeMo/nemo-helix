@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type {
-  FieldMapping,
-  SampleRow,
+import {
+  type FieldMapping,
+  getColumnPreview,
+  isPartialColumn,
+  type SampleRow,
 } from '@nemo/common/src/components/FilesetPicker/fieldMapping';
-import type { FC, ReactNode } from 'react';
+import { FormField, Select, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
+import { type FC, type ReactNode, useState } from 'react';
 
 export interface FilesetFieldMappingProps {
   /** A file is chosen and the form declares required columns (from useFieldMapping). Inactive renders nothing. */
@@ -25,4 +28,136 @@ export interface FilesetFieldMappingProps {
   onChange: (requiredColumn: string, sourceColumn: string) => void;
 }
 
-export const FilesetFieldMapping: FC<FilesetFieldMappingProps> = () => null;
+/** Value of the disabled placeholder option. It never equals a column, so it is never selected. */
+const PLACEHOLDER_VALUE = '\u0000placeholder';
+
+/** The first row's value of `column`, for a tooltip. */
+const ColumnPreview: FC<{ rows: readonly SampleRow[] | undefined; column: string }> = ({
+  rows,
+  column,
+}) => {
+  const { heading, text } = getColumnPreview(rows ?? [], column);
+  return (
+    <Stack gap="density-xxs" className="max-w-[320px]">
+      <Text kind="label/semibold/sm">{heading}</Text>
+      <Text kind="body/regular/sm" className="break-words">
+        {text}
+      </Text>
+    </Stack>
+  );
+};
+
+type FieldProps = Omit<
+  FilesetFieldMappingProps,
+  'active' | 'title' | 'helpText' | 'requiredColumns' | 'mapping'
+> & { requiredColumn: string; sourceColumn: string | undefined };
+
+const MappingField: FC<FieldProps> = ({
+  requiredColumn,
+  sourceColumn,
+  columns,
+  rows,
+  isLoadingRows,
+  onChange,
+}) => {
+  const [open, setOpen] = useState(false);
+  // The option the pointer or keyboard is on, whose preview shows.
+  const [previewed, setPreviewed] = useState<string | null>(null);
+
+  const items =
+    columns.length > 0
+      ? columns.map((column) => ({
+          value: column,
+          children: (
+            <Tooltip
+              side="right"
+              open={previewed === column}
+              slotContent={<ColumnPreview rows={rows} column={column} />}
+            >
+              <span>{`dataset.${column}`}</span>
+            </Tooltip>
+          ),
+          attributes: {
+            SelectItem: {
+              onFocus: () => setPreviewed(column),
+              onBlur: () => setPreviewed(null),
+              onPointerEnter: () => setPreviewed(column),
+              onPointerLeave: () => setPreviewed(null),
+            },
+          },
+        }))
+      : [
+          {
+            value: PLACEHOLDER_VALUE,
+            disabled: true,
+            children: isLoadingRows ? 'Loading columns\u2026' : 'No columns detected',
+          },
+        ];
+
+  return (
+    <FormField
+      slotLabel={
+        <>
+          <span className="sr-only">Source column for </span>
+          {requiredColumn}
+        </>
+      }
+      slotHelp={
+        sourceColumn && rows && isPartialColumn(rows, sourceColumn)
+          ? "Some sampled rows don't have this column. Choose a column that every row has."
+          : undefined
+      }
+    >
+      <Tooltip
+        disabled={open || !sourceColumn}
+        slotContent={sourceColumn && <ColumnPreview rows={rows} column={sourceColumn} />}
+      >
+        <Select
+          items={items}
+          value={sourceColumn ?? ''}
+          onValueChange={(column: string) => onChange(requiredColumn, column)}
+          onOpenChange={(next) => {
+            setOpen(next);
+            setPreviewed(null);
+          }}
+          placeholder="Select a column"
+        />
+      </Tooltip>
+    </FormField>
+  );
+};
+
+/**
+ * Lets the user pick which file column feeds each column the form requires. Renders what
+ * `useFieldMapping` reports and leaves the mapping to its owner.
+ */
+export const FilesetFieldMapping: FC<FilesetFieldMappingProps> = ({
+  active,
+  title,
+  helpText,
+  requiredColumns,
+  mapping,
+  ...fieldProps
+}) => {
+  if (!active) {
+    return null;
+  }
+  return (
+    <Stack gap="density-md">
+      <Stack gap="density-xxs">
+        <Text kind="label/bold/md">{title}</Text>
+        <Text kind="body/regular/sm" className="text-secondary">
+          {helpText}
+        </Text>
+      </Stack>
+      {requiredColumns.map((requiredColumn) => (
+        <MappingField
+          key={requiredColumn}
+          requiredColumn={requiredColumn}
+          sourceColumn={mapping[requiredColumn]}
+          {...fieldProps}
+        />
+      ))}
+    </Stack>
+  );
+};
