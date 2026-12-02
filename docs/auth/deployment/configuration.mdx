@@ -42,7 +42,7 @@ auth:
 
 The binding is created by `platform-seed`, not by auth service startup alone. Helm deployments run the platform-seed Job by default. For source installs, set `platform.seed_on_startup: true`, export `NHX_SEED_ON_STARTUP=true` before `nemo services run`, or run `uv run python -m nhx.platform_seed` after services are healthy. If platform seed has not run, `admin_email` users can authenticate but still receive `403 Forbidden` because their HelixAdmin binding does not exist.
 
-Platform seed also creates the default wildcard workspace bindings: `Editor` on the default workspace, `Viewer` on `system`, and `WorkspaceCreator` on `system`. That last binding is what preserves open workspace creation by default. Remove or replace it if you want workspace creation restricted to designated users or groups.
+Platform seed also creates the default wildcard workspace bindings: `Editor` on the default workspace, `Viewer` on `system`, and `WorkspaceCreator` on `system`. The `WorkspaceCreator` binding is what preserves open workspace creation by default. Remove or replace it if you want workspace creation restricted to designated users or groups. The `Viewer` binding also gates cross-workspace list routes (`/workspaces/-/...`) for direct callers: if you revoke it, users without the list permissions in `system` receive `403` on those lists, including `nemo ... --workspace -`.
 
 This page covers the auth-specific configuration fields you need to enable and operate authorization. Auth-related values are found under `platformConfig.auth` in the values file.
 

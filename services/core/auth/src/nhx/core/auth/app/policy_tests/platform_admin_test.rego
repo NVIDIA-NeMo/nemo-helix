@@ -48,6 +48,8 @@ platform_admin_test_data := {
         "workspace2": {}
     },
     "principals": {
+        # Mirrors the platform seed: wildcard Viewer on "system" (see seeding.py)
+        "*": {"workspaces": {"system": ["Viewer"]}},
         "platform-admin@example.com": {
             "workspaces": {
                 "system": ["HelixAdmin"]

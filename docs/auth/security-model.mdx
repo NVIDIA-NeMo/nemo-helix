@@ -213,8 +213,17 @@ requirements explicitly. Bundle construction and the embedded policy loader requ
 explicit contracts and reject endpoint permission shorthand. They never convert
 legacy declarations or fill in a missing branch.
 
-Cross-workspace GET/HEAD requests using workspace `-` retain the existing route
-admission behavior and required actor permissions. Collection handlers are
+Cross-workspace GET/HEAD requests using workspace `-` require a direct caller (a
+user or a service principal) to hold the route's declared permissions in the
+`system` workspace, as workspace-less routes do. The seeded wildcard `Viewer`
+binding on `system` grants the core list permissions to every authenticated user.
+Seeding recreates the binding if it is deleted, but keeps it if an operator revokes
+it; with it revoked, direct callers without those permissions in `system` receive
+`403` on cross-workspace lists. Service principals without explicit bindings in
+`system` default to `ServiceSystem`. Delegated requests keep the existing
+admission behavior: they are admitted when the route's delegated actor permissions
+(empty on the core list routes) are met, whatever the represented user holds in
+`system`. Collection handlers are
 responsible for filtering rows and totals by the represented user's accessible
 workspaces. The route authorization decision does not verify that filtering.
 Mutations retain their permission checks; a service's grants cannot supply the

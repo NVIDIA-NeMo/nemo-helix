@@ -192,7 +192,10 @@ req_has_permissions if {
 	count(req_permissions) > 0
 }
 
-# Allow cross-workspace LIST operations with "-" wildcard workspace
+# Allow cross-workspace LIST operations with "-" wildcard workspace.
+# "-" is not a real workspace, so no principal has role bindings on it. Like workspace-less
+# endpoints, the route's declared permissions are checked against the "system" workspace
+# (see wildcard_list_permitted). Handlers still filter the result to the caller's workspaces.
 allow_request if {
 	applicable_principals := get_route_principals
 	count(applicable_principals) > 0
@@ -208,6 +211,23 @@ allow_request if {
 	workspace_scan != ""
 	workspace := workspace_scan
 	workspace == "-"
+
+	wildcard_list_permitted
+}
+
+# Delegated requests skip the "system" check. They are gated only by selected_route_permissions_passed:
+# a non-empty subject and the route's delegated actor_perms in "-" (empty on the core list routes).
+# Subject permissions are deliberately not checked against "-".
+wildcard_list_permitted if {
+	extract_on_behalf_of_principal_id != ""
+}
+
+# Direct callers (users and service principals) must hold the route's declared permissions in the
+# "system" workspace. Service principals without explicit bindings there default to ServiceSystem
+# ("*"), and the seeded wildcard Viewer binding on "system" covers the core list permissions.
+wildcard_list_permitted if {
+	extract_on_behalf_of_principal_id == ""
+	route_permissions_satisfied("system")
 }
 
 # Allow if endpoint explicitly has no required permissions

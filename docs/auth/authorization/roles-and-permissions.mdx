@@ -179,7 +179,7 @@ NeMo Helix automatically provisions wildcard bindings on built-in workspaces:
 | Workspace | Wildcard Role | Effect |
 |-----------|--------------|--------|
 | `default` | Editor for `*` | All authenticated users can create and manage resources |
-| `system` | Viewer for `*` | All authenticated users have read-only access to system resources |
+| `system` | Viewer for `*` | All authenticated users have read-only access to system resources and can list across workspaces (`-`); if it is revoked, direct callers without the list permissions in `system` get `403` on those lists, while delegated requests are unaffected |
 | `system` | WorkspaceCreator for `*` | All authenticated users can create workspaces until operators rebind the role |
 
 ## Admin Protection
