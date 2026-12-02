@@ -1242,7 +1242,9 @@ jobs:
       - name: Pull Intake ClickHouse image
         run: |
           image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
-          docker pull "${image}"
+          # Best effort: if this pull fails, the tests that need ClickHouse pull it themselves, and the
+          # other tests still run.
+          docker pull "${image}" || echo "::warning::Could not pre-pull ${image}; ClickHouse tests will pull it."
         shell: bash
       - name: Run integration tests
         run: make test-integration-ci
@@ -1338,7 +1340,9 @@ jobs:
       - name: Pull Intake ClickHouse image
         run: |
           image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
-          docker pull "${image}"
+          # Best effort: if this pull fails, the tests that need ClickHouse pull it themselves, and the
+          # other tests still run.
+          docker pull "${image}" || echo "::warning::Could not pre-pull ${image}; ClickHouse tests will pull it."
         shell: bash
       - name: Run evaluator integration tests
         run: >-
