@@ -115,7 +115,9 @@ class TestProbeToolCalling:
 
     def test_does_not_raise_on_a_transport_error(self):
         """An exception here would discard a pair whose default already passed."""
-        gateway = _Gateway(tool=NemoTransportError(httpx.ConnectError("refused", request=httpx.Request("POST", PROBE_URL))))
+        gateway = _Gateway(
+            tool=NemoTransportError(httpx.ConnectError("refused", request=httpx.Request("POST", PROBE_URL)))
+        )
         assert _probe_tool_calling(cast(InferenceGatewayClient, gateway), "default", "default/model") is False
 
     def test_asks_with_a_tool_only_question(self):
