@@ -127,6 +127,7 @@ _SERVER_TYPE_KEYS = ("responses_api_agents", "responses_api_models", "resources_
 _CUSTOM_SERVER_SUBDIRS = (CUSTOM_RESOURCES_SERVER_SUBDIR, CUSTOM_AGENT_SUBDIR, CUSTOM_ENVIRONMENT_SERVER_SUBDIR)
 COMPONENT_VENV_DIRNAME = ".venv"
 COMPONENT_VENV_ROOT_SUBDIR = "gym_venvs"
+UV_CACHE_FALLBACK_SUBDIR = "uv_cache"
 UV_OFFLINE_ENV_KEY = "UV_OFFLINE"
 #: Set by an evaluation that wants each failed rollout back as Gym's failure row (``_ng_failure_class`` and
 #: the ``_ng_failure_*`` fields) instead of an error that fails every rollout in the batch. Off unless
@@ -888,6 +889,34 @@ def _container_gym_venv() -> Path | None:
     return None
 
 
+def _is_writable_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        return access(path, os.W_OK)
+    except OSError:
+        return False
+
+
+def _ensure_writable_uv_dirs(global_config: dict[str, Any], work_path: str) -> None:
+    """Move Gym's uv venv root and uv cache under ``work_path`` when this uid cannot write them.
+
+    The image bakes both as root, but a sandbox platform may force a non-root uid (OpenShift
+    SCCs do). Gym then fails the first time it builds a component venv or touches the cache.
+    A writable location is left as is.
+    """
+    venv_root = global_config.get(UV_VENV_DIR_KEY)
+    if venv_root:
+        _writable_component_venv_root(venv_root, work_path, global_config)
+    cache_dir = global_config.get(UV_CACHE_DIR_KEY)
+    if cache_dir and not _is_writable_dir(Path(cache_dir)):
+        # ponytail: the fallback starts empty, so the image's warm cache is not reused and
+        # packages download again. Upgrade path: seed it from the baked cache.
+        fallback = Path(work_path, UV_CACHE_FALLBACK_SUBDIR)
+        fallback.mkdir(parents=True, exist_ok=True)
+        global_config[UV_CACHE_DIR_KEY] = str(fallback)
+        print(f"gym-host: {cache_dir} is read-only; the uv cache lives under {fallback}", flush=True)
+
+
 def _writable_component_venv_root(configured_root: str, work_path: str, global_config: dict[str, Any]) -> Path:
     """Return a venv root this host may write under, mirroring the image's baked venvs if needed.
 
@@ -896,12 +925,7 @@ def _writable_component_venv_root(configured_root: str, work_path: str, global_c
     entries are linked into the writable root so ``skip_venv_if_present`` still finds them.
     """
     root = Path(configured_root)
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-        writable = access(root, os.W_OK)
-    except OSError:
-        writable = False
-    if writable:
+    if _is_writable_dir(root):
         return root
 
     mirrored_root = Path(work_path, COMPONENT_VENV_ROOT_SUBDIR)
@@ -1195,6 +1219,7 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         environment_package,
         os.environ.get("NHX_WORK_PATH", "/job/work"),
     )
+    _ensure_writable_uv_dirs(global_config, os.environ.get("NHX_WORK_PATH", "/job/work"))
     # After the wheelhouse is on PYTHONPATH and before Gym builds anything.
     _link_wheels_v1_component_venvs(
         environment_package,

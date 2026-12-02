@@ -2712,6 +2712,40 @@ def test_a_read_only_venv_root_is_mirrored_into_the_work_mount(tmp_path, monkeyp
     assert linked.is_symlink() and linked.resolve() == container_venv.resolve()
 
 
+def test_read_only_uv_dirs_move_under_work_for_every_package_format(tmp_path, monkeypatch):
+    """A non-root sandbox cannot write the image's root-owned venv root or uv cache, native-v1 included."""
+    image_root = tmp_path / "opt-gym_venvs"
+    baked = image_root / "resources_servers" / "mcqa"
+    baked.mkdir(parents=True)
+    image_cache = tmp_path / "uv-cache"
+    image_cache.mkdir()
+    read_only = {str(image_root), str(image_cache)}
+    real_access = runtime.os.access
+    monkeypatch.setattr(
+        runtime, "access", lambda path, mode: False if str(path) in read_only else real_access(path, mode)
+    )
+    work = tmp_path / "work"
+    config = {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
+
+    runtime._ensure_writable_uv_dirs(config, str(work))
+
+    mirrored_root = work / runtime.COMPONENT_VENV_ROOT_SUBDIR
+    assert config[runtime.UV_VENV_DIR_KEY] == str(mirrored_root)
+    assert (mirrored_root / "resources_servers" / "mcqa").resolve() == baked.resolve()
+    assert config[runtime.UV_CACHE_DIR_KEY] == str(work / runtime.UV_CACHE_FALLBACK_SUBDIR)
+    assert Path(config[runtime.UV_CACHE_DIR_KEY]).is_dir()
+
+    # Writable locations, as on a root-run host, are left alone.
+    read_only.clear()
+    writable = {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
+    runtime._ensure_writable_uv_dirs(writable, str(work))
+    assert writable == {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
+    # Unset keys stay unset, so Gym keeps its own defaults.
+    unset: dict[str, str] = {}
+    runtime._ensure_writable_uv_dirs(unset, str(work))
+    assert unset == {}
+
+
 def _extras_only_wheels_package(tmp_path, monkeypatch):
     """A wheels-v1 package that adds wheels for the image's built-in servers and declares no component."""
     import yaml
