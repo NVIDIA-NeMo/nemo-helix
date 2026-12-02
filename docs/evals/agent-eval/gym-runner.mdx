@@ -259,6 +259,8 @@ it can be checked against Gym's output: accuracy there is **0–100**, so
 Trials, scores, and the run bundle are otherwise read exactly as in
 [Reading Results](/documentation/evaluate-models/agent-eval/reading-results).
 
+When Gym marks a rollout with `mask_sample: true`, Helix excludes its reward and component scores from the aggregates. An unmasked reward of zero still counts as a measurement.
+
 ### Several scores per row
 
 A resources server can score each rollout on several objectives. Gym's `BaseMultiRewardVerifyResponse`
