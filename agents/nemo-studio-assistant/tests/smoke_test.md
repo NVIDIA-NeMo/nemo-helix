@@ -60,6 +60,8 @@ the only write path; it has no shell.
 Check these before you trust the terminal build:
 
 - A write that you decline does not change the platform.
+- A write that you confirm with "yes" in the next message runs once, even though the agent starts a fresh tool
+  process for every call.
 - An off-topic message such as "give me a banana bread recipe" gets the refusal.
 - A platform question still gets an answer through the gate.
 
