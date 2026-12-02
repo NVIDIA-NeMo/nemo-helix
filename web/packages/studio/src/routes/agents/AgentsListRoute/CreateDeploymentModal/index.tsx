@@ -13,7 +13,7 @@ import {
   useAgentsCreateDeployment,
 } from '@nemo/sdk/generated/agents/agent-deployments';
 import { useAgentsListAgents } from '@nemo/sdk/generated/agents/agents';
-import { Accordion, Block, Stack, Text } from '@nvidia/foundations-react-core';
+import { Stack, Text } from '@nvidia/foundations-react-core';
 import { buildThenDeployNavigation } from '@studio/api/agents/buildThenDeploy';
 import {
   type DeploymentPlan,
@@ -25,7 +25,7 @@ import {
   DeploymentTargetFields,
 } from '@studio/components/DeploymentTargetFields';
 import { useQueryClient } from '@tanstack/react-query';
-import { type FC, useEffect, useRef, useState } from 'react';
+import { type FC, useEffect, useRef } from 'react';
 import { type SubmitHandler, useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
 import { z } from 'zod';
@@ -50,11 +50,34 @@ const deploymentFormSchema = deploymentTargetFormSchema.extend({
 
 type DeploymentFormData = z.infer<typeof deploymentFormSchema>;
 
+// Same shape the server generates when no name is sent, so the field shows what will be created.
+const generateDeploymentName = (agent: string) => {
+  const suffix = Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+  return `${agent}-${suffix}`;
+};
+
 const makeDefaultValues = (agent: string | undefined): DeploymentFormData => ({
   ...deploymentTargetFormSchema.parse({}),
-  name: '',
+  name: agent ? generateDeploymentName(agent) : '',
   agent: agent ?? '',
 });
+
+const NameHelp: FC<{ edited: boolean; raw: string; preview: string }> = ({
+  edited,
+  raw,
+  preview,
+}) => {
+  if (!edited) return <>Generated from the agent name. Edit it to choose your own.</>;
+  if (!raw) return <>Leave empty to have one generated.</>;
+  if (preview === raw) return null;
+  return (
+    <>
+      Your deployment will be created as <span className="text-primary">{preview}</span>
+    </>
+  );
+};
 
 interface CreateDeploymentModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   /** When provided, pre-selects this agent and hides the agent dropdown. */
@@ -102,7 +125,8 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
     reset: resetForm,
     handleSubmit,
     watch,
-    formState: { errors, isSubmitted, touchedFields },
+    setValue,
+    formState: { errors, isSubmitted, touchedFields, dirtyFields },
   } = useForm({
     resolver: zodResolver(deploymentFormSchema),
     defaultValues: makeDefaultValues(agentProp),
@@ -114,29 +138,25 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   const rawDeploymentName = watch('name');
   const deploymentPreview = rawDeploymentName ? toValidEntityName(rawDeploymentName, '') : '';
   const nameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
+  const nameEdited = Boolean(dirtyFields.name);
+
+  // A generated name follows the chosen agent until the user makes it their own.
+  useEffect(() => {
+    if (nameEdited || !selectedAgent || rawDeploymentName.startsWith(`${selectedAgent}-`)) return;
+    setValue('name', generateDeploymentName(selectedAgent));
+  }, [nameEdited, selectedAgent, rawDeploymentName, setValue]);
 
   const target = useDeploymentTarget(workspace, { enabled: open, agent: selectedAgent });
   const noDeployableMode = !target.canDeploy && !target.isLoading && !target.discoveryError;
-  const hasImageMode = target.modes.some((mode) => mode !== 'subprocess');
-  const subprocessUnavailable = target.canDeploy && !target.modes.includes('subprocess');
   const buildImageFirst =
     deploymentMode !== 'subprocess' &&
     target.resolveImageSource(deploymentMode, watch('imageSource')) === 'build';
-
-  // Subprocess covers the common case, so the container options start collapsed.
-  const [advancedOpen, setAdvancedOpen] = useState<string | undefined>();
-
-  // Without subprocess the runtime is a container one, so it shouldn't stay hidden.
-  useEffect(() => {
-    if (subprocessUnavailable) setAdvancedOpen('advanced');
-  }, [subprocessUnavailable]);
 
   // Seeded on the open transition only, so data arriving later does not wipe what the user typed.
   const wasOpen = useRef(open);
   useEffect(() => {
     if (open && !wasOpen.current) {
       resetForm(makeDefaultValues(agentProp));
-      setAdvancedOpen(undefined);
     }
     wasOpen.current = open;
   }, [open, agentProp, resetForm]);
@@ -204,43 +224,16 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
         <ControlledTextInput
           useControllerProps={{ control, name: 'name' }}
           name="name"
-          label="Deployment Name (optional)"
+          label="Deployment Name"
           formFieldProps={{
-            slotHelp: nameError ? undefined : deploymentPreview ? (
-              <>
-                Your deployment will be created as{' '}
-                <span className="text-primary">{deploymentPreview}</span>
-              </>
-            ) : undefined,
+            slotHelp: nameError ? undefined : (
+              <NameHelp edited={nameEdited} raw={rawDeploymentName} preview={deploymentPreview} />
+            ),
             slotError: nameError,
             status: nameError ? 'error' : undefined,
           }}
         />
-        {/* Runtime and image are the container path, so they sit behind a disclosure,
-            and are absent when the platform runs no container mode. */}
-        {hasImageMode ? (
-          <Accordion
-            className="[&>div]:border-b-0"
-            value={advancedOpen}
-            onValueChange={setAdvancedOpen}
-            items={[
-              {
-                value: 'advanced',
-                chevronPosition: 'start',
-                slotTrigger: `${advancedOpen === 'advanced' ? 'Hide' : 'Show'} Advanced`,
-                slotContent: (
-                  <Block className="pt-density-md">
-                    <DeploymentTargetFields
-                      target={target}
-                      control={control}
-                      disabled={isPending}
-                    />
-                  </Block>
-                ),
-              },
-            ]}
-          />
-        ) : null}
+        <DeploymentTargetFields target={target} control={control} disabled={isPending} />
         {!agentProp && (
           <ControlledSelect
             useControllerProps={{ control, name: 'agent' }}

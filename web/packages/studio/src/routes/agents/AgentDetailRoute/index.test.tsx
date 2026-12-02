@@ -197,7 +197,6 @@ describe('AgentDetailRoute', () => {
     await user.click(await screen.findByRole('tab', { name: 'Deployment' }));
     await user.click(screen.getAllByRole('button', { name: /^Deploy$/ })[0]);
     const dialog = await screen.findByRole('dialog', { name: 'Deploy Agent' });
-    await user.click(await within(dialog).findByText(/Show Advanced/));
     await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
     await user.click(await screen.findByRole('option', { name: 'Docker' }));
 
@@ -212,6 +211,7 @@ describe('AgentDetailRoute', () => {
     await waitFor(() =>
       expect(body).toEqual({
         agent: agentName,
+        name: expect.stringMatching(new RegExp(`^${agentName}-[0-9a-f]{8}$`)),
         deployment_mode: 'docker',
         image: BUILT_IMAGE,
       })

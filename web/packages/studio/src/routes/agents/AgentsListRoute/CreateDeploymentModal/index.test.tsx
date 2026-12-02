@@ -55,6 +55,8 @@ const captureCreate = (): { body?: CapturedDeployment } => {
   return captured;
 };
 
+const GENERATED_NAME = expect.stringMatching(new RegExp(`^${agent}-[0-9a-f]{8}$`));
+
 const PACKAGED_IMAGE = 'nemo-agents/default/my-agent:1.0';
 
 const getDeploymentDialog = async (): Promise<HTMLDialogElement> => {
@@ -66,18 +68,44 @@ const getDeploymentDialog = async (): Promise<HTMLDialogElement> => {
 };
 
 describe('CreateDeploymentModal', () => {
-  it('creates a deployment without a name when the optional field is empty', async () => {
+  it('leaves the name to the server when the field is cleared', async () => {
     const user = userEvent.setup();
     const captured = captureCreate();
     renderModal();
 
     const dialog = await getDeploymentDialog();
+    await user.clear(within(dialog).getByRole('textbox', { name: /Deployment Name/ }));
+    expect(within(dialog).getByText('Leave empty to have one generated.')).toBeInTheDocument();
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Deploy' })).toBeEnabled()
     );
     await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
     await waitFor(() => expect(captured.body).toEqual({ agent, deployment_mode: 'subprocess' }));
+  });
+
+  it('prefills the name the server would generate', async () => {
+    const user = userEvent.setup();
+    const captured = captureCreate();
+    renderModal();
+
+    const dialog = await getDeploymentDialog();
+    const name = within(dialog).getByRole('textbox', { name: /Deployment Name/ });
+    expect((name as HTMLInputElement).value).toMatch(new RegExp(`^${agent}-[0-9a-f]{8}$`));
+    expect(within(dialog).getByText(/Generated from the agent name/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Deploy' })).toBeEnabled()
+    );
+    const generated = (name as HTMLInputElement).value;
+    await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    await waitFor(() =>
+      expect(captured.body).toEqual({
+        agent,
+        name: generated,
+        deployment_mode: 'subprocess',
+      })
+    );
   });
 
   it.each([
@@ -89,6 +117,7 @@ describe('CreateDeploymentModal', () => {
     renderModal();
 
     const dialog = await getDeploymentDialog();
+    await user.clear(within(dialog).getByRole('textbox', { name: /Deployment Name/ }));
     await user.type(within(dialog).getByRole('textbox', { name: /Deployment Name/ }), name);
 
     expect(await within(dialog).findByText(sanitized)).toBeInTheDocument();
@@ -118,25 +147,21 @@ describe('CreateDeploymentModal', () => {
     await waitFor(() =>
       expect(captured.body).toEqual({
         agent,
+        name: GENERATED_NAME,
         deployment_mode: 'docker',
         image: 'nvcr.io/example/nemo-studio-assistant:poc',
       })
     );
   });
 
-  it('keeps container options out of the way until asked for', async () => {
-    const user = userEvent.setup();
+  it('shows the runtime up front, defaulting to subprocess', async () => {
     renderModal();
 
     const dialog = await getDeploymentDialog();
+    const runtime = await within(dialog).findByRole('combobox', { name: 'Runtime' });
 
-    // The accordion hides its content rather than unmounting it, so this is about
-    // what the user can see, not what React rendered.
-    expect(await within(dialog).findByRole('combobox', { name: 'Runtime' })).not.toBeVisible();
-
-    await user.click(within(dialog).getByText(/Show Advanced/));
-
-    expect(within(dialog).getByRole('combobox', { name: 'Runtime' })).toBeVisible();
+    expect(runtime).toBeVisible();
+    expect(runtime).toHaveTextContent('Subprocess');
   });
 
   it("surfaces the server's refusal when no image resolves", async () => {
@@ -195,7 +220,12 @@ describe('CreateDeploymentModal', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
       await waitFor(() =>
-        expect(captured.body).toEqual({ agent, deployment_mode: 'k8s', image: PACKAGED_IMAGE })
+        expect(captured.body).toEqual({
+          agent,
+          name: GENERATED_NAME,
+          deployment_mode: 'k8s',
+          image: PACKAGED_IMAGE,
+        })
       );
     });
 
@@ -237,7 +267,9 @@ describe('CreateDeploymentModal', () => {
       expect(runtime).toBeVisible();
       await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
-      await waitFor(() => expect(captured.body).toEqual({ agent, deployment_mode: 'k8s' }));
+      await waitFor(() =>
+        expect(captured.body).toEqual({ agent, name: GENERATED_NAME, deployment_mode: 'k8s' })
+      );
     });
 
     it('does not offer subprocess', async () => {
@@ -316,6 +348,7 @@ describe('CreateDeploymentModal', () => {
       renderOnRoutes();
 
       const dialog = await getDeploymentDialog();
+      await user.clear(within(dialog).getByRole('textbox', { name: /Deployment Name/ }));
       await user.type(within(dialog).getByRole('textbox', { name: /Deployment Name/ }), 'prod');
       await chooseDocker(dialog, user);
       const buildAndDeploy = await within(dialog).findByRole('button', {
@@ -379,7 +412,12 @@ describe('CreateDeploymentModal', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
       await waitFor(() =>
-        expect(captured.body).toEqual({ agent, deployment_mode: 'docker', image: PACKAGED_IMAGE })
+        expect(captured.body).toEqual({
+          agent,
+          name: GENERATED_NAME,
+          deployment_mode: 'docker',
+          image: PACKAGED_IMAGE,
+        })
       );
     });
 
@@ -389,6 +427,7 @@ describe('CreateDeploymentModal', () => {
       renderOnRoutes();
 
       const dialog = await getDeploymentDialog();
+      await user.clear(within(dialog).getByRole('textbox', { name: /Deployment Name/ }));
       await user.type(within(dialog).getByRole('textbox', { name: /Deployment Name/ }), 'prod');
       await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
       await user.click(await screen.findByRole('option', { name: 'Kubernetes' }));
