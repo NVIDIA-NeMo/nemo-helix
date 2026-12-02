@@ -2207,12 +2207,17 @@ def get_user_limit(
 ) -> None:
     """Get a user's concurrency limit override."""
     state: CLIContext = ctx.obj
+    resolved_output_format = state.get_output_format(output_format)
+    if handle_client_code_generation(
+        JobsClient, "get_user_concurrency_limit", {"user_id": user_id}, resolved_output_format, state
+    ):
+        return
     _, jobs_client = _jobs_client_from_state(state)
     result = jobs_client.get_user_concurrency_limit(user_id=user_id).data()
     format_output(
         result,
         is_list=False,
-        output_format=state.get_output_format(output_format),
+        output_format=resolved_output_format,
         no_truncate=state.get_no_truncate(),
         timestamp_format=state.get_timestamp_format(),
     )
@@ -2233,6 +2238,15 @@ def list_user_limits(
     state: CLIContext = ctx.obj
     resolved_output_format = state.get_output_format(output_format)
     query_params = cast(ListUserConcurrencyLimitsQueryParams, build_kwargs(page=page, page_size=page_size))
+    if handle_client_code_generation(
+        JobsClient,
+        "list_user_concurrency_limits",
+        {"query_params": query_params or None},
+        resolved_output_format,
+        state,
+        result="all-pages" if all_pages else "list",
+    ):
+        return
     _, jobs_client = _jobs_client_from_state(state)
     response = jobs_client.list_user_concurrency_limits(query_params=query_params or None)
     items = collect_offset_pages(response, all_pages=all_pages)

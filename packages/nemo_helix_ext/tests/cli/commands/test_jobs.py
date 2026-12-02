@@ -762,19 +762,28 @@ def test_user_limits_client_quotes_email_style_user_id() -> None:
     assert seen == ["/apis/jobs/v2/user-concurrency-limits/a%2Bb%40x.com%3F%23"]
 
 
-def test_user_limits_code_output_sends_no_request() -> None:
-    jobs_client = MagicMock()
-    client = MagicMock()
+@pytest.mark.parametrize(
+    ("args", "method"),
+    [
+        (["create", "alice", "--max-concurrent-jobs", "7"], "create_user_concurrency_limit"),
+        (["update", "alice", "--max-concurrent-jobs", "9"], "update_user_concurrency_limit"),
+        (["get", "alice"], "get_user_concurrency_limit"),
+        (["list"], "list_user_concurrency_limits"),
+        (["list", "--all-pages"], "list_user_concurrency_limits"),
+    ],
+)
+def test_user_limits_code_output_sends_no_request(args: list[str], method: str) -> None:
+    requests: list[httpx.Request] = []
 
-    with patch("nemo_helix_ext.cli.commands.jobs.JobsClient.from_client", return_value=jobs_client):
-        for args in (
-            ["user-limits", "create", "alice", "--max-concurrent-jobs", "7", "-f", "code"],
-            ["user-limits", "update", "alice", "--max-concurrent-jobs", "9", "-f", "code"],
-        ):
-            result = CliRunner().invoke(app, args, obj=CLIContext(_client=client))
-            assert result.exit_code == 0, result.output
-            assert "JobsClient" in result.output
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500, request=request)
 
-    jobs_client.create_user_concurrency_limit.assert_not_called()
-    jobs_client.update_user_concurrency_limit.assert_not_called()
-    jobs_client.delete_user_concurrency_limit.assert_not_called()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = NemoClient(base_url="http://nemo.test", http_client=http_client)
+        result = CliRunner().invoke(app, ["user-limits", *args, "-f", "code"], obj=CLIContext(_client=client))
+
+    assert result.exit_code == 0, result.output
+    assert "JobsClient" in result.output
+    assert method in result.output
+    assert requests == []
