@@ -44,6 +44,7 @@ from typing import Any
 
 from sandboxed_gym.environment_package import (
     CUSTOM_AGENT_SUBDIR,
+    CUSTOM_ENVIRONMENT_SERVER_SUBDIR,
     CUSTOM_RESOURCES_SERVER_SUBDIR,
     ENVIRONMENT_MANIFEST_FILENAME,
     SERVER_INSTALL_MARKERS,
@@ -1031,7 +1032,7 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
             staged.append(f"{kind}/{entry.name}")
     # The tree merge below copies environment servers with their supporting files.
     # Clear only shipped servers first so stale image dependency manifests cannot survive.
-    for server in sorted((package.root / "environment_servers").glob("*")):
+    for server in sorted((package.root / CUSTOM_ENVIRONMENT_SERVER_SUBDIR).glob("*")):
         if ships_server(server):
             relative = server.relative_to(package.root)
             destination = image / relative
