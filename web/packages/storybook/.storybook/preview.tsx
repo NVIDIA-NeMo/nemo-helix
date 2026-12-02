@@ -1,14 +1,21 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { type Theme, ThemeProvider } from '@nvidia/foundations-react-core';
+import { type Theme, ThemeProvider, useTheme } from '@nvidia/foundations-react-core';
 import type { Preview } from '@storybook/react';
 import type { RequestHandler } from 'msw';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { setupWorker } from 'msw/browser';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import '../../studio/src/index.css';
+
+function toTheme(global: unknown): Theme {
+  if (global === 'light') {
+    return 'light';
+  }
+  return 'dark';
+}
 
 const worker = setupWorker();
 const workerReady = worker.start({ onUnhandledRequest: 'bypass' });
@@ -37,15 +44,22 @@ const preview: Preview = {
       return <Story />;
     },
     (Story, context) => {
-      const theme: Theme = context.globals.theme === 'light' ? 'light' : 'dark';
+      const { setTheme } = useTheme();
+      const theme = toTheme(context.globals.theme);
+      // The toolbar arrives as a global, not an event here, and only setTheme updates <html> after mount.
+      useEffect(() => {
+        setTheme(theme);
+      }, [setTheme, theme]);
+      return <Story />;
+    },
+    (Story, context) => {
       const [queryClient] = useState(
         () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
       );
       const initialPath = (context.parameters?.router?.initialPath as string) ?? '/';
 
       return (
-        // Keyed: a global ThemeProvider only writes its class to <html> when it mounts.
-        <ThemeProvider key={theme} global density="standard" theme={theme}>
+        <ThemeProvider global density="standard" theme={toTheme(context.globals.theme)}>
           <MemoryRouter initialEntries={[initialPath]}>
             <QueryClientProvider client={queryClient}>
               <div id="app" style={{ minHeight: '100vh', padding: '1rem' }}>
