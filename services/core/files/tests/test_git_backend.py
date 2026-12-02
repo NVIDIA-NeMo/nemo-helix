@@ -461,6 +461,15 @@ class TestHostKeyScan:
         keys = await scan_host_keys(parse_ssh_remote("git@host:org/repo.git"))
         assert [key.key_type for key in keys] == ["ssh-ed25519"]
 
+    async def test_scan_asks_ssh_keyscan_for_the_remote_port(self, tmp_path, monkeypatch):
+        self._fake_keyscan(
+            tmp_path,
+            monkeypatch,
+            f"[ \"$*\" = '-T 10 -p 2222 host' ] && echo '[host]:2222 ssh-ed25519 {GITLAB_KEY}'",
+        )
+        keys = await scan_host_keys(parse_ssh_remote("ssh://git@host:2222/org/repo.git"))
+        assert [key.known_hosts_line for key in keys] == [f"[host]:2222 ssh-ed25519 {GITLAB_KEY}"]
+
     async def test_scan_reports_why_ssh_keyscan_found_no_keys(self, tmp_path, monkeypatch):
         self._fake_keyscan(
             tmp_path, monkeypatch, "echo 'getaddrinfo nosuchhost: nodename nor servname provided' >&2; exit 1"

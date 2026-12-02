@@ -231,5 +231,7 @@ class FindGitRepositoryFilesResponse(BaseModel):
         default=None, description="The commit SHA the storage's revision resolved to. Unset when host_keys is set."
     )
     paths: list[str] = Field(
-        default_factory=list, description="Paths of every file with that name, relative to the storage path"
+        default_factory=list,
+        description="Paths of every file with that name, relative to the storage path. Empty when host_keys is set: "
+        "the repository was not read, so an empty list then says nothing about its files.",
     )

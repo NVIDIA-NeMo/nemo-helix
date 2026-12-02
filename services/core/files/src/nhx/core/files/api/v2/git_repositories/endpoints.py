@@ -64,6 +64,7 @@ async def find_git_repository_files(
         return FindGitRepositoryFilesResponse(host_keys=host_keys)
 
     with storage_errors_as_http("Error reading the repository"):
+        validate_external_host(storage.remote.host_url, config.get_allowed_external_hosts())
         secrets = await resolve_storage_secrets_for_user(storage, workspace, client, auth_client)
         impl = GitStorageImpl(storage, secrets)
         await impl.validate_storage()

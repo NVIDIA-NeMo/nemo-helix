@@ -142,6 +142,25 @@ async def test_refuses_to_scan_a_host_not_allowlisted(config, url):
     scan.assert_not_awaited()
 
 
+async def test_refuses_to_read_a_host_not_allowlisted_before_resolving_its_secret(config):
+    storage = STORAGE.model_copy(update={"url": "git@other.example.com:org/repo.git"})
+    resolve_secrets = AsyncMock()
+    with (
+        patch(f"{MODULE}.resolve_storage_secrets_for_user", resolve_secrets),
+        pytest.raises(HTTPException) as raised,
+    ):
+        await find_git_repository_files(
+            "default",
+            FindGitRepositoryFilesRequest(storage=storage, file_name="agent.yaml"),
+            client=AsyncMock(),
+            auth_client=AsyncMock(),
+            config=config,
+        )
+    assert raised.value.status_code == 400
+    assert "not in allowed list" in raised.value.detail
+    resolve_secrets.assert_not_awaited()
+
+
 async def test_a_host_that_cannot_be_scanned_is_a_bad_gateway(config):
     with (
         patch(SCAN, AsyncMock(side_effect=GitUnavailableError("no keys"))),

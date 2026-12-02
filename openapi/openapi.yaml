@@ -16582,8 +16582,9 @@ components:
             type: string
           type: array
           title: Paths
-          description: Paths of every file with that name, relative to the storage
-            path
+          description: 'Paths of every file with that name, relative to the storage
+            path. Empty when host_keys is set: the repository was not read, so an
+            empty list then says nothing about its files.'
       type: object
       title: FindGitRepositoryFilesResponse
     FinetuningType:
