@@ -29,6 +29,10 @@ export default defineConfig({
     /* Base URL to use in actions like `await page.goto('/')`. */
     baseURL: STUDIO_URL,
 
+    /* E2E runs may target a production build, which ships the PWA service worker.
+       Block it so page.route() mocks see every request and runs never share a cache. */
+    serviceWorkers: 'block',
+
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: process.env.RECORD ? 'on' : 'on-first-retry',
 

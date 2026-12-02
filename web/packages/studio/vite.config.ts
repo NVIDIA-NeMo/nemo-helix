@@ -4,11 +4,12 @@
 import { baseTestConfig } from '@nemo/testing/react/config';
 import tailwindPostcss from '@tailwindcss/postcss';
 import react from '@vitejs/plugin-react';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build as rolldownBuild, type Plugin as RolldownPlugin } from 'rolldown';
+import { rolldown, build as rolldownBuild, type Plugin as RolldownPlugin } from 'rolldown';
 import license, { type Dependency, type Person } from 'rollup-plugin-license';
 import { visualizer } from 'rollup-plugin-visualizer';
 import { loadEnv, searchForWorkspaceRoot, type Plugin } from 'vite';
@@ -395,6 +396,98 @@ function vendorPlugin(): Plugin {
   };
 }
 
+const SERVICE_WORKER_ENTRY = path.resolve(configDir, 'src/serviceWorker/sw.ts');
+
+/** All files under *dir*, as paths relative to it, sorted for stable hashing. */
+function listFiles(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
+    .sort();
+}
+
+// Builds src/serviceWorker/sw.ts into dist/sw.js for production bundles. The
+// worker is compiled by a standalone Rolldown build (like the vendor bundles)
+// because it runs in a different global scope than the app and must be a
+// single classic script at a fixed, unhashed URL so its scope covers `base`.
+//
+// Two build-time constants are inlined:
+// - __STUDIO_SW_BUILD_ID__: hash of every emitted chunk/asset plus the vendor
+//   bundles, so each build gets a fresh cache and changed bytes always
+//   produce a changed sw.js (which is what makes browsers install an update).
+// - __STUDIO_SW_PRECACHE__: the entry chunk's static import graph and CSS, so
+//   the shell can boot offline. Lazy route chunks are cached on first use.
+function serviceWorkerPlugin(): Plugin {
+  let base = '/';
+  let root = '';
+
+  return {
+    name: 'studio-service-worker',
+    apply: 'build',
+    configResolved(config) {
+      base = config.base;
+      root = config.root;
+    },
+    async generateBundle(_, bundle) {
+      const hash = createHash('sha256');
+      for (const fileName of Object.keys(bundle).sort()) {
+        const output = bundle[fileName];
+        hash.update(fileName);
+        hash.update(output.type === 'chunk' ? output.code : output.source);
+      }
+      const vendorDir = path.resolve(root, 'public', 'vendor');
+      for (const file of listFiles(vendorDir)) {
+        hash.update(`vendor/${file}`);
+        hash.update(fs.readFileSync(path.join(vendorDir, file)));
+      }
+      const buildId = hash.digest('hex').slice(0, 16);
+
+      const precache = new Set<string>();
+      const visit = (fileName: string) => {
+        const output = bundle[fileName];
+        if (!output || output.type !== 'chunk' || precache.has(fileName)) return;
+        precache.add(fileName);
+        for (const css of output.viteMetadata?.importedCss ?? []) precache.add(css);
+        output.imports.forEach(visit);
+      };
+      Object.values(bundle)
+        .filter((output) => output.type === 'chunk' && output.isEntry)
+        .forEach((entry) => visit(entry.fileName));
+      for (const file of listFiles(vendorDir)) {
+        if (file.endsWith('.js')) precache.add(`vendor/${file}`);
+      }
+
+      const workerBundle = await rolldown({
+        input: SERVICE_WORKER_ENTRY,
+        cwd: root,
+        platform: 'browser',
+        resolve: { tsconfigFilename: path.resolve(root, 'tsconfig.sw.json') },
+        transform: {
+          define: {
+            __STUDIO_SW_BUILD_ID__: JSON.stringify(buildId),
+            __STUDIO_SW_PRECACHE__: JSON.stringify(Array.from(precache).sort()),
+          },
+        },
+      });
+      try {
+        const { output } = await workerBundle.generate({
+          format: 'iife',
+          codeSplitting: false,
+          minify: true,
+        });
+        this.emitFile({ type: 'asset', fileName: 'sw.js', source: output[0].code });
+      } finally {
+        await workerBundle.close();
+      }
+      this.info(
+        `service worker built (build ${buildId}, ${precache.size} precached files, base ${base})`
+      );
+    },
+  };
+}
+
 const isCI = Boolean(process.env.CI);
 const isProd = process.env.NODE_ENV === 'production';
 const isTest = Boolean(process.env.VITEST);
@@ -533,6 +626,9 @@ export default defineConfig(({ mode }) => {
     react(),
     ...(inTestMode ? [] : [vendorPlugin()]),
     ...(inTestMode ? [] : [mkcert()]),
+    // Never emit a service worker for test builds: Playwright and vitest must
+    // see every request hit the network (and their mocks), not a cache.
+    ...(inTestMode ? [] : [serviceWorkerPlugin()]),
     svgr(),
   ];
 

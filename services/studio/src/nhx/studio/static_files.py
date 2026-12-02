@@ -21,6 +21,13 @@ logger = logging.getLogger(__name__)
 # Pattern to match any STUDIO_UI_* markers for cleanup
 STUDIO_UI_MARKER_PATTERN = re.compile(r"STUDIO_UI_[A-Z_]+")
 
+# Marker in the PWA service worker (sw.js) replaced with a digest of the runtime
+# config. Some hashed JS chunks carry STUDIO_UI_* values, so the same URL can
+# hold different bytes after a config change; folding this digest into the
+# worker's cache name (and its script bytes) makes browsers install a fresh
+# worker with an empty cache instead of serving the stale chunk cache-first.
+SW_CONFIG_VERSION_MARKER = "STUDIO_UI_SW_CONFIG_VERSION"
+
 # Finds inline <script type="importmap">…</script> blocks so their content
 # hash can be authorized in script-src without weakening the policy with
 # 'unsafe-inline'. The DOTALL flag lets . span newlines; non-greedy capture
@@ -92,6 +99,14 @@ def build_csp(
 DEFAULT_CSP = build_csp()
 
 
+def config_version(env_replacements: dict[str, str]) -> str:
+    """Short, order-independent digest of the runtime values injected into the bundle."""
+    digest = hashlib.sha256()
+    for marker, value in sorted(env_replacements.items()):
+        digest.update(f"{marker}={value}\0".encode())
+    return digest.hexdigest()[:16]
+
+
 def _sha256_script_source(content: str) -> str:
     """CSP script-src token for an inline script's exact content.
 
@@ -152,7 +167,9 @@ class SPAStaticFiles(StaticFiles):
                         Defaults to DEFAULT_CSP.
         """
         super().__init__(*args, **kwargs)
-        self._env_replacements = env_replacements or {}
+        self._env_replacements = dict(env_replacements or {})
+        if self._env_replacements:
+            self._env_replacements[SW_CONFIG_VERSION_MARKER] = config_version(self._env_replacements)
         self._csp_header = csp_header
         # Cache for pre-processed file contents (path -> processed content)
         self._processed_cache: dict[str, str] = {}

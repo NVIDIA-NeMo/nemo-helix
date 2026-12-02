@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from nhx.studio.static_files import DEFAULT_CSP, SPAStaticFiles, build_csp
+from nhx.studio.static_files import DEFAULT_CSP, SW_CONFIG_VERSION_MARKER, SPAStaticFiles, build_csp, config_version
 
 
 @pytest.fixture()
@@ -194,3 +194,53 @@ class TestHasFileExtension:
 
     def test_root_path(self):
         assert SPAStaticFiles._has_file_extension("/") is False
+
+
+class TestPWAAssets:
+    """The PWA manifest and service worker are served correctly."""
+
+    @staticmethod
+    def _client(static_dir: Path, env_replacements: dict[str, str]) -> TestClient:
+        app = FastAPI()
+        app.mount(
+            "/studio",
+            SPAStaticFiles(directory=str(static_dir), html=True, env_replacements=env_replacements),
+            name="studio-static",
+        )
+        return TestClient(app, raise_server_exceptions=True)
+
+    @pytest.fixture()
+    def pwa_dir(self, static_dir: Path) -> Path:
+        (static_dir / "manifest.webmanifest").write_text('{"name": "NeMo Studio"}', encoding="utf-8")
+        (static_dir / "sw.js").write_text(f'const v="{SW_CONFIG_VERSION_MARKER}";', encoding="utf-8")
+        return static_dir
+
+    def test_manifest_served_with_manifest_media_type(self, pwa_dir: Path):
+        response = self._client(pwa_dir, {}).get("/studio/manifest.webmanifest")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/manifest+json")
+
+    def test_service_worker_gets_config_version(self, pwa_dir: Path):
+        replacements = {"STUDIO_UI_VITE_APP_ENV": "production"}
+        response = self._client(pwa_dir, replacements).get("/studio/sw.js")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/javascript")
+        assert response.text == f'const v="{config_version(replacements)}";'
+
+    def test_config_change_changes_service_worker(self, pwa_dir: Path):
+        before = self._client(pwa_dir, {"STUDIO_UI_VITE_FF_X": "true"}).get("/studio/sw.js").text
+        after = self._client(pwa_dir, {"STUDIO_UI_VITE_FF_X": "false"}).get("/studio/sw.js").text
+        assert before != after
+
+    def test_missing_service_worker_is_not_spa_fallback(self, static_dir: Path):
+        """A build without sw.js must 404 rather than serve index.html as a script."""
+        response = self._client(static_dir, {}).get("/studio/sw.js", headers={"accept": "*/*"})
+        assert response.status_code == 404
+
+
+class TestConfigVersion:
+    def test_order_independent(self):
+        assert config_version({"A": "1", "B": "2"}) == config_version({"B": "2", "A": "1"})
+
+    def test_value_sensitive(self):
+        assert config_version({"A": "1"}) != config_version({"A": "2"})

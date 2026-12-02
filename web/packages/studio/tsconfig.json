@@ -35,7 +35,7 @@
     ]
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["vite.config.ts", "screenshots", "scripts"],
+  "exclude": ["vite.config.ts", "screenshots", "scripts", "src/serviceWorker/sw.ts"],
   "references": [
     {
       "path": "./tsconfig.node.json"
