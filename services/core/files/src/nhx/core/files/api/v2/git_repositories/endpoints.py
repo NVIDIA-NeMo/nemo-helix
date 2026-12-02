@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.types import FindGitRepositoryFilesRequest, FindGitRepositoryFilesResponse
 from nhx.common.auth import AuthClient, get_auth_client
+from nhx.common.files.storage_config import GitStorageConfig
 from nhx.common.service.dependencies import get_nemo_client, get_service_config_factory
 from nhx.core.files.api.endpoint_helpers import (
     HTTP_EXCEPTION_DETAIL,
@@ -48,21 +49,22 @@ async def find_git_repository_files(
 
     Without `known_hosts`, returns the host's public keys instead and reads nothing, as
     ssh prompts on a first connection: confirm one key's fingerprint, then repeat the
-    request with only that key's `known_hosts_line`.
+    request with only that key's `known_hosts_line`. This needs only the storage `url`.
 
-    With `known_hosts`, runs the same checks as creating a fileset with this storage,
-    without creating one. A fileset created afterwards from the same branch or tag
+    With `known_hosts`, `ssh_key_secret` and `file_name` are required. It runs the same
+    checks as creating a fileset with this storage, without creating one. A fileset created afterwards from the same branch or tag
     resolves it again, so if the branch has moved since, its files may differ.
     """
     from nhx.core.files.app.backends.git import GitStorageImpl, scan_host_keys
 
-    storage = request.storage
-    if not storage.known_hosts.strip():
+    lookup = request.storage
+    if not lookup.known_hosts.strip():
         with storage_errors_as_http("Error scanning the host's keys"):
-            validate_external_host(storage.remote.host_url, config.get_allowed_external_hosts())
-            host_keys = await scan_host_keys(storage.remote)
+            validate_external_host(lookup.remote.host_url, config.get_allowed_external_hosts())
+            host_keys = await scan_host_keys(lookup.remote)
         return FindGitRepositoryFilesResponse(host_keys=host_keys)
 
+    storage = GitStorageConfig.model_validate(lookup.model_dump())
     with storage_errors_as_http("Error reading the repository"):
         validate_external_host(storage.remote.host_url, config.get_allowed_external_hosts())
         secrets = await resolve_storage_secrets_for_user(storage, workspace, client, auth_client)

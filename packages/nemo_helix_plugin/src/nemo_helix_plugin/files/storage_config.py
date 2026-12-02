@@ -434,7 +434,9 @@ def _require_ref_name(field: str, value: str) -> str:
 _MAX_GIT_READ_CHUNK_SIZE = 16 * 1024 * 1024
 
 
-class GitStorageConfig(BaseStorageConfig):
+class GitLookupStorageConfig(BaseStorageConfig):
+    """A git storage as find-files takes it: the SSH key is needed to read the repository, not to scan its host."""
+
     type: Literal[StorageConfigType.GIT] = StorageConfigType.GIT
     url: str = Field(
         description="SSH remote, e.g. 'git@gitlab.example.com:org/repo.git' or 'ssh://host:2222/org/repo.git'"
@@ -452,7 +454,11 @@ class GitStorageConfig(BaseStorageConfig):
         default="",
         description="Optional directory within the repository. All paths are relative to it.",
     )
-    ssh_key_secret: SecretRef = Field(description="Secret holding an unencrypted SSH private key with read access")
+    ssh_key_secret: SecretRef | None = Field(
+        default=None,
+        description="Secret holding an unencrypted SSH private key with read access. "
+        "Required with known_hosts; not used to return the host's keys.",
+    )
     known_hosts: str = Field(
         default="",
         description="known_hosts lines for the remote host, e.g. the output of `ssh-keyscan host` once its "
@@ -509,7 +515,13 @@ class GitStorageConfig(BaseStorageConfig):
         return _tracked_revision(self.revision, self.original_revision)
 
     def get_secret_references(self) -> dict[str, SecretRef]:
+        if self.ssh_key_secret is None:
+            return {}
         return {"ssh_key": self.ssh_key_secret}
+
+
+class GitStorageConfig(GitLookupStorageConfig):
+    ssh_key_secret: SecretRef = Field(description="Secret holding an unencrypted SSH private key with read access")
 
 
 class NGCStorageConfig(BaseStorageConfig):

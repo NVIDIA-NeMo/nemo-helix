@@ -3569,13 +3569,15 @@ paths:
         ssh prompts on a first connection: confirm one key''s fingerprint, then repeat
         the
 
-        request with only that key''s `known_hosts_line`.
+        request with only that key''s `known_hosts_line`. This needs only the storage
+        `url`.
 
 
-        With `known_hosts`, runs the same checks as creating a fileset with this storage,
+        With `known_hosts`, `ssh_key_secret` and `file_name` are required. It runs
+        the same
 
-        without creating one. A fileset created afterwards from the same branch or
-        tag
+        checks as creating a fileset with this storage, without creating one. A fileset
+        created afterwards from the same branch or tag
 
         resolves it again, so if the branch has moved since, its files may differ.'
       operationId: find_git_repository_files_apis_files_v2_workspaces__workspace__git_repositories_find_files_post
@@ -16546,20 +16548,19 @@ components:
       properties:
         storage:
           allOf:
-          - $ref: '#/components/schemas/GitStorageConfig'
+          - $ref: '#/components/schemas/GitLookupStorageConfig'
           description: The storage a git fileset would be created with. Leave known_hosts
-            empty to get the host's keys.
+            empty to get the host's keys; that needs only the url.
         file_name:
+          title: File Name
+          description: A file name, without a directory, to look for anywhere under
+            the storage path. Required with known_hosts.
           type: string
           minLength: 1
           pattern: ^[^/]+$
-          title: File Name
-          description: A file name, without a directory, to look for anywhere under
-            the storage path
       type: object
       required:
       - storage
-      - file_name
       title: FindGitRepositoryFilesRequest
     FindGitRepositoryFilesResponse:
       properties:
@@ -17141,6 +17142,61 @@ components:
         with ``-`` for
 
         descending order.'
+    GitLookupStorageConfig:
+      properties:
+        read_chunk_size:
+          type: integer
+          title: Read Chunk Size
+          description: 'Chunk size in bytes for reading/streaming files. Larger chunks
+            reduce async overhead but increase memory per concurrent download. Default:
+            1MB.'
+          default: 1048576
+        type:
+          type: string
+          const: git
+          title: Type
+          default: git
+        url:
+          type: string
+          title: Url
+          description: SSH remote, e.g. 'git@gitlab.example.com:org/repo.git' or 'ssh://host:2222/org/repo.git'
+        revision:
+          type: string
+          title: Revision
+          description: Branch, tag, or commit SHA. 'HEAD' resolves to the remote's
+            default branch.
+          default: HEAD
+        original_revision:
+          title: Original Revision
+          description: The original revision requested by the user before resolution
+            (e.g., 'main'). The 'revision' field contains the resolved commit SHA.
+          type: string
+        path:
+          type: string
+          title: Path
+          description: Optional directory within the repository. All paths are relative
+            to it.
+          default: ''
+        ssh_key_secret:
+          allOf:
+          - $ref: '#/components/schemas/SecretRef'
+          description: Secret holding an unencrypted SSH private key with read access.
+            Required with known_hosts; not used to return the host's keys.
+        known_hosts:
+          type: string
+          title: Known Hosts
+          description: known_hosts lines for the remote host, e.g. the output of `ssh-keyscan
+            host` once its fingerprint has been checked against one obtained through
+            a trusted channel. The host key is verified against these and nothing
+            else. Required to read the repository; leave it empty only to have find-files
+            return the host's keys.
+          default: ''
+      type: object
+      required:
+      - url
+      title: GitLookupStorageConfig
+      description: 'A git storage as find-files takes it: the SSH key is needed to
+        read the repository, not to scan its host.'
     GitStorageConfig:
       properties:
         read_chunk_size:

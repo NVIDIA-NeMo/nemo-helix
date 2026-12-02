@@ -206,6 +206,36 @@ def test_find_files_without_known_hosts_is_routed_to_the_scan(http):
     assert response.json()["host_keys"][0]["fingerprint"] == KEY.fingerprint
 
 
+def test_scanning_the_host_needs_only_the_url(http):
+    with patch(SCAN, AsyncMock(return_value=[KEY])):
+        response = http.post(
+            "/v2/workspaces/default/git-repositories/find-files",
+            json={"storage": {"type": "git", "url": STORAGE.url}},
+        )
+    assert response.status_code == 200
+    assert response.json()["host_keys"][0]["fingerprint"] == KEY.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("body", "missing"),
+    [
+        ({"storage": {"ssh_key_secret": "key"}}, "file_name must be set"),
+        ({"storage": {}, "file_name": "agent.yaml"}, "storage.ssh_key_secret must be set"),
+        ({"storage": {}}, "storage.ssh_key_secret and file_name must be set"),
+    ],
+)
+def test_reading_the_repository_needs_the_key_and_the_file_name(http, body, missing):
+    storage = {"type": "git", "url": STORAGE.url, "known_hosts": STORAGE.known_hosts, **body["storage"]}
+    with patch(SCAN, AsyncMock()) as scan:
+        response = http.post(
+            "/v2/workspaces/default/git-repositories/find-files",
+            json={**body, "storage": storage},
+        )
+    assert response.status_code == 422
+    assert missing in response.text
+    scan.assert_not_awaited()
+
+
 def test_find_files_is_routed_under_the_workspace(http):
     fake = type("Fake", (_FakeGit,), {"files": [FileInfo(path="a/agent.yaml", size=1)]})
     with (

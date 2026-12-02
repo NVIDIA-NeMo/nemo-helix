@@ -11,13 +11,13 @@ import from here, so there is one source of truth.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, Self, TypedDict
 
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN, NAME_PATTERN_DESCRIPTION
 from nemo_helix_plugin.files.metadata import FilesetMetadata
-from nemo_helix_plugin.files.storage_config import GitStorageConfig, StorageConfig
+from nemo_helix_plugin.files.storage_config import GitLookupStorageConfig, StorageConfig
 from nemo_helix_plugin.schema import Page
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class FilesetPurpose(StrEnum):
@@ -210,14 +210,30 @@ class SshHostKey(BaseModel):
 
 
 class FindGitRepositoryFilesRequest(BaseModel):
-    storage: GitStorageConfig = Field(
-        description="The storage a git fileset would be created with. Leave known_hosts empty to get the host's keys."
+    storage: GitLookupStorageConfig = Field(
+        description="The storage a git fileset would be created with. Leave known_hosts empty to get the host's "
+        "keys; that needs only the url."
     )
-    file_name: str = Field(
+    file_name: str | None = Field(
+        default=None,
         min_length=1,
         pattern=r"^[^/]+$",
-        description="A file name, without a directory, to look for anywhere under the storage path",
+        description="A file name, without a directory, to look for anywhere under the storage path. "
+        "Required with known_hosts.",
     )
+
+    @model_validator(mode="after")
+    def require_what_reading_needs(self) -> Self:
+        if not self.storage.known_hosts.strip():
+            return self
+        missing = [
+            name
+            for name, value in (("storage.ssh_key_secret", self.storage.ssh_key_secret), ("file_name", self.file_name))
+            if value is None
+        ]
+        if missing:
+            raise ValueError(f"{' and '.join(missing)} must be set when storage.known_hosts is set")
+        return self
 
 
 class FindGitRepositoryFilesResponse(BaseModel):
