@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 from nhx.common.observability import structured_logging
@@ -172,29 +173,87 @@ async def test_incomplete_inventory_preserves_the_last_successful_snapshot(
     assert recovered[SNAPSHOT_TIMESTAMP] >= previous[SNAPSHOT_TIMESTAMP]
 
 
+@pytest.mark.parametrize("mode", [None, "aggregate", "per-job"], ids=["default-off", "aggregate", "per-job"])
 @pytest.mark.asyncio
-async def test_files_service_refreshes_managed_fileset_bytes_only(
+async def test_files_service_reports_retained_bytes_for_the_configured_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    job_log_exporter: tuple[InMemoryLogRecordExporter, list[LoggerProvider]],
+    mode: Literal["aggregate", "per-job"] | None,
 ) -> None:
     storage_config = LocalStorageConfig(path=str(tmp_path))
     storage = LocalStorageImpl(storage_config)
-    await _upload(storage, "filesets/workspace/dedicated/results.bin", b"a" * 7)
+    artifact = "filesets/workspace/dedicated/results.bin"
+    await _upload(storage, artifact, b"a" * 7)
     await _upload(storage, "filesets/workspace/shared/jobs/archived/results.bin", b"b" * 11)
     await _upload(storage, "cache/backend/example.bin", b"c" * 29)
 
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
     monkeypatch.setattr(files_service, "metrics", SimpleNamespace(get_meter=provider.get_meter))
-    service = files_service.FilesService().with_config(
-        FilesConfig(default_storage_config=storage_config, retained_bytes_refresh_seconds=60)
+    monkeypatch.delenv("NHX_FILES_RETAINED_BYTES_MODE", raising=False)
+    config = (
+        FilesConfig(default_storage_config=storage_config)
+        if mode is None
+        else FilesConfig(default_storage_config=storage_config, retained_bytes_mode=mode)
     )
+    service = files_service.FilesService().with_config(config)
+    scans = 0
+    job_lookups = 0
+    iter_files = LocalStorageImpl.iter_files
+
+    async def count_listing(backend: LocalStorageImpl, path: str | None = None) -> AsyncIterator[FileInfo]:
+        nonlocal scans
+        scans += 1
+        async for file in iter_files(backend, path):
+            yield file
+
+    async def load_jobs(_entities: object, _storage: LocalStorageConfig) -> JobArtifactInventory:
+        nonlocal job_lookups
+        job_lookups += 1
+        return JobArtifactInventory({("workspace", "dedicated"): ("workspace", "job-1")}, {})
+
+    next_scan = asyncio.Semaphore(0)
+    delays: asyncio.Queue[float] = asyncio.Queue()
+
+    async def wait_for_next_scan(delay: float) -> None:
+        delays.put_nowait(delay)
+        await next_scan.acquire()
+
+    monkeypatch.setattr(LocalStorageImpl, "iter_files", count_listing)
+    monkeypatch.setattr(files_service, "build_job_artifact_inventory", load_jobs)
+    monkeypatch.setattr(service.dependency_provider, "get_service_entity_client", lambda _name: object())
+    monkeypatch.setattr(retained_bytes, "asyncio", SimpleNamespace(sleep=wait_for_next_scan))
+    exporter, (logger_provider,) = job_log_exporter
     try:
         await service.on_startup()
-        async with asyncio.timeout(5):
-            while not (sample := observations(reader)):
-                await asyncio.sleep(0.01)
-        assert sample[RETAINED] == 18
+        if mode is None:
+            await asyncio.sleep(0)
+            assert scans == 0
+            assert observations(reader) == {}
+        else:
+            assert await asyncio.wait_for(delays.get(), 5) == 60
+            assert observations(reader)[RETAINED] == 18
+            await _upload(storage, artifact, b"d" * 5)
+            assert observations(reader)[RETAINED] == 18
+            next_scan.release()
+            assert await asyncio.wait_for(delays.get(), 5) == 60
+            assert scans == 2
+            assert observations(reader)[RETAINED] == 16
+        assert await asyncio.to_thread(logger_provider.force_flush)
+        events = [
+            record.log_record
+            for record in exporter.get_finished_logs()
+            if record.log_record.event_name == JOB_SNAPSHOT_EVENT
+        ]
+        if mode == "per-job":
+            assert job_lookups == 1
+            (event,) = events
+            assert isinstance(event.body, str)
+            assert json.loads(event.body)["retained_bytes"] == 7
+        else:
+            assert job_lookups == 0
+            assert events == []
     finally:
         await service.on_shutdown()
         provider.shutdown()
@@ -221,26 +280,37 @@ async def test_job_snapshots_follow_file_changes_without_affecting_the_aggregate
             raise OSError("Entities temporarily unavailable")
         return JobArtifactInventory({("workspace", "job-output"): ("workspace", "job-1")}, {})
 
-    reporter = JobRetainedBytesReporter(load_jobs, 30)
+    reporter = JobRetainedBytesReporter(load_jobs)
     snapshot = RetainedBytesInventory(storage, meter=meter_provider.get_meter(__name__), job_reporter=reporter)
     artifact = "workspace/job-output/result.bin"
+
+    iter_files = storage.iter_files
+
+    async def slow_listing(path: str | None = None) -> AsyncIterator[FileInfo]:
+        nonlocal now
+        async for file in iter_files(path):
+            yield file
+        now += 40
+
     try:
         await _upload(storage, artifact, b"x" * 4)
         await _upload(storage, "workspace/unrelated/result.bin", b"y" * 8)
-        await snapshot.refresh()
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "iter_files", slow_listing)
+            await snapshot.refresh()
         assert observations(reader)[RETAINED] == 12
 
-        now += 10
+        now += 299
         await _upload(storage, artifact, b"x" * 2)
         await snapshot.refresh()
         assert observations(reader)[RETAINED] == 10
         assert await asyncio.to_thread(logger_provider.force_flush)
         assert len(exporter.get_finished_logs()) == 1
 
-        now += 20
+        now += 1
         await snapshot.refresh()
 
-        now += 30
+        now += 300
         metadata_available = False
         await storage.delete(artifact)
         await snapshot.refresh()
@@ -248,8 +318,13 @@ async def test_job_snapshots_follow_file_changes_without_affecting_the_aggregate
         assert await asyncio.to_thread(logger_provider.force_flush)
         assert sum(log.log_record.event_name == JOB_SNAPSHOT_EVENT for log in exporter.get_finished_logs()) == 2
 
-        now += 30
+        now += 299
         metadata_available = True
+        await snapshot.refresh()
+        assert await asyncio.to_thread(logger_provider.force_flush)
+        assert sum(log.log_record.event_name == JOB_SNAPSHOT_EVENT for log in exporter.get_finished_logs()) == 2
+
+        now += 1
         await snapshot.refresh()
         assert await asyncio.to_thread(logger_provider.force_flush)
         (resource_logs,) = encode_logs(exporter.get_finished_logs()).resource_logs
@@ -293,7 +368,7 @@ async def test_aggregate_inventory_continues_when_job_snapshot_export_is_disable
         return JobArtifactInventory({("workspace", "job-output"): ("workspace", "job-1")}, {})
 
     snapshot = RetainedBytesInventory(
-        storage, meter=provider.get_meter(__name__), job_reporter=JobRetainedBytesReporter(load_jobs, 30)
+        storage, meter=provider.get_meter(__name__), job_reporter=JobRetainedBytesReporter(load_jobs)
     )
     try:
         await _upload(storage, "workspace/job-output/result.bin", b"data")

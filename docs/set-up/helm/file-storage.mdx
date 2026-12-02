@@ -153,18 +153,25 @@ Some older S3-compatible systems may require `signature_version: s3` instead of 
 ## Monitor retained Files bytes
 
 The Files inventory reports the logical size of platform-managed filesets on local or S3 storage,
-including managed Job artifacts and stored Job logs. It lists the managed files periodically, so
-choose a refresh interval that fits the size of your storage and how fresh the totals need to be.
+including managed Job artifacts and stored Job logs.
 
-Set `NHX_FILES_RETAINED_BYTES_REFRESH_SECONDS` to enable the inventory. Optionally, set
-`NHX_FILES_JOB_RETAINED_BYTES_SNAPSHOT_SECONDS` to reuse the inventory for per-Job snapshots.
+Set `platformConfig.files.retained_bytes_mode` in your Helm values.
+
+| Mode | Behavior |
+| --- | --- |
+| `off` (default) | Disables background inventory. |
+| `aggregate` | Publishes aggregate retained-byte and inventory-freshness gauges. |
+| `per-job` | Publishes both gauges and emits per-Job snapshots when direct OTLP log export is enabled. |
 
 ```yaml
-api:
-  env:
-    NHX_FILES_RETAINED_BYTES_REFRESH_SECONDS: "60"
-    NHX_FILES_JOB_RETAINED_BYTES_SNAPSHOT_SECONDS: "300"
+platformConfig:
+  files:
+    retained_bytes_mode: per-job
 ```
+
+Helix starts the inventory at startup and waits 60 seconds after each scan finishes before starting
+the next scan. Per-Job snapshots use the next successful scan at least 300 seconds after the previous
+snapshot batch.
 
 For Prometheus, set `telemetry.OTEL_METRICS_EXPORTER` to `prometheus` and enable
 `api.serviceMonitor.enabled` if you use Prometheus Operator. `nhx_files_retained_bytes` reports the

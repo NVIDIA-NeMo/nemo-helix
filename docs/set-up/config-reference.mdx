@@ -245,10 +245,8 @@ files:
     path: /data/files_storage
     # How many bytes to buffer before flushing to disk | default: 16777216
     write_buffer_size: 16777216
-  # Seconds to wait between inventories of platform-managed fileset bytes on local or S3 storage. Unset disables the inventory.
-  retained_bytes_refresh_seconds:
-  # Minimum seconds between OTLP snapshots of retained Files bytes by Job. Requires retained_bytes_refresh_seconds and OTLP log export. Unset disables per-Job snapshots.
-  job_retained_bytes_snapshot_seconds:
+  # Retained Files byte telemetry for local or S3 storage. Use 'off' to disable the inventory, 'aggregate' for total bytes and inventory freshness gauges, or 'per-job' to also emit Job snapshots when OTLP log export is enabled. | default: 'off' | values: 'off' | 'aggregate' | 'per-job'
+  retained_bytes_mode: 'off'
   # Comma-separated list of external hosts the Files service is allowed to access. | default: 'https://api.ngc.nvidia.com,https://huggingface.co,https://api.github.com'
   allowed_external_hosts: https://api.ngc.nvidia.com,https://huggingface.co,https://api.github.com
   # Allow users to explicitly create filesets with local storage config. Security-sensitive: enable only in trusted deployments. | default: False

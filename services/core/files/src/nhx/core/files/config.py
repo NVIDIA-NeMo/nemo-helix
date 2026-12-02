@@ -4,6 +4,7 @@
 """Configuration for the Files service."""
 
 from functools import cache
+from typing import Literal
 from urllib.parse import urlparse
 
 from nhx.common.config import (
@@ -28,28 +29,18 @@ class FilesConfig(create_service_config_class("files")):  # type: ignore
         default_factory=lambda: LocalStorageConfig(path="/data/files_storage")
     )
 
-    retained_bytes_refresh_seconds: float | None = Field(
-        default=None,
-        gt=0,
-        allow_inf_nan=False,
-        description="Seconds to wait between inventories of platform-managed fileset bytes on local or S3 storage. "
-        "Unset disables the inventory.",
-    )
-
-    job_retained_bytes_snapshot_seconds: float | None = Field(
-        default=None,
-        gt=0,
-        allow_inf_nan=False,
-        description="Minimum seconds between OTLP snapshots of retained Files bytes by Job. "
-        "Requires retained_bytes_refresh_seconds and OTLP log export. Unset disables per-Job snapshots.",
+    retained_bytes_mode: Literal["off", "aggregate", "per-job"] = Field(
+        default="off",
+        description="Retained Files byte telemetry for local or S3 storage. "
+        "Use 'off' to disable the inventory, 'aggregate' for total bytes and inventory freshness gauges, "
+        "or 'per-job' to also emit Job snapshots when OTLP log export is enabled.",
     )
 
     @model_validator(mode="after")
     def validate_retained_bytes_storage(self) -> "FilesConfig":
-        if self.retained_bytes_refresh_seconds is None:
-            if self.job_retained_bytes_snapshot_seconds is not None:
-                raise ValueError("Job retained-byte snapshots require retained_bytes_refresh_seconds")
-        elif not isinstance(self.default_storage_config, (LocalStorageConfig, S3StorageConfig)):
+        if self.retained_bytes_mode != "off" and not isinstance(
+            self.default_storage_config, (LocalStorageConfig, S3StorageConfig)
+        ):
             raise ValueError("Retained-byte inventory requires local or S3 default storage")
         return self
 
