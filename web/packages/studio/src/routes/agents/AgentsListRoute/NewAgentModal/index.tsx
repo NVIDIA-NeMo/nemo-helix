@@ -108,6 +108,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     node?.setAttribute('webkitdirectory', '');
   }, []);
   const [entries, setEntries] = useState<UploadAgentEntry[]>([]);
+  const [configPath, setConfigPath] = useState('');
   const [sourceLabel, setSourceLabel] = useState('');
   const [selectionError, setSelectionError] = useState<string | undefined>(undefined);
   const [replaceArmedFor, setReplaceArmedFor] = useState<string | null>(null);
@@ -290,7 +291,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       shouldValidate: true,
     });
     setUploadNeedsModel(containsDefaultModelPlaceholder(resolution.config));
-    setEntries(resolution.entries);
+    setConfigPath(resolution.path);
+    setEntries(collected);
   };
 
   const acceptPicked = (picked: PickedFile[], superseded: () => boolean) =>
@@ -371,6 +373,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         workspace,
         name,
         entries,
+        configPath,
         defaultModel,
         replaceOrphanedFileset: replaceOrphan,
       });

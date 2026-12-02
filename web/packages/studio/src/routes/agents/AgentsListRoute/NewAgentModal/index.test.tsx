@@ -361,7 +361,7 @@ describe('NewAgentModal upload tab', () => {
     expect(uploaded).toEqual(['agent.yaml']);
   });
 
-  it('uploads a config file with any name as agent.yaml', async () => {
+  it('uploads a config file with any name under that name', async () => {
     const user = userEvent.setup();
     const { uploaded, created } = mockHelix();
 
@@ -374,7 +374,7 @@ describe('NewAgentModal upload tab', () => {
     await submit(dialog, user);
 
     await waitFor(() => expect(created).toHaveLength(1));
-    expect(uploaded).toEqual(['agent.yaml']);
+    expect(uploaded).toEqual(['agent-mini-swe-agent.yaml']);
   });
 
   it('shows why an owned name is refused instead of a generic failure', async () => {

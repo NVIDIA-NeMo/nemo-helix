@@ -51,11 +51,7 @@ export const selectionRootName = (picked: PickedFile[]): string => {
   return picked.every(({ relativePath }) => relativePath.startsWith(`${root}/`)) ? root : '';
 };
 
-/**
- * The fileset holds the agent's own files, so a whole selection's shared root directory is stripped from every path.
- * A top-level `agent.yml` is stored as `agent.yaml`, the only name the platform stages,
- * unless the selection already holds an `agent.yaml`, which wins.
- */
+/** The fileset holds the agent's own files, so a whole selection's shared root directory is stripped from every path. */
 export const collectAgentEntries = (picked: PickedFile[]): UploadAgentEntry[] => {
   const root = selectionRootName(picked);
   const entries: UploadAgentEntry[] = [];
@@ -64,12 +60,6 @@ export const collectAgentEntries = (picked: PickedFile[]): UploadAgentEntry[] =>
     const path = (root ? relativePath.split('/').slice(1).join('/') : relativePath) || file.name;
     if (!path || isIgnoredPath(path)) continue;
     entries.push({ path, file });
-  }
-
-  const aliasIndex = entries.findIndex((entry) => entry.path === 'agent.yml');
-  const alias = entries[aliasIndex];
-  if (alias && !entries.some((entry) => entry.path === AGENT_CONFIG_FILENAME)) {
-    entries[aliasIndex] = { ...alias, path: AGENT_CONFIG_FILENAME };
   }
 
   return entries.sort((left, right) => pathCollator.compare(left.path, right.path));
@@ -218,7 +208,7 @@ const listPaths = (entries: UploadAgentEntry[]): string =>
   entries.map((entry) => entry.path).join(', ');
 
 export type AgentConfigResolution =
-  | { ok: true; entries: UploadAgentEntry[]; config: RegisterAgentRequestConfig }
+  | { ok: true; path: string; config: RegisterAgentRequestConfig }
   | { ok: false; error: string };
 
 type ParsedCandidate =
@@ -226,7 +216,8 @@ type ParsedCandidate =
   | { entry: UploadAgentEntry; problem: string };
 
 /**
- * Find the selection's agent config and store it as `agent.yaml`, the only name the platform stages.
+ * Find the selection's agent config. Its filename does not matter: registration sends the parsed
+ * config, and deployments write their own `agent.yaml` from it, so the file uploads under its own name.
  *
  * An `agent.yaml` is always the config. Otherwise any top-level YAML file can be: a lone one is
  * taken as is (so its parse error is the one shown), and among several, the one setting the
@@ -272,14 +263,7 @@ export const resolveAgentConfig = async (
     };
   }
 
-  const renamed = entries.map((entry) =>
-    entry === found.entry ? { ...entry, path: AGENT_CONFIG_FILENAME } : entry
-  );
-  return {
-    ok: true,
-    entries: renamed.sort((left, right) => pathCollator.compare(left.path, right.path)),
-    config: found.config,
-  };
+  return { ok: true, path: found.entry.path, config: found.config };
 };
 
 export const agentNameFromConfig = (config: Record<string, unknown>): string | undefined =>
