@@ -152,64 +152,26 @@ Some older S3-compatible systems may require `signature_version: s3` instead of 
 
 ## Monitor retained Files bytes
 
-The Files inventory measures the logical size of files in the platform-managed fileset tree on local or S3 storage. The total includes managed Job artifacts, stored Job logs, and other files in that tree. It excludes separately configured storage and caches outside the tree. An inventory can briefly include staging bytes from a concurrent local upload.
+The Files inventory reports the logical size of platform-managed filesets on local or S3 storage,
+including managed Job artifacts and stored Job logs. It lists the managed files periodically, so
+choose a refresh interval that fits the size of your storage and how fresh the totals need to be.
 
-Set `NHX_FILES_RETAINED_BYTES_REFRESH_SECONDS` to enable the aggregate gauge. Set `NHX_FILES_JOB_RETAINED_BYTES_SNAPSHOT_SECONDS` as well to emit periodic per-Job snapshots through OTLP logs for Jobs still in the catalog with a verified managed output location. Both settings are opt-in. The example assumes a Prometheus installation that discovers ServiceMonitors and an OpenTelemetry collector that forwards logs to Loki. Replace the collector address with yours.
+Set `NHX_FILES_RETAINED_BYTES_REFRESH_SECONDS` to enable the inventory. Optionally, set
+`NHX_FILES_JOB_RETAINED_BYTES_SNAPSHOT_SECONDS` to reuse the inventory for per-Job snapshots.
 
 ```yaml
 api:
-  serviceMonitor:
-    enabled: true
   env:
     NHX_FILES_RETAINED_BYTES_REFRESH_SECONDS: "60"
     NHX_FILES_JOB_RETAINED_BYTES_SNAPSHOT_SECONDS: "300"
-    NHX_K8S_NAMESPACE_NAME:
-      valueFrom:
-        fieldRef:
-          fieldPath: metadata.namespace
-    NHX_K8S_POD_NAME:
-      valueFrom:
-        fieldRef:
-          fieldPath: metadata.name
-    NHX_K8S_POD_UID:
-      valueFrom:
-        fieldRef:
-          fieldPath: metadata.uid
-    OTEL_RESOURCE_ATTRIBUTES: "k8s.namespace.name=$(NHX_K8S_NAMESPACE_NAME),k8s.pod.name=$(NHX_K8S_POD_NAME),k8s.pod.uid=$(NHX_K8S_POD_UID)"
-telemetry:
-  OTEL_METRICS_EXPORTER: prometheus
-  OTEL_LOGS_EXPORTER: otlp
-  OTEL_EXPORTER_OTLP_PROTOCOL: grpc
-  OTEL_EXPORTER_OTLP_ENDPOINT: "opentelemetry-collector.monitoring:4317"
 ```
 
-If you already set `OTEL_RESOURCE_ATTRIBUTES`, preserve your existing attribute pairs and add the Kubernetes attributes to the API container's single definition. The chart renders the referenced Downward API variables before that definition.
+For Prometheus, set `telemetry.OTEL_METRICS_EXPORTER` to `prometheus` and enable
+`api.serviceMonitor.enabled` if you use Prometheus Operator. `nhx_files_retained_bytes` reports the
+last successful total. Use `nhx_files_retained_snapshot_timestamp_seconds` to check its freshness.
+When API replicas share storage, use one fresh replica's value for the shared total.
 
-### Verify the inventory in Grafana
-
-In Grafana Explore, use your Prometheus data source. Replace `helix` with your deployment namespace.
-
-```promql
-nhx_files_retained_bytes{namespace="helix"}
-```
-
-```promql
-time() - nhx_files_retained_snapshot_timestamp_seconds{namespace="helix"}
-```
-
-The second query shows the age of the last successful inventory in seconds. A failed inventory preserves the previous successful result. If several API replicas observe the same storage, use one fresh replica's gauge for the shared total.
-
-In the Loki data source, use the latest snapshot for each Job. This example assumes your log pipeline maps `k8s.namespace.name` to `k8s_namespace_name`. Use a lookback longer than the snapshot interval plus the export delay.
-
-```logql
-last_over_time(
-  {k8s_namespace_name="helix", service_name="nemo-helix"}
-  |= "nhx.files.job.retained_bytes"
-  | json event="event", workspace="workspace", job_id="job_id", retained_bytes="retained_bytes"
-  | event="nhx.files.job.retained_bytes"
-  | unwrap retained_bytes
-  | __error__="" [10m]
-) by (k8s_namespace_name, workspace, job_id)
-```
-
-Upload a file of known size, replace it with a different size, then delete it. After each operation, wait for a fresh snapshot and compare the Grafana value with the Files API listing. To check Job attribution, use a Job-owned fileset and a shared output fileset. The shared Job's total covers its exact `jobs/<job-name>/` prefix. Confirm that a file in an unrelated neighboring prefix stays out of that total. Open a matching log record in Explore and check the namespace, pod name, and pod UID against the running API pod.
+Per-Job snapshots use [direct OTLP log export](/documentation/kubernetes-deployment/setup/observability#python-application-logs).
+Look for the latest `nhx.files.job.retained_bytes` event for each Job with a verified managed output
+location. To filter direct OTLP logs by namespace, see
+[Kubernetes resource attributes](/documentation/kubernetes-deployment/setup/observability#kubernetes-resource-attributes).

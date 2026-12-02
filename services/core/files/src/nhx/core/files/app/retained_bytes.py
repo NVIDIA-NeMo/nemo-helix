@@ -10,9 +10,10 @@ import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 
+from nhx.common.observability.structured_logging import get_otel_event_logger
 from nhx.core.files.app.backends.base import StorageImpl
 from nhx.core.files.app.job_artifact_inventory import JobArtifactInventory
-from opentelemetry._logs import Logger, SeverityNumber, get_logger
+from opentelemetry._logs import SeverityNumber
 from opentelemetry.metrics import CallbackOptions, Meter, Observation
 
 logger = logging.getLogger(__name__)
@@ -32,17 +33,14 @@ class JobRetainedBytesReporter:
         self,
         load_inventory: Callable[[], Awaitable[JobArtifactInventory]],
         interval: float,
-        *,
-        otel_logger: Logger | None = None,
     ) -> None:
         self._load_inventory = load_inventory
         self._interval = interval
-        self._otel_logger = get_logger(__name__) if otel_logger is None else otel_logger
         self._next_refresh = 0.0
 
     async def prepare(self) -> JobArtifactInventory | None:
         now = time.monotonic()
-        if now < self._next_refresh:
+        if now < self._next_refresh or get_otel_event_logger(__name__) is None:
             return None
         self._next_refresh = now + self._interval
         try:
@@ -52,8 +50,11 @@ class JobRetainedBytesReporter:
             return None
 
     def publish(self, inventory: JobArtifactInventory, timestamp: int) -> None:
+        otel_logger = get_otel_event_logger(__name__)
+        if otel_logger is None:
+            return
         for sample in inventory.samples():
-            self._otel_logger.emit(
+            otel_logger.emit(
                 timestamp=timestamp,
                 severity_number=SeverityNumber.INFO,
                 severity_text="INFO",
