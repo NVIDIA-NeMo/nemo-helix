@@ -11,6 +11,7 @@ import type { RunStrategyJob } from '@nemo/sdk/generated/agent-optimization/sche
 import { getAgentsListAgentsQueryKey, useAgentsGetAgent } from '@nemo/sdk/generated/agents/agents';
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import { Banner, CodeSnippet, Flex, Stack, Text } from '@nvidia/foundations-react-core';
+import { agentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
 import { useCreateAgentFromTrial } from '@studio/api/agents/useCreateAgentFromTrial';
 import {
@@ -189,6 +190,7 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
           ...sourceRef,
           description: sourceAgent.description,
           config_format: sourceAgent.config_format,
+          labels: agentSourceLabels(agentSource(sourceAgent)),
         },
         config: withAgentName(appliedConfig.config, name) as RegisterAgentRequestConfig,
         replaceOrphanedFileset: replaceOrphan,

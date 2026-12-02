@@ -10,7 +10,7 @@ export interface CreateAgentFromTrialParams {
   workspace: string;
   name: string;
   /** The agent the study optimized, whose spec fileset the new agent needs a copy of. */
-  source: FilesetLocation & Pick<Agent, 'description' | 'config_format'>;
+  source: FilesetLocation & Pick<Agent, 'description' | 'config_format' | 'labels'>;
   config: RegisterAgentRequestConfig;
   replaceOrphanedFileset?: boolean;
 }
