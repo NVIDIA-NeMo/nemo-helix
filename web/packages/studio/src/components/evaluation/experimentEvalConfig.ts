@@ -46,7 +46,9 @@ export const findEvalConfigFile = async (
  *  or whitespace-only metadata value counts as "none": it would otherwise pass the picker's
  *  filter and even become the default, only to be rejected by evaluationConfigError.
  *  This is stored by Studio UI convention only, not enforced by API or CLI */
-export const evaluationFilesetName = (evaluation: EvaluationResponse): string | null => {
+export const evaluationFilesetName = (
+  evaluation: Omit<EvaluationResponse, 'experiments'>
+): string | null => {
   const name = evaluation.metadata?.[EVAL_CONFIG_FILESET_KEY]?.trim();
   return name ? name : null;
 };

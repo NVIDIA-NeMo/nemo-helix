@@ -15274,6 +15274,14 @@ components:
           type: array
           title: Experiment Ids
           description: Entity ids of the Experiments this Evaluation belongs to (>=1).
+        experiments:
+          items:
+            $ref: '#/components/schemas/ExperimentReference'
+          type: array
+          title: Experiments
+          description: The Experiments this Evaluation belongs to, resolved to id
+            and name, in the same order as `experiment_ids`. An Experiment that has
+            since been deleted is omitted, so this can be shorter than `experiment_ids`.
         dataset_name:
           type: string
           title: Dataset Name
@@ -15865,6 +15873,23 @@ components:
           type: object
       title: ExperimentFilter
       type: object
+    ExperimentReference:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Entity id of the Experiment.
+        name:
+          type: string
+          title: Name
+          description: Name of the Experiment, usable in Experiment API paths and
+            Studio routes.
+      type: object
+      required:
+      - id
+      - name
+      title: ExperimentReference
+      description: Lightweight reference to the Experiment an Evaluation belongs to.
     ExperimentRequest:
       properties:
         name:
