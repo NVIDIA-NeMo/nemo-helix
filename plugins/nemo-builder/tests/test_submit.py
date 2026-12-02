@@ -657,7 +657,7 @@ class TestTheRequestDigest:
     """What a row records of the request that wrote it, and what a submit of its revision is compared with."""
 
     @pytest.mark.parametrize(
-        ("as_sent", "spelt_out", "digest"),
+        ("minimal", "with_defaults", "digest"),
         [
             pytest.param(
                 BuildSet(
@@ -749,30 +749,22 @@ class TestTheRequestDigest:
     )
     @pytest.mark.asyncio
     async def test_a_request_keeps_the_digest_its_rows_record(
-        self, as_sent: BuildSet, spelt_out: BuildSet, digest: str
+        self, minimal: BuildSet, with_defaults: BuildSet, digest: str
     ) -> None:
-        """Each digest is written out here, as it was when this test was written. Nothing else holds one but
-        the ``digest`` of each ``case``, for the request each backend's tests submit.
+        """Pins the request digest: the hash a row records of the request that built it.
 
-        A row records the digest of the request that wrote it, and a submit of its revision is the same request
-        only at that digest. The tests that compute the digest they expect with ``request_digest`` itself would
-        all pass if the digest of every request changed, and every revision submitted before the change would
-        then be refused as a different request when it is submitted again. A change that moves one of these on
-        purpose strands the rows that already record it.
+        A resubmitted revision only matches its row while that digest is unchanged, so if the
+        digest moves, every revision already submitted gets refused. Tests that compute the
+        expected digest with ``request_digest`` can't catch that, so the values here are hardcoded.
 
-        Each request is written twice. Once with every field its digest covers, so what the digest is taken
-        over can be read here. And once as short as a caller may send it, so a default that changes fails here
-        too; that one is also submitted, and its digest read from the row the submit wrote. Between the two
-        requests every field of a request is named, and every default is left out once. ``archive``,
-        ``context_path`` and ``dockerfile`` appear only at their defaults: these hold that the fields are in
-        the digest, not how another value of them is written. ``labels`` is left out of the digest when empty
-        or only ``role: main``, so the labeled request pins how labels that are named are written. A field a
-        request gains later has to leave all of them as they are.
+        Each case gives a request as a caller would send it (``minimal``), the same request with
+        every default written out (``with_defaults``), and the expected digest. Both must hash
+        to it, and submitting ``minimal`` must record it on the row.
         """
-        assert request_digest(spelt_out) == digest
+        assert request_digest(with_defaults) == digest
         # As a submit computes it: over the request with the deployment's default platform filled in.
-        assert request_digest(as_sent.with_default_platform("linux/amd64")) == digest
+        assert request_digest(minimal.with_default_platform("linux/amd64")) == digest
         # And as a submit stores it, for a build in this cluster: the remote backend takes neither request, and
         # the one it does take is written out on its ``case``. Only the copy asks a registry what its tag names.
-        result = await _submit(FakeEntityClient(), build_set=as_sent, upstream={UBUNTU: UBUNTU_AMD64})
+        result = await _submit(FakeEntityClient(), build_set=minimal, upstream={UBUNTU: UBUNTU_AMD64})
         assert [image.provenance.request_digest for image in result.images] == [digest]
