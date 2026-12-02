@@ -6,7 +6,7 @@
 from pathlib import Path
 
 import pytest
-from nhx.core.inference_gateway.api.provider_request import render_auth_header
+from nhx.core.inference_gateway.backends.generic_http import render_auth_header
 
 
 @pytest.mark.parametrize(
