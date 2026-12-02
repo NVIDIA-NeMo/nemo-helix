@@ -5,7 +5,7 @@ import '@studio/index.css';
 
 import { logger } from '@nemo/common/src/utils/logger';
 import { App } from '@studio/App';
-import { registerServiceWorker } from '@studio/serviceWorker/register';
+import { afterPageLoad, registerServiceWorker } from '@studio/serviceWorker/register';
 import { UI_THEME } from '@studio/util/localStorage';
 import ReactDOM from 'react-dom/client';
 
@@ -48,11 +48,7 @@ if (!rootElement.innerHTML) {
 // The worker is only emitted by production builds (see vite.config.ts), and
 // is registered after load so it never competes with first-paint requests.
 if (import.meta.env.PROD) {
-  window.addEventListener(
-    'load',
-    () => {
-      void registerServiceWorker({ baseUrl: import.meta.env.BASE_URL });
-    },
-    { once: true }
-  );
+  afterPageLoad(() => {
+    void registerServiceWorker({ baseUrl: import.meta.env.BASE_URL });
+  });
 }

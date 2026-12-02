@@ -27,3 +27,17 @@ export async function registerServiceWorker({
     logger.warn('Service worker registration failed', error);
   }
 }
+
+/**
+ * Runs *callback* once the page has finished loading, so registration never
+ * competes with first-paint requests. If `load` already fired, it runs now:
+ * WebKit (Safari, the cmux browser) can fire `load` before the app's entry
+ * module finishes evaluating, so a bare `load` listener would never run.
+ */
+export function afterPageLoad(callback: () => void, doc: Document = document): void {
+  if (doc.readyState === 'complete') {
+    callback();
+    return;
+  }
+  doc.defaultView?.addEventListener('load', callback, { once: true });
+}
