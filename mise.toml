@@ -64,8 +64,8 @@ script = '''
 # Homebrew also activates Mise in noninteractive Fish (including SSH Match exec).
 if status is-interactive
   if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev
-    # Preparation may create .venv after Mise first calculates the environment.
-    mise env --shell fish | source
+    # Track the new venv so leaving the checkout also restores the environment.
+    MISE_NO_HOOKS=1 mise hook-env --force --shell fish | source
   end
 end
 '''
@@ -76,7 +76,7 @@ script = '''
 case $- in
   *i*)
     if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev; then
-      eval "$(mise env --shell bash)"
+      eval "$(MISE_NO_HOOKS=1 mise hook-env --force --shell bash)"
     fi
     ;;
 esac
@@ -88,7 +88,7 @@ script = '''
 case $- in
   *i*)
     if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev; then
-      eval "$(mise env --shell zsh)"
+      eval "$(MISE_NO_HOOKS=1 mise hook-env --force --shell zsh)"
     fi
     ;;
 esac

@@ -217,7 +217,7 @@ def test_make_dev_shell_keeps_directory_and_dependency_hooks(
 
 @pytest.mark.parametrize("entry", ["activate", "cd"])
 @pytest.mark.parametrize("shell", ["fish", "bash", "zsh"])
-def test_first_entry_uses_venv_created_by_prepare(tmp_path: Path, entry: str, shell: str) -> None:
+def test_first_entry_and_exit_with_venv_created_by_prepare(tmp_path: Path, entry: str, shell: str) -> None:
     mise = shutil.which("mise")
     shell_bin = shutil.which(shell)
     if not mise or not shell_bin:
@@ -242,12 +242,16 @@ def test_first_entry_uses_venv_created_by_prepare(tmp_path: Path, entry: str, sh
         "chmod +x .venv/bin/python\n"
         "echo prepared >> prepared.log\n"
     )
-    command = f"{mise} activate fish | source\n" if shell == "fish" else f'eval "$("{mise}" activate {shell})"\n'
+    path_value = "(string join : $PATH)" if shell == "fish" else '"$PATH"'
+    command = f"printf 'BEFORE_PATH=%s\\n' {path_value}\n"
+    command += f"{mise} activate fish | source\n" if shell == "fish" else f'eval "$("{mise}" activate {shell})"\n'
     if entry == "cd":
         command += 'cd "fresh worktree"\n'
     # Check the first command, before any prompt can refresh the environment.
     command += 'printf "VENV=%s\\n" "$VIRTUAL_ENV"\n'
     command += "command -s python\npython\n" if shell == "fish" else "command -v python\npython\n"
+    command += 'cd ..\nprintf "AFTER_EXIT_VENV=%s\\n" "$VIRTUAL_ENV"\n'
+    command += f"printf 'AFTER_EXIT_PATH=%s\\n' {path_value}\n"
     flags = {"fish": ["--no-config"], "bash": ["--noprofile", "--norc"], "zsh": ["-f"]}[shell]
     result = subprocess.run(
         [shell_bin, *flags, "-i", "-c", command],
@@ -262,4 +266,15 @@ def test_first_entry_uses_venv_created_by_prepare(tmp_path: Path, entry: str, sh
     assert f"VENV={project}/.venv" in result.stdout, result.stderr + result.stdout
     assert f"{project}/.venv/bin/python" in result.stdout, result.stderr + result.stdout
     assert "project-python" in result.stdout, result.stderr + result.stdout
+    values = dict(
+        line.split("=", 1) for line in result.stdout.splitlines() if line.startswith(("BEFORE_PATH=", "AFTER_EXIT_"))
+    )
+    assert values["AFTER_EXIT_VENV"] == "", result.stderr + result.stdout
+    after_path = values["AFTER_EXIT_PATH"].split(os.pathsep)
+    assert str(project / ".venv" / "bin") not in after_path
+    # Mise's shell integration keeps its own shims active outside the project.
+    shims = str(tmp_path / "data" / "shims")
+    assert [path for path in after_path if path != shims] == [
+        path for path in values["BEFORE_PATH"].split(os.pathsep) if path != shims
+    ], result.stderr + result.stdout
     assert (project / "prepared.log").read_text().splitlines() == ["prepared"]
