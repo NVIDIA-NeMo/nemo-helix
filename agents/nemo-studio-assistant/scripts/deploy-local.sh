@@ -12,10 +12,11 @@
 # Re-running replaces the Studio registration and deployment, so prompt and
 # skill edits take effect. The terminal topic gate is created once per
 # workspace: if its backend model or policy changes, remove the existing
-# gate first (the error message says how). The terminal agent reads its model
-# from NEMO_TERMINAL_MODEL, which this script sets to the gate, so registering
-# agent.terminal.yaml by hand without the gate fails instead of running
-# ungated. Requires a running platform, Docker, the repo's pinned uv (run
+# gate first (the error message says how). The terminal agent's model is
+# ${NEMO_TERMINAL_MODEL}, which this script renders to the gate in a staged copy
+# of the config before registering (the deployed container has no such variable),
+# so registering agent.terminal.yaml by hand without the gate fails instead of
+# running ungated. Requires a running platform, Docker, the repo's pinned uv (run
 # inside `flox activate`), and NEMO_DEFAULT_MODEL set to a model entity id
 # from `nemo models list`. Packaging uses a nemo-helix wheel built from this
 # checkout unless NEMO_AGENTS_WHEEL is already set.
@@ -41,7 +42,13 @@ fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 if [[ "${terminal}" == true ]]; then
   agent_name="${TERMINAL_ASSISTANT_NAME:-nemo-studio-assistant-terminal}"
   package_config="agents/nemo-studio-assistant/agent.terminal.yaml"
-  register_config="agents/nemo-studio-assistant/agent.terminal.yaml"
+  # Registration uploads the config's whole directory, and the agent directory is far over the size limit.
+  # Stage the small ethos directory (ETHOS.md and skills); the rendered terminal config becomes its
+  # agent.yaml once the topic gate exists.
+  register_dir="$(mktemp -d)"
+  trap 'rm -rf "${register_dir}"' EXIT
+  cp -R agents/nemo-studio-assistant-ethos/. "${register_dir}/"
+  register_config="${register_dir}/agent.yaml"
   image_suffix="terminal"
 else
   agent_name="${STUDIO_ASSISTANT_NAME:-nemo-studio-assistant}"
@@ -66,11 +73,18 @@ echo "Platform ${NHX_BASE_URL}, model ${NEMO_DEFAULT_MODEL}"
 if [[ "${terminal}" == true ]]; then
   step "Creating the terminal topic gate over ${NEMO_DEFAULT_MODEL}"
   gate_workspace="${NEMO_DEFAULT_MODEL%%/*}"
-  gate_model="$(uv run --frozen --project agents/nemo-studio-assistant \
+  # Run from the root environment: `--project agents/nemo-studio-assistant` would create a .venv inside
+  # the agent directory, and the agent upload refuses a directory that contains symlinks.
+  gate_model="$(PYTHONPATH=agents/nemo-studio-assistant/src uv run --frozen \
     python -m nemo_studio_assistant.topic_gate \
     --workspace "${gate_workspace}" --backend-model "${NEMO_DEFAULT_MODEL}")" \
     || fail "the topic gate was not created; see the output above"
   export NEMO_TERMINAL_MODEL="${gate_model}"
+  # The deployed container never sees this shell's environment and registration leaves an unset placeholder
+  # as-is, so write the gate model into the config that is registered.
+  terminal_config="$(<agents/nemo-studio-assistant/agent.terminal.yaml)"
+  printf '%s\n' "${terminal_config//\$\{NEMO_TERMINAL_MODEL\}/${gate_model}}" > "${register_config}"
+  ! grep -q 'NEMO_TERMINAL_MODEL' "${register_config}" || fail "the terminal config still references NEMO_TERMINAL_MODEL"
   echo "Terminal agent model ${NEMO_TERMINAL_MODEL}"
 fi
 
@@ -118,7 +132,7 @@ if [[ "${terminal}" == true ]]; then
 ${agent_name} is running in the terminal. Chat with it:
   nemo agents chat --agent-deployment ${deployment_name}
 Writes ask for confirmation in the terminal. Off-topic requests are refused by the topic gate
-${NEMO_DEFAULT_MODEL}, which the agent calls in place of the backend model.
+${NEMO_TERMINAL_MODEL}, which the agent calls in place of the backend model ${NEMO_DEFAULT_MODEL}.
 Tear down with:
   nemo agents undeploy ${deployment_name} --yes && nemo agents delete ${agent_name} --yes
 EOF

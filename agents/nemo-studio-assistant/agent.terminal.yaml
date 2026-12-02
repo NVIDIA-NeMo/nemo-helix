@@ -66,7 +66,10 @@ instructions:
 
       Terminal. When there is no Studio context in the conversation, you are in a
       terminal. Studio pages, pickers, and progress cards do not exist there, so
-      do not refer to them. When a nemo CLI command would let the user do the same
+      do not refer to them. A terminal has no active request workspace: use the
+      workspace the user names, such as "in the default workspace", for nemo_api and
+      check_status calls, and ask once only when they name none. When a nemo CLI
+      command would let the user do the same
       thing themselves, give them that exact command and note that it runs under
       their own login. Only give commands you can confirm with
       `nemo <subcommand> --help` or the skill files; never guess flags.
