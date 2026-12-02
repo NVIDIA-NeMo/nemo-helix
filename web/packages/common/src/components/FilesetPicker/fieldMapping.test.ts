@@ -10,12 +10,13 @@ import {
 
 describe('detectColumns', () => {
   it('returns the union of keys in first-seen order', () => {
-    expect(detectColumns([{ b: 1, a: 2 }, { c: 3, a: 4 }, { d: 5, b: 6 }])).toEqual([
-      'b',
-      'a',
-      'c',
-      'd',
-    ]);
+    expect(
+      detectColumns([
+        { b: 1, a: 2 },
+        { c: 3, a: 4 },
+        { d: 5, b: 6 },
+      ])
+    ).toEqual(['b', 'a', 'c', 'd']);
   });
 
   it('returns no columns for no rows', () => {

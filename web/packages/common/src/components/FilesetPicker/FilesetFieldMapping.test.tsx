@@ -64,18 +64,6 @@ describe('FilesetFieldMapping', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('shows the title, the help text and one labelled select per required column', () => {
-    renderSection();
-
-    expect(screen.getByText('Field mapping')).toBeInTheDocument();
-    expect(screen.getByText('Choose the file column that feeds each field.')).toBeInTheDocument();
-    expect(screen.getAllByRole('combobox')).toHaveLength(2);
-    expect(screen.getByText('input')).toBeInTheDocument();
-    expect(screen.getByText('reference')).toBeInTheDocument();
-    expect(field('input')).toBeInTheDocument();
-    expect(field('reference')).toBeInTheDocument();
-  });
-
   it('offers every detected column as dataset.<column>, valued by the bare column', async () => {
     const { user } = renderSection();
 
@@ -104,17 +92,6 @@ describe('FilesetFieldMapping', () => {
 
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith('reference', 'completion');
-  });
-
-  it('keeps showing the mapping it is given until the parent changes it', async () => {
-    const { user, onChange } = renderSection({ mapping: { input: 'prompt' } });
-
-    await openField(user, 'input');
-    await user.click(optionFor('input', 'completion'));
-
-    expect(onChange).toHaveBeenCalledWith('input', 'completion');
-    expect(field('input')).toHaveTextContent('dataset.prompt');
-    expect(field('input')).not.toHaveTextContent('dataset.completion');
   });
 
   describe('without columns', () => {

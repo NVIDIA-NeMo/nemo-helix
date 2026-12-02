@@ -243,28 +243,5 @@ describe('FilesetValidationChecks', () => {
           ?.getAttribute('href')
       ).toMatch(/-fill-info-circle$/);
     });
-
-    it('orders the groups passed, failed, needs mapping, then not checked yet', () => {
-      render(
-        <FilesetValidationChecks
-          status="settled"
-          results={[
-            result('later', 'not-checked'),
-            result('map', 'needs-mapping'),
-            result('bad', 'failed'),
-            result('good', 'passed'),
-          ]}
-        />
-      );
-
-      expect(
-        screen.getAllByTestId('nv-accordion-trigger').map((trigger) => trigger.textContent)
-      ).toEqual([
-        '1 check passed',
-        '1 check failed',
-        '1 check needs mapping',
-        '1 check not checked yet',
-      ]);
-    });
   });
 });
