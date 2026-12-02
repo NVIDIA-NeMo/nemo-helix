@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import StringIO
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -285,6 +287,26 @@ def test_handler_flag_exporter_and_console(monkeypatch, flush_logs, enabled, exp
         assert len(exporter_factory.return_value.get_finished_logs()) == 1
 
 
+@pytest.mark.parametrize("exporter_name", ["none", "otlp"])
+def test_malformed_messages_do_not_interrupt_logging(monkeypatch, flush_logs, exporter_name):
+    exporter = InMemoryLogRecordExporter()
+    monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
+    monkeypatch.setattr(settings, "otel_logs_exporter", exporter_name)
+    initialize_logging()
+    output = StringIO()
+    _capture_console(output)
+
+    logger = logging.getLogger(__name__)
+    logger.warning("invalid count: %d", "not a number")
+    logger.warning("valid %s", "message")
+    flush_logs()
+
+    assert output.getvalue().count("valid message") == 1
+    assert "invalid count" not in output.getvalue()
+    expected = ["valid message"] if exporter_name == "otlp" else []
+    assert [record.log_record.body for record in exporter.get_finished_logs()] == expected
+
+
 @pytest.mark.parametrize("internal_enabled", [True, False])
 @pytest.mark.parametrize("level", [logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.CRITICAL])
 def test_standard_handler_preserves_exceptions_context_and_filtering(monkeypatch, flush_logs, internal_enabled, level):
@@ -373,15 +395,21 @@ def test_reinitialization_emits_each_message_once(monkeypatch, flush_logs, disab
     assert factory.call_count == 2
 
 
+@pytest.mark.parametrize("internal_enabled", [False, True])
 @pytest.mark.parametrize("shutdown_fails", [False, True])
-@pytest.mark.parametrize("shutdown_path", ["reinitialize", "clear", "extra_log_config"])
-def test_exporter_shutdown_drains_logs_and_filters_stderr(monkeypatch, capsys, shutdown_fails, shutdown_path):
+@pytest.mark.parametrize("shutdown_path", ["reinitialize", "clear", "nested_clear", "extra_log_config"])
+def test_exporter_shutdown_drains_logs_and_filters_stderr(
+    monkeypatch, capsys, internal_enabled, shutdown_fails, shutdown_path
+):
     logger = logging.getLogger(__name__)
 
     class RetiringExporter(InMemoryLogRecordExporter):
         def shutdown(self) -> None:
+            if shutdown_path == "nested_clear":
+                structured_logging.clear_loggers()
             logger.warning("exporter shutting down")
             logger.warning("sensitive shutdown message", extra={"sensitive": True})
+            logger.warning("internal shutdown message", extra={"internal": True})
             super().shutdown()
             if shutdown_fails:
                 raise RuntimeError("exporter shutdown failed")
@@ -389,10 +417,11 @@ def test_exporter_shutdown_drains_logs_and_filters_stderr(monkeypatch, capsys, s
     exporter = RetiringExporter()
     monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
     monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
+    monkeypatch.setattr(settings, "log_internal_requests", internal_enabled)
     initialize_logging()
     logger.info("log before shutdown")
 
-    if shutdown_path == "clear":
+    if shutdown_path in {"clear", "nested_clear"}:
         structured_logging.clear_loggers()
     elif shutdown_path == "extra_log_config":
         monkeypatch.setattr(
@@ -413,9 +442,49 @@ def test_exporter_shutdown_drains_logs_and_filters_stderr(monkeypatch, capsys, s
     else:
         assert not logging.getLogger().hasHandlers()
     assert "sensitive shutdown message" not in output
+    assert output.count("internal shutdown message") == int(internal_enabled)
     assert output.count("Could not shut down the previous OpenTelemetry log provider") == int(shutdown_fails)
     assert ("RuntimeError: exporter shutdown failed" in output) is shutdown_fails
     assert [record.log_record.body for record in exporter.get_finished_logs()] == ["log before shutdown"]
+
+
+@pytest.mark.parametrize("reinitialize", [False, True])
+def test_overlapping_clear_loggers_keeps_shutdown_warnings_filtered(monkeypatch, capsys, reinitialize):
+    logger = logging.getLogger(__name__)
+    shutdown_started = Event()
+    release_shutdown = Event()
+
+    class BlockingExporter(InMemoryLogRecordExporter):
+        def shutdown(self) -> None:
+            shutdown_started.set()
+            assert release_shutdown.wait(timeout=10)
+            logger.warning("ordinary shutdown warning")
+            logger.warning("sensitive shutdown warning", extra={"sensitive": True})
+            super().shutdown()
+
+    exporter = BlockingExporter()
+    monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
+    monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
+    initialize_logging()
+
+    shutdown = structured_logging.clear_loggers
+    if reinitialize:
+        monkeypatch.setattr(settings, "otel_python_log_auto_instrumentation", False)
+        shutdown = initialize_logging
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(shutdown)
+        try:
+            assert shutdown_started.wait(timeout=5)
+            executor.submit(structured_logging.clear_loggers).result(timeout=5)
+        finally:
+            release_shutdown.set()
+        first.result(timeout=5)
+
+    output = capsys.readouterr().err
+    assert output.count("ordinary shutdown warning") == 1
+    assert "sensitive shutdown warning" not in output
+    assert not logging.getLogger().hasHandlers()
 
 
 @pytest.mark.parametrize("replace_root", [False, True])
@@ -544,6 +613,42 @@ def test_exported_source_metadata_keeps_filename_without_directories(monkeypatch
     assert "message preserved" in output.getvalue()
     # The privacy policy affects outgoing OTel metadata, not other handlers.
     assert record.pathname == source_path
+
+
+def test_encoded_otlp_source_paths_are_sanitized_before_truncation(monkeypatch, flush_logs):
+    monkeypatch.setenv("OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT", "10")
+    exporter = InMemoryLogRecordExporter()
+    monkeypatch.setattr(structured_logging, "_otlp_log_exporter_class", lambda transport: lambda **kwargs: exporter)
+    monkeypatch.setattr(settings, "otel_logs_exporter", "otlp")
+    initialize_logging()
+    root = logging.getLogger()
+    sibling_output = StringIO()
+    sibling = logging.StreamHandler(sibling_output)
+    sibling.setFormatter(logging.Formatter("%(pathname)s %(code.filepath)s %(sample_value)s"))
+    root.addHandler(sibling)
+
+    source_path = "/internal-build/working/source/worker.py"
+    legacy_source_path = r"C:\private-build\source\legacy.py"
+    record = root.makeRecord(
+        "source-test",
+        logging.INFO,
+        source_path,
+        37,
+        "bounded path",
+        (),
+        None,
+        extra={"code.filepath": legacy_source_path, "sample_value": "line\nbreak"},
+    )
+    root.handle(record)
+    flush_logs()
+
+    request = encode_logs(exporter.get_finished_logs())
+    record = request.resource_logs[0].scope_logs[0].log_records[0]
+    attributes = {attribute.key: attribute.value.string_value for attribute in record.attributes}
+    assert attributes["code.file.path"] == "worker.py"
+    assert attributes["code.filepath"] == "legacy.py"
+    assert attributes["sample_value"] == "line break"
+    assert sibling_output.getvalue() == f"{source_path} {legacy_source_path} line\nbreak\n"
 
 
 @pytest.mark.parametrize(
