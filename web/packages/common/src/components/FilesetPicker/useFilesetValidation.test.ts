@@ -530,5 +530,24 @@ describe('useFilesetValidation', () => {
       await waitFor(() => expect(result.current.status).toBe('settled'));
       expect(result.current.isValid).toBe(true);
     });
+
+    it('restarts when a check is pointed at another required column under the same id', async () => {
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
+      const mapping = { input: 'prompt' };
+      const { result, rerender } = setup({
+        ...base,
+        checks: [check('col', run, { column: 'input' })],
+        rows,
+        mapping,
+      });
+      await waitFor(() => expect(states(result)).toEqual({ col: 'passed' }));
+      expect(run).toHaveBeenCalledTimes(1);
+
+      rerender({ ...base, checks: [check('col', run, { column: 'reference' })], rows, mapping });
+
+      await waitFor(() => expect(states(result)).toEqual({ col: 'needs-mapping' }));
+      expect(result.current.isValid).toBe(false);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
   });
 });

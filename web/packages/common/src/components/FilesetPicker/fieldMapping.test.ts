@@ -55,6 +55,14 @@ describe('getColumnPreview', () => {
     expect(textOf(value)).toBe(expected);
   });
 
+  it.each([
+    ['an object containing an array', { ids: [BigInt('9007199254740993'), BigInt(2)] }],
+    ['an array', [BigInt('9007199254740993')]],
+  ])('renders a nested bigint inside %s without throwing', (_name, value) => {
+    expect(() => textOf(value)).not.toThrow();
+    expect(textOf(value)).toContain('9007199254740993');
+  });
+
   it('reports a column absent from row 1, even if later rows have it', () => {
     expect(getColumnPreview([{ a: 1 }, { c: 'x' }], 'c').text).toBe('Column missing in this row');
   });
