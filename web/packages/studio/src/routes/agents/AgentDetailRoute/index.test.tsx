@@ -137,7 +137,7 @@ describe('AgentDetailRoute', () => {
 
     await user.click(await screen.findByRole('tab', { name: 'Deployment' }));
 
-    expect(await screen.findByText(/does not have a configuration/)).toBeInTheDocument();
+    expect(await screen.findByText(/which this agent does not have/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Deploy' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Deploy this Agent' })).not.toBeInTheDocument();
 
