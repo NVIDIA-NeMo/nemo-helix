@@ -92,7 +92,8 @@ export const datasetFileContentQueryOptions = ({
         }
       }
 
-      if (path.endsWith('parquet')) {
+      // Match the extension in any case (`DATA.PARQUET`); the download keeps the original path.
+      if (path.toLowerCase().endsWith('.parquet')) {
         try {
           const blob = await filesDownloadFile(workspace!, name, path);
           if (!blob) throw new Error('Invalid response while downloading parquet file');
