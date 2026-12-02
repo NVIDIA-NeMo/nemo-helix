@@ -18,7 +18,7 @@ import { useEffect, useRef, useState } from 'react';
 export interface UseFilesetValidationOptions {
   /**
    * Checks to run. A new array each render still re-renders the hook, but it does not restart the
-   * checks: a run restarts only when a check's id or scope changes.
+   * checks: a run restarts only when a check's id, scope or column changes.
    */
   checks: readonly FilesetValidationCheck[];
   fileset?: FilesetOutput;
@@ -67,7 +67,7 @@ export const useFilesetValidation = ({
   mapping,
   readSample,
 }: UseFilesetValidationOptions): UseFilesetValidationResult => {
-  // The run effect reads these through a ref so it restarts only when the selection changes.
+  // The run effect reads these through a ref; `rows` and `mapping` restart it through `liveKey`.
   const latest = useRef({ checks, fileset, files, file, rows, mapping, readSample });
   useEffect(() => {
     latest.current = { checks, fileset, files, file, rows, mapping, readSample };
@@ -99,7 +99,7 @@ export const useFilesetValidation = ({
           file?.path ?? null,
           file?.size ?? null,
           files.map((entry) => [entry.path, entry.size]),
-          checks.map((check) => [check.id, check.scope ?? 'fileset']),
+          checks.map((check) => [check.id, check.scope ?? 'fileset', check.column ?? null]),
         ])
       : null;
 

@@ -26,8 +26,12 @@ const describeValue = (value: unknown): string => {
   if (value === '') return 'Empty string';
   if (typeof value === 'string') return value;
   if (typeof value === 'bigint') return value.toString();
-  // JSON.stringify yields undefined for undefined/functions/symbols.
-  return JSON.stringify(value) ?? String(value);
+  // JSON.stringify yields undefined for undefined/functions/symbols, and throws on nested bigint.
+  return (
+    JSON.stringify(value, (_key, nested) =>
+      typeof nested === 'bigint' ? nested.toString() : nested
+    ) ?? String(value)
+  );
 };
 
 /**

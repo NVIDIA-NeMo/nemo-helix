@@ -12,7 +12,7 @@ import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platf
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 /** What belongs to one selection `key`: the explicit choices and the loaded rows. */
-interface State {
+interface SelectionState {
   key: string | null;
   choices: FieldMapping;
   rows: readonly SampleRow[] | undefined;
@@ -50,8 +50,9 @@ export interface UseFieldMappingResult {
  * path and size, and required columns. Changing any of them, including deselecting the file, drops
  * the rows, columns and choices in the same render, so nothing from the old selection is ever
  * shown. Re-selecting a file starts fresh. A new `file` object, `requiredColumns` array or
- * `readSampleRows` function with the same contents changes nothing. While `uploading` nothing
- * resets; the end of an upload does, because the file's content may have changed.
+ * `readSampleRows` function with the same contents changes nothing. While `uploading`, the upload
+ * itself resets nothing, but a changed file path or size, fileset or required columns still does;
+ * the end of an upload resets too, because the file's content may have changed.
  */
 export const useFieldMapping = ({
   requiredColumns,
@@ -81,7 +82,7 @@ export const useFieldMapping = ({
   // Reset while rendering, like the upload revision, so the first render after a selection change
   // already has no rows or choices. Ignoring state from another key would let a deselected file's
   // old choices come back when it is chosen again.
-  const [state, setState] = useState<State>({ key, choices: {}, rows: undefined });
+  const [state, setState] = useState<SelectionState>({ key, choices: {}, rows: undefined });
   if (state.key !== key) {
     setState({ key, choices: {}, rows: undefined });
   }
