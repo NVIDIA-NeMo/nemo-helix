@@ -2725,7 +2725,11 @@ def test_read_only_uv_dirs_move_under_work_for_every_package_format(tmp_path, mo
         runtime, "access", lambda path, mode: False if str(path) in read_only else real_access(path, mode)
     )
     work = tmp_path / "work"
-    fallback_cache = str(work / runtime.UV_CACHE_FALLBACK_SUBDIR)
+    local_tmp = tmp_path / "local-tmp"
+    local_tmp.mkdir()
+    monkeypatch.setattr(runtime.tempfile, "tempdir", str(local_tmp))
+    # Local temp, not the work mount: that may be NFS, where uv's source builds can't clean up.
+    fallback_cache = str(local_tmp / runtime.UV_CACHE_FALLBACK_SUBDIR)
     config = {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
     monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
 

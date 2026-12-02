@@ -24,6 +24,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -898,11 +899,14 @@ def _is_writable_dir(path: Path) -> bool:
 
 
 def _ensure_writable_uv_dirs(global_config: dict[str, Any], work_path: str) -> None:
-    """Move Gym's uv venv root and uv cache under ``work_path`` when this uid cannot write them.
+    """Move Gym's uv venv root and uv cache to writable places when this uid cannot write them.
+
+    The venv root moves under ``work_path`` and the cache moves to local temp.
 
     The image bakes both as root, but a sandbox platform may force a non-root uid (OpenShift
     SCCs do). Gym then fails the first time it builds a component venv or touches the cache.
-    A writable location is left as is.
+    A writable location is left as is. The cache stays off ``work_path`` because that mount
+    may be NFS, where uv's source builds fail to remove their build directories (ENOTEMPTY).
     """
     venv_root = global_config.get(UV_VENV_DIR_KEY)
     if venv_root:
@@ -912,7 +916,7 @@ def _ensure_writable_uv_dirs(global_config: dict[str, Any], work_path: str) -> N
     if cache_dir and not _is_writable_dir(Path(cache_dir)):
         # ponytail: the fallback starts empty, so the image's warm cache is not reused and
         # packages download again. Upgrade path: seed it from the baked cache.
-        fallback = Path(work_path, UV_CACHE_FALLBACK_SUBDIR)
+        fallback = Path(tempfile.gettempdir(), UV_CACHE_FALLBACK_SUBDIR)
         fallback.mkdir(parents=True, exist_ok=True)
         global_config[UV_CACHE_DIR_KEY] = os.environ["UV_CACHE_DIR"] = str(fallback)
         print(f"gym-host: {cache_dir} is read-only; the uv cache lives under {fallback}", flush=True)
