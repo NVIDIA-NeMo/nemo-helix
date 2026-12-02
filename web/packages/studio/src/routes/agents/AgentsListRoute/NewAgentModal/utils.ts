@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isBadRequestError, isUnprocessableEntityError } from '@nemo/common/src/api/common/utils';
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import {
@@ -36,6 +37,9 @@ export const agentDirectoryOf = (path: string): string | undefined => {
     ? path.slice(0, -AGENT_CONFIG_SUFFIX.length)
     : undefined;
 };
+
+export const retryCannotHelp = (error: unknown): boolean =>
+  isBadRequestError(error) || isUnprocessableEntityError(error);
 
 export const tooManyPickedFiles = (pickedCount: number): string | undefined =>
   pickedCount > MAX_PICKED_FILES

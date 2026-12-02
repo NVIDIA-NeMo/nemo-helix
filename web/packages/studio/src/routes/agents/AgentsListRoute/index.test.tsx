@@ -32,7 +32,7 @@ const renderAgentsList = (history: string) =>
           >
             <AgentsListRoute />
             <LocationDisplay />
-            <Link to={getAgentsListRoute(workspace, { register: 'github' })}>Import link</Link>
+            <Link to={getAgentsListRoute(workspace, { register: 'git' })}>Import link</Link>
           </PluginContext.Provider>
         ),
       },
@@ -41,12 +41,12 @@ const renderAgentsList = (history: string) =>
 
 describe('AgentsListRoute register deep link', () => {
   it('opens the register modal on the requested tab, then drops the param', async () => {
-    renderAgentsList(getAgentsListRoute(workspace, { register: 'github' }));
+    renderAgentsList(getAgentsListRoute(workspace, { register: 'git' }));
 
     const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
 
     expect(
-      within(dialog).getByRole('tab', { name: 'Register from GitHub', selected: true })
+      within(dialog).getByRole('tab', { name: 'Register from Git', selected: true })
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
@@ -57,7 +57,7 @@ describe('AgentsListRoute register deep link', () => {
 
   it('opens Register Agent on the upload tab after a deep-linked open is closed', async () => {
     const user = userEvent.setup();
-    renderAgentsList(getAgentsListRoute(workspace, { register: 'github' }));
+    renderAgentsList(getAgentsListRoute(workspace, { register: 'git' }));
 
     const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -74,7 +74,7 @@ describe('AgentsListRoute register deep link', () => {
   });
 
   it('keeps other search params when it drops its own', async () => {
-    renderAgentsList(`${getAgentsListRoute(workspace)}?register=github&view=grid`);
+    renderAgentsList(`${getAgentsListRoute(workspace)}?register=git&view=grid`);
 
     await screen.findByRole('dialog', { name: /Register an agent/ });
     await waitFor(() =>
@@ -92,7 +92,7 @@ describe('AgentsListRoute register deep link', () => {
 
     const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
     expect(
-      within(dialog).getByRole('tab', { name: 'Register from GitHub', selected: true })
+      within(dialog).getByRole('tab', { name: 'Register from Git', selected: true })
     ).toBeInTheDocument();
   });
 

@@ -4,7 +4,7 @@
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import type { GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
 
-const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
+export const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 
 export class GitHubSourceError extends Error {}
 
@@ -41,9 +41,9 @@ const NON_CONTENT_ROUTES = new Set([
 const SURROUNDING_SLASHES = /^\/+|\/+$/g;
 const GIT_SUFFIX = /\.git$/;
 
-const trimSlashes = (value: string): string => value.replace(SURROUNDING_SLASHES, '');
+export const trimSlashes = (value: string): string => value.replace(SURROUNDING_SLASHES, '');
 
-const dropGitSuffix = (value: string): string => value.replace(GIT_SUFFIX, '');
+export const dropGitSuffix = (value: string): string => value.replace(GIT_SUFFIX, '');
 
 /**
  * Where the host ends. An `@` before this is `user@host` userinfo; one after it opens a ref,
@@ -164,7 +164,7 @@ export const githubTokenSecretDefaults = (source: GitHubAgentSource | undefined)
 });
 
 /** A starting point for the agent name, which the user can still edit before submitting. */
-export const agentNameFromSource = (source: GitHubAgentSource): string => {
+export const agentNameFromSource = (source: Pick<GitHubAgentSource, 'repo' | 'path'>): string => {
   const candidate = source.path ? (source.path.split('/').pop() ?? source.repo) : source.repo;
   return candidate
     .toLowerCase()

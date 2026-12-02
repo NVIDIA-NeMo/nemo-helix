@@ -14,7 +14,7 @@ import {
   filesDownloadFile,
   filesListFilesetFiles,
 } from '@nemo/sdk/generated/platform/files';
-import type { GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
+import type { GitStorageConfig, GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
 import { claimFileset, rollbackFileset } from '@studio/api/agents/agentSpecFileset';
 import { AGENT_CONFIG_FILENAME } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import {
@@ -25,6 +25,8 @@ import {
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/utils';
 import { type UseMutationOptions, useMutation } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
+
+type RepositoryStorage = GithubStorageConfig | GitStorageConfig;
 
 /** The fileset has no agent.yaml at its root; `directories` are the ones below it that do. */
 export class AgentConfigNotFoundError extends Error {
@@ -54,7 +56,7 @@ const findAgentDirectories = async (workspace: string, filesetName: string): Pro
 export interface CreateAgentFromRepositoryParams {
   workspace: string;
   name: string;
-  storage: GithubStorageConfig;
+  storage: RepositoryStorage;
   /** How the repository is named in the fileset description and error text. */
   sourceLabel: string;
   defaultModel?: string;
@@ -146,7 +148,7 @@ const responseDetail = async (error: unknown): Promise<string> => {
   return getErrorMessage(error as Error);
 };
 
-// A 502 covers both a refused token and GitHub being down; its detail already says which.
+// A 502 covers both a refused credential and the host being down; its detail already says which.
 const readFailureHint = async (error: unknown): Promise<string> => {
   if (isNotFoundError(error)) {
     return `Check that the branch and directory hold ${AGENT_CONFIG_FILENAME}.`;
@@ -154,7 +156,10 @@ const readFailureHint = async (error: unknown): Promise<string> => {
   return responseDetail(error);
 };
 
-const accessHint = (storage: GithubStorageConfig): string => {
+const accessHint = (storage: RepositoryStorage): string => {
+  if ('ssh_key_secret' in storage) {
+    return `Also check that the key in "${storage.ssh_key_secret}" can read this repository.`;
+  }
   if (storage.token_secret) {
     return `Also check that the token in "${storage.token_secret}" can read this repository.`;
   }
