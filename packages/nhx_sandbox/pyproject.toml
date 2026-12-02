@@ -14,11 +14,6 @@ dependencies = [
 ]
 version = "0.0.0"
 
-# Backends runners can open by name (`nhx_sandbox.backends.registry`). A package outside nemo-helix
-# adds one by registering its own factory in this group.
-[project.entry-points."nhx_sandbox.backends"]
-local = "nhx_sandbox.backends.local:create_local_backend"
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

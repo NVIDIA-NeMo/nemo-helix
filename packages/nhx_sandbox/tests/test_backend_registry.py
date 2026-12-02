@@ -35,15 +35,30 @@ async def create_wrong_type(options: Mapping[str, Any]) -> object:
 NOT_A_FACTORY = "a registration that points at data, not a function"
 
 
+def create_synchronously(options: Mapping[str, Any]) -> LocalProcessBackend:
+    """A factory that forgot to be async, which would otherwise fail with an error that doesn't name it."""
+    return LocalProcessBackend()
+
+
 def _registering(monkeypatch: pytest.MonkeyPatch, *registrations: tuple[str, str]) -> None:
     """Make the group hold exactly ``registrations``, as (name, target) pairs, whatever is really installed."""
     found = [EntryPoint(name=name, value=value, group=ENTRY_POINT_GROUP) for name, value in registrations]
     monkeypatch.setattr(registry, "entry_points", lambda group: [ep for ep in found if ep.group == group])
 
 
-async def test_the_installed_local_backend_is_created_by_name(tmp_path: Path) -> None:
-    """nhx-sandbox's own registration, read from its installed metadata, so a packaging slip fails here."""
-    assert "local" in backend_names()
+LOCAL = ("local", "nhx_sandbox.backends.local:create_local_backend")
+
+
+def test_nemo_helix_registers_no_backend_of_its_own() -> None:
+    """Read from the real installed metadata: the local backend runs commands on the host, so no install of
+    nemo-helix may let a job select it by name."""
+    assert "local" not in backend_names()
+
+
+async def test_a_registered_backend_is_created_by_name_with_its_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registering(monkeypatch, LOCAL)
 
     backend = await create_backend("local", {"base_dir": str(tmp_path)})
     try:
@@ -54,8 +69,10 @@ async def test_the_installed_local_backend_is_created_by_name(tmp_path: Path) ->
         await backend.aclose()
 
 
-async def test_the_local_backend_refuses_an_unknown_option() -> None:
+async def test_the_local_backend_refuses_an_unknown_option(monkeypatch: pytest.MonkeyPatch) -> None:
     """A misspelt option must fail, not leave the backend quietly using its default."""
+    _registering(monkeypatch, LOCAL)
+
     with pytest.raises(ValueError, match="base_dirr"):
         await create_backend("local", {"base_dirr": "/tmp"})
 
@@ -78,7 +95,8 @@ async def test_an_unknown_name_lists_what_is_installed(monkeypatch: pytest.Monke
 
 
 async def test_the_same_registration_found_twice_counts_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An editable install beside a built one shows the same entry point twice; that isn't a conflict."""
+    """Two distributions can register the same target, such as a bundling wheel beside the package it bundles;
+    that's one backend, not a conflict."""
     target = f"{_THIS_MODULE}:create_recording_backend"
     _registering(monkeypatch, ("recording", target), ("recording", target))
 
@@ -93,11 +111,26 @@ async def test_two_packages_claiming_one_name_are_refused(monkeypatch: pytest.Mo
         ("recording", f"{_THIS_MODULE}:create_wrong_type"),
     )
 
-    with pytest.raises(ValueError, match="registered twice"):
+    with pytest.raises(ValueError, match="registered more than once"):
         await create_backend("recording")
 
 
-@pytest.mark.parametrize("target", ["create_wrong_type", "NOT_A_FACTORY"])
+async def test_a_conflict_on_another_name_doesnt_break_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two unrelated packages fighting over ``other`` must not stop anyone using ``recording``."""
+    _registering(
+        monkeypatch,
+        ("recording", f"{_THIS_MODULE}:create_recording_backend"),
+        ("other", f"{_THIS_MODULE}:create_recording_backend"),
+        ("other", f"{_THIS_MODULE}:create_wrong_type"),
+    )
+
+    backend = await create_backend("recording")
+    await backend.aclose()
+
+    assert backend_names() == ["other", "recording"]
+
+
+@pytest.mark.parametrize("target", ["create_wrong_type", "NOT_A_FACTORY", "create_synchronously"])
 async def test_a_registration_that_does_not_produce_a_backend_is_refused(
     monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
@@ -105,3 +138,16 @@ async def test_a_registration_that_does_not_produce_a_backend_is_refused(
 
     with pytest.raises(TypeError, match="broken"):
         await create_backend("broken")
+
+
+@pytest.mark.parametrize("target", ["nhx_sandbox_missing_sdk.backend:create", f"{_THIS_MODULE}:no_such_factory"])
+async def test_a_backend_that_cant_be_loaded_is_named_in_the_error(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A missing SDK otherwise surfaces as a bare import error that doesn't say which backend needed it."""
+    _registering(monkeypatch, ("remote", target))
+
+    with pytest.raises(ImportError, match=r"'remote'.*could not be loaded") as raised:
+        await create_backend("remote")
+
+    assert raised.value.__cause__ is not None, "the original error was dropped"

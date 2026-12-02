@@ -15,13 +15,17 @@ A package registers a backend under ``[project.entry-points."nhx_sandbox.backend
 ``<name> = "<module>:<factory>"``. The factory is an async function that takes the options and returns
 a ready backend. Options come from configuration that other people can read, such as a job spec, so
 they never hold secrets; a backend that needs credentials reads them itself, from files.
+
+nemo-helix registers no backend in this group itself. The local test backend runs commands as plain
+processes on the host, so it must never be selectable by name from a job; tests register it themselves.
 """
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Mapping
 from importlib.metadata import EntryPoint, entry_points
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from nhx_sandbox.core.backend import SandboxBackend
 
@@ -46,27 +50,41 @@ class BackendFactory(Protocol):
         ...
 
 
-def _registered() -> dict[str, EntryPoint]:
-    """Every backend entry point installed, by name.
+def _registered() -> dict[str, list[EntryPoint]]:
+    """Every backend entry point installed, by name, with each distinct target once.
 
-    The same distribution can be found twice on the path, such as an editable install beside a built
-    one, so identical registrations count once. Two different targets under one name would make the
-    choice depend on path order, so that's refused instead of picking one.
+    Two distributions can register the same target under one name, such as a bundling wheel installed
+    beside the package it bundles; that's one backend, so identical targets count once. Different
+    targets under one name are kept, and refused only when that name is asked for, so a conflict
+    between two other packages never breaks lookups of a backend that has none.
     """
-    found: dict[str, EntryPoint] = {}
+    found: dict[str, list[EntryPoint]] = {}
     for entry_point in entry_points(group=ENTRY_POINT_GROUP):
-        known = found.setdefault(entry_point.name, entry_point)
-        if known.value != entry_point.value:
-            raise ValueError(
-                f"sandbox backend {entry_point.name!r} is registered twice, as {known.value} and "
-                f"{entry_point.value}; uninstall one of the packages providing it"
-            )
+        targets = found.setdefault(entry_point.name, [])
+        if all(known.value != entry_point.value for known in targets):
+            targets.append(entry_point)
     return found
 
 
 def backend_names() -> list[str]:
-    """The names of the installed backends, sorted, for configuration checks and error messages."""
+    """The names of the installed backends, sorted, for configuration checks and error messages. Never raises."""
     return sorted(_registered())
+
+
+def _load_factory(name: str, entry_point: EntryPoint) -> BackendFactory:
+    """Import the factory ``entry_point`` names, failing with the backend's name rather than the import's own words.
+
+    A missing SDK or a mistyped target otherwise surfaces as a bare ``ModuleNotFoundError`` or
+    ``AttributeError`` that doesn't say which backend needed it.
+    """
+    try:
+        loaded = entry_point.load()
+    except Exception as err:
+        raise ImportError(f"sandbox backend {name!r} ({entry_point.value}) could not be loaded: {err}") from err
+
+    if not inspect.iscoroutinefunction(loaded):
+        raise TypeError(f"sandbox backend {name!r} is registered as {entry_point.value}, which isn't an async function")
+    return cast(BackendFactory, loaded)
 
 
 async def create_backend(name: str, options: Mapping[str, Any] | None = None) -> SandboxBackend:
@@ -75,20 +93,26 @@ async def create_backend(name: str, options: Mapping[str, Any] | None = None) ->
     The caller owns the backend and must ``aclose`` it.
 
     Raises:
-        ValueError: No installed package provides ``name``, or the backend rejects ``options``.
-        TypeError: The entry point doesn't produce a ``SandboxBackend``, which is a bug in the package
-            that registered it.
+        ValueError: No installed package provides ``name``, two packages register it with different
+            targets, or the backend rejects ``options``.
+        ImportError: The backend's module, or something it needs such as its SDK, can't be imported.
+        TypeError: The entry point isn't an async function or doesn't produce a ``SandboxBackend``,
+            which is a bug in the package that registered it.
     """
     registered = _registered()
-    entry_point = registered.get(name)
-    if entry_point is None:
+    targets = registered.get(name)
+    if not targets:
         installed = ", ".join(sorted(registered)) or "none"
         raise ValueError(f"no sandbox backend named {name!r} is installed (installed: {installed})")
+    if len(targets) > 1:
+        # Which one would win depends on path order, so neither is used.
+        raise ValueError(
+            f"sandbox backend {name!r} is registered more than once, as "
+            f"{' and '.join(target.value for target in targets)}; uninstall one of the packages providing it"
+        )
 
-    factory = entry_point.load()
-    if not callable(factory):
-        raise TypeError(f"sandbox backend {name!r} is registered as {entry_point.value}, which isn't callable")
-
+    entry_point = targets[0]
+    factory = _load_factory(name, entry_point)
     backend = await factory(dict(options or {}))
     # Checked here rather than left to fail on first use, so a broken registration names its package.
     if not isinstance(backend, SandboxBackend):
