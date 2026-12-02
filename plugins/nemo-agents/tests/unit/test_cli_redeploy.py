@@ -25,11 +25,13 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 from typing import Any
 from unittest.mock import patch
 
+import click
 import httpx
 import pytest
 from nemo_agents_plugin.agent_config import AgentRegistration
@@ -214,6 +216,7 @@ def test_redeploy_conflict_stops_before_teardown(tmp_path: Path, make_cli_state)
 
 
 def test_redeploy_lost_lease_prevents_upload_rollback(tmp_path: Path, make_cli_state) -> None:
+    previous_context = click.get_current_context(silent=True)
     rec = _Recorder(deployments=[])
     with (
         patch(
@@ -233,8 +236,11 @@ def test_redeploy_lost_lease_prevents_upload_rollback(tmp_path: Path, make_cli_s
 
     assert result.exit_code == 1, result.output
     assert "ownership of the redeploy lock" in result.output
+    assert "Check whether another redeploy finished" in result.output
+    assert "nemo agents redeploy --agent my-agent" in result.output
     assert rec.ordered_ops() == ["delete", "create"]
     assert rec.methods_for("/redeploy-locks") == ["PUT"]
+    assert click.get_current_context(silent=True) is previous_context
 
 
 def test_redeploy_warns_on_older_server(tmp_path: Path, make_cli_state) -> None:
@@ -246,11 +252,13 @@ def test_redeploy_warns_on_older_server(tmp_path: Path, make_cli_state) -> None:
     assert rec.methods_for("/redeploy-locks") == []
 
 
-@pytest.mark.parametrize(("status", "methods"), [("running", ["DELETE", "GET", "GET"]), ("deleting", ["GET", "GET"])])
+@pytest.mark.parametrize(
+    ("status", "methods"), [("running", ["GET", "DELETE", "GET", "GET"]), ("deleting", ["GET", "GET"])]
+)
 def test_redeploy_waits_for_reused_name(tmp_path: Path, make_cli_state, status: str, methods: list[str]) -> None:
     rec = _Recorder(
         deployments=[{"name": "dep-1", "agent": "my-agent", "status": status}],
-        poll_statuses=["deleting", None],
+        poll_statuses=(["running"] if status == "running" else []) + ["deleting", None],
     )
     result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--no-wait")
 
@@ -274,7 +282,7 @@ def test_redeploy_deletion_timeout_preserves_agent(tmp_path: Path, make_cli_stat
     assert result.exit_code == 1
     assert "Timed out" in result.output and "dep-1" in result.output
     assert rec.ordered_ops() == ["undeploy"]
-    assert rec.methods_for("/deployments/dep-1") == ["DELETE"]
+    assert rec.methods_for("/deployments/dep-1") == ["GET", "DELETE"]
 
     rec.deployments.clear()
     command = next(line.strip() for line in result.output.splitlines() if "nemo agents redeploy" in line)
@@ -308,12 +316,36 @@ def test_redeploy_interrupted_during_deletion_releases_lock(tmp_path: Path, make
 
 @pytest.mark.parametrize(("status", "expected_ops"), [("failed", []), ("running", ["undeploy"])])
 def test_redeploy_stops_on_failed_named_deployment(tmp_path: Path, make_cli_state, status, expected_ops) -> None:
-    rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": status}], poll_statuses=["failed"])
+    rec = _Recorder(
+        deployments=[{"name": "dep-1", "agent": "my-agent", "status": status}], poll_statuses=[status, "failed"]
+    )
     result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--no-wait")
 
     assert result.exit_code == 1
     assert "nemo agents undeploy dep-1" in result.output
     assert rec.ordered_ops() == expected_ops
+
+
+@pytest.mark.parametrize(("method", "status"), [("GET", 403), ("DELETE", 500)])
+def test_redeploy_stops_before_agent_deletion(tmp_path: Path, make_cli_state, method: str, status: int) -> None:
+    rec = _Recorder(
+        deployments=[
+            {"name": "other", "agent": "my-agent", "status": "running"},
+            {"name": "dep-1", "agent": "my-agent", "status": "running"},
+        ]
+    )
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        response = rec(req)
+        if req.method == method and req.url.path.endswith("/deployments/dep-1"):
+            return httpx.Response(status, json={"detail": "request failed"}, headers={"x-should-retry": "false"})
+        return response
+
+    result = _redeploy(tmp_path, make_cli_state, handler, "--name", "dep-1", "--no-wait")
+    assert result.exit_code == 1
+    assert rec.ordered_ops() == ([] if method == "GET" else ["undeploy", "undeploy"])
+    assert "nemo agents redeploy --agent my-agent" in result.output
+    assert not rec.locked
 
 
 def test_redeploy_rejects_name_owned_by_another_agent(tmp_path: Path, make_cli_state) -> None:
@@ -779,7 +811,6 @@ def test_redeploy_recovery_hint_on_recreate_failure(tmp_path: Path, make_cli_sta
     )
     result = _redeploy(tmp_path, make_cli_state, rec)
     assert result.exit_code != 0
-    assert "Re-run to finish" in result.output
     assert "nemo agents redeploy --agent my-agent" in result.output
     assert "--gateway-read-timeout-seconds 900" in result.output
     # It got as far as delete but recreate failed (no deploy).
@@ -906,7 +937,7 @@ class _LabelsRecorder(_Recorder):
         return super().__call__(req)
 
 
-def _redeploy(tmp_path: Path, make_cli_state, rec: _Recorder, *extra: str) -> Any:
+def _redeploy(tmp_path: Path, make_cli_state, rec: Callable[[httpx.Request], httpx.Response], *extra: str) -> Any:
     with patch(f"{_PATCH_PREFIX}.sleep"):
         return runner.invoke(
             AgentsCLI().get_cli(),

@@ -1462,263 +1462,249 @@ def _register_platform_commands(app: typer.Typer) -> None:
         client = _agents_client(base_url, workspace)
 
         available_modes = _list_deployment_modes(client, workspace)
-        lock_params: RedeployLockQueryParams | None = None
-        if available_modes.supports_redeploy_locks:
-            lock_id = str(uuid4())
-            started = lease_timestamp()
-            _run_sdk(
-                "Acquire redeploy lock",
-                lambda: client.acquire_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
-            )
-            lock_params = {"redeploy_lock_id": lock_id}
-            lease = RedeployLease(client, workspace, agent, lock_id, started)
+        with _redeploy_lock(client, workspace, agent, supported=available_modes.supports_redeploy_locks) as lock_params:
+            # Recreating the agent would otherwise drop its labels, so carry them over
+            # unless the caller passed --label, which replaces them, or --clear-labels.
+            if not label and not clear_labels:
+                labels = _run_sdk("GET agent API", lambda: _existing_agent_labels(client, agent, workspace))
 
-            def release_lock() -> None:
-                lease.stop()
-                _run_sdk(
-                    "Release redeploy lock",
-                    lambda: client.release_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
+            # 2. Auto-detect runtime args from the agent's existing deployment(s).
+            #    Explicit flags always win; omitted flags are filled from the
+            #    existing deployment, erroring if multiple deployments disagree.
+            deployments = _run_sdk("GET agent API", lambda: _list_deployment_maps(client, workspace))
+            named_deployment = next((dep for dep in deployments if dep["name"] == name), None)
+            if named_deployment is not None and named_deployment["agent"] != agent:
+                raise click.ClickException(
+                    f"Deployment {name!r} belongs to another agent, {named_deployment['agent']!r}."
                 )
+            existing = [dep for dep in deployments if dep["agent"] == agent]
 
-            typer_ctx.call_on_close(release_lock)
-        else:
-            typer.echo(
-                "Warning: this server cannot prevent concurrent redeploys. Run one redeploy per agent at a time.",
-                err=True,
+            def _detect(field: str, explicit: Any, *, default: Any) -> Any:
+                if explicit is not None:
+                    return explicit
+                # De-dupe existing deployments' values for this field. Values are not
+                # necessarily hashable — ``environment`` can be an inline dict — so key
+                # the de-dupe on a stable JSON serialization rather than putting raw
+                # values in a set. Treat an unset value (None / "") as a distinct
+                # "absent" state so an absent-vs-named disagreement is not silently
+                # collapsed onto the named value.
+                by_key: dict[str, Any] = {}
+                for dep in existing:
+                    raw = dep.get(field)
+                    key = "\0absent" if raw in (None, "") else json.dumps(raw, sort_keys=True, default=str)
+                    by_key.setdefault(key, raw)
+                if len(by_key) > 1:
+                    typer.echo(
+                        f"Error: agent {agent!r} has multiple deployments that disagree on "
+                        f"{field!r}; pass the corresponding flag explicitly to disambiguate.",
+                        err=True,
+                    )
+                    raise typer.Exit(code=2)
+                if by_key:
+                    only = next(iter(by_key.values()))
+                    if only not in (None, ""):
+                        return only
+                return default
+
+            resolved_mode = _detect("deployment_mode", mode, default=None)
+            if resolved_mode is None:
+                resolved_mode = _default_deployment_mode(available_modes)
+            resolved_image = _detect("image", image, default=None)
+            resolved_use_entrypoint = bool(_detect("use_image_entrypoint", use_image_entrypoint, default=False))
+            explicit_environment = (
+                _run_sdk("Validate --environment", lambda: AgentEnvironmentInline.model_validate_json(environment))
+                if environment and environment.lstrip().startswith("{")
+                else environment
             )
+            resolved_environment = _detect("environment", explicit_environment, default=None)
+            resolved_read_timeout = _detect("gateway_read_timeout_seconds", gateway_read_timeout_seconds, default=None)
 
-        # Recreating the agent would otherwise drop its labels, so carry them over
-        # unless the caller passed --label, which replaces them, or --clear-labels.
-        if not label and not clear_labels:
-            labels = _run_sdk("GET agent API", lambda: _existing_agent_labels(client, agent, workspace))
-
-        # 2. Auto-detect runtime args from the agent's existing deployment(s).
-        #    Explicit flags always win; omitted flags are filled from the
-        #    existing deployment, erroring if multiple deployments disagree.
-        deployments = _run_sdk("GET agent API", lambda: _list_deployment_maps(client, workspace))
-        named_deployment = next((dep for dep in deployments if dep["name"] == name), None)
-        if named_deployment is not None and named_deployment["agent"] != agent:
-            raise click.ClickException(f"Deployment {name!r} belongs to another agent, {named_deployment['agent']!r}.")
-        existing = [dep for dep in deployments if dep["agent"] == agent]
-
-        def _detect(field: str, explicit: Any, *, default: Any) -> Any:
-            if explicit is not None:
-                return explicit
-            # De-dupe existing deployments' values for this field. Values are not
-            # necessarily hashable — ``environment`` can be an inline dict — so key
-            # the de-dupe on a stable JSON serialization rather than putting raw
-            # values in a set. Treat an unset value (None / "") as a distinct
-            # "absent" state so an absent-vs-named disagreement is not silently
-            # collapsed onto the named value.
-            by_key: dict[str, Any] = {}
-            for dep in existing:
-                raw = dep.get(field)
-                key = "\0absent" if raw in (None, "") else json.dumps(raw, sort_keys=True, default=str)
-                by_key.setdefault(key, raw)
-            if len(by_key) > 1:
+            valid_modes: tuple[str, ...] = ("subprocess", *sorted(CONTAINER_DEPLOYMENT_MODES))
+            if resolved_mode not in valid_modes:
+                typer.echo(f"Invalid --mode {resolved_mode!r}; expected {', '.join(valid_modes)}.", err=True)
+                raise typer.Exit(code=2)
+            enabled_modes = [availability.mode for availability in available_modes.data if availability.enabled]
+            if resolved_mode not in enabled_modes:
                 typer.echo(
-                    f"Error: agent {agent!r} has multiple deployments that disagree on "
-                    f"{field!r}; pass the corresponding flag explicitly to disambiguate.",
+                    f"Error: deployment mode {resolved_mode!r} is disabled on this platform; "
+                    f"pass --mode with one of: {', '.join(enabled_modes)}.",
                     err=True,
                 )
                 raise typer.Exit(code=2)
-            if by_key:
-                only = next(iter(by_key.values()))
-                if only not in (None, ""):
-                    return only
-            return default
-
-        resolved_mode = _detect("deployment_mode", mode, default=None)
-        if resolved_mode is None:
-            resolved_mode = _default_deployment_mode(available_modes)
-        resolved_image = _detect("image", image, default=None)
-        resolved_use_entrypoint = bool(_detect("use_image_entrypoint", use_image_entrypoint, default=False))
-        explicit_environment = (
-            _run_sdk("Validate --environment", lambda: AgentEnvironmentInline.model_validate_json(environment))
-            if environment and environment.lstrip().startswith("{")
-            else environment
-        )
-        resolved_environment = _detect("environment", explicit_environment, default=None)
-        resolved_read_timeout = _detect("gateway_read_timeout_seconds", gateway_read_timeout_seconds, default=None)
-
-        valid_modes: tuple[str, ...] = ("subprocess", *sorted(CONTAINER_DEPLOYMENT_MODES))
-        if resolved_mode not in valid_modes:
-            typer.echo(f"Invalid --mode {resolved_mode!r}; expected {', '.join(valid_modes)}.", err=True)
-            raise typer.Exit(code=2)
-        enabled_modes = [availability.mode for availability in available_modes.data if availability.enabled]
-        if resolved_mode not in enabled_modes:
-            typer.echo(
-                f"Error: deployment mode {resolved_mode!r} is disabled on this platform; "
-                f"pass --mode with one of: {', '.join(enabled_modes)}.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        resolved_availability = next(a for a in available_modes.data if a.mode == resolved_mode)
-        if resolved_availability.requires_image and not resolved_image:
-            typer.echo(
-                f"Error: deployment mode {resolved_mode!r} has no default image on this platform; pass --image.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_image and resolved_mode == "subprocess":
-            typer.echo("--image requires --mode docker, k8s, or openshell.", err=True)
-            raise typer.Exit(code=2)
-        if resolved_use_entrypoint and not supports_image_entrypoint(resolved_mode):
-            typer.echo(_USE_IMAGE_ENTRYPOINT_MODE_ERROR, err=True)
-            raise typer.Exit(code=2)
-        if resolved_environment is not None and not str(resolved_environment).strip():
-            resolved_environment = None
-
-        payload: dict[str, Any] = {"agent": agent, "deployment_mode": resolved_mode}
-        if name:
-            payload["name"] = name
-        if resolved_image:
-            payload["image"] = resolved_image
-        if resolved_use_entrypoint:
-            payload["use_image_entrypoint"] = True
-        if resolved_environment is not None:
-            payload["environment"] = resolved_environment
-        if resolved_read_timeout is not None:
-            payload["gateway_read_timeout_seconds"] = resolved_read_timeout
-        deployment_request = _run_sdk("Validate deployment", lambda: CreateDeploymentRequest.model_validate(payload))
-
-        def recovery_command() -> str:
-            args = ["nemo", "agents", "redeploy", "--agent", agent, "--agent-config", str(agent_config)]
-            args += ["--workspace", workspace, "--mode", deployment_request.deployment_mode]
-            if name:
-                args += ["--name", name]
-            if deployment_request.image or image is not None:
-                args += ["--image", deployment_request.image]
-            if deployment_request.use_image_entrypoint:
-                args.append("--use-image-entrypoint")
-            elif use_image_entrypoint is False:
-                args.append("--no-use-image-entrypoint")
-            env = deployment_request.environment
-            if isinstance(env, AgentEnvironmentInline):
-                env = env.model_dump_json(exclude_unset=True)
-            if env is not None or environment is not None:
-                args += ["--environment", env or ""]
-            if deployment_request.gateway_read_timeout_seconds is not None:
-                args += ["--gateway-read-timeout-seconds", str(deployment_request.gateway_read_timeout_seconds)]
-            if description:
-                args += ["--description", description]
-            for key, value in labels.items():
-                args += ["--label", f"{key}={value}"]
-            if clear_labels:
-                args.append("--clear-labels")
-            if not wait:
-                args.append("--no-wait")
-            args += ["--timeout", str(timeout)]
-            return shlex.join(args)
-
-        if named_deployment is not None and named_deployment["status"] == "failed":
-            raise click.ClickException(
-                f"{_failed_deployment_hint(workspace, named_deployment['name'])}\n  {recovery_command()}"
-            )
-
-        live = [dep for dep in existing if dep.get("status") in _LIVE_DEPLOYMENT_STATUSES]
-
-        # 3. Confirm once, before any destructive step (unless --yes).
-        summary = f"Redeploy agent '{agent}' from '{agent_config}'? This tears down and recreates it"
-        if live:
-            summary += f" (undeploying {len(live)} live deployment(s))"
-        confirm_destructive(f"{summary}.", yes=yes)
-
-        # 4. Mark live deployments for deletion and wait if reusing a name.
-        if live:
-            for dep in live:
-                dep_name = dep["name"]
-                _run_sdk(
-                    "DELETE agent API",
-                    lambda dep_name=dep_name: client.delete_deployment(
-                        workspace=workspace, name=dep_name, query_params=lock_params
-                    ).data(),
-                )
-            typer.echo(f"Undeployed {len(live)} deployment(s) for agent '{agent}'.")
-        else:
-            typer.echo(f"No live deployments to undeploy for agent '{agent}'.")
-
-        if named_deployment is not None:
-            async_client = cli_state(typer_ctx).async_typed_client(AsyncAgentsClient)
-            try:
-                _run_sdk(
-                    "GET agent API",
-                    lambda: asyncio.run(
-                        _wait_for_deployment_deletion(
-                            async_client, workspace, named_deployment["name"], timeout=timeout
-                        )
-                    ),
-                )
-            except typer.Exit:
+            resolved_availability = next(a for a in available_modes.data if a.mode == resolved_mode)
+            if resolved_availability.requires_image and not resolved_image:
                 typer.echo(
-                    f"Redeploy stopped before deleting the agent. Once the deployment is gone, run:\n  {recovery_command()}",
+                    f"Error: deployment mode {resolved_mode!r} has no default image on this platform; pass --image.",
+                    err=True,
+                )
+                raise typer.Exit(code=2)
+            if resolved_image and resolved_mode == "subprocess":
+                typer.echo("--image requires --mode docker, k8s, or openshell.", err=True)
+                raise typer.Exit(code=2)
+            if resolved_use_entrypoint and not supports_image_entrypoint(resolved_mode):
+                typer.echo(_USE_IMAGE_ENTRYPOINT_MODE_ERROR, err=True)
+                raise typer.Exit(code=2)
+            if resolved_environment is not None and not str(resolved_environment).strip():
+                resolved_environment = None
+
+            payload: dict[str, Any] = {"agent": agent, "deployment_mode": resolved_mode}
+            if name:
+                payload["name"] = name
+            if resolved_image:
+                payload["image"] = resolved_image
+            if resolved_use_entrypoint:
+                payload["use_image_entrypoint"] = True
+            if resolved_environment is not None:
+                payload["environment"] = resolved_environment
+            if resolved_read_timeout is not None:
+                payload["gateway_read_timeout_seconds"] = resolved_read_timeout
+            deployment_request = _run_sdk(
+                "Validate deployment", lambda: CreateDeploymentRequest.model_validate(payload)
+            )
+
+            def recovery_command() -> str:
+                args = ["nemo", "agents", "redeploy", "--agent", agent, "--agent-config", str(agent_config)]
+                args += ["--workspace", workspace, "--mode", deployment_request.deployment_mode]
+                if name:
+                    args += ["--name", name]
+                if deployment_request.image or image is not None:
+                    args += ["--image", deployment_request.image]
+                if deployment_request.use_image_entrypoint:
+                    args.append("--use-image-entrypoint")
+                elif use_image_entrypoint is False:
+                    args.append("--no-use-image-entrypoint")
+                env = deployment_request.environment
+                if isinstance(env, AgentEnvironmentInline):
+                    env = env.model_dump_json(exclude_unset=True)
+                if env is not None or environment is not None:
+                    args += ["--environment", env or ""]
+                if deployment_request.gateway_read_timeout_seconds is not None:
+                    args += ["--gateway-read-timeout-seconds", str(deployment_request.gateway_read_timeout_seconds)]
+                if description:
+                    args += ["--description", description]
+                for key, value in labels.items():
+                    args += ["--label", f"{key}={value}"]
+                if clear_labels:
+                    args.append("--clear-labels")
+                if not wait:
+                    args.append("--no-wait")
+                args += ["--timeout", str(timeout)]
+                return shlex.join(args)
+
+            if named_deployment is not None and named_deployment["status"] == "failed":
+                raise click.ClickException(
+                    f"{_failed_deployment_hint(workspace, named_deployment['name'])}\n  {recovery_command()}"
+                )
+
+            live = [dep for dep in existing if dep.get("status") in _LIVE_DEPLOYMENT_STATUSES]
+
+            # 3. Confirm once, before any destructive step (unless --yes).
+            summary = f"Redeploy agent '{agent}' from '{agent_config}'? This tears down and recreates it"
+            if live:
+                summary += f" (undeploying {len(live)} live deployment(s))"
+            confirm_destructive(f"{summary}.", yes=yes)
+
+            # 4. Mark live deployments for deletion and wait if reusing a name.
+            try:
+                if live:
+                    if named_deployment is not None:
+                        # The deletion poll needs deployment READ, which LIST and DELETE do not grant.
+                        _run_sdk(
+                            "GET agent API",
+                            lambda: client.get_deployment(workspace=workspace, name=named_deployment["name"]).data(),
+                        )
+                    for dep in live:
+                        dep_name = dep["name"]
+                        _run_sdk(
+                            "DELETE agent API",
+                            lambda dep_name=dep_name: client.delete_deployment(
+                                workspace=workspace, name=dep_name, query_params=lock_params
+                            ).data(),
+                        )
+                    typer.echo(f"Undeployed {len(live)} deployment(s) for agent '{agent}'.")
+                else:
+                    typer.echo(f"No live deployments to undeploy for agent '{agent}'.")
+
+                if named_deployment is not None:
+                    async_client = cli_state(typer_ctx).async_typed_client(AsyncAgentsClient)
+                    _run_sdk(
+                        "GET agent API",
+                        lambda: asyncio.run(
+                            _wait_for_deployment_deletion(
+                                async_client, workspace, named_deployment["name"], timeout=timeout
+                            )
+                        ),
+                    )
+            except (typer.Exit, RedeployLockLost):
+                typer.echo(
+                    f"Redeploy stopped before deleting the agent. Check deployment status before retrying:\n  {recovery_command()}",
                     err=True,
                 )
                 raise
 
-        # 5. Delete the agent entity (idempotent: a 404 means already gone).
-        #    Preserves the {agent}-ethos fileset. Only a not-found is swallowed;
-        #    any other failure (403/409/500) propagates rather than being masked
-        #    as "already absent" and marching on to a misleading recreate.
-        if _run_sdk(
-            "DELETE agent API",
-            lambda: _delete_agent_entity_if_present(
-                client, agent_name=agent, workspace=workspace, lock_params=lock_params
-            ),
-        ):
-            typer.echo(f"Deleted agent entity '{agent}'.")
-        else:
-            typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
-
-        # 6. Recreate the agent from the new config (re-uploads the ethos fileset).
-        stage = "recreate"
-        try:
-            _register_agent_from_validated_config(
-                name=agent,
-                description=description,
-                labels=labels,
-                config_dict=config_dict,
-                config_format=config_format,
-                registration=registration,
-                agent_config=agent_config,
-                workspace=workspace,
-                client=client,
-                lock_params=lock_params,
-            )
-            typer.echo(f"Recreated agent '{agent}'.")
-
-            # 7. Deploy the recreated agent.
-            stage = "deploy"
-            resp = _run_sdk(
-                "POST agent API",
-                lambda: _json_from_response(
-                    client.create_deployment(workspace=workspace, body=deployment_request, query_params=lock_params)
+            # 5. Delete the agent entity (idempotent: a 404 means already gone).
+            #    Preserves the {agent}-ethos fileset. Only a not-found is swallowed;
+            #    any other failure (403/409/500) propagates rather than being masked
+            #    as "already absent" and marching on to a misleading recreate.
+            if _run_sdk(
+                "DELETE agent API",
+                lambda: _delete_agent_entity_if_present(
+                    client, agent_name=agent, workspace=workspace, lock_params=lock_params
                 ),
-            )
-        except typer.Exit:
-            typer.echo(
-                f"Redeploy failed during {stage} after agent {agent!r} was torn down. "
-                f"Re-run to finish:\n  {recovery_command()}",
-                err=True,
-            )
-            raise
+            ):
+                typer.echo(f"Deleted agent entity '{agent}'.")
+            else:
+                typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
 
-        if not wait:
-            typer.echo(json.dumps(resp, indent=2))
-            return
+            # 6. Recreate the agent from the new config (re-uploads the ethos fileset).
+            stage = "recreate"
+            try:
+                _register_agent_from_validated_config(
+                    name=agent,
+                    description=description,
+                    labels=labels,
+                    config_dict=config_dict,
+                    config_format=config_format,
+                    registration=registration,
+                    agent_config=agent_config,
+                    workspace=workspace,
+                    client=client,
+                    lock_params=lock_params,
+                )
+                typer.echo(f"Recreated agent '{agent}'.")
 
-        deployment_name = resp.get("name") if isinstance(resp, dict) else None
-        if not deployment_name:
-            typer.echo(json.dumps(resp, indent=2))
-            typer.echo(
-                "Warning: deployment created but its name was missing from the response; "
-                "skipping --wait. Use `nemo agents deployments list` to find it.",
-                err=True,
-            )
-            return
+                # 7. Deploy the recreated agent.
+                stage = "deploy"
+                resp = _run_sdk(
+                    "POST agent API",
+                    lambda: _json_from_response(
+                        client.create_deployment(workspace=workspace, body=deployment_request, query_params=lock_params)
+                    ),
+                )
+            except (typer.Exit, RedeployLockLost):
+                typer.echo(
+                    f"Redeploy failed during {stage} after agent {agent!r} was torn down. "
+                    f"Check whether another redeploy finished before retrying:\n  {recovery_command()}",
+                    err=True,
+                )
+                raise
 
-        success = _wait_for_deployment(client, workspace, deployment_name, timeout=timeout)
-        raise typer.Exit(code=0 if success else 1)
+            if not wait:
+                typer.echo(json.dumps(resp, indent=2))
+                return
+
+            deployment_name = resp.get("name") if isinstance(resp, dict) else None
+            if not deployment_name:
+                typer.echo(json.dumps(resp, indent=2))
+                typer.echo(
+                    "Warning: deployment created but its name was missing from the response; "
+                    "skipping --wait. Use `nemo agents deployments list` to find it.",
+                    err=True,
+                )
+                return
+
+            success = _wait_for_deployment(client, workspace, deployment_name, timeout=timeout)
+            raise typer.Exit(code=0 if success else 1)
 
     @app.command(rich_help_panel="Agent Resources")
     def logs(
@@ -2597,6 +2583,36 @@ def _project_deployment_display_endpoints(response: Any) -> None:
 def _failed_deployment_hint(workspace: str, name: str) -> str:
     command = shlex.join(["nemo", "agents", "undeploy", name, "--workspace", workspace])
     return f"Deployment {name!r} has failed. Run `{command}` before retrying redeploy."
+
+
+@contextmanager
+def _redeploy_lock(
+    client: AgentsClient, workspace: str, agent: str, *, supported: bool
+) -> Generator[RedeployLockQueryParams | None, None, None]:
+    """Release the lease before Click closes the command context so cleanup errors can propagate."""
+    if not supported:
+        typer.echo(
+            "Warning: this server cannot prevent concurrent redeploys. Run one redeploy per agent at a time.",
+            err=True,
+        )
+        yield None
+        return
+
+    lock_id = str(uuid4())
+    started = lease_timestamp()
+    _run_sdk(
+        "Acquire redeploy lock",
+        lambda: client.acquire_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
+    )
+    lease = RedeployLease(client, workspace, agent, lock_id, started)
+    try:
+        yield {"redeploy_lock_id": lock_id}
+    finally:
+        lease.stop()
+        _run_sdk(
+            "Release redeploy lock",
+            lambda: client.release_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
+        )
 
 
 async def _wait_for_deployment_deletion(client: AsyncAgentsClient, workspace: str, name: str, *, timeout: int) -> None:

@@ -19,7 +19,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from nemo_agents_plugin.agent_config import AgentConfig
 from nemo_agents_plugin.agent_config_formats import AgentConfigFormatError, validate_agent_config
-from nemo_agents_plugin.api.v2._perms import AgentPerms
+from nemo_agents_plugin.api.v2._perms import AgentPerms, DeploymentPerms
 from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
 from nemo_agents_plugin.api.v2.redeploy_lock import require_redeploy_lock
 from nemo_agents_plugin.authz import scope
@@ -76,7 +76,7 @@ _agent_filter_dep = make_filter_dep(AgentFilter)
 
 @router.put("/agents/{name}/redeploy-locks/{lock_id}", status_code=204, tags=["Agents"])
 @scope.write
-@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentPerms.DELETE, AgentPerms.CREATE])
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentPerms.DELETE, AgentPerms.CREATE, DeploymentPerms.DELETE])
 async def acquire_redeploy_lock(
     workspace: str,
     name: str,
@@ -112,7 +112,7 @@ async def acquire_redeploy_lock(
 
 @router.patch("/agents/{name}/redeploy-locks/{lock_id}", status_code=204, tags=["Agents"])
 @scope.write
-@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentPerms.DELETE, AgentPerms.CREATE])
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentPerms.DELETE, AgentPerms.CREATE, DeploymentPerms.DELETE])
 async def renew_redeploy_lock(
     workspace: str, name: str, lock_id: UUID, entity_client: NemoEntitiesClient = Depends(get_entity_client)
 ) -> None:
