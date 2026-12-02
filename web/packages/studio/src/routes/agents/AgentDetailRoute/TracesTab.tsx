@@ -13,6 +13,9 @@ import { TAB_SEARCH_PARAM, VIEW_SEARCH_PARAM } from '@studio/routes/agents/Agent
 import type { FC } from 'react';
 import { useSearchParams } from 'react-router';
 
+/** Where the table portals its Columns and filter controls, so they share the view toggle's row. */
+const TOOLBAR_PORTAL_ID = 'traces-tab-toolbar';
+
 interface TracesTabProps {
   workspace: string;
   agentName?: string;
@@ -41,7 +44,7 @@ export const TracesTab: FC<TracesTabProps> = ({ workspace, agentName, onImportTr
     );
 
   return (
-    <Flex direction="col" gap="4" className="h-full">
+    <Flex direction="col" gap="4" className="h-full w-full">
       <Flex justify="between" align="center">
         <SegmentedControl
           size="small"
@@ -52,14 +55,25 @@ export const TracesTab: FC<TracesTabProps> = ({ workspace, agentName, onImportTr
             { value: 'spans', children: 'Spans' },
           ]}
         />
-        <Button kind="secondary" onClick={onImportTraces} disabled={!agentName}>
-          Import traces
-        </Button>
+        <Flex align="center" gap="3">
+          <Flex id={TOOLBAR_PORTAL_ID} align="center" gap="3" />
+          <Button kind="secondary" onClick={onImportTraces} disabled={!agentName}>
+            Import traces
+          </Button>
+        </Flex>
       </Flex>
       {view === 'spans' ? (
-        <IntakeSpansTable workspace={workspace} agentName={agentName} />
+        <IntakeSpansTable
+          workspace={workspace}
+          agentName={agentName}
+          slotEndPortalTargetId={TOOLBAR_PORTAL_ID}
+        />
       ) : (
-        <IntakeTracesTable workspace={workspace} agentName={agentName} />
+        <IntakeTracesTable
+          workspace={workspace}
+          agentName={agentName}
+          slotEndPortalTargetId={TOOLBAR_PORTAL_ID}
+        />
       )}
     </Flex>
   );

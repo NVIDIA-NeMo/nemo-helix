@@ -22,6 +22,7 @@ import {
   type StartedAtFilterEntry,
   useSeededStartedAtFilter,
 } from '@studio/components/IntakeLists/defaultStartedAtFilter';
+import { IntakeColumnsMenu } from '@studio/components/IntakeLists/IntakeColumnsMenu';
 import { IntakePayloadPreviewCell } from '@studio/components/IntakeLists/IntakePayloadPreviewCell';
 import { IntakeTelemetryDataView } from '@studio/components/IntakeLists/IntakeTelemetryDataView';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
@@ -369,6 +370,7 @@ const SeededIntakeSpansTable: FC<
       dataViewState={dataViewState}
       makeColumns={makeColumns}
       slotEndPortalTargetId={slotEndPortalTargetId}
+      toolbarSlotEnd={<IntakeColumnsMenu />}
       onRowClick={handleRowClick}
       attributes={{
         DataViewRoot: {
