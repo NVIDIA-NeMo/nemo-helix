@@ -907,13 +907,14 @@ def _ensure_writable_uv_dirs(global_config: dict[str, Any], work_path: str) -> N
     venv_root = global_config.get(UV_VENV_DIR_KEY)
     if venv_root:
         _writable_component_venv_root(venv_root, work_path, global_config)
-    cache_dir = global_config.get(UV_CACHE_DIR_KEY)
+    # The wheels-v1 install runs uv directly, so it reads UV_CACHE_DIR rather than Gym's config.
+    cache_dir = global_config.get(UV_CACHE_DIR_KEY) or os.environ.get("UV_CACHE_DIR")
     if cache_dir and not _is_writable_dir(Path(cache_dir)):
         # ponytail: the fallback starts empty, so the image's warm cache is not reused and
         # packages download again. Upgrade path: seed it from the baked cache.
         fallback = Path(work_path, UV_CACHE_FALLBACK_SUBDIR)
         fallback.mkdir(parents=True, exist_ok=True)
-        global_config[UV_CACHE_DIR_KEY] = str(fallback)
+        global_config[UV_CACHE_DIR_KEY] = os.environ["UV_CACHE_DIR"] = str(fallback)
         print(f"gym-host: {cache_dir} is read-only; the uv cache lives under {fallback}", flush=True)
 
 
@@ -1215,11 +1216,12 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         # A FileSet directory that merely holds requirements.txt is not a tree Gym can launch.
         checkout_first = _stage_packaged_servers_into_gym_checkout(environment_package)
         _prepend_environment_search_root(str(environment_package.root), checkout_first=checkout_first)
+    # Before the wheels-v1 install, which uses the uv cache too.
+    _ensure_writable_uv_dirs(global_config, os.environ.get("NHX_WORK_PATH", "/job/work"))
     _install_wheels_v1_dependencies(
         environment_package,
         os.environ.get("NHX_WORK_PATH", "/job/work"),
     )
-    _ensure_writable_uv_dirs(global_config, os.environ.get("NHX_WORK_PATH", "/job/work"))
     # After the wheelhouse is on PYTHONPATH and before Gym builds anything.
     _link_wheels_v1_component_venvs(
         environment_package,

@@ -2725,22 +2725,35 @@ def test_read_only_uv_dirs_move_under_work_for_every_package_format(tmp_path, mo
         runtime, "access", lambda path, mode: False if str(path) in read_only else real_access(path, mode)
     )
     work = tmp_path / "work"
+    fallback_cache = str(work / runtime.UV_CACHE_FALLBACK_SUBDIR)
     config = {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
+    monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
 
     runtime._ensure_writable_uv_dirs(config, str(work))
 
     mirrored_root = work / runtime.COMPONENT_VENV_ROOT_SUBDIR
     assert config[runtime.UV_VENV_DIR_KEY] == str(mirrored_root)
     assert (mirrored_root / "resources_servers" / "mcqa").resolve() == baked.resolve()
-    assert config[runtime.UV_CACHE_DIR_KEY] == str(work / runtime.UV_CACHE_FALLBACK_SUBDIR)
-    assert Path(config[runtime.UV_CACHE_DIR_KEY]).is_dir()
+    assert config[runtime.UV_CACHE_DIR_KEY] == fallback_cache
+    assert Path(fallback_cache).is_dir()
+    # The wheels-v1 install runs uv directly, so the environment must move too.
+    assert runtime.os.environ["UV_CACHE_DIR"] == fallback_cache
+
+    # A cache named only by the image's environment is redirected as well.
+    env_only: dict[str, str] = {}
+    monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
+    runtime._ensure_writable_uv_dirs(env_only, str(work))
+    assert env_only == {runtime.UV_CACHE_DIR_KEY: fallback_cache}
 
     # Writable locations, as on a root-run host, are left alone.
     read_only.clear()
+    monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
     writable = {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
     runtime._ensure_writable_uv_dirs(writable, str(work))
     assert writable == {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
+    assert runtime.os.environ["UV_CACHE_DIR"] == str(image_cache)
     # Unset keys stay unset, so Gym keeps its own defaults.
+    monkeypatch.delenv("UV_CACHE_DIR")
     unset: dict[str, str] = {}
     runtime._ensure_writable_uv_dirs(unset, str(work))
     assert unset == {}
