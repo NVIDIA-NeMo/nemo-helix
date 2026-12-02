@@ -841,6 +841,9 @@ def test_environment_server_stages_without_a_packaged_agent_or_resources_server(
     builtin = checkout / "environment_servers/other/app.py"
     builtin.parent.mkdir()
     builtin.write_text("# image server\n")
+    unmarked = package / "environment_servers/other/app.py"
+    unmarked.parent.mkdir()
+    unmarked.write_text("# missing install marker\n")
     monkeypatch.setenv(runtime.IMAGE_GYM_SRC_ENV_KEY, str(checkout))
 
     loaded = load_environment_package(package)
@@ -2602,17 +2605,16 @@ def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path
     Gym skips a component's venv build when the venv path already holds bin/python and
     bin/activate, so each package server's venv path is pointed at the container venv.
     """
-    package = _wheels_package_with_servers(
-        tmp_path, monkeypatch, servers=("resources_servers/custom", "responses_api_agents/custom_agent")
-    )
+    servers = ("resources_servers/custom", "responses_api_agents/custom_agent", "environment_servers/custom_env")
+    package = _wheels_package_with_servers(tmp_path, monkeypatch, servers=servers)
     container_venv = _fake_container_venv(tmp_path, monkeypatch)
     venv_root = tmp_path / "gym_venvs"
     config = {runtime.SKIP_VENV_IF_PRESENT_KEY: True, runtime.UV_VENV_DIR_KEY: str(venv_root)}
 
     runtime._link_wheels_v1_component_venvs(package, config, str(tmp_path / "work"))
 
-    for kind, name in (("resources_servers", "custom"), ("responses_api_agents", "custom_agent")):
-        venv_path = venv_root / kind / name / runtime.COMPONENT_VENV_DIRNAME
+    for server in servers:
+        venv_path = venv_root / server / runtime.COMPONENT_VENV_DIRNAME
         assert venv_path.is_symlink()
         assert venv_path.resolve() == container_venv.resolve()
         # What Gym's skip check looks for.

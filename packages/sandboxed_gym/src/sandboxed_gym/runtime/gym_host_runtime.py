@@ -124,6 +124,7 @@ SKIP_VENV_IF_PRESENT_KEY = "skip_venv_if_present"
 #: ``GYM_SERVER_TYPE_KEYS``. An entry is routable only when one of these groups
 #: starts a process (its server config has an ``entrypoint``).
 _SERVER_TYPE_KEYS = ("responses_api_agents", "responses_api_models", "resources_servers")
+_CUSTOM_SERVER_SUBDIRS = (CUSTOM_RESOURCES_SERVER_SUBDIR, CUSTOM_AGENT_SUBDIR, CUSTOM_ENVIRONMENT_SERVER_SUBDIR)
 COMPONENT_VENV_DIRNAME = ".venv"
 COMPONENT_VENV_ROOT_SUBDIR = "gym_venvs"
 UV_OFFLINE_ENV_KEY = "UV_OFFLINE"
@@ -957,7 +958,7 @@ def _link_wheels_v1_component_venvs(
         return
     server_dirs = [
         (kind, server_dir)
-        for kind in (CUSTOM_RESOURCES_SERVER_SUBDIR, CUSTOM_AGENT_SUBDIR)
+        for kind in _CUSTOM_SERVER_SUBDIRS
         if (package.root / kind).is_dir()
         for server_dir in sorted(path for path in (package.root / kind).iterdir() if path.is_dir())
         if any((server_dir / marker).is_file() for marker in SERVER_INSTALL_MARKERS)
@@ -1005,13 +1006,7 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
     image = Path(image_root)
     staged: list[str] = []
     loose_files: list[tuple[str, Path]] = []
-
-    def ships_server(directory: Path) -> bool:
-        return (directory / "app.py").is_file() and any(
-            (directory / marker).is_file() for marker in SERVER_INSTALL_MARKERS
-        )
-
-    for kind in (CUSTOM_RESOURCES_SERVER_SUBDIR, CUSTOM_AGENT_SUBDIR):
+    for kind in _CUSTOM_SERVER_SUBDIRS:
         kind_dir = package.root / kind
         if not kind_dir.is_dir():
             continue
@@ -1022,7 +1017,9 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
                 if entry.is_file():
                     loose_files.append((kind, entry))
                 continue
-            if not ships_server(entry):
+            if not (entry / "app.py").is_file():
+                continue
+            if not any((entry / marker).is_file() for marker in SERVER_INSTALL_MARKERS):
                 continue
             destination = image / kind / entry.name
             if destination.exists():
@@ -1030,15 +1027,6 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(entry, destination, symlinks=False)
             staged.append(f"{kind}/{entry.name}")
-    # The tree merge below copies environment servers with their supporting files.
-    # Clear only shipped servers first so stale image dependency manifests cannot survive.
-    for server in sorted((package.root / CUSTOM_ENVIRONMENT_SERVER_SUBDIR).glob("*")):
-        if ships_server(server):
-            relative = server.relative_to(package.root)
-            destination = image / relative
-            if destination.exists():
-                shutil.rmtree(destination)
-            staged.append(str(relative))
     if not staged:
         return False
     for kind, entry in loose_files:
@@ -1049,7 +1037,7 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
     # Server trees are already copied. Wheels stay on the package mount. nemo_gym is the library
     # the host imports from this checkout, so a package copy must not replace it.
     for entry in package.root.iterdir():
-        if entry.name in {WHEELS_V1_SUBDIR, CUSTOM_RESOURCES_SERVER_SUBDIR, CUSTOM_AGENT_SUBDIR, "nemo_gym"}:
+        if entry.name in _CUSTOM_SERVER_SUBDIRS or entry.name in {WHEELS_V1_SUBDIR, "nemo_gym"}:
             continue
         dest = image / entry.name
         if entry.is_dir():
