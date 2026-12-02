@@ -202,8 +202,10 @@ is disabled. Run `mise install --locked` after changing tool pins, and update
 the entry hook creates it.
 
 Activation supplies pinned Node.js and pnpm. Web dependencies are installed
-by `make bootstrap-studio`. After web manifest or lockfile changes, run
-`pnpm install --frozen-lockfile` from `web/`. The Python watcher does not
+by `make bootstrap-studio`. After editing web dependency manifests, run
+`pnpm install` from `web/` to update the lockfile and install dependencies.
+Use `pnpm install --frozen-lockfile` when the manifests and lockfile are already
+synchronized, such as in CI or after pulling matching changes. The Python watcher does not
 install JS dependencies or rebuild Studio. Use `mise deactivate` to disable
 Mise in the current shell, or `exit` to leave a development subshell.
 

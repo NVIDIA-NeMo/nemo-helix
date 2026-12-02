@@ -70,8 +70,10 @@ mise activate | source
 
 Entering the checkout checks and syncs the Python environment, installs missing
 Git hooks, and displays a welcome. Dependency-file changes trigger another
-check at the next prompt. Node.js and pnpm are also on `PATH`; after web
-dependency changes, run `pnpm install --frozen-lockfile` from `web/`.
+check at the next prompt. Node.js and pnpm are also on `PATH`. After editing web
+dependency manifests, run `pnpm install` from `web/` to update the lockfile and
+install dependencies. Use `pnpm install --frozen-lockfile` when the manifests
+and lockfile are already synchronized, such as after pulling matching changes.
 Use `mise deactivate` to disable activation, or `exit` to leave a development
 subshell. For preinstalled tools, use `make TOOLCHAIN=system bootstrap`.
 See [SETUP.md](SETUP.md#toolchain-uv-nodejs-pnpm) for worktree behavior and setup details.

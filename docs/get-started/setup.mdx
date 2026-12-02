@@ -107,9 +107,10 @@ Changes to Python dependency manifests or the lockfile trigger another check
 at the next prompt. Fish shows `(NeMo Helix)` while the project environment
 is active. Sync preserves extra locally installed packages with `--inexact`.
 
-Activation also supplies the pinned Node.js and pnpm. After changes to web
-dependency manifests or `web/pnpm-lock.yaml`, run
-`pnpm install --frozen-lockfile` from `web/`. Run
+Activation also supplies the pinned Node.js and pnpm. After editing web
+dependency manifests, run `pnpm install` from `web/` to update the lockfile
+and install dependencies. Use `pnpm install --frozen-lockfile` when the manifests
+and lockfile are already synchronized, such as in CI or after pulling matching changes. Run
 `make bootstrap-studio` from the checkout root to rebuild Studio assets.
 
 Use `mise deactivate` to disable activation in the current shell. Leaving
