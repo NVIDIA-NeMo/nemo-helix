@@ -10983,8 +10983,36 @@ nemo compass [OPTIONS] COMMAND [ARGS]...
 
 **Commands:**
 
+* `import-insights`: Upsert local findings, preserving lifecycle state and...
 * `analyze`: Run the Compass analyst on an agent's telemetry.
 * `analysis`: Manage periodic agent analysis opt-in state.
+
+#### nemo compass import-insights
+
+Upsert local findings, preserving lifecycle state and existing trace evidence.
+
+**Usage:**
+
+```shell
+nemo compass import-insights [OPTIONS] PATH
+```
+
+**Arguments:**
+
+* `<PATH>`: Compass YAML file (list root or insights mapping).
+
+**Options:**
+
+* `--agent`: Name of the agent these insights describe.
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
 
 #### nemo compass analyze
 

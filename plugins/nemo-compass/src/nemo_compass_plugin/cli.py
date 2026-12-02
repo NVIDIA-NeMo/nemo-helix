@@ -4,12 +4,15 @@
 """``nemo compass``: run the Compass analyst and manage periodic analysis."""
 
 from importlib.metadata import entry_points
+from pathlib import Path
 from typing import Annotated, Any, ClassVar
 
 import click
 import typer
 from nemo_compass_plugin.analyst import CompassAgentNotFoundError, CompassContext
 from nemo_compass_plugin.client import CompassClient
+from nemo_compass_plugin.contracts.insights import InsightsFileError
+from nemo_compass_plugin.insights_import import import_insights, load_import_records
 from nemo_compass_plugin.model_guidance import model_warning
 from nemo_compass_plugin.schema import EnableAnalysisConfigRequest
 from nemo_compass_plugin.sdk_resources.analysis_configs import _list_params as _config_list_params
@@ -25,6 +28,7 @@ from nemo_helix_plugin.cli_options import (
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    WorkspaceOption,
     page_option,
     page_size_option,
     workspace_help,
@@ -55,6 +59,42 @@ class CompassCLI(NemoCLI):
         @app.callback()
         def _root() -> None:
             """Force subcommand dispatch even when only one verb is registered."""
+
+        @app.command("import-insights")
+        @collect_warnings
+        @handle_errors
+        def import_file(
+            ctx: typer.Context,
+            path: Annotated[
+                Path, typer.Argument(help="Compass YAML file (list root or insights mapping).", metavar="PATH")
+            ],
+            agent: Annotated[str, typer.Option("--agent", help="Name of the agent these insights describe.")],
+            workspace: WorkspaceOption = None,
+            output_format: ListOutputFormatOption = None,
+        ) -> None:
+            """Upsert local findings, preserving lifecycle state and existing trace evidence."""
+            state = cli_state(ctx)
+            resolved_output_format = resolve_output_format(ctx, output_format)
+            if resolved_output_format == "code":
+                raise click.BadParameter("--output-format code is not supported for a multi-request import")
+            if not agent.strip():
+                raise click.BadParameter("must be non-blank", param_hint="--agent")
+            try:
+                records = load_import_records(path, agent=agent)
+                results = import_insights(
+                    state.typed_client(CompassClient),
+                    workspace=resolve_cli_workspace(ctx, workspace),
+                    agent=agent,
+                    records=records,
+                )
+            except InsightsFileError as exc:
+                raise click.BadParameter(str(exc), param_hint="PATH") from None
+            format_output(
+                results,
+                is_list=True,
+                output_format=resolved_output_format,
+                output_columns=[Column("id"), Column("title"), Column("agent"), Column("status")],
+            )
 
         @app.command("analyze")
         @collect_warnings
