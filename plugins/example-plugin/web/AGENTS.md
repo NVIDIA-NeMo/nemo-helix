@@ -214,12 +214,19 @@ writes a competing `package-lock.json` that resolves different versions.
 
 ```bash
 pnpm install         # first time — pulls @nvidia/foundations-react-core etc.
-pnpm build           # emits ../src/<pkg>/web/dist/index.js (shipped in the wheel)
+pnpm build           # emits ../src/<pkg>/web/dist/index.js (gitignored, not committed)
 pnpm typecheck       # tsc --noEmit, incl. the shared-UI types from @nemo/common
 
 # shared deps must stay external (bare specifiers, not bundled):
 grep -oE 'from *"[^"]*"' ../src/<pkg>/web/dist/index.js | sort -u
 ```
+
+`dist/` is built, never committed. `make build-plugin-web` (also run by `make bootstrap-studio`)
+builds every `plugins/*/web`. The API image builds them in the `plugin-artifacts` stage of
+`docker/base/Dockerfile.nhx-studio-ui`. CI's "Plugin web UIs" job runs `typecheck`, `lint`,
+`test:ci` and `build` for each plugin whose `web/` changed, or for all of them when
+`web/packages/common` or `web/packages/sdk` changes. Define those scripts in a new plugin's
+`package.json` and CI picks them up.
 
 The bundle is registered via the plugin's `nemo.studio` entry point
 (`studio.py` → `StudioSpec`), served at `/plugin-ui/<name>/index.js`, and the

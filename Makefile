@@ -276,10 +276,11 @@ endif
 UV := "$(CURDIR)/script/uv"
 ifeq ($(TOOLCHAIN),flox)
 FLOX_NODE_EXEC := $(FLOX_QUIET) activate --dir "$(CURDIR)/tools/nodejs" --
-PNPM := $(FLOX_NODE_EXEC) pnpm
+NODE_EXEC := $(FLOX_NODE_EXEC)
 else
-PNPM := $(FLOX_EXEC) pnpm
+NODE_EXEC := $(FLOX_EXEC)
 endif
+PNPM := $(NODE_EXEC) pnpm
 
 .PHONY: verify-toolchain
 verify-toolchain: ## Verify the selected Flox or system toolchain
@@ -320,11 +321,16 @@ verify-node-version: verify-pnpm ## Verify pnpm and Node.js satisfy Studio's pac
 	@$(FLOX_EXEC) bash script/verify-node-version.sh
 
 .PHONY: bootstrap-studio
-bootstrap-studio: verify-node-version ## Install web dependencies and build Studio assets for FastAPI
+bootstrap-studio: verify-node-version ## Install web dependencies and build Studio and plugin UI assets for FastAPI
 	@echo "~~~~~~"
 	@echo "installing Studio web dependencies and building FastAPI assets"
 	cd web && CI=true $(PNPM) install --frozen-lockfile
 	cd web && $(PNPM) --filter nemo-studio-ui build:fastapi
+	$(MAKE) build-plugin-web
+
+.PHONY: build-plugin-web
+build-plugin-web: verify-node-version ## Build Studio plugin web UIs into plugins/*/src/*/web/dist
+	$(NODE_EXEC) bash script/build-plugin-web.sh
 
 .PHONY: bootstrap-plugins
 bootstrap-plugins: .venv ## Install editable plugin packages not covered by the root uv workspace

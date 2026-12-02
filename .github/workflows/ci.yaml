@@ -68,6 +68,9 @@ jobs:
       docs: ${{ steps.changes.outputs.docs }}
       web-studio: ${{ steps.changes.outputs.web-studio }}
       customizer-skill-references: ${{ steps.changes.outputs.customizer-skill-references }}
+      web-plugins: ${{ steps.changes.outputs.web-plugins }}
+      web-plugins-shared: ${{ steps.changes.outputs.web-plugins-shared }}
+      web-plugins-files: ${{ steps.changes.outputs.web-plugins-files }}
       github-scripts: ${{ steps.changes.outputs.github-scripts }}
       tools: ${{ steps.changes.outputs.tools }}
       docker: ${{ steps.changes.outputs.docker }}
@@ -1779,6 +1782,45 @@ jobs:
           # Out-of-tree plugins vendor this artifact; it must stay current.
           git diff --exit-code -- packages/common/plugin-types
 
+  web-plugins:
+    name: Plugin web UIs
+    needs: [changes]
+    if: >
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.web-plugins == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      # Plugin tsconfigs resolve @nemo/common and @nemo/sdk from web/, so it needs installing too.
+      - name: Set up web dependencies
+        uses: ./.github/actions/setup-web
+      - name: Check and build plugin web UIs
+        shell: bash
+        env:
+          CHECK_ALL: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.web-plugins-shared == 'true' }}
+          CHANGED_FILES: ${{ needs.changes.outputs.web-plugins-files }}
+        run: |
+          plugins=()
+          if [ "${CHECK_ALL}" != "true" ]; then
+            mapfile -t plugins < <(jq -r '.[]' <<< "${CHANGED_FILES:-[]}" | sed -nE 's#^(plugins/[^/]+)/web/.*#\1#p' | sort -u)
+            existing=()
+            for plugin in "${plugins[@]}"; do
+              if [ -f "${plugin}/web/package.json" ]; then
+                existing+=("${plugin}")
+              fi
+            done
+            if [ "${#existing[@]}" -eq 0 ]; then
+              echo "No remaining plugin web UIs changed"
+              exit 0
+            fi
+            plugins=("${existing[@]}")
+          fi
+          bash script/build-plugin-web.sh --check "${plugins[@]}"
+
   agents-mini-swe-agent-tests:
     name: Mini-SWE-Agent adapter integration tests
     needs: [changes]
@@ -2294,6 +2336,7 @@ jobs:
       - web-typecheck
       - web-test
       - web-static
+      - web-plugins
       - go-test
       - openshell-tests
       - guardrails-benchmark
