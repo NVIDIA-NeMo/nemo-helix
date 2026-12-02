@@ -22,6 +22,7 @@ declare -a scripts=(
   "lint-sdk-vendored:tools/lint/lint-sdk-vendored.sh"
   "lint-web-sdk:tools/lint/lint-web-sdk.sh"
   "lint-auth-config:tools/lint/lint-auth-config.sh"
+  "lint-helm-docs:tools/lint/lint-helm-docs.sh"
   "lint-merge-conflict:tools/lint/lint-merge-conflict.sh"
   "lint-copyright-headers:tools/lint/lint-copyright-headers.sh"
   "lint-no-nhx-common-in-plugins:tools/lint/lint-no-nhx-common-in-plugins.sh"
@@ -31,7 +32,7 @@ declare -a scripts=(
 is_no_fix_lint() {
   local lint_name="$1"
   case "${lint_name}" in
-    lint-python-types|lint-merge-conflict|lint-no-nhx-common-in-plugins)
+    lint-python-types|lint-helm-docs|lint-merge-conflict|lint-no-nhx-common-in-plugins)
       return 0
       ;;
     *)
