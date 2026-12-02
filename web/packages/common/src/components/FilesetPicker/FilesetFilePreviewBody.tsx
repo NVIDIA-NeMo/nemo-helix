@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  type DownloadFilesetFile,
-  getFilesetFileQueryKey,
-} from '@nemo/common/src/api/filesets/filesetPages';
+import { getFilesetFileQueryKey } from '@nemo/common/src/api/filesets/filesetPages';
 import { FileContentPreview } from '@nemo/common/src/components/FileContentPreview';
-import { readFilePreview } from '@nemo/common/src/components/FilesetPicker/readFilePreview';
+import type { LoadFilePreview } from '@nemo/common/src/components/FilesetPicker/types';
 import { isBinaryExtension } from '@nemo/common/src/utils/binaryFile';
 import { Flex, Text } from '@nvidia/foundations-react-core';
 import { useQuery } from '@tanstack/react-query';
@@ -16,20 +13,19 @@ interface FilesetFilePreviewBodyProps {
   workspace: string;
   filesetName: string;
   filePath: string;
-  downloadFile: DownloadFilesetFile;
+  loadContent: LoadFilePreview;
 }
 
 export const FilesetFilePreviewBody: FC<FilesetFilePreviewBodyProps> = ({
   workspace,
   filesetName,
   filePath,
-  downloadFile,
+  loadContent,
 }) => {
   const binary = isBinaryExtension(filePath);
   const preview = useQuery({
     queryKey: [...getFilesetFileQueryKey(workspace, filesetName, filePath), 'preview'],
-    queryFn: async ({ signal }) =>
-      readFilePreview(await downloadFile(workspace, filesetName, filePath, signal), filePath),
+    queryFn: ({ signal }) => loadContent(workspace, filesetName, filePath, signal),
     enabled: !binary,
     staleTime: Infinity,
   });

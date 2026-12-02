@@ -10062,6 +10062,8 @@ interface FilesetFileSelection {
   fileset?: FilesetOutput;
   file?: FilesetFileOutput;
 }
+/** Text to show for a file, or null when its content is binary. */
+type LoadFilePreview = (workspace: string, filesetName: string, filePath: string, signal: AbortSignal) => Promise<string | null>;
 interface FilesetFileSummaryFile {
   path: string;
   /** Rows in the file. Leave undefined when unknown: it shows as "—", never 0. */
@@ -10121,13 +10123,18 @@ interface FilesetFileSummaryProps {
 }
 export declare const FilesetFileSummary: FC<FilesetFileSummaryProps>;
 //#endregion
-//#region src/components/FilesetPicker/FilesetFilePreviewCore.d.ts
-interface FilesetFilePreviewCoreProps {
+//#region src/components/FilesetPicker/FilesetFilePreviewPanel.d.ts
+interface FilesetFilePreviewPanelProps {
   workspace: string;
   filesetName: string;
   /** The file to show. The panel is closed while this is null. */
   filePath: string | null;
   onClose: () => void;
+  loadContent: LoadFilePreview;
+}
+//#endregion
+//#region src/components/FilesetPicker/FilesetFilePreviewCore.d.ts
+interface FilesetFilePreviewCoreProps extends Omit<FilesetFilePreviewPanelProps, 'loadContent'> {
   downloadFile: DownloadFilesetFile;
 }
 declare const FilesetFilePreviewCore: FC<FilesetFilePreviewCoreProps>;

@@ -30,6 +30,14 @@ export interface FilesetFileSelection {
   file?: FilesetFileOutput;
 }
 
+/** Text to show for a file, or null when its content is binary. */
+export type LoadFilePreview = (
+  workspace: string,
+  filesetName: string,
+  filePath: string,
+  signal: AbortSignal
+) => Promise<string | null>;
+
 export interface FilesetFileSummaryFile {
   path: string;
   /** Rows in the file. Leave undefined when unknown: it shows as "—", never 0. */

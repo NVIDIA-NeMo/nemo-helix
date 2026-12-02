@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { toJsonl } from '@nemo/common/src/utils/download';
-import { FILE_PREVIEW_MAX_BYTES } from '@nemo/common/src/utils/filePreview';
+import { FILE_PREVIEW_MAX_BYTES } from '@nemo/common/src/utils/fileContent';
 import { readParquetObjects } from '@nemo/common/src/utils/parseRecords';
 
 export const PARQUET_PREVIEW_MAX_ROWS = 1000;
