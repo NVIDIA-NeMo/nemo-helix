@@ -167,6 +167,28 @@ async def test_a_manifest_that_keeps_changing_says_how_to_record_the_built_image
     )
 
 
+class _ChurningThenReuploadedManifests(_ChurningManifests):
+    """Both writes conflict, and the second conflicting edit was a re-upload of the project."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    async def get(self, entity_type: type[AgentHardenerManifest], *, name: str, workspace: str) -> Any:
+        self.reads += 1
+        if self.reads > 2:
+            return self.manifest.model_copy(update={"project_fileset": "default/finance-project-v2"})
+        return self.manifest.model_copy()
+
+
+async def test_a_reupload_during_the_last_conflict_says_to_build_again_not_to_set_the_stale_image() -> None:
+    with pytest.raises(AgentHardenerRunError, match="re-uploaded during the build") as raised:
+        await _build(_Builder(), _ChurningThenReuploadedManifests())
+
+    assert "stage --manifest-id finance --build" in raised.value.remediation
+    assert "--victim-image" not in raised.value.remediation
+
+
 async def test_a_builder_that_cannot_build_says_how_to_enable_it() -> None:
     manifests = _Manifests()
 

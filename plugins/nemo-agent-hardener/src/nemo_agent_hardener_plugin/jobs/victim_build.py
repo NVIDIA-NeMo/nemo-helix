@@ -162,6 +162,16 @@ async def _wait(
     return image
 
 
+def _reuploaded_error(manifest_id: str, image_ref: str) -> AgentHardenerRunError:
+    """The built image is of a project upload the manifest no longer points at, so it must not be recorded."""
+    return AgentHardenerRunError(
+        CATEGORY_MANIFEST,
+        f"The project of manifest {manifest_id!r} was re-uploaded during the build, so the image "
+        f"{image_ref} is of the previous upload and was not recorded.",
+        remediation=f"Build again: `nemo agent-hardener stage --manifest-id {shlex.quote(manifest_id)} --build`.",
+    )
+
+
 async def _record_victim_image(
     entities: EntityClient, *, workspace: str, manifest_id: str, image_ref: str, project_fileset: str
 ) -> None:
@@ -169,18 +179,18 @@ async def _record_victim_image(
     for attempt in range(2):
         manifest = await entities.get(AgentHardenerManifest, name=manifest_id, workspace=workspace)
         if manifest.project_fileset != project_fileset:
-            raise AgentHardenerRunError(
-                CATEGORY_MANIFEST,
-                f"The project of manifest {manifest_id!r} was re-uploaded during the build, so the image "
-                f"{image_ref} is of the previous upload and was not recorded.",
-                remediation=f"Build again: `nemo agent-hardener stage --manifest-id {shlex.quote(manifest_id)} --build`.",
-            )
+            raise _reuploaded_error(manifest_id, image_ref)
         manifest.victim_image = image_ref
         try:
             await entities.update(manifest)
             return
         except EntityConflictError as exc:
             if attempt:
+                # Before suggesting the image be set by hand, check the conflicting edit was not a re-upload:
+                # `manifest set` does not check the image's source, so it would record the stale build.
+                current = await entities.get(AgentHardenerManifest, name=manifest_id, workspace=workspace)
+                if current.project_fileset != project_fileset:
+                    raise _reuploaded_error(manifest_id, image_ref) from exc
                 command = (
                     f"nemo agent-hardener manifest set {shlex.quote(manifest_id)} "
                     f"--workspace {shlex.quote(workspace)} --victim-image {shlex.quote(image_ref)}"
