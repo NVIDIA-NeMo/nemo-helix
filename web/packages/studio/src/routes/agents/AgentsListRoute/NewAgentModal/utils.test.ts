@@ -21,6 +21,7 @@ import {
   isIgnoredPath,
   parseAgentConfig,
   pickedFromDataTransfer,
+  resolveAgentConfig,
   selectionRootName,
   tooManyPickedFiles,
   validateAgentEntries,
@@ -126,22 +127,8 @@ describe('isIgnoredPath', () => {
 });
 
 describe('validateAgentEntries', () => {
-  it('requires agent.yaml at the top level', () => {
-    expect(validateAgentEntries([entry('mcps/calculator.py')])).toMatch(/No agent\.yaml/);
-    expect(validateAgentEntries([entry('nested/agent.yaml')])).toMatch(/No agent\.yaml/);
-  });
-
   it('rejects an empty directory', () => {
     expect(validateAgentEntries([])).toMatch(/no uploadable files/);
-  });
-
-  it('rejects two agent directories dropped at once', () => {
-    const entries = collectAgentEntries([
-      makeFile('calc-agent/agent.yaml'),
-      makeFile('other-agent/agent.yaml'),
-    ]);
-
-    expect(validateAgentEntries(entries)).toMatch(/No agent\.yaml/);
   });
 
   it('rejects a selection that contributes the same path twice', () => {
@@ -193,6 +180,83 @@ describe('parseAgentConfig', () => {
 
   it('rejects malformed YAML', () => {
     expect(() => parseAgentConfig('a:\n  - b\n c: broken\n')).toThrow(/not valid YAML/);
+  });
+});
+
+describe('resolveAgentConfig', () => {
+  const FABRIC = 'config_format: nemo-agents-spec-v1\nname: calc\n';
+  const yamlEntry = (path: string, contents = FABRIC): UploadAgentEntry => ({
+    path,
+    file: new File([contents], path.split('/').pop() ?? path),
+  });
+  const pathsOf = (resolution: Awaited<ReturnType<typeof resolveAgentConfig>>) =>
+    resolution.ok ? resolution.entries.map((item) => item.path) : resolution.error;
+
+  it('uses agent.yaml when present', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('agent.yaml'),
+      yamlEntry('other.yaml', 'foo: bar\n'),
+    ]);
+
+    expect(pathsOf(resolution)).toEqual(['agent.yaml', 'other.yaml']);
+    expect(resolution.ok && resolution.config.name).toBe('calc');
+  });
+
+  it('stores a lone top-level config with any name as agent.yaml', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('agent-mini-swe-agent.yaml'),
+      yamlEntry('mcps/calculator.py', 'print(1)\n'),
+    ]);
+
+    expect(pathsOf(resolution)).toEqual(['agent.yaml', 'mcps/calculator.py']);
+  });
+
+  it('reports the parse error of a lone YAML file by its own name', async () => {
+    const resolution = await resolveAgentConfig([yamlEntry('my-agent.yml', 'name: calc\n')]);
+
+    expect(pathsOf(resolution)).toMatch(/^my-agent\.yml must set config_format/);
+  });
+
+  it('picks the one Fabric config among several top-level YAML files', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('settings.yaml', 'foo: bar\n'),
+      yamlEntry('calc.yaml'),
+    ]);
+
+    expect(pathsOf(resolution)).toEqual(['agent.yaml', 'settings.yaml']);
+  });
+
+  it('rejects several top-level YAML files when none is a config', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('a.yaml', 'foo: bar\n'),
+      yamlEntry('b.yaml', 'foo: baz\n'),
+    ]);
+
+    expect(pathsOf(resolution)).toMatch(/None of the top-level YAML files \(a\.yaml, b\.yaml\)/);
+  });
+
+  it('rejects more than one config', async () => {
+    const resolution = await resolveAgentConfig([yamlEntry('a.yaml'), yamlEntry('b.yaml')]);
+
+    expect(pathsOf(resolution)).toMatch(/more than one agent config \(a\.yaml, b\.yaml\)/);
+  });
+
+  it('rejects a selection with no top-level YAML file', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('mcps/calculator.py', 'print(1)\n'),
+      yamlEntry('nested/agent.yaml'),
+    ]);
+
+    expect(pathsOf(resolution)).toMatch(/has no agent config/);
+  });
+
+  it('rejects two agent directories dropped at once', async () => {
+    const entries = collectAgentEntries([
+      makeFile('calc-agent/agent.yaml', FABRIC),
+      makeFile('other-agent/agent.yaml', FABRIC),
+    ]);
+
+    expect(pathsOf(await resolveAgentConfig(entries))).toMatch(/has no agent config/);
   });
 });
 

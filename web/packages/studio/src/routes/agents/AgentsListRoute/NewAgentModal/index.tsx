@@ -69,7 +69,7 @@ import {
   DEFAULT_MODEL_PLACEHOLDER,
   DefaultModelRequiredError,
   findNonUtf8Path,
-  parseAgentConfig,
+  resolveAgentConfig,
   pickedFromDataTransfer,
   pickedFromFileList,
   selectionRootName,
@@ -278,24 +278,19 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       return;
     }
 
-    const configEntry = collected.find((item) => item.path === AGENT_CONFIG_FILENAME);
-    try {
-      const config = parseAgentConfig((await configEntry?.file.text()) ?? '');
-      if (superseded()) return;
-      setValue('name', initialName ?? agentNameFromConfig(config) ?? '', {
-        shouldValidate: true,
-      });
-      setUploadNeedsModel(containsDefaultModelPlaceholder(config));
-    } catch (error) {
-      if (superseded()) return;
+    const resolution = await resolveAgentConfig(collected);
+    if (superseded()) return;
+    if (!resolution.ok) {
       setEntries([]);
-      setSelectionError(
-        getErrorMessage(error as Error) || `Could not read ${AGENT_CONFIG_FILENAME}`
-      );
+      setSelectionError(resolution.error);
       return;
     }
 
-    setEntries(collected);
+    setValue('name', initialName ?? agentNameFromConfig(resolution.config) ?? '', {
+      shouldValidate: true,
+    });
+    setUploadNeedsModel(containsDefaultModelPlaceholder(resolution.config));
+    setEntries(resolution.entries);
   };
 
   const acceptPicked = (picked: PickedFile[], superseded: () => boolean) =>
@@ -519,7 +514,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   data-testid="agent-directory-dropzone"
                   onDrop={onFilesDropped}
                   slotAnchor={sourceLabel ? 'Choose a different folder' : 'Choose a folder'}
-                  slotHeaderText=" containing agent.yaml, or drop it here."
+                  slotHeaderText=" containing an agent config, or drop it here."
                 >
                   <UploadInputElement
                     ref={setFolderInput}
