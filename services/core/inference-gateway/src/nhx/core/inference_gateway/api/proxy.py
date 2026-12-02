@@ -53,9 +53,10 @@ from nhx.core.inference_gateway.api.middleware_registry import (
     execute_response_middleware,
 )
 from nhx.core.inference_gateway.api.mock_provider import handle_mock_request, is_mock_provider
-from nhx.core.inference_gateway.api.provider_request import render_auth_header
 from nhx.core.inference_gateway.api.request_metrics_middleware import TYPED_SSE_OBSERVATION, ParsedSSEBody
 from nhx.core.inference_gateway.api.typed_request import build_inference_request
+from nhx.core.inference_gateway.backends.generic_http import build_next_request
+from nhx.core.inference_gateway.backends.request import NextRequestInfo
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
@@ -125,17 +126,6 @@ _SSE_EVENT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 # Small frames are cheaper to observe as bytes than to attach a parsed payload.
 _MIN_PARSED_SSE_FRAME_BYTES = 8 * 1024
 
-REQUEST_HEADERS_TO_DROP = frozenset(
-    {
-        "host",  # upstream shouldn't see the host header of our server
-        "authorization",  # any auth to upstreams should be from Secrets, not the request
-        "x-api-key",  # like authorization: upstream auth comes from Secrets. Anthropic/Bedrock
-        # backends read this header, so a client's placeholder (e.g. "not-used") would 401 upstream.
-        "x-forwarded-host",  # some backends (e.g. LiteLLM) use this to alter routing
-        "x-forwarded-proto",
-        "x-forwarded-for",
-    }
-)
 RESPONSE_HEADERS_TO_DROP = frozenset(
     {
         "date",  # fastapi adds its own date response header
@@ -151,181 +141,6 @@ ERROR_RESPONSE_HEADERS_TO_FORWARD = frozenset(
         "retry-after",  # read by the evaluator's resilience layer to set its retry backoff floor
     }
 )
-
-
-def normalize_proxy_url(host_url: str, trailing_uri: str) -> str:
-    """Construct the proxy URL, handling duplicate /v1 paths and leading slashes.
-
-    If host_url ends with /v1 (or /v1/) and trailing_uri starts with v1/,
-    strip the v1/ prefix from trailing_uri to avoid /v1/v1 duplication.
-
-    Args:
-        host_url: The base URL of the model provider
-        trailing_uri: The path suffix to append (e.g., "v1/chat/completions" or "/v1/chat/completions")
-
-    Returns:
-        The normalized URL without duplicate /v1 segments or leading slashes
-    """
-    host_url = host_url.rstrip("/")
-    trailing_uri = trailing_uri.lstrip("/")
-
-    if host_url.endswith("/v1") and trailing_uri.startswith("v1/"):
-        trailing_uri = trailing_uri[3:]  # Remove "v1/" prefix
-
-    return f"{host_url}/{trailing_uri}"
-
-
-@dataclass
-class NextRequestInfo:
-    """Information needed to make the next proxied request to an upstream service."""
-
-    url: str
-    """Target URL for the proxied request"""
-
-    body: bytes | None
-    """Request body bytes, if any"""
-
-    headers: CIMultiDict[str]
-    """HTTP headers for the proxied request"""
-
-    method: str
-    """HTTP method (GET, POST, etc.)"""
-
-    query_params: dict[str, str]
-    """Query parameters to include in the request"""
-
-
-async def build_next_request(
-    request: Request,
-    host_url: str,
-    trailing_uri: str,
-    auth_token: str | None = None,
-    auth_header_format: str | None = None,
-    body: dict | None = None,
-    default_extra_body: dict | None = None,
-    default_extra_headers: dict | None = None,
-    required_extra_body: dict | None = None,
-    required_extra_headers: dict | None = None,
-    request_headers: dict[str, str] | None = None,
-) -> NextRequestInfo:
-    """
-    This function is meant to handle generic transformations from the user-request
-    and build the foundation for the next upstream proxy request. Specific endpoints might need
-    to do additional mutations after this function if they want to add auth, change the body, etc.
-    Once those mutations have happened to this returned NextRequestInfo, the caller could then
-    take NextRequestInfo and pass it into proxy_request.
-
-    Args:
-        request: The incoming FastAPI request
-        host_url: The base URL of the model provider (e.g., "https://api.openai.com/v1")
-        trailing_uri: The path suffix to append (e.g., "v1/chat/completions")
-        auth_token: Raw secret value to inject into the auth header. When set,
-            *auth_header_format* controls which header name and value format are used.
-        auth_header_format: Literal header format containing exactly one ``<auth_secret>``
-            placeholder (or the legacy ``{{ auth_secret }}``; never evaluated as a template), e.g.
-            ``"X-Api-Key: <auth_secret>"``. Defaults to
-            ``"Authorization: Bearer <auth_secret>"`` when ``None``.
-        body: If the caller doesn't want to proxy the request's body,
-              they can pass this argument instead. If not passed, we'll
-              proxy the body when appropriate.
-        default_extra_body: Default body parameters that can be overridden by user request
-        default_extra_headers: Default headers that can be overridden by user request
-        required_extra_body: Required body parameters that cannot be overridden by user request
-        required_extra_headers: Required headers that cannot be overridden by user request
-        request_headers: Override for the incoming request headers. When provided, these are
-            used as the header source instead of ``request.headers``. Pass
-            ``InferenceRequest.headers`` here to forward request-middleware header mutations
-            to the backend. Headers in :data:`REQUEST_HEADERS_TO_DROP` are still removed
-            regardless of source.
-
-    Returns:
-        NextRequestInfo with the prepared request data
-    """
-    next_url = normalize_proxy_url(host_url, trailing_uri)
-
-    source_headers = request_headers if request_headers is not None else request.headers
-    headers = CIMultiDict((k, v) for k, v in source_headers.items() if k.lower() not in REQUEST_HEADERS_TO_DROP)
-
-    # Add default_extra_headers (request headers take precedence)
-    if default_extra_headers:
-        for key, value in default_extra_headers.items():
-            if key not in headers:
-                headers[key] = value
-
-    # Add required_extra_headers (they always override everything)
-    if required_extra_headers:
-        for key, value in required_extra_headers.items():
-            headers[key] = value
-
-    body_bytes = await _get_body_bytes(
-        request=request,
-        body=body,
-        default_extra_body=default_extra_body,
-        required_extra_body=required_extra_body,
-    )
-
-    if body_bytes is not None:
-        headers["content-length"] = str(len(body_bytes))
-
-    if auth_token:
-        try:
-            header_name, header_value = render_auth_header(auth_token, auth_header_format)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Invalid provider authentication configuration: {exc}",
-            ) from exc
-        headers[header_name] = header_value
-
-    return NextRequestInfo(
-        url=next_url,
-        body=body_bytes,
-        headers=headers,
-        method=request.method,
-        query_params=dict(request.query_params),
-    )
-
-
-async def _get_body_bytes(
-    request: Request,
-    body: dict | None,
-    default_extra_body: dict | None,
-    required_extra_body: dict | None,
-) -> bytes | None:
-    """Build the request body bytes with merged extra parameters.
-
-    Merge order (later values override earlier):
-    1. default_extra_body - provides defaults that can be overridden
-    2. incoming_body (from request or body param) - user's request values
-    3. required_extra_body - enforced values that cannot be overridden
-
-    Args:
-        request: The incoming FastAPI request
-        body: Optional pre-parsed body dict to use instead of reading from request
-        default_extra_body: Default body parameters that can be overridden by user request
-        required_extra_body: Required body parameters that cannot be overridden by user request
-
-    Returns:
-        Merged body as JSON bytes, or None for non-body HTTP methods
-    """
-    if request.method not in ["POST", "PUT", "PATCH"]:
-        return None
-
-    if body is not None:
-        incoming_body = body
-    else:
-        incoming_body_bytes = await request.body()
-        try:
-            incoming_body = json.loads(incoming_body_bytes)
-        except (json.JSONDecodeError, TypeError):
-            logger.debug("Request body is not JSON, using raw bytes")
-            return incoming_body_bytes
-
-    # Merge: default_extra_body < incoming_body < required_extra_body
-    default_extra_body = default_extra_body or {}
-    required_extra_body = required_extra_body or {}
-    merged_body = {**default_extra_body, **incoming_body, **required_extra_body}
-    return json.dumps(merged_body).encode()
 
 
 def _filter_response_headers(headers: CIMultiDictProxy[str]) -> CIMultiDict[str]:

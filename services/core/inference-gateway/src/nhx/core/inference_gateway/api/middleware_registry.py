@@ -41,9 +41,9 @@ from nemo_helix_plugin.inference_middleware_models import (
 from nhx.common.config import get_platform_config
 from nhx.common.entities.utils import parse_entity_ref, parse_model_entity_ref
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
-from nhx.core.inference_gateway.api.provider_request import render_auth_header
 from nhx.core.inference_gateway.api.typed_request import parse_typed_request
 from nhx.core.inference_gateway.api.typed_response import TypedResponseStream, parse_typed_response
+from nhx.core.inference_gateway.backends.generic_http import render_auth_header
 
 logger = logging.getLogger(__name__)
 

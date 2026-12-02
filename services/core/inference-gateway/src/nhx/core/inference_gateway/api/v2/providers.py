@@ -34,11 +34,11 @@ from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.proxy import (
     PROXY_OPENAPI_EXTRA,
     UpstreamProviderContext,
-    build_next_request,
     proxy_request,
 )
 from nhx.core.inference_gateway.api.request_metrics_middleware import RAW_PROVIDER_PASSTHROUGH
 from nhx.core.inference_gateway.api.validation import validate_workspace_and_name
+from nhx.core.inference_gateway.backends.generic_http import build_next_request
 
 logger = logging.getLogger(__name__)
 
