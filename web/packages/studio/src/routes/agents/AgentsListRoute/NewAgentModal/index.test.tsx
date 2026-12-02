@@ -2180,7 +2180,7 @@ describe('NewAgentModal deploy after create', () => {
     expect(deployments).toEqual([]);
   });
 
-  it('creates without deploying when the platform can build no image for a runtime that needs one', async () => {
+  it('deploys a specific image when the platform can build no image for a runtime that needs one', async () => {
     const user = userEvent.setup();
     serveModeList([
       { mode: 'subprocess', enabled: false, requires_image: false },
@@ -2193,15 +2193,25 @@ describe('NewAgentModal deploy after create', () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
-    await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
+    expect(await within(dialog).findByText(/can.t build images/)).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('radio', { name: /Build from this agent/ })
+    ).not.toBeInTheDocument();
+    const register = within(dialog).getByRole('button', { name: 'Register' });
+    expect(register).toBeDisabled();
+    await user.type(
+      within(dialog).getByRole('textbox', { name: 'Container Image' }),
+      'nvcr.io/org/calc:1'
     );
-    expect(within(dialog).queryByRole('combobox', { name: 'Runtime' })).not.toBeInTheDocument();
+    expect(register).toBeEnabled();
     await submit(dialog, user);
 
-    expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(deployments).toEqual([
+        { agent: 'calc', deployment_mode: 'docker', image: 'nvcr.io/org/calc:1' },
+      ])
+    );
     expect(created).toHaveLength(1);
-    expect(deployments).toEqual([]);
   });
 
   it('holds Register while the runtimes load', async () => {
@@ -2308,17 +2318,15 @@ describe('NewAgentModal deploy after create', () => {
     await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
     await user.click(await screen.findByRole('option', { name: 'Kubernetes' }));
     expect(
-      within(dialog).getAllByText(
-        /Kubernetes runs a container image, and none is set\. Deploying will build an image/
-      )
-    ).not.toHaveLength(0);
+      await within(dialog).findByRole('radio', { name: /Build from this agent/ })
+    ).toBeChecked();
     await submit(dialog, user);
 
     expect(await screen.findByText('Build then deploy with k8s')).toBeInTheDocument();
     expect(deployments).toEqual([]);
   });
 
-  it('leaves out a runtime with no default image when the platform cannot build one', async () => {
+  it('still offers a runtime with no default image when the platform cannot build one', async () => {
     const user = userEvent.setup();
     serveModes({ enabled: true, requires_image: false });
     mockExecutionProfiles([{ profile: 'default', backend: 'docker' }]);
@@ -2330,7 +2338,7 @@ describe('NewAgentModal deploy after create', () => {
     await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
 
     expect(await screen.findByRole('option', { name: 'Docker' })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: 'Kubernetes' })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Kubernetes' })).toBeInTheDocument();
   });
 
   it('still opens the new agent when deploying it fails', async () => {
