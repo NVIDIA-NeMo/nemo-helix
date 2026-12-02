@@ -29,6 +29,8 @@ REFRESH_MARGIN_SECONDS = 300.0
 TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 UPLOAD_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
 UPLOAD_CHUNK = 1 << 20
+#: A tag names one image's builds, so a few at most: this many pages bounds the lookup, not the builds.
+MAX_LIST_PAGES = 10
 
 #: Returns a bearer token, refreshing it as needed. Raises RemoteBuildError when it cannot.
 Token = Callable[[], str]
@@ -148,15 +150,26 @@ class CloudBuild:
         return _authorized(self._client, self._token, what, self._client.build_request(method, url, **kwargs), ok)
 
     def list_tagged(self, tag: str) -> list[dict[str, Any]]:
-        """The builds with this tag, newest first: none when the API leaves them out."""
+        """The builds with this tag, newest first: none when the API leaves them out.
+
+        Every page is read: a page may be empty and still not be the last.
+        """
         what = "listing builds"
-        response = self._call(what, "GET", self._builds, params={"filter": f'tags="{tag}"', "pageSize": "50"})
-        builds = _json(response, what).get("builds")
-        if builds is None:
-            return []
-        if not isinstance(builds, list) or not all(isinstance(found, dict) for found in builds):
-            raise PermanentError(f"{what}: unexpected response")
-        return builds
+        params = {"filter": f'tags="{tag}"', "pageSize": "50"}
+        builds: list[dict[str, Any]] = []
+        for _ in range(MAX_LIST_PAGES):
+            page = _json(self._call(what, "GET", self._builds, params=params), what)
+            found = page.get("builds") or []
+            if not isinstance(found, list) or not all(isinstance(build, dict) for build in found):
+                raise PermanentError(f"{what}: unexpected response")
+            builds.extend(found)
+            token = page.get("nextPageToken")
+            if not token:
+                return builds
+            if not isinstance(token, str):
+                raise PermanentError(f"{what}: unexpected response")
+            params = {**params, "pageToken": token}
+        raise PermanentError(f"{what}: more than {MAX_LIST_PAGES} pages")
 
     def create(self, body: dict[str, Any]) -> str:
         """The new build's ID, from the operation the API returns."""

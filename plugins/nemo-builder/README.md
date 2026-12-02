@@ -847,7 +847,8 @@ Two identities:
 - The step pod's Google service account, through Workload Identity: `roles/storage.objectCreator` and
   `roles/storage.objectViewer` on the bucket (or a custom role with `storage.objects.create` and
   `storage.objects.get`: it looks a context up before uploading it), `roles/cloudbuild.builds.editor` on
-  the project, and, with `service_account` set, `roles/iam.serviceAccountUser` on that account.
+  the project, and `roles/iam.serviceAccountUser` on the account builds run as: `service_account`, or,
+  unset, the project's default build account (not needed when that is the legacy Cloud Build account).
 - The build's service account, `service_account`: `roles/storage.objectViewer` on the bucket,
   `roles/artifactregistry.writer` on the repository, and `roles/logging.logWriter` on the project.
   Set it to an account of its own: unset, builds run as the project's default build account (the

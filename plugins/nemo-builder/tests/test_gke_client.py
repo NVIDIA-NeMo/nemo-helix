@@ -452,6 +452,30 @@ def test_a_list_without_builds_is_empty(body: dict[str, Any]) -> None:
     assert CloudBuild("my-project", None, lambda: TOKEN, transport).list_tagged("nhx-x") == []
 
 
+def test_every_page_of_the_list_is_read_even_after_an_empty_one() -> None:
+    pages = {
+        None: {"nextPageToken": "p2"},
+        "p2": {"builds": [{"id": "b-1"}], "nextPageToken": "p3"},
+        "p3": {"builds": [{"id": "b-2"}]},
+    }
+    seen: list[str | None] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.params.get("pageToken"))
+        assert request.url.params["filter"] == 'tags="nhx-x"'
+        return httpx.Response(200, json=pages[seen[-1]])
+
+    builds = CloudBuild("my-project", None, lambda: TOKEN, httpx.MockTransport(handle)).list_tagged("nhx-x")
+    assert [build["id"] for build in builds] == ["b-1", "b-2"]
+    assert seen == [None, "p2", "p3"]
+
+
+def test_a_list_that_never_ends_fails_for_good() -> None:
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, json={"nextPageToken": "again"}))
+    with pytest.raises(PermanentError, match="more than 10 pages"):
+        CloudBuild("my-project", None, lambda: TOKEN, transport).list_tagged("nhx-x")
+
+
 def test_settings_are_read_and_checked() -> None:
     base = {"project": "my-project", "bucket": "my-bucket"}
     assert Settings.from_settings(base) == Settings(project="my-project", bucket="my-bucket")
