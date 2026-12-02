@@ -19,6 +19,7 @@ from nhx.core.entities.app.repository.exceptions import (
 from nhx.core.entities.app.repository.policy import NO_OP_ENTITY_FIELD_POLICY, EntityFieldPolicy
 from nhx.core.entities.app.repository.sqlalchemy.filter import SQLAlchemyFilterRepository
 from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
+from nhx.core.entities.app.repository.sqlalchemy.pagination import execute_page
 from nhx.core.entities.entities import Entity
 from nhx.core.entities.utils.identifiers import generate_entity_id
 from sqlalchemy import cast, func, select
@@ -252,12 +253,6 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 )
                 query = query.where(filter_op.apply(filter_repo))
 
-            count_query = select(func.count()).select_from(query.subquery())
-            total_result = await sess.execute(
-                count_query.execution_options(entities_query_summary=QuerySummary.ENTITY_COUNT)
-            )
-            total = total_result.scalar() or 0
-
             if sort is not None:
                 query = query.order_by(self._get_sort_key(sort, dialect_name=sess.get_bind().dialect.name))
             else:
@@ -266,10 +261,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             # OFFSET pages require a total order even when the requested values
             # are equal or missing. IDs are unique across workspaces and types.
             query = query.order_by(DBEntity.id.asc())
-            query = query.offset((page - 1) * page_size).limit(page_size)
-
-            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.ENTITY_PAGE))
-            db_entities = result.scalars().all()
+            db_entities, total = await execute_page(sess, query, model=DBEntity, page=page, page_size=page_size)
 
             entities = [self.field_policy.project(entity.to_pydantic()) for entity in db_entities]
 
