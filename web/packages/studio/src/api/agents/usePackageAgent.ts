@@ -27,6 +27,7 @@ import { useState } from 'react';
 interface UsePackageAgentParams {
   workspace: string;
   agentName: string;
+  enabled?: boolean;
 }
 
 /**
@@ -35,7 +36,11 @@ interface UsePackageAgentParams {
  * The image tag is not on the job row — the task writes it to the
  * `package_result` artifact, so it is fetched separately once the job completes.
  */
-export const usePackageAgent = ({ workspace, agentName }: UsePackageAgentParams) => {
+export const usePackageAgent = ({
+  workspace,
+  agentName,
+  enabled = true,
+}: UsePackageAgentParams) => {
   const [jobName, setJobName] = useState<string | undefined>();
   const [submittedAt, setSubmittedAt] = useState<number | undefined>();
   const queryClient = useQueryClient();
@@ -55,7 +60,7 @@ export const usePackageAgent = ({ workspace, agentName }: UsePackageAgentParams)
       if (!job?.name) return null;
       return { name: job.name, createdAt: parseJobTimestamp(job.created_at) };
     },
-    enabled: !jobName,
+    enabled: enabled && !jobName,
   });
 
   const activeJobName = jobName ?? lastJob.data?.name;
