@@ -6199,14 +6199,11 @@ export declare const CreateSecretModal: FC<CreateSecretModalProps>;
 type DeleteVerb = 'delete' | 'remove';
 interface DeleteModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   onDelete: () => boolean | Promise<boolean>;
-  title?: string;
-  entity?: string;
+  entity: string;
   entityPlural?: string;
-  ids?: readonly string[];
+  ids: readonly string[];
   verb?: DeleteVerb;
-  description?: string;
-  confirmationText?: string;
-  simpleConfirm?: boolean;
+  description: string;
   successText?: string;
   errorText?: string;
   suppressResultToasts?: boolean;

@@ -51,4 +51,5 @@ Detailed best practices provided by the Studio UI/UX Design team.
 
 - Avoid adding icons to `slotHeading` within `<Modal>`. If you do not use `slotHeading`, still avoid including icons near the title of a Modal.
 - If a dialog will perform a destructive action, use `color="danger"` for the primary button.
-- If a dialog confirms an action, such as "Delete {item}", display the item's name if possible. Example: "Delete my-project-name?". If the action affects multiple items at once, use a count instead (e.g., "Delete 2 Models?")
+- If a dialog confirms an action, such as "Delete {item}", display the item's name if possible. Example: "Delete my-project-name?". If the action affects multiple items at once, use a count instead (e.g., "Delete 2 models?")
+- Confirm deletes and removes with `<DeleteConfirmationModal>`. It generates the heading, button and toasts from `entity` and `ids`. Give it a one-sentence `description` of the consequence. Don't use "Are you sure?" copy or type-to-confirm.
