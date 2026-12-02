@@ -62,7 +62,7 @@ import {
 import { CreateDeploymentModal } from '@studio/routes/agents/AgentsListRoute/CreateDeploymentModal';
 import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentModal';
 import { getAgentRunEvaluationRoute, getAgentsListRoute } from '@studio/routes/utils';
-import { type FC, useCallback, useEffect, useRef, useState } from 'react';
+import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const AgentDetailRoute: FC = () => {
@@ -178,7 +178,7 @@ export const AgentDetailRoute: FC = () => {
     setSelectedTab('logs');
   };
 
-  const modelNames = getAgentModelNames(agent?.config);
+  const modelNames = useMemo(() => getAgentModelNames(agent?.config), [agent?.config]);
   const canDeploy = hasAgentConfig(agent?.config);
   // An agent with no config has nothing to deploy; the same buttons upload one instead.
   const onDeploy = () => (canDeploy ? setCreateDeploymentOpen(true) : setUploadOpen(true));
