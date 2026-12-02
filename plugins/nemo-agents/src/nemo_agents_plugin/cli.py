@@ -56,6 +56,7 @@ from pkgutil import resolve_name
 from subprocess import run as run_command
 from time import monotonic, sleep
 from typing import Annotated, Any, ClassVar, Optional, TypeVar, cast
+from uuid import uuid4
 
 import click
 import httpx
@@ -1457,6 +1458,25 @@ def _register_platform_commands(app: typer.Typer) -> None:
 
         client = _agents_client(base_url, workspace)
 
+        available_modes = _list_deployment_modes(client, workspace)
+        if available_modes.supports_redeploy_locks:
+            lock_id = str(uuid4())
+            _run_sdk(
+                "Acquire redeploy lock",
+                lambda: client.acquire_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
+            )
+            typer_ctx.call_on_close(
+                lambda: _run_sdk(
+                    "Release redeploy lock",
+                    lambda: client.release_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
+                )
+            )
+        else:
+            typer.echo(
+                "Warning: this server cannot prevent concurrent redeploys. Run one redeploy per agent at a time.",
+                err=True,
+            )
+
         # Recreating the agent would otherwise drop its labels, so carry them over
         # unless the caller passed --label, which replaces them, or --clear-labels.
         if not label and not clear_labels:
@@ -1509,7 +1529,6 @@ def _register_platform_commands(app: typer.Typer) -> None:
                     return only
             return default
 
-        available_modes = _list_deployment_modes(client, workspace)
         resolved_mode = _detect("deployment_mode", mode, default=None)
         if resolved_mode is None:
             resolved_mode = _default_deployment_mode(available_modes)

@@ -14,6 +14,7 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Self
+from uuid import UUID
 
 from nemo_agents_plugin.session_protocol import session_id_to_uuid
 from nemo_helix_plugin.agents.ethos import ETHOS_FILENAME as ETHOS_FILENAME
@@ -291,6 +292,12 @@ class Agent(NemoEntity, AgentInline, entity_type="agent"):
     plugin_managed_agent: PluginManagedAgentSpec | None = Field(
         default=None, description=PLUGIN_MANAGED_AGENT_DESCRIPTION
     )
+
+
+class AgentRedeployLock(NemoEntity, entity_type="agent_redeploy_lock"):
+    """One active redeploy per workspace and agent name, independent of the agent's lifetime."""
+
+    lock_id: UUID
 
 
 class AgentDeployment(NemoEntity, entity_type="agent_deployment"):

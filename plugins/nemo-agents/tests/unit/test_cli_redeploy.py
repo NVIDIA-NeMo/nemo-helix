@@ -78,6 +78,8 @@ class _Recorder:
         self._subprocess_enabled = subprocess_enabled
         self._poll = iter(poll_statuses or ["running"])
         self._create_agent_status = create_agent_status
+        self.supports_locks = True
+        self.locked = False
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         path = req.url.path
@@ -90,9 +92,18 @@ class _Recorder:
                         {"mode": "subprocess", "enabled": self._subprocess_enabled, "requires_image": False},
                         {"mode": "docker", "enabled": True, "requires_image": True},
                         {"mode": "k8s", "enabled": True, "requires_image": False},
-                    ]
+                    ],
+                    **({"supports_redeploy_locks": True} if self.supports_locks else {}),
                 },
             )
+        if req.method == "PUT" and "/redeploy-locks/" in path:
+            if self.locked:
+                return httpx.Response(409, json={"detail": "Redeploy already in progress"})
+            self.locked = True
+            return httpx.Response(204)
+        if req.method == "DELETE" and "/redeploy-locks/" in path:
+            self.locked = False
+            return httpx.Response(204)
         # GET /deployments (list, for auto-detect + live filter)
         if req.method == "GET" and path.endswith("/deployments"):
             return httpx.Response(200, json=_page(self.deployments))
@@ -131,7 +142,7 @@ class _Recorder:
         for method, path in self.calls:
             if method == "DELETE" and "/deployments/" in path:
                 ops.append("undeploy")
-            elif method == "DELETE" and "/agents/" in path:
+            elif method == "DELETE" and re.search(r"/agents/[^/]+$", path):
                 ops.append("delete")
             elif method == "POST" and path.endswith("/agents"):
                 ops.append("create")
@@ -167,6 +178,28 @@ def test_redeploy_runs_steps_in_order(tmp_path: Path, make_cli_state) -> None:
     assert result.exit_code == 0, result.output
     assert rec.ordered_ops() == ["undeploy", "delete", "create", "deploy"]
     assert rec.methods_for("/deployments/dep-1") == ["DELETE"]
+    lock_path = next(path for method, path in rec.calls if method == "PUT")
+    assert rec.calls[-1] == ("DELETE", lock_path)
+    assert not rec.locked
+
+
+def test_redeploy_conflict_stops_before_teardown(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(deployments=[])
+    rec.locked = True
+    result = _redeploy(tmp_path, make_cli_state, rec)
+    assert result.exit_code == 1
+    assert "already in progress" in result.output
+    assert rec.ordered_ops() == []
+    assert rec.locked
+
+
+def test_redeploy_warns_on_older_server(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(deployments=[])
+    rec.supports_locks = False
+    result = _redeploy(tmp_path, make_cli_state, rec)
+    assert result.exit_code == 0, result.output
+    assert "one redeploy per agent" in result.output
+    assert rec.methods_for("/redeploy-locks") == []
 
 
 @pytest.mark.parametrize(("status", "methods"), [("running", ["DELETE", "GET", "GET"]), ("deleting", ["GET", "GET"])])
@@ -336,9 +369,8 @@ def test_redeploy_aborts_on_decline(tmp_path: Path, make_cli_state) -> None:
         obj=make_cli_state(rec),
     )
     assert result.exit_code != 0
-    # The GET /deployments list happens (auto-detect) before the prompt, but no
-    # DELETE/POST teardown-or-rebuild should occur.
     assert rec.ordered_ops() == []
+    assert not rec.locked
 
 
 # ---------------------------------------------------------------------------

@@ -224,6 +224,77 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/agents/{name}/redeploy-locks/{lock_id}:
+    put:
+      tags:
+      - Agents
+      summary: Acquire Redeploy Lock
+      description: Lock the agent name before reading or replacing its deployment.
+      operationId: acquire_redeploy_lock_apis_agents_v2_workspaces__workspace__agents__name__redeploy_locks__lock_id__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: lock_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Lock Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Agents
+      summary: Release Redeploy Lock
+      description: Release only the lock held by this redeploy invocation.
+      operationId: release_redeploy_lock_apis_agents_v2_workspaces__workspace__agents__name__redeploy_locks__lock_id__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: lock_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Lock Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/agents/v2/workspaces/{workspace}/compute-specs:
     post:
       tags:
@@ -4113,6 +4184,10 @@ components:
             $ref: '#/components/schemas/DeploymentModeAvailability'
           type: array
           title: Data
+        supports_redeploy_locks:
+          type: boolean
+          title: Supports Redeploy Locks
+          default: false
       type: object
       required:
       - data

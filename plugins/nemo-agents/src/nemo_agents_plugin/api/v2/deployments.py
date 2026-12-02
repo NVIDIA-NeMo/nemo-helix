@@ -306,7 +306,10 @@ async def list_deployment_modes(workspace: str) -> DeploymentModeList:
 
 
 def deployment_modes(agents_config: AgentsConfig) -> DeploymentModeList:
-    return DeploymentModeList(data=[_mode_availability(agents_config, mode) for mode in get_args(DeploymentMode)])
+    return DeploymentModeList(
+        data=[_mode_availability(agents_config, mode) for mode in get_args(DeploymentMode)],
+        supports_redeploy_locks=True,
+    )
 
 
 def _mode_availability(agents_config: AgentsConfig, mode: DeploymentMode) -> DeploymentModeAvailability:
