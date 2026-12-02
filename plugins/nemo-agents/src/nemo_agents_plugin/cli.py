@@ -1418,7 +1418,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             300,
             "--timeout",
             "-t",
-            help="Maximum seconds to wait for a terminal status (only with --wait).",
+            help="Maximum seconds to wait for deletion of a reused name and, separately, for startup with --wait.",
         ),
         yes: YesOption = False,
         workspace: WorkspaceOption = None,
@@ -1473,6 +1473,14 @@ def _register_platform_commands(app: typer.Typer) -> None:
             )
             if dep.get("agent") == agent
         ]
+        named_deployment = next((dep for dep in existing if dep["name"] == name), None)
+        if named_deployment is not None and named_deployment["status"] == "failed":
+            typer.echo(
+                f"Deployment '{name}' has failed. Run `nemo agents undeploy {name} --workspace {workspace}` "
+                "before retrying redeploy.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
 
         def _detect(field: str, explicit: Any, *, default: Any) -> Any:
             if explicit is not None:
@@ -1559,11 +1567,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             summary += f" (undeploying {len(live)} live deployment(s))"
         confirm_destructive(f"{summary}.", yes=yes)
 
-        # 4. Undeploy every live deployment (idempotent: skip if none).
-        #    ``delete_deployment`` synchronously marks each deployment ``deleting``
-        #    before returning, and the entity delete in step 5 does not treat
-        #    ``deleting`` as a blocking status — so the immediately-following
-        #    delete is not rejected. ``.data()`` forces that to complete here.
+        # 4. Mark live deployments for deletion and wait if reusing a name.
         if live:
             for dep in live:
                 dep_name = dep["name"]
@@ -1574,6 +1578,12 @@ def _register_platform_commands(app: typer.Typer) -> None:
             typer.echo(f"Undeployed {len(live)} deployment(s) for agent '{agent}'.")
         else:
             typer.echo(f"No live deployments to undeploy for agent '{agent}'.")
+
+        if named_deployment is not None:
+            _run_sdk(
+                "GET agent API",
+                lambda: _wait_for_deployment_deletion(client, workspace, named_deployment["name"], timeout=timeout),
+            )
 
         # 5. Delete the agent entity (idempotent: a 404 means already gone).
         #    Preserves the {agent}-ethos fileset. Only a not-found is swallowed;
@@ -2506,6 +2516,26 @@ def _project_deployment_display_endpoints(response: Any) -> None:
             address = _deployment_address(item.model_dump(mode="json"))
             if address:
                 item.endpoint = address
+
+
+def _wait_for_deployment_deletion(client: AgentsClient, workspace: str, name: str, *, timeout: int) -> None:
+    """Wait for the controller to release the old deployment name."""
+    typer.echo(f"Waiting for deployment '{name}' to be deleted...")
+    deadline = monotonic() + timeout
+    while True:
+        try:
+            deployment = client.get_deployment(workspace=workspace, name=name).data()
+        except PluginNotFoundError:
+            return
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            typer.echo(
+                f"Timed out waiting for deployment '{name}' to be deleted (status: {deployment.status}). "
+                "Redeploy stopped before deleting the agent. Once the deployment is gone, rerun the same command.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        sleep(min(2.0, remaining))
 
 
 def _wait_for_deployment(

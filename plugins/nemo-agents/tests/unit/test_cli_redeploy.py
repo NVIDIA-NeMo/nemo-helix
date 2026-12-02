@@ -68,7 +68,7 @@ class _Recorder:
         self,
         *,
         deployments: list[dict[str, Any]],
-        poll_statuses: list[str] | None = None,
+        poll_statuses: list[str | None] | None = None,
         create_agent_status: int = 201,
         subprocess_enabled: bool = True,
     ) -> None:
@@ -99,6 +99,8 @@ class _Recorder:
         # GET /deployments/{name} (wait polling)
         if req.method == "GET" and "/deployments/" in path:
             status = next(self._poll, "running")
+            if status is None:
+                return httpx.Response(404, json={"detail": "Deployment not found"})
             return httpx.Response(200, json={"name": "agent-new", "status": status, "endpoint": "http://x"})
         # DELETE /deployments/{name} (undeploy)
         if req.method == "DELETE" and "/deployments/" in path:
@@ -164,6 +166,41 @@ def test_redeploy_runs_steps_in_order(tmp_path: Path, make_cli_state) -> None:
         )
     assert result.exit_code == 0, result.output
     assert rec.ordered_ops() == ["undeploy", "delete", "create", "deploy"]
+    assert rec.methods_for("/deployments/dep-1") == ["DELETE"]
+
+
+@pytest.mark.parametrize(("status", "methods"), [("running", ["DELETE", "GET", "GET"]), ("deleting", ["GET", "GET"])])
+def test_redeploy_waits_for_reused_name(tmp_path: Path, make_cli_state, status: str, methods: list[str]) -> None:
+    rec = _Recorder(
+        deployments=[{"name": "dep-1", "agent": "my-agent", "status": status}],
+        poll_statuses=["deleting", None],
+    )
+    result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--no-wait")
+
+    assert result.exit_code == 0, result.output
+    delete_agent = rec.calls.index(("DELETE", "/apis/agents/v2/workspaces/default/agents/my-agent"))
+    assert [method for method, path in rec.calls[:delete_agent] if path.endswith("/deployments/dep-1")] == methods
+    assert rec.deploy_bodies[0]["name"] == "dep-1"
+
+
+def test_redeploy_deletion_timeout_preserves_agent(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(
+        deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running"}], poll_statuses=["deleting"]
+    )
+    result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--timeout", "0", "--no-wait")
+
+    assert result.exit_code == 1
+    assert "Timed out" in result.output and "dep-1" in result.output
+    assert rec.ordered_ops() == ["undeploy"]
+
+
+def test_redeploy_rejects_failed_named_deployment_before_teardown(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "failed"}])
+    result = _redeploy(tmp_path, make_cli_state, rec, "--name", "dep-1", "--no-wait")
+
+    assert result.exit_code == 1
+    assert "nemo agents undeploy dep-1" in result.output
+    assert rec.ordered_ops() == []
 
 
 # ---------------------------------------------------------------------------
