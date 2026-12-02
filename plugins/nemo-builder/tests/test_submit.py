@@ -128,8 +128,8 @@ def _remote_config() -> BuilderConfig:
 
 
 def _set(n: int = 2, *, tag: str | None = "v1", fileset: str = "fs-a", names: list[str] | None = None) -> BuildSet:
-    """With no ``tag``, no spec names an output: a remote build service publishes every image to its one
-    repository, and its backend refuses a spec that names an output at all."""
+    """With no ``tag``, no spec names an output: the remote backend picks each image's repository and tag
+    itself, and refuses a spec that names an output at all."""
     return BuildSet(
         name="demo",
         revision=1,
@@ -137,7 +137,7 @@ def _set(n: int = 2, *, tag: str | None = "v1", fileset: str = "fs-a", names: li
             BuildSpec(
                 name=name,
                 source=FileSetSource(fileset=fileset),
-                output=BuildOutput(repository=f"team/{name}", tag=tag) if tag else None,
+                output=BuildOutput(repository=f"team/{name}", tag=tag) if tag is not None else None,
             )
             for name in names or [f"img{i}" for i in range(n)]
         ],
@@ -251,21 +251,19 @@ class TestOrdering:
         assert (provenance.job, provenance.spec) == ("default/builder-demo-1", "img0")
 
     @pytest.mark.asyncio
-    async def test_every_row_records_its_specs_labels(self) -> None:
+    async def test_every_row_records_its_specs_labels(self, case: Case) -> None:
         """So a reader can tell an image built as a helper from one built as a main image, the default."""
         client = FakeEntityClient()
         labels = {"side": {"role": "helper", "team": "evals"}, "main": {"role": "main"}, "plain": {}}
+        # No output: the remote backend refuses one.
         specs = [
-            BuildSpec(
-                name=name,
-                source=FileSetSource(fileset="fs-a"),
-                output=BuildOutput(repository=f"team/{name}", tag="v1"),
-                labels=spec_labels,
-            )
+            BuildSpec(name=name, source=FileSetSource(fileset="fs-a"), labels=spec_labels)
             for name, spec_labels in labels.items()
         ]
 
-        result = await _submit(client, build_set=BuildSet(name="demo", revision=1, build_specs=specs))
+        result = await _submit(
+            client, build_set=BuildSet(name="demo", revision=1, build_specs=specs), backend=case.backend
+        )
 
         assert {image.provenance.spec: image.labels for image in result.images} == {
             "side": {"role": "helper", "team": "evals"},
@@ -290,11 +288,8 @@ class TestOrdering:
 
 
 class TestResubmission:
-    """Settled by the unique-name index, not a read-then-write, and by the request digest.
-
-    The tests that take no ``case`` show what a build in this cluster does with a job it finds under its name:
-    it takes or refuses the job by the digest the job carries.
-    """
+    """Settled by the unique-name index, not a read-then-write, and by the request digest: a job found under
+    the build's name is taken only if it carries this request's digest, and refused otherwise."""
 
     @pytest.mark.asyncio
     async def test_the_same_request_again_adopts_the_rows_and_the_job(self, case: Case) -> None:
@@ -345,7 +340,7 @@ class TestResubmission:
         assert client.rows["demo-1.img0"].status == "pending"
 
     @pytest.mark.asyncio
-    async def test_a_job_name_held_by_another_request_is_refused_and_its_rows_failed(self) -> None:
+    async def test_a_job_name_held_by_another_request_is_refused_and_its_rows_failed(self, case: Case) -> None:
         """Left pending, they would wait on a job this request didn't create."""
         client = FakeEntityClient()
         jobs = FakeJobs(client.events)
@@ -353,7 +348,7 @@ class TestResubmission:
             name="builder-demo-1", custom_fields={"owner": "someone"}
         )
         with pytest.raises(BuildConflict, match="not created by this request"):
-            await _submit(client, jobs)
+            await _submit(client, jobs, case.request(), backend=case.backend)
         assert client.events == [
             "create:demo-1.img0",
             "create:demo-1.img1",
@@ -365,22 +360,22 @@ class TestResubmission:
         assert all(row.status_detail and "held by a job" in row.status_detail for row in client.rows.values())
 
     @pytest.mark.asyncio
-    async def test_submitting_again_into_the_held_name_writes_nothing_more(self) -> None:
+    async def test_submitting_again_into_the_held_name_writes_nothing_more(self, case: Case) -> None:
         client = FakeEntityClient()
         jobs = FakeJobs(client.events)
         jobs.jobs["builder-demo-1"] = CreateHelixJobRequest.model_construct(
             name="builder-demo-1", custom_fields={"owner": "someone"}
         )
         with pytest.raises(BuildConflict):
-            await _submit(client, jobs)
+            await _submit(client, jobs, case.request(), backend=case.backend)
         client.events.clear()
 
         with pytest.raises(BuildConflict, match="not created by this request"):
-            await _submit(client, jobs)
+            await _submit(client, jobs, case.request(), backend=case.backend)
         assert not [event for event in client.events if event.startswith("update")]
 
     @pytest.mark.asyncio
-    async def test_a_row_that_changed_meanwhile_is_left_as_it_is(self) -> None:
+    async def test_a_row_that_changed_meanwhile_is_left_as_it_is(self, case: Case) -> None:
         client = FakeEntityClient()
         client.changed.add("demo-1.img0")
         jobs = FakeJobs(client.events)
@@ -388,7 +383,7 @@ class TestResubmission:
             name="builder-demo-1", custom_fields={"owner": "someone"}
         )
         with pytest.raises(BuildConflict):
-            await _submit(client, jobs)
+            await _submit(client, jobs, case.request(), backend=case.backend)
         assert client.events[-2:] == ["update_conflict:demo-1.img0", "update:demo-1.img1:failed"]
 
 
@@ -436,16 +431,14 @@ class TestRefusals:
 
 class TestTheJobRequest:
     @pytest.mark.asyncio
-    async def test_the_job_names_this_service(self) -> None:
+    async def test_the_job_names_this_service(self, case: Case) -> None:
+        """And carries the request's digest, which a resubmit that finds the job compares with its own."""
         client = FakeEntityClient()
         jobs = FakeJobs(client.events)
-        await _submit(client, jobs)
+        await _submit(client, jobs, case.request(), backend=case.backend)
         request = jobs.jobs["builder-demo-1"]
         assert request.source == JOB_SOURCE
-        assert request.custom_fields == {
-            "images": ["demo-1.img0", "demo-1.img1"],
-            "request_digest": request_digest(_set().with_default_platform("linux/amd64")),
-        }
+        assert request.custom_fields == {"images": ["demo-1.img0", "demo-1.img1"], "request_digest": case.digest}
 
     @pytest.mark.asyncio
     async def test_each_row_resolves_the_tag_its_own_image_pushes_and_no_other(self) -> None:
@@ -695,11 +688,43 @@ class TestTheRequestDigest:
                                 )
                             ],
                             platform="linux/amd64",
+                            # The default role: dropped, as empty labels are, so the digest is unchanged.
+                            labels={"role": "main"},
                         )
                     ],
                 ),
                 "sha256:290ca8914aa9b5fda58ba891643c8060fbeb2c4f2e7dd391914db321b65546fb",
                 id="a-build-from-a-fileset",
+            ),
+            pytest.param(
+                BuildSet(
+                    name="demo",
+                    revision=1,
+                    build_specs=[
+                        BuildSpec(
+                            name="img0",
+                            source=FileSetSource(fileset="fs-a"),
+                            labels={"role": "helper", "team": "evals"},
+                        )
+                    ],
+                ),
+                BuildSet(
+                    name="demo",
+                    revision=1,
+                    build_specs=[
+                        BuildSpec(
+                            name="img0",
+                            source=FileSetSource(fileset="fs-a", archive=None, context_path=None),
+                            output=None,
+                            dockerfile="Dockerfile",
+                            mounts=[],
+                            platform="linux/amd64",
+                            labels={"role": "helper", "team": "evals"},
+                        )
+                    ],
+                ),
+                "sha256:16071722343a49dc16a85d75cfa0f072521b328cb7bb267160e784f78907d1f4",
+                id="a-build-with-labels",
             ),
             pytest.param(
                 BuildSet(name="demo", revision=1, build_specs=[BuildSpec(source=ImageSource(image="ubuntu:24.04"))]),
@@ -740,8 +765,9 @@ class TestTheRequestDigest:
         too; that one is also submitted, and its digest read from the row the submit wrote. Between the two
         requests every field of a request is named, and every default is left out once. ``archive``,
         ``context_path`` and ``dockerfile`` appear only at their defaults: these hold that the fields are in
-        the digest, not how another value of them is written. A field a request gains later has to leave all
-        of them as they are.
+        the digest, not how another value of them is written. ``labels`` is left out of the digest when empty
+        or only ``role: main``, so the labeled request pins how labels that are named are written. A field a
+        request gains later has to leave all of them as they are.
         """
         assert request_digest(spelt_out) == digest
         # As a submit computes it: over the request with the deployment's default platform filled in.
