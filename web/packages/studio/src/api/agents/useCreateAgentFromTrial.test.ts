@@ -7,6 +7,7 @@ import {
   filesDeleteFileset,
   filesRetrieveFileset,
 } from '@nemo/sdk/generated/platform/files';
+import { AGENT_SOURCE_LABEL_KEY, AgentSource } from '@studio/api/agents/agentSource';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
 import { createAgentFromTrial } from '@studio/api/agents/useCreateAgentFromTrial';
 import { copyFilesetFiles } from '@studio/api/files/uploadFilesetEntries';
@@ -53,6 +54,7 @@ const params = (replaceOrphanedFileset = false) => ({
     name: 'hermes',
     description: 'Hermes',
     config_format: 'nemo-agents-spec-v1',
+    labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub },
   },
   config: { name: 'hermes-trial-4' },
   replaceOrphanedFileset,
@@ -90,6 +92,7 @@ describe('createAgentFromTrial', () => {
       description: 'Hermes',
       config: { name: 'hermes-trial-4' },
       config_format: 'nemo-agents-spec-v1',
+      labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub },
     });
   });
 

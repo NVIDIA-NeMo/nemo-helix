@@ -12,6 +12,7 @@ import {
   useAgentsRegisterAgent,
 } from '@nemo/sdk/generated/agents/agents';
 import { useModelsListModels } from '@nemo/sdk/generated/platform/models';
+import { agentSourceLabels } from '@studio/api/agents/agentSource';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import {
   applyModelToConfig,
@@ -125,6 +126,7 @@ export const CloneAgentModal: FC<CloneAgentModalProps> = ({
           description: sourceAgent.description,
           config: applyModelToConfig(sourceAgent.config, formData.modelName),
           config_format: sourceAgent.config_format,
+          labels: agentSourceLabels(sourceAgent.source),
         },
       });
     } catch {

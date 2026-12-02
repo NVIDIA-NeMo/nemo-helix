@@ -3,6 +3,7 @@
 
 import { getAgentsListAgentsQueryKey } from '@nemo/sdk/generated/agents/agents';
 import { getModelsListModelsQueryKey } from '@nemo/sdk/generated/platform/models';
+import { AGENT_SOURCE_LABEL_KEY, AgentSource } from '@studio/api/agents/agentSource';
 import type { AgentTableRow } from '@studio/components/dataViews/AgentsDataView';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
@@ -81,6 +82,7 @@ type CapturedAgent = {
   name?: string;
   description?: string;
   config_format?: string;
+  labels?: Record<string, string>;
   config?: { llms?: Record<string, { model_name?: string }> };
 };
 
@@ -122,9 +124,27 @@ describe('CloneAgentModal', () => {
     expect(captured.body.name).toMatch(/^react-agent-[a-z0-9]{6}$/);
     expect(captured.body.description).toBe('A demo agent');
     expect(captured.body.config_format).toBe('nat');
+    expect(captured.body.labels).toBeUndefined();
     // Only the workflow's primary llm is retargeted; the embedding llm is untouched.
     expect(captured.body.config?.llms?.llm.model_name).toBe('old-model');
     expect(captured.body.config?.llms?.embedding.model_name).toBe('embed-model');
+  });
+
+  it("carries the source agent's registration source over", async () => {
+    const user = userEvent.setup();
+    mockModels(['old-model']);
+    const captured = captureCreate();
+
+    renderModal({ ...SOURCE_AGENT, source: AgentSource.GitHub });
+    const dialog = await getDialog();
+    await waitFor(() =>
+      expect(within(dialog).getByRole('combobox')).toHaveTextContent('old-model')
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Clone' }));
+
+    await waitFor(() =>
+      expect(captured.body.labels).toEqual({ [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub })
+    );
   });
 
   it('uses the entered name when one is provided', async () => {

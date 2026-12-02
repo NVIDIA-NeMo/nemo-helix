@@ -46,6 +46,7 @@ export const createAgentFromTrial = async ({
       description: source.description,
       config,
       config_format: source.config_format,
+      labels: source.labels,
     });
   if (!sourceFileset) return createAgent();
 
