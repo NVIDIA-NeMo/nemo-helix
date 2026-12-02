@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from nhx.common.api.filter import ComparisonOperation, FilterOperator
 from nhx.common.config.base import DatabaseConfig
 from nhx.core.entities.app import database
 from nhx.core.entities.app.repository.sqlalchemy.base import Base
@@ -174,6 +175,53 @@ async def test_repository_queries_record_stable_summaries(tmp_path: Path, metric
         assert {tuple(sorted((point.attributes or {}).items())): point.count for point in points} == {
             (("db.operation.name", "SELECT"), ("db.query.summary", summary), ("db.system.name", "sqlite")): 2
             for summary in summaries
+        }
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_filtered_pages_preserve_totals_and_label_the_count_and_page_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metric_reader: InMemoryMetricReader
+) -> None:
+    engine = database.create_async_engine_for_entities(_config(tmp_path / "entities.db"))
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        sessions = async_sessionmaker(engine)
+        entities = SQLAlchemyEntityRepository(sessions)
+        workspaces = SQLAlchemyWorkspaceRepository(sessions)
+        names = ("match-c", "excluded", "match-a", "match-b")
+        for name in names:
+            await workspaces.create_workspace(name=name)
+        for name in names:
+            await entities.create_entity(workspace="match-a", entity_type="example", name=name, data={})
+        await entities.create_entity(workspace="match-c", entity_type="example", name="match-other", data={})
+
+        filter_op = ComparisonOperation(operator=FilterOperator.STARTS_WITH, field="name", value="match-")
+        clock = iter((1.0, 1.125, 2.0, 2.25, 3.0, 3.5, 4.0, 5.0))
+        monkeypatch.setattr(database, "perf_counter", clock.__next__)
+        entity_page, entity_total = await entities.list_entities(
+            workspace="match-a", filter_op=filter_op, sort="name", page=2, page_size=1
+        )
+        workspace_page, workspace_total = await workspaces.list_workspaces(
+            filter_op=filter_op, sort="name", page=2, page_size=1
+        )
+
+        assert ([entity.name for entity in entity_page], entity_total) == (["match-b"], 3)
+        assert ([workspace.name for workspace in workspace_page], workspace_total) == (["match-b"], 3)
+
+        points = {
+            point.attributes["db.query.summary"]: (point.count, point.sum)
+            for point in _operation_duration(metric_reader).data_points
+            if point.attributes and "db.query.summary" in point.attributes
+        }
+        assert points == {
+            "SELECT entities count": (1, 0.125),
+            "SELECT entities page": (1, 0.25),
+            "SELECT workspaces count": (1, 0.5),
+            "SELECT workspaces page": (1, 1.0),
         }
     finally:
         await engine.dispose()
