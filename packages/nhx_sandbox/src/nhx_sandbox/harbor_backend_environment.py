@@ -37,9 +37,17 @@ Lifetime
     a slow ``check`` can't carry it past the deadline.
 
 Network
-    A ``public`` task gets the platform's own rules on a backend that applies the same rules to
-    every sandbox, and a ``no-network`` task gets a deny-all policy on a backend that sets egress
-    per sandbox. Anything else is refused, since nothing here can enforce it yet.
+    On a backend that sets egress per sandbox, the rules come from a trusted allowlist the runner
+    supplies, never from ``task.toml``, as in ``NemoOpenSandboxEnvironment``: a ``no-network`` task
+    gets nothing, a ``public`` task gets the trusted allowlist, and an ``allowlist`` task may only
+    narrow it. On a backend that applies the same rules to every sandbox, a ``public`` task runs
+    under the platform's rules, and the other modes are refused because nothing could enforce them.
+
+Failure records
+    Each sandbox writes a record of how it was created into the trial directory. If the sandbox
+    died before the trial was done with it, ``stop`` also writes why: the backend's own message
+    when it reported the sandbox lost, which usually names the platform limit that caused it, or
+    otherwise what the backend reports about the sandbox's state.
 
 Secrets
     The task's and the agent's environment variables are sent with each command and never put in
@@ -67,6 +75,7 @@ as reading a provider's catalog, runs once rather than once per trial. Works wit
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import re
@@ -74,14 +83,14 @@ import shlex
 import shutil
 import stat
 import tempfile
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Awaitable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, override
 
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities, EnvironmentResourceCapabilities
-from harbor.models.task.config import EnvironmentConfig, NetworkMode
+from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy
 from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import EnvironmentPaths, TrialPaths
 from nhx_sandbox.backends.registry import backend_names, create_backend
@@ -91,6 +100,7 @@ from nhx_sandbox.core.backend import (
     PlatformEgress,
     Resources,
     SandboxBackend,
+    SandboxPhase,
     SandboxRef,
     SandboxSpec,
     WorkloadNeeds,
@@ -98,10 +108,18 @@ from nhx_sandbox.core.backend import (
 from nhx_sandbox.core.backend import (
     ExecResult as BackendExecResult,
 )
-from nhx_sandbox.core.errors import UnsupportedOperation
-from nhx_sandbox.egress import EgressPolicy
+from nhx_sandbox.core.errors import SandboxLost, UnsupportedOperation
+from nhx_sandbox.core.termination import (
+    SandboxTermination,
+    TerminationCause,
+    TerminationDiagnosis,
+    check_termination,
+    write_termination,
+)
+from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
 from nhx_sandbox.harbor_opensandbox_services import COMPOSE_FILENAMES
 from nhx_sandbox.harbor_sessions import sandbox_role
+from nhx_sandbox.opensandbox_policy import canonical_egress_target, egress_target_covers
 
 __all__ = ["ENVIRONMENT_TYPE", "IMPORT_PATH", "SandboxBackendEnvironment"]
 
@@ -125,6 +143,10 @@ SETUP_COMMAND_TIMEOUT_SEC = max(USER_PROBE_TIMEOUT_SEC, LOG_DIRS_TIMEOUT_SEC)
 # Harbor's own test for a variable that holds a credential (``harbor.utils.env._SENSITIVE_KEY_RE``): it masks
 # these in ``config.json``, and NeMo Evals puts every credential under such a name. Copied because it's private.
 SENSITIVE_ENV_NAME = re.compile(r"(KEY|SECRET|TOKEN(?!S)|PASSWORD|CREDENTIAL|AUTH)", re.IGNORECASE)
+# How long ``stop`` may spend asking the backend whether the sandbox died early.
+TERMINATION_CHECK_BUDGET_SEC = 10
+# The file name prefix of each sandbox's record in the trial directory.
+RECORD_PREFIX = "nemo-sandbox-backend"
 
 # The backend instances this process has created, keyed by backend name and options. They're shared by
 # every trial and never closed: the process exits when the Harbor run ends, and the OS closes their
@@ -146,6 +168,38 @@ async def _shared_backend(name: str, options: Mapping[str, Any]) -> SandboxBacke
         return _SHARED_BACKENDS[key]
 
 
+def _is_address(target: str) -> bool:
+    """Whether ``target`` is an IP address or a CIDR range rather than a hostname."""
+    try:
+        ipaddress.ip_network(target, strict=False)
+    except ValueError:
+        return False
+    return True
+
+
+class _BackendTerminationDiagnostics:
+    """Tells ``check_termination`` whether a sandbox has stopped, by asking the backend's ``get``.
+
+    ``get`` reports a phase and a message but not a cause, so a stopped or failed sandbox is recorded
+    with an unknown cause and the backend's message. A sandbox the backend no longer knows at all is
+    left to the shared check, which can tell a lifetime that ran out from an early deletion.
+    """
+
+    def __init__(self, backend: SandboxBackend, ref: SandboxRef) -> None:
+        """Ask ``backend`` about ``ref``."""
+        self.backend = backend.name
+        self._backend = backend
+        self._ref = ref
+
+    async def diagnose_termination(self, sandbox_id: str, *, deadline: float) -> TerminationDiagnosis | None:
+        """A diagnosis if the sandbox has stopped or failed, or ``None`` if it's alive or its state is unknown."""
+        info = await self._backend.get(self._ref)
+        if info.phase in (SandboxPhase.STOPPED, SandboxPhase.ERROR):
+            detail = f"the sandbox is {info.phase.value}" + (f": {info.detail}" if info.detail else "")
+            return TerminationDiagnosis(TerminationCause.UNKNOWN, detail, {"phase": info.phase.value})
+        return None
+
+
 class SandboxBackendEnvironment(BaseEnvironment):
     """One sandbox per Harbor environment, from the backend named in the environment's kwargs.
 
@@ -153,6 +207,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
         backend: The backend's name in the ``nhx_sandbox.backends`` entry-point group.
         backend_options: Options for the backend. Harbor copies its environment kwargs into each
             trial's config, so these must not contain secrets; backends read credentials from files.
+        trusted_allowed_hosts: The hosts, ``*.`` wildcards, IP addresses or CIDR ranges trials may
+            reach. They come from the runner, not the task, and are used only by backends that set
+            egress per sandbox.
+        resolver_addresses: Nameservers to keep reachable. ``None`` uses this process's own
+            ``/etc/resolv.conf``.
         ready_timeout_sec: How long a new sandbox may take to become ready.
         sandbox_timeout_sec: How long a sandbox may live. ``None`` leaves it to the backend's default,
             which can be short on a managed service.
@@ -179,6 +238,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
         *args: Any,
         backend: str,
         backend_options: dict[str, Any] | None = None,
+        trusted_allowed_hosts: list[str] | None = None,
+        resolver_addresses: list[str] | None = None,
         ready_timeout_sec: float = DEFAULT_READY_TIMEOUT_SEC,
         sandbox_timeout_sec: float | None = None,
         sandbox_expires_at: str | None = None,
@@ -199,6 +260,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
         # BaseEnvironment's constructor runs validators that read these, so they're set before it.
         self._backend_name = backend
         self._backend_options = dict(backend_options or {})
+        self._trusted_allowed_hosts = tuple(trusted_allowed_hosts or ())
+        self._resolver_addresses = tuple(resolver_addresses) if resolver_addresses is not None else None
         self._ready_timeout_sec = ready_timeout_sec
         self._sandbox_timeout_sec = sandbox_timeout_sec
         self._sandbox_expires_at = (
@@ -213,6 +276,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
 
         self._backend: SandboxBackend | None = None
         self._ref: SandboxRef | None = None
+        # When the sandbox's lifetime ends, so ``stop`` can tell a lifetime that ran out from an early deletion.
+        self._expires_at: datetime | None = None
+        # The backend's error if it lost the sandbox, which ``stop`` records as the reason it died.
+        self._lost: SandboxLost | None = None
+        self._record: dict[str, Any] | None = None
         self._sandbox_user: tuple[str, ...] | None = None
         self._sandbox_user_lock = asyncio.Lock()
         self._warned_root = False
@@ -230,9 +298,9 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """What Harbor may ask of this environment, decided before any backend exists.
 
         Harbor checks a task against these while it constructs the environment, which is before the
-        backend is created, so they can't come from the backend. GPUs and turning the network off are
-        allowed here and left to the backend's ``check``; allowlists, Compose, streaming and changing
-        egress after start are never supported. Fields the installed Harbor doesn't have are left out.
+        backend is created, so they can't come from the backend. GPUs and every network mode are
+        allowed here and left to the backend's ``check``; Compose, streaming and changing egress after
+        start are never supported. Fields the installed Harbor doesn't have are left out.
         """
         wanted = {
             "gpus": True,
@@ -241,7 +309,13 @@ class SandboxBackendEnvironment(BaseEnvironment):
             "docker_compose": False,
             "stream": False,
             "dynamic_network_policy": False,
-            "network_allowlist": False,
+            "network_allowlist": True,
+            "network_allowlist_hostnames": True,
+            "network_allowlist_wildcard_hostnames": True,
+            "network_allowlist_ipv4_addresses": True,
+            "network_allowlist_ipv6_addresses": True,
+            "network_allowlist_ipv4_cidrs": True,
+            "network_allowlist_ipv6_cidrs": True,
         }
         fields = EnvironmentCapabilities.model_fields
         return EnvironmentCapabilities(**{name: value for name, value in wanted.items() if name in fields})
@@ -267,30 +341,84 @@ class SandboxBackendEnvironment(BaseEnvironment):
         if not self.task_env_config.docker_image:
             raise ValueError("SandboxBackendEnvironment requires a prebuilt image via task.environment.docker_image.")
 
-    def _egress_for(self, backend: SandboxBackend) -> EgressPolicy | PlatformEgress:
-        """The network rules for the task's sandbox, in the form this backend accepts.
+    @override
+    def validate_network_policy_support(self, network_policy: NetworkPolicy | None = None) -> None:
+        """Harbor's own checks, plus one: an ``allowlist`` task may only ask for hosts in the trusted allowlist."""
+        super().validate_network_policy_support(network_policy)
+        network_policy = network_policy or self._network_policy
+        if network_policy.network_mode != NetworkMode.ALLOWLIST:
+            return
 
-        A backend that applies one set of rules to every sandbox can run ``public`` tasks under those
-        rules. A backend that sets egress per sandbox can run ``no-network`` tasks with a deny-all
-        policy. Every other combination needs rules this environment can't express yet.
+        outside = sorted(
+            host
+            for host in network_policy.allowed_hosts
+            if not any(egress_target_covers(trusted, host) for trusted in self._trusted_allowed_hosts)
+        )
+        if outside:
+            raise ValueError(
+                f"Task requests egress to {outside}, which the trusted allowlist for this run does not "
+                "include. Tasks may narrow the trusted allowlist but not extend it."
+            )
 
-        Raises:
-            UnsupportedOperation: The task's network mode can't be enforced on this backend.
+    def egress_policy(self) -> EgressPolicy:
+        """The egress policy for the task's network mode, on a backend that sets egress per sandbox.
+
+        It resolves hostnames and reads ``/etc/resolv.conf``, so call it off the event loop.
         """
         mode = self._network_policy.network_mode
-        per_sandbox = backend.capabilities.egress_per_sandbox
-        if not per_sandbox and mode == NetworkMode.PUBLIC:
+        if mode == NetworkMode.NO_NETWORK:
+            return EgressPolicy()
+        targets = (
+            tuple(self._network_policy.allowed_hosts) if mode == NetworkMode.ALLOWLIST else self._trusted_allowed_hosts
+        )
+        return build_egress_policy(self._egress_allowlist(targets))
+
+    def _egress_allowlist(self, targets: tuple[str, ...]) -> EgressAllowlist:
+        """An allowlist for ``targets``, where only the operator's own hostnames get their addresses opened.
+
+        A hostname from the task that's covered by an operator ``*.`` wildcard is allowed by name only,
+        the same way the wildcard is. Opening its resolved addresses could let it reach private space
+        the operator's own policy denies, such as ``internal.example.com`` resolving to ``10.0.0.51``
+        under ``*.com``.
+        """
+        operator_names = {canonical_egress_target(host) for host in self._trusted_allowed_hosts}
+        name_only = tuple(
+            target
+            for target in targets
+            if not target.startswith("*")
+            and not _is_address(target)
+            and canonical_egress_target(target) not in operator_names
+        )
+        return EgressAllowlist(
+            targets=tuple(target for target in targets if target not in name_only),
+            name_only_targets=name_only,
+            resolver_addresses=self._resolver_addresses,
+        )
+
+    async def _egress_for(self, backend: SandboxBackend) -> EgressPolicy | PlatformEgress:
+        """The network rules for the task's sandbox, in the form this backend accepts.
+
+        A backend that sets egress per sandbox gets the policy built from the trusted allowlist. A
+        backend that applies one set of rules to every sandbox can only run ``public`` tasks, under
+        those rules, since it can't promise no network or a narrower allowlist.
+
+        Raises:
+            UnsupportedOperation: The task needs per-sandbox egress and the backend doesn't have it.
+        """
+        mode = self._network_policy.network_mode
+        if not backend.capabilities.egress_per_sandbox:
+            if mode != NetworkMode.PUBLIC:
+                raise UnsupportedOperation(
+                    f"This task can't run on the {self._backend_name} sandbox backend: its network mode is "
+                    f"{mode.value}, and the backend applies its platform's network rules to every sandbox, so it "
+                    "can't enforce that"
+                )
             return PlatformEgress(
                 reason="the task's network mode is public, and the backend applies its platform's rules"
             )
-        if per_sandbox and mode == NetworkMode.NO_NETWORK:
-            return EgressPolicy()
 
-        rules = "sets egress per sandbox" if per_sandbox else "applies its platform's network rules to every sandbox"
-        raise UnsupportedOperation(
-            f"This task can't run on the {self._backend_name} sandbox backend: its network mode is {mode.value}, "
-            f"and the backend {rules}, which this environment can't use for that mode yet"
-        )
+        # In a thread, because every trial shares one event loop and a slow DNS lookup would stall them all.
+        return await asyncio.to_thread(self.egress_policy)
 
     @property
     def _image(self) -> str:
@@ -397,7 +525,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
             raise RuntimeError(f"no sandbox is created after the run's expiry, {self._sandbox_expires_at.isoformat()}")
         return min(self._sandbox_timeout_sec, left) if self._sandbox_timeout_sec is not None else left
 
-    def _spec(self, backend: SandboxBackend, ttl_s: float | None) -> SandboxSpec:
+    async def _spec(self, backend: SandboxBackend, ttl_s: float | None) -> SandboxSpec:
         """The sandbox this trial needs, for the backend to create or refuse."""
         role = sandbox_role(self.session_id, self.trial_paths.trial_dir.name)
         return SandboxSpec(
@@ -407,7 +535,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
             env=self._image_env.get(self._image, {}),
             workdir=self._workdir,
             resources=self._resources(),
-            egress=self._egress_for(backend),
+            egress=await self._egress_for(backend),
             labels=self._metadata,
             ttl_s=ttl_s,
             ready_timeout_s=self._ready_timeout_sec,
@@ -428,7 +556,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
                 f"{self._sandbox_expires_at.isoformat()}, and the backend doesn't delete sandboxes when their "
                 "lifetime ends"
             )
-        spec = self._spec(backend, self._ttl_s())
+        spec = await self._spec(backend, self._ttl_s())
 
         # Asked before create, so a task the backend can't run leaves nothing behind to clean up.
         needs = WorkloadNeeds(lifetime_s=spec.ttl_s, longest_command_s=SETUP_COMMAND_TIMEOUT_SEC)
@@ -439,8 +567,12 @@ class SandboxBackendEnvironment(BaseEnvironment):
 
         # Worked out again because ``check`` takes time, and a sandbox created late must still end by the run's expiry.
         spec = spec.model_copy(update={"ttl_s": self._ttl_s()})
+        started_at = datetime.now(UTC)
         self._backend = backend
         self._ref = await backend.create(spec)
+        self._expires_at = started_at + timedelta(seconds=spec.ttl_s) if spec.ttl_s is not None else None
+        self._record_started(self._ref, spec, started_at)
+
         await self._create_log_dirs()
         await self._upload_environment_dir_after_start()
 
@@ -466,19 +598,101 @@ class SandboxBackendEnvironment(BaseEnvironment):
                 opened.stderr or opened.stdout,
             )
 
+    def _record_started(self, ref: SandboxRef, spec: SandboxSpec, started_at: datetime) -> None:
+        """Write how the sandbox was created into the trial directory, for whoever audits the run.
+
+        Each sandbox gets its own file, because the agent and a separate verifier share the directory.
+        """
+        self._record = {
+            "backend": self._backend_name,
+            "sandbox_id": ref.id,
+            "sandbox_name": ref.name,
+            "session_id": self.session_id,
+            "role": sandbox_role(self.session_id, self.trial_paths.trial_dir.name),
+            "network_mode": self._network_policy.network_mode.value,
+            "spec": spec.model_dump(mode="json"),
+            "started_at": started_at.isoformat(),
+            "stopped_at": None,
+        }
+        self._write_record()
+
+    def _write_record(self) -> None:
+        """Write the record by renaming a finished file into place, so a failed write keeps the old one. Never raises."""
+        if self._record is None:
+            return
+        path = self.trial_paths.trial_dir / f"{RECORD_PREFIX}-{self._record['sandbox_id']}.json"
+        temporary = path.with_name(f"{path.name}.tmp")
+        try:
+            self.trial_paths.trial_dir.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(self._record, indent=2))
+            temporary.replace(path)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            self.logger.warning("Could not record the sandbox this trial ran in", exc_info=True)
+
     @override
     async def stop(self, delete: bool) -> None:
-        """Delete the sandbox if ``delete`` is set; otherwise leave it for whoever asked to keep it.
+        """Record why the sandbox died if it did, then delete it if ``delete`` is set.
 
-        The sandbox is released only once ``delete`` succeeds, so a failed delete can be retried with
-        another ``stop``. The backend itself stays open, because other trials in this process share it.
+        Harbor calls ``stop`` for every environment it started, before it writes the trial's result,
+        so this is where every sandbox that died partway through a trial gets noticed. Without
+        ``delete`` the sandbox is left for whoever asked to keep it. The sandbox is released only once
+        ``delete`` succeeds, so a failed delete can be retried with another ``stop``. The backend itself
+        stays open, because other trials in this process share it.
         """
         backend, ref = self._backend, self._ref
         if backend is None or ref is None:
             return
+
+        await self._record_termination(backend, ref)
+        if self._record is not None:
+            self._record["stopped_at"] = datetime.now(UTC).isoformat()
+            self._write_record()
         if delete:
             await backend.delete(ref)
         self._backend, self._ref = None, None
+
+    async def _record_termination(self, backend: SandboxBackend, ref: SandboxRef) -> None:
+        """If the sandbox died, write why into the trial directory. Never raises, so the trial's own result stands.
+
+        When the backend reported the sandbox lost, its message is recorded, because it usually names
+        the cause, such as a platform limit. Otherwise the backend is asked about the sandbox's state.
+        """
+        role = sandbox_role(self.session_id, self.trial_paths.trial_dir.name)
+        if self._lost is not None:
+            termination: SandboxTermination | None = SandboxTermination(
+                backend=backend.name,
+                sandbox_id=ref.id,
+                role=role,
+                cause=TerminationCause.UNKNOWN,
+                detail=f"the backend lost the sandbox: {self._lost}",
+                observed_at=datetime.now(UTC),
+            )
+        else:
+            termination = await check_termination(
+                _BackendTerminationDiagnostics(backend, ref),
+                ref.id,
+                expires_at=self._expires_at,
+                role=role,
+                budget_sec=TERMINATION_CHECK_BUDGET_SEC,
+                logger=self.logger,
+            )
+        if termination is None:
+            return
+
+        self.logger.warning("Sandbox %s stopped before the trial finished with it: %s", ref.name, termination.detail)
+        try:
+            write_termination(self.trial_paths.trial_dir, termination)
+        except OSError:
+            self.logger.warning("Could not record why sandbox %s stopped", ref.name, exc_info=True)
+
+    async def _call[T](self, operation: Awaitable[T]) -> T:
+        """Run one backend call, remembering a lost sandbox so ``stop`` can record the backend's reason."""
+        try:
+            return await operation
+        except SandboxLost as exc:
+            self._lost = self._lost or exc
+            raise
 
     def _require(self) -> tuple[SandboxBackend, SandboxRef]:
         """The backend and sandbox, or an error if ``start`` hasn't created one or ``stop`` has released it."""
@@ -493,8 +707,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """
         async with self._sandbox_user_lock:
             if self._sandbox_user is None:
-                probe = await backend.exec(
-                    ref, ExecRequest(command="id -u; id -un", cwd="/", timeout_s=USER_PROBE_TIMEOUT_SEC)
+                probe = await self._call(
+                    backend.exec(ref, ExecRequest(command="id -u; id -un", cwd="/", timeout_s=USER_PROBE_TIMEOUT_SEC))
                 )
                 self._sandbox_user = tuple(line.strip() for line in probe.stdout.splitlines() if line.strip())
             return self._sandbox_user
@@ -571,7 +785,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
             timeout_s=float(timeout_sec) if timeout_sec else None,
             user=await self._user_for(backend, ref, user),
         )
-        result = await backend.exec(ref, request)
+        result = await self._call(backend.exec(ref, request))
         if result.stdout_truncated or result.stderr_truncated:
             dropped = " and ".join(
                 name for name, cut in (("stdout", result.stdout_truncated), ("stderr", result.stderr_truncated)) if cut
@@ -599,15 +813,17 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """Upload one file, keeping its permission bits so scripts stay executable."""
         backend, ref = self._require()
         source = Path(source_path)
-        await backend.write_file(
-            ref, self._sandbox_path(target_path), source.read_bytes(), mode=stat.S_IMODE(source.stat().st_mode)
+        await self._call(
+            backend.write_file(
+                ref, self._sandbox_path(target_path), source.read_bytes(), mode=stat.S_IMODE(source.stat().st_mode)
+            )
         )
 
     @override
     async def upload_dir(self, source_dir: Path | str, target_dir: str) -> None:
         """Upload a directory tree as one archive, keeping modes, symlinks and empty directories."""
         backend, ref = self._require()
-        await upload_dir(backend, ref, Path(source_dir), self._sandbox_path(target_dir))
+        await self._call(upload_dir(backend, ref, Path(source_dir), self._sandbox_path(target_dir)))
 
     @override
     async def download_file(self, source_path: str, target_path: Path | str) -> None:
@@ -615,13 +831,13 @@ class SandboxBackendEnvironment(BaseEnvironment):
         backend, ref = self._require()
         target = Path(target_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(await backend.read_file(ref, self._sandbox_path(source_path)))
+        target.write_bytes(await self._call(backend.read_file(ref, self._sandbox_path(source_path))))
 
     @override
     async def download_dir(self, source_dir: str, target_dir: Path | str) -> None:
         """Download a directory tree. Archive entries that would land outside ``target_dir`` are refused."""
         backend, ref = self._require()
-        await download_dir(backend, ref, self._sandbox_path(source_dir), Path(target_dir))
+        await self._call(download_dir(backend, ref, self._sandbox_path(source_dir), Path(target_dir)))
 
     @override
     async def download_dir_filtered(
