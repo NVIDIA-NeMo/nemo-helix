@@ -326,11 +326,16 @@ RUN cp /tmp/nhx-nemo-rl-lock/pyproject.toml /tmp/nhx-nemo-rl-lock/uv.lock /opt/n
 # NemotronH block types to linear_attention / full_attention, which the 5.17.0
 # override applies. The Automodel patch backports the v0.7.0 aliases so
 # Nemotron-H policies build. Drop it once the RL pin carries Automodel >= 0.7.0.
+# The pinned RL fork ports the final vision LayerNorm onto vLLM 0.29 source and
+# raises on anything else, but the vLLM 0.32.0 override above ships that layer
+# natively. The final-layernorm patch makes the port a no-op on native sources. Drop it once the
+# RL pin carries a vLLM >= 0.32 aware _patch_vllm_radio_final_layernorm.
 RUN --mount=type=bind,source=docker/rl/patches,target=/tmp/patches,readonly \
     git -C /opt/nemo-rl apply --verbose \
     /tmp/patches/nemo-rl-verifiers-pin.patch \
     /tmp/patches/nemo-rl-prefetch-wrapper-dir.patch \
-    /tmp/patches/automodel-nemotron-v3-canonical-block-types.patch
+    /tmp/patches/automodel-nemotron-v3-canonical-block-types.patch \
+    /tmp/patches/nemo-rl-vllm-native-final-layernorm.patch
 
 # Editable root only. Dependencies were installed by the syncs above.
 RUN <<"EOF" bash -eu
