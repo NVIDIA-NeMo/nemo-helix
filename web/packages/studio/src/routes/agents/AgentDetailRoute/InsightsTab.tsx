@@ -18,11 +18,14 @@ export const InsightsTab: FC<InsightsTabProps> = ({ workspace, agentName, agent 
   const ws = agent?.workspace ?? workspace;
   const name = agent?.name ?? agentName;
   return (
-    <Stack gap="4" className="mx-auto w-full max-w-6xl pb-6">
-      <div className="w-full max-w-3xl">
-        <AnalysisConfigPanel workspace={ws} agent={name} />
-      </div>
-      {name ? <InsightsTable workspace={ws} agent={name} /> : null}
+    <Stack gap="4" className="h-full w-full">
+      <AnalysisConfigPanel workspace={ws} agent={name} />
+      {name ? (
+        // Fills the height left under the panel; the minimum keeps it usable when the panel is tall.
+        <div className="flex min-h-[360px] min-w-0 flex-1 flex-col">
+          <InsightsTable workspace={ws} agent={name} />
+        </div>
+      ) : null}
     </Stack>
   );
 };
