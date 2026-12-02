@@ -21,7 +21,7 @@ describe('FilesetValidationChecks', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('replaces the list with one status line while checking', () => {
+  it('replaces the list with one hourglass status line while checking', () => {
     render(
       <FilesetValidationChecks
         status="checking"
@@ -31,10 +31,10 @@ describe('FilesetValidationChecks', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent('Checking…');
     expect(screen.queryByText('a rule')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('nv-accordion-trigger')).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
   });
 
-  it('lists every rule up front as not checked yet', () => {
+  it('lists every rule as not checked yet, collapsed until opened', async () => {
     render(
       <FilesetValidationChecks
         status="idle"
@@ -43,11 +43,15 @@ describe('FilesetValidationChecks', () => {
     );
 
     expect(screen.getByText('2 checks not checked yet')).toBeInTheDocument();
+    expect(screen.getByText('a rule')).not.toBeVisible();
+
+    await userEvent.click(screen.getByText('2 checks not checked yet'));
+
     expect(screen.getByText('a rule')).toBeVisible();
     expect(screen.getByText('b rule')).toBeVisible();
   });
 
-  it('groups results under counts and opens only the failed group', () => {
+  it('groups results under counts, with every group collapsed on first render', () => {
     render(
       <FilesetValidationChecks
         status="settled"
@@ -63,9 +67,52 @@ describe('FilesetValidationChecks', () => {
     expect(screen.getByText('1 check failed')).toBeInTheDocument();
     expect(screen.getByText('2 checks passed')).toBeInTheDocument();
     expect(screen.getByText('1 check not checked yet')).toBeInTheDocument();
-    expect(screen.getByText('bad remedy')).toBeVisible();
+    expect(screen.getByText('bad remedy')).not.toBeVisible();
     expect(screen.getByText('good1 rule')).not.toBeVisible();
     expect(screen.getByText('later rule')).not.toBeVisible();
+  });
+
+  it('opens the failed group when a check run settles with failures', () => {
+    const { rerender } = render(
+      <FilesetValidationChecks status="idle" results={[result('bad', 'not-checked')]} />
+    );
+    rerender(
+      <FilesetValidationChecks status="checking" results={[result('bad', 'not-checked')]} />
+    );
+    rerender(<FilesetValidationChecks status="settled" results={[result('bad', 'failed')]} />);
+
+    expect(screen.getByText('bad remedy')).toBeVisible();
+  });
+
+  it('keeps the failed group closed after the user closes it, until the failures change', async () => {
+    const { rerender } = render(
+      <FilesetValidationChecks status="idle" results={[result('a', 'not-checked')]} />
+    );
+    rerender(
+      <FilesetValidationChecks
+        status="settled"
+        results={[result('a', 'failed'), result('b', 'passed')]}
+      />
+    );
+    await userEvent.click(screen.getByText('1 check failed'));
+    expect(screen.getByText('a remedy')).not.toBeVisible();
+
+    rerender(
+      <FilesetValidationChecks
+        status="settled"
+        results={[result('a', 'failed'), result('b', 'passed')]}
+      />
+    );
+    expect(screen.getByText('a remedy')).not.toBeVisible();
+
+    rerender(
+      <FilesetValidationChecks
+        status="settled"
+        results={[result('a', 'failed'), result('b', 'failed')]}
+      />
+    );
+    expect(screen.getByText('a remedy')).toBeVisible();
+    expect(screen.getByText('b remedy')).toBeVisible();
   });
 
   it('shows the remedy on a failed row and the rule on passed and unchecked rows', async () => {
@@ -79,6 +126,7 @@ describe('FilesetValidationChecks', () => {
         ]}
       />
     );
+    await userEvent.click(screen.getByText('1 check failed'));
     await userEvent.click(screen.getByText('1 check passed'));
     await userEvent.click(screen.getByText('1 check not checked yet'));
 
@@ -99,7 +147,7 @@ describe('FilesetValidationChecks', () => {
     expect(screen.getByText('2 checks passed')).toBeInTheDocument();
     expect(screen.queryByText(/checks? failed/)).not.toBeInTheDocument();
     expect(screen.getByTestId('fileset-check-nice')).toHaveTextContent(
-      'Not met (optional): nice remedy'
+      'Optional, not met: nice remedy'
     );
   });
 
@@ -128,9 +176,11 @@ describe('FilesetValidationChecks', () => {
       />
     );
 
-    expect(
-      screen.getAllByTestId('nv-accordion-trigger').map((trigger) => trigger.textContent)
-    ).toEqual(['1 check passed', '1 check failed', '1 check not checked yet']);
+    expect(screen.getAllByText(/^\d+ checks? /).map((trigger) => trigger.textContent)).toEqual([
+      '1 check passed',
+      '1 check failed',
+      '1 check not checked yet',
+    ]);
   });
 
   it('uses the filled icon for every row state', () => {
@@ -173,7 +223,7 @@ describe('FilesetValidationChecks', () => {
 
     expect(screen.getByTestId('fileset-check-bad')).toHaveTextContent('Failed:');
     expect(screen.getByTestId('fileset-check-good')).toHaveTextContent('Passed:');
-    expect(screen.getByTestId('fileset-check-nice')).toHaveTextContent('Not met (optional):');
+    expect(screen.getByTestId('fileset-check-nice')).toHaveTextContent('Optional, not met:');
     expect(screen.getByTestId('fileset-check-later')).toHaveTextContent('Not checked yet:');
   });
 });

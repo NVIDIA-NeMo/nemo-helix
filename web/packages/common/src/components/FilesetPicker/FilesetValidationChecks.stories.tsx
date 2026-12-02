@@ -6,8 +6,9 @@ import type {
   FilesetCheckResult,
   FilesetCheckState,
 } from '@nemo/common/src/components/FilesetPicker/validationTypes';
-import { Panel } from '@nvidia/foundations-react-core';
+import { Button } from '@nvidia/foundations-react-core';
 import type { Meta, StoryObj } from '@storybook/react';
+import { useState } from 'react';
 
 /** The Fine-tuning example from the design prototype. */
 const CHECKS = [
@@ -50,9 +51,9 @@ const meta = {
   component: FilesetValidationChecks,
   decorators: [
     (Story) => (
-      <Panel className="max-w-[640px]">
+      <div className="max-w-[640px]">
         <Story />
-      </Panel>
+      </div>
     ),
   ],
 } satisfies Meta<typeof FilesetValidationChecks>;
@@ -97,4 +98,73 @@ export const OptionalNotMet: Story = {
     status: 'settled',
     results: resultsFor('passed', 'passed', 'passed', 'passed', 'optional-not-met'),
   },
+};
+
+/** Long unbroken words and paths wrap inside the row rather than overflowing it. */
+export const LongWords: Story = {
+  args: {
+    status: 'settled',
+    results: [
+      {
+        check: {
+          id: 'rollout-fields',
+          rule: 'Rows carry rollout parameters',
+          remedy:
+            'Rows are missing rollout fields — each needs a responses_create_params_with_an_unusually_long_field_name_that_never_breaks object and an agent_ref',
+          run: () => true,
+        },
+        state: 'failed',
+      },
+      {
+        check: {
+          id: 'training-path',
+          rule: 'Includes datasets/customer-support/2026-11-30/training/shard-00001-of-00042/training.jsonl',
+          remedy: 'Add the training file.',
+          run: () => true,
+        },
+        state: 'passed',
+      },
+    ],
+  },
+};
+
+const RunChecksDemo = () => {
+  const [args, setArgs] = useState<{
+    status: 'idle' | 'checking' | 'settled';
+    results: FilesetCheckResult[];
+  }>({ status: 'idle', results: resultsFor() });
+  const run = (...states: FilesetCheckState[]) => {
+    setArgs({ status: 'checking', results: resultsFor() });
+    setTimeout(() => setArgs({ status: 'settled', results: resultsFor(...states) }), 800);
+  };
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex gap-2">
+        <Button
+          kind="secondary"
+          onClick={() =>
+            run('failed', 'not-checked', 'not-checked', 'not-checked', 'optional-not-met')
+          }
+        >
+          Pick a failing fileset
+        </Button>
+        <Button
+          kind="secondary"
+          onClick={() => run('passed', 'passed', 'passed', 'passed', 'passed')}
+        >
+          Pick a passing fileset
+        </Button>
+        <Button kind="tertiary" onClick={() => setArgs({ status: 'idle', results: resultsFor() })}>
+          Clear
+        </Button>
+      </div>
+      <FilesetValidationChecks status={args.status} results={args.results} />
+    </div>
+  );
+};
+
+/** Starts collapsed; the failed group opens on its own when a run settles with failures. */
+export const RunChecks: Story = {
+  args: { status: 'idle', results: resultsFor() },
+  render: () => <RunChecksDemo />,
 };
