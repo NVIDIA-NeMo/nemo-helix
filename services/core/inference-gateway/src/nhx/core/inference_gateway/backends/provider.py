@@ -3,7 +3,9 @@
 
 """Backend dispatch; transport, middleware and response processing remain shared."""
 
+import json
 from collections.abc import Mapping
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request
 from nemo_helix_plugin.models.backends import (
@@ -17,6 +19,7 @@ from nhx.core.inference_gateway.backends import aws, generic_http
 from nhx.core.inference_gateway.backends.aws import AWSBackendSession
 from nhx.core.inference_gateway.backends.generic_http import build_next_request
 from nhx.core.inference_gateway.backends.request import NextRequestInfo
+from nhx.core.inference_gateway.backends.request_path_rewrite import effective_rules, rewrite_url, select_prefix
 
 aws_session = AWSBackendSession()
 
@@ -87,6 +90,26 @@ async def build_provider_request(
             default_extra_headers=provider.default_extra_headers,
             required_extra_headers=provider.required_extra_headers,
         )
+        # Select against the final upstream body after model mapping and required extras.
+        # Catalog discovery is independent, including generic HTTP's existing /v1/models.
+        rules = effective_rules(provider.backend_type, provider.request_path_rewrite_rules)
+        if rules is not None and not (request.method == "GET" and trailing_uri.strip("/") == "v1/models"):
+            try:
+                payload = json.loads(prepared.body) if prepared.body is not None else None
+            except (ValueError, UnicodeDecodeError):
+                payload = None
+            model = payload.get("model") if isinstance(payload, dict) else None
+            prepared.url = rewrite_url(
+                endpoint, select_prefix(rules, model), _encoded_request_path(request, trailing_uri)
+            )
+            prepared.preserve_encoding = True
+            if region is None:
+                # Opt-in HTTP rules preserve the incoming wire query, including duplicates.
+                query = request.scope.get("query_string", b"").decode("ascii")
+                if query:
+                    url = urlsplit(prepared.url)
+                    prepared.url = urlunsplit(url._replace(query=f"{url.query}&{query}" if url.query else query))
+                prepared.query_params = {}
         prepared.headers.update(context_headers or {})
         if region is not None:
             # Unlike legacy HTTP, signed requests preserve duplicate query parameters.
