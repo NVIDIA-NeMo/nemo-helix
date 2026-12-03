@@ -318,6 +318,56 @@ async def test_provider_passthrough_observes_fragmented_sse_frames(observed_metr
     observed_metrics.assert_request("openai_responses", True, "success", first_output_s=2.0)
 
 
+@pytest.mark.parametrize(
+    "comment_chunks",
+    [
+        pytest.param((b": pi", b"ng\r", b"\n\r", b"\n"), id="split-keepalive"),
+        pytest.param((b": ping\r\n",), id="comment-in-data-frame"),
+        pytest.param((b": ping\r\n\r\n",), id="keepalive-before-data-in-same-chunk"),
+    ],
+)
+async def test_provider_passthrough_ignores_crlf_comments_and_observes_data(observed_metrics, comment_chunks):
+    output = b'event: response.output_text.delta\r\ndata: {"delta":"first"}\r\n\r\n'
+    completed = b"event: response.completed\r\ndata: {}\r\n\r\n"
+    chunks = (*comment_chunks[:-1], comment_chunks[-1] + output + completed)
+
+    async def upstream():
+        for elapsed, chunk in enumerate(chunks, start=1):
+            observed_metrics.clock.return_value = 100.0 + elapsed
+            yield chunk
+
+    response = StreamingResponse(upstream(), media_type="text/event-stream")
+    transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        result = await client.get(f"{WORKSPACE_PATH}/provider/private-provider/-/v1/responses/private-response")
+
+    assert result.status_code == 200
+    assert result.content == b"".join(chunks)
+    observed_metrics.assert_request("openai_responses", True, "success", first_output_s=len(chunks))
+
+
+@pytest.mark.parametrize("split_delimiter", [False, True], ids=["one-chunk", "split-delimiter"])
+async def test_provider_passthrough_observes_mixed_sse_event_burst(observed_metrics, split_delimiter):
+    keepalive = b": starting\r\n\r\n"
+    output = b'data: {"type":"response.output_text.delta","delta":"first"}\r\n\r\n'
+    tail = b': ping\r\rdata: {"type":"response.in_progress"}\n\r\ndata: {"type":"response.completed"}\n\n'
+    burst = (output[:-3], output[-3:] + tail) if split_delimiter else (output + tail,)
+
+    async def upstream():
+        for elapsed, chunk in enumerate((keepalive, *burst), start=1):
+            observed_metrics.clock.return_value = 100.0 + elapsed
+            yield chunk
+
+    response = StreamingResponse(upstream(), media_type="text/event-stream")
+    transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        result = await client.get(f"{WORKSPACE_PATH}/provider/private-provider/-/v1/responses/private-response")
+
+    assert result.status_code == 200
+    assert result.content == keepalive + output + tail
+    observed_metrics.assert_request("openai_responses", True, "success", first_output_s=1.0 + len(burst))
+
+
 @pytest.mark.parametrize(("extra_bytes", "first_output"), [(0, 1.0), (1, None)], ids=["at-limit", "over-limit"])
 async def test_provider_passthrough_observes_error_after_fragmented_sse_at_size_limit(
     observed_metrics, extra_bytes, first_output

@@ -25,8 +25,8 @@ _PROTOCOLS = {
     "messages": "anthropic_messages",
 }
 _OPENAI_CHOICE_PROTOCOLS = {"openai_chat", "openai_completions"}
-# The possessive optional LF keeps CRLF together as a single newline.
-_SSE_BOUNDARY = re.compile(rb"(?:\n|\r\n?+)(?:\n|\r\n?)")
+_CR = ord("\r")
+_LF = ord("\n")
 # Bound how much response data telemetry holds or parses. An oversized frame is
 # skipped, and later frames can still supply output or termination evidence.
 _MAX_OBSERVED_BODY_BYTES = 256 * 1024
@@ -39,6 +39,66 @@ def _json_object(data: bytes | bytearray) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def _sse_boundaries(data: bytes | bytearray, offset: int) -> Iterator[tuple[int, int]]:
+    """Find adjacent SSE line endings in the unscanned suffix."""
+    cr = data.find(b"\r", offset)
+    if cr < 0:
+        while (start := data.find(b"\n\n", offset)) >= 0:
+            offset = start + 2
+            yield start, offset
+        return
+
+    size = len(data)
+    # Every blank-line delimiter contains an LF/LF, LF/CR, or CR/CR pair.
+    # A single pair reaching the end can finish a whole frame in one step.
+    terminal = data.find(b"\n\r", offset)
+    if (
+        terminal >= 0
+        and size - terminal == 2 + data.endswith(b"\n")
+        and data.find(b"\n\n", offset) < 0
+        and data.find(b"\r\r", offset) < 0
+    ):
+        start = terminal - (terminal > offset and data[terminal - 1] == _CR)
+        yield start, size
+        return
+
+    # CRLF streams can use one delimiter search. A final CR may be split from its LF.
+    lf_count = data.count(b"\n", offset)
+    if not lf_count:
+        while (start := data.find(b"\r\r", offset)) >= 0:
+            offset = start + 2
+            yield start, offset
+        return
+    paired = data.count(b"\r\n", offset)
+    if lf_count == paired and data.count(b"\r", offset) == paired + data.endswith(b"\r"):
+        while (start := data.find(b"\r\n\r", offset)) >= 0:
+            end = start + 3
+            offset = end + (end < size and data[end] == _LF)
+            yield start, offset
+        return
+
+    # Keep both search positions so a mixed stream never searches the same suffix again.
+    lf = data.find(b"\n", offset)
+    while (start := cr if cr < lf else lf) < size:
+        offset = start + 1
+        if offset == lf < size:
+            offset += 1
+        next_byte = data[offset] if offset < size else 0
+        if next_byte in b"\r\n":
+            offset += 1
+            if next_byte == _CR and offset < size and data[offset] == _LF:
+                offset += 1
+            yield start, offset
+        if cr < offset:
+            cr = data.find(b"\r", offset)
+            if cr < 0:
+                cr = size
+        if lf < offset:
+            lf = data.find(b"\n", offset)
+            if lf < 0:
+                lf = size
 
 
 class _SSEFrames:
@@ -56,7 +116,13 @@ class _SSEFrames:
         pending = self._pending
         if pending is None:
             data = body if isinstance(body, bytes) else bytes(body)
-            start = search_from = 1 if self._skip_lf and data.startswith(b"\n") else 0
+            start = 0
+            if self._skip_lf and data.startswith(b"\n"):
+                self._skip_lf = False
+                if len(data) == 1:
+                    return
+                start = 1
+            search_from = start
         else:
             # Only one newline (at most CRLF) can precede a split boundary.
             start = 0
@@ -66,22 +132,32 @@ class _SSEFrames:
             pending.extend(body)
             data = pending
 
-        for boundary in _SSE_BOUNDARY.finditer(data, search_from):
-            if not self._discarding and boundary.start() - start <= _MAX_OBSERVED_BODY_BYTES:
-                event = b""
-                fields = []
-                for line in data[start : boundary.start()].splitlines():
-                    field, _, value = line.partition(b":")
-                    if field == b"event":
-                        event = value.removeprefix(b" ")
-                    elif field == b"data":
-                        fields.append(value.removeprefix(b" "))
-                if event or fields:
-                    yield event.decode("ascii", errors="replace"), _json_object(b"\n".join(fields))
+        for boundary_start, boundary_end in _sse_boundaries(data, search_from):
+            if not self._discarding and boundary_start - start <= _MAX_OBSERVED_BODY_BYTES:
+                lines = data[start:boundary_start].splitlines()
+                if len(lines) == 1:
+                    field, _, value = lines[0].partition(b":")
+                    if field == b"data":
+                        yield "", _json_object(value.removeprefix(b" "))
+                    elif field == b"event" and (name := value.removeprefix(b" ")):
+                        yield name.decode("ascii", errors="replace"), {}
+                elif lines:
+                    event = b""
+                    fields = []
+                    for line in lines:
+                        if line.startswith(b":"):
+                            continue
+                        field, _, value = line.partition(b":")
+                        if field == b"event":
+                            event = value.removeprefix(b" ")
+                        elif field == b"data":
+                            fields.append(value.removeprefix(b" "))
+                    if event or fields:
+                        yield event.decode("ascii", errors="replace"), _json_object(b"\n".join(fields))
             else:
                 self.skipped_frame = True
-            self._discarding = False
-            start = boundary.end()
+                self._discarding = False
+            start = boundary_end
 
         remaining = len(data) - start
         # A trailing CR may be the second newline even if its LF arrives later.
