@@ -10,10 +10,11 @@ filter models live in :mod:`nemo_agents_plugin.schema`.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Self
+from uuid import UUID
 
 from nemo_agents_plugin.session_protocol import session_id_to_uuid
 from nemo_helix_plugin.agents.ethos import ETHOS_FILENAME as ETHOS_FILENAME
@@ -291,6 +292,25 @@ class Agent(NemoEntity, AgentInline, entity_type="agent"):
     plugin_managed_agent: PluginManagedAgentSpec | None = Field(
         default=None, description=PLUGIN_MANAGED_AGENT_DESCRIPTION
     )
+
+
+REDEPLOY_LOCK_TTL_SECONDS = 60
+
+
+class AgentRedeployLock(NemoEntity, entity_type="agent_redeploy_lock"):
+    """One active redeploy per workspace and agent name, independent of the agent's lifetime."""
+
+    lock_id: UUID
+    expires_at: datetime | None = None
+
+    def expired(self, now: datetime) -> bool:
+        deadline = self.expires_at
+        if deadline is None and self.created_at is not None:
+            # Older lock records only have the store's creation timestamp.
+            deadline = self.created_at + timedelta(seconds=REDEPLOY_LOCK_TTL_SECONDS)
+        if deadline is not None and deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=UTC)
+        return deadline is None or deadline <= now
 
 
 class AgentDeployment(NemoEntity, entity_type="agent_deployment"):

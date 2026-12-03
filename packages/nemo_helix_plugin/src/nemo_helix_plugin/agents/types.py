@@ -622,6 +622,7 @@ class DeploymentModeList(BaseModel):
     """Response for ``GET /v2/workspaces/{workspace}/deployment-modes``."""
 
     data: list[DeploymentModeAvailability]
+    supports_redeploy_locks: bool = False
 
     def default_mode(self) -> DeploymentMode | None:
         """The first enabled mode that can run without an explicit image, in ``DeploymentMode`` order."""
@@ -764,6 +765,10 @@ AgentJobResultListResponse = HelixJobListResultResponse
 AgentJobResult = HelixJobResultResponse
 AgentJobStatusResponse = HelixJobStatusResponse
 AgentJobLog = HelixJobLog
+
+
+class RedeployLockQueryParams(TypedDict):
+    redeploy_lock_id: str
 
 
 class ListAgentsQueryParams(TypedDict, total=False):
