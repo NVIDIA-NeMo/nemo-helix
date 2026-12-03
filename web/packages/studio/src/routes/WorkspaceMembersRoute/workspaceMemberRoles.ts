@@ -4,14 +4,16 @@
  */
 
 /** Workspace role binding names accepted by the Entities members API (see platform role bindings). */
-export const WORKSPACE_MEMBER_ROLES = ['Viewer', 'Editor', 'Admin'] as const;
+export const WORKSPACE_MEMBER_ROLES = ['Viewer', 'Contributor', 'Editor', 'Admin'] as const;
 
 export type WorkspaceMemberRole = (typeof WORKSPACE_MEMBER_ROLES)[number];
 
 /** Short descriptions for role selection (Members & access UI). */
 export const WORKSPACE_ROLE_DESCRIPTIONS: Record<WorkspaceMemberRole, string> = {
   Viewer: 'View all resources.',
-  Editor: 'Create, modify, and delete resources.',
+  Contributor:
+    'Create, modify, and delete resources other than secrets. Can reference secrets, but not pass their values to jobs.',
+  Editor: 'Create, modify, and delete resources, including secrets.',
   Admin: 'Full administrative access over resources, users, and access.',
 };
 

@@ -199,6 +199,48 @@ class TestJobCreationWithSecretsAccess:
         assert "secrets.value.read" in str(exc_info.value)
         assert workspace_shared in str(exc_info.value)
 
+    def test_contributor_runs_jobs_but_cannot_pass_secret_value(self, client: NemoClient):
+        """A Contributor can create jobs, and can see a workspace secret, but not take its value into a job."""
+        workspace = short_unique_name("team-ws")
+        secret_name = short_unique_name("team-secret")
+        user_email = unique_email("contributor")
+
+        admin_client = as_user(client, TEST_ADMIN_EMAIL)
+        WorkspacesClient.from_client(admin_client).create_workspace(body=CreateWorkspaceRequest(name=workspace)).data()
+        grant_workspace_role(admin_client, workspace=workspace, principal=user_email, roles=["Contributor"])
+        SecretsClient.from_client(admin_client).create_secret(
+            body=HelixSecretCreateRequest(name=secret_name, value=SecretStr("team-value")),
+            workspace=workspace,
+        )
+
+        user_client = as_user(client, user_email)
+        jobs = JobsClient.from_client(user_client)
+        spec_without_secret = _platform_spec_with_secret(secret_name)
+        spec_without_secret["steps"][0]["environment"] = []
+        job = jobs.create_job(
+            workspace=workspace,
+            body=CreateHelixJobRequest(
+                name=short_unique_name("job-no-secret"),
+                source="integration-test",
+                spec={},
+                platform_spec=spec_without_secret,
+            ),
+        ).data()
+        assert job.workspace == workspace
+
+        assert SecretsClient.from_client(user_client).get_secret(name=secret_name, workspace=workspace).data()
+        with pytest.raises(PermissionDeniedError) as exc_info:
+            jobs.create_job(
+                workspace=workspace,
+                body=CreateHelixJobRequest(
+                    name=short_unique_name("job-with-secret"),
+                    source="integration-test",
+                    spec={},
+                    platform_spec=_platform_spec_with_secret(secret_name),
+                ),
+            )
+        assert "secrets.value.read" in str(exc_info.value)
+
     def test_create_job_with_nonexistent_secret_fails(self, client: NemoClient):
         """When the referenced secret does not exist, job creation fails."""
         workspace = "default"

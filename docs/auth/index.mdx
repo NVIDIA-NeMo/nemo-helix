@@ -10,7 +10,7 @@ NeMo Helix includes a built-in security layer that lets you control who can acce
 Access control has two layers:
 
 -   **Authentication** — Prove your identity. NeMo Helix validates a JWT issued by your OpenID Connect (OIDC) identity provider.
--   **Authorization** — Control what you can do. Workspace-scoped RBAC with roles (Viewer, Editor, Admin) and optional API scopes on tokens.
+-   **Authorization** — Control what you can do. Workspace-scoped RBAC with roles (Viewer, Contributor, Editor, Admin) and optional API scopes on tokens.
 
 Both layers are opt-in. When `auth.enabled` is `false` (the default), all requests are allowed without checks. This lets you get started quickly and add security when you are ready for multi-user or production deployments.
 

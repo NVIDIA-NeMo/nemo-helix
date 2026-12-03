@@ -336,6 +336,58 @@ authz:
       - secrets.read
       - workspaces.list
       - workspaces.read
+    Contributor:
+      description: "Read and write access to workspace resources, without managing secrets or receiving their values"
+      includes: ["Viewer"]
+      permissions:
+      - filesets.create
+      - filesets.delete
+      - filesets.update
+      - guardrails.checks.exec
+      - guardrails.configs.create
+      - guardrails.configs.delete
+      - guardrails.configs.update
+      - inference.deployment-configs.create
+      - inference.deployment-configs.delete
+      - inference.deployments.create
+      - inference.deployments.delete
+      - inference.deployments.update
+      - inference.gateway.model.exec
+      - inference.gateway.openai.exec
+      - inference.gateway.provider.exec
+      - inference.providers.create
+      - inference.providers.delete
+      - inference.providers.update
+      - inference.virtual-models.create
+      - inference.virtual-models.delete
+      - inference.virtual-models.update
+      - intake.annotations.create
+      - intake.annotations.delete
+      - intake.evaluations.create
+      - intake.evaluations.delete
+      - intake.evaluations.update
+      - intake.evaluator-results.create
+      - intake.experiments.create
+      - intake.experiments.delete
+      - intake.experiments.update
+      - intake.ingest.create
+      - jobs.cancel
+      - jobs.create
+      - jobs.delete
+      - jobs.update
+      - models.adapters.create
+      - models.adapters.delete
+      - models.adapters.update
+      - models.create
+      - models.delete
+      - models.prompts.create
+      - models.prompts.delete
+      - models.prompts.update
+      - models.update
+      - projects.create
+      - projects.delete
+      - projects.update
+      - workspaces.update
     Editor:
       description: "Read and write access to workspace resources"
       includes: ["Viewer"]
