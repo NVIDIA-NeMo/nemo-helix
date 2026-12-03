@@ -17,10 +17,21 @@ from nemo_evals.api.v2 import image_builds as image_builds_routes
 from nemo_evals.entities import TaskEntity
 from nemo_evals.image_builds.models import ImageBuildRequest, TaskImageBuildEntity, build_entity_name, build_job_name
 from nemo_evals.image_builds.runner import TaskImageBuildSpec
-from nemo_evals.image_builds.service import BuildJob, ImageBuildForbiddenError, ImageBuildService
+from nemo_evals.image_builds.service import (
+    BuildJob,
+    ImageBuildForbiddenError,
+    ImageBuildJobConflictError,
+    ImageBuildService,
+)
 from nemo_evals.jobs.task_image_build import task_image_build_job_request
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, PermissionDeniedError
+from nemo_helix_plugin.client.errors import (
+    ConflictError,
+    InternalServerError,
+    NemoTransportError,
+    PermissionDeniedError,
+)
+from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 
 _BASE = "/v2/workspaces/default/tasks/sort-task/revisions"
@@ -263,6 +274,85 @@ def test_precreated_job_with_matching_metadata_is_not_adopted(client, store_task
     jobs.created[name] = task_image_build_job_request(spec, name=name)
 
     assert client.post(f"{_BASE}/{digest}/image-builds").status_code == 409
+
+
+@pytest.mark.parametrize("failure", ["conflict", "transport", "server", "lost-response"])
+async def test_binding_recovers_after_job_creation(entity_store, store_task, jobs, authorizer, monkeypatch, failure):
+    digest = await store_task()
+    update = entity_store.update
+    calls = 0
+
+    async def interrupted_update(build):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            if failure == "conflict":
+                concurrent = await entity_store.get_by_id(TaskImageBuildEntity, build.id)
+                concurrent.allowed_registries = ["registry.test"]
+                await update(concurrent)
+                raise NemoEntityConflictError("concurrent update")
+            if failure == "server":
+                raise InternalServerError(httpx.Response(503))
+            if failure == "lost-response":
+                saved = await update(build)
+                # The worker may already have reported progress before readback.
+                saved.status = "running"
+                await update(saved)
+            raise NemoTransportError(httpx.ReadTimeout("binding response unavailable"))
+        return await update(build)
+
+    monkeypatch.setattr(entity_store, "update", interrupted_update)
+    service = ImageBuildService(entity_store, jobs, authorizer)
+    result = await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+
+    assert result is not None
+    head = await entity_store.get(TaskEntity, "sort-task", workspace="default")
+    stored = await entity_store.get(
+        TaskImageBuildEntity, build_entity_name(digest, 1), workspace="default", parent=head.id
+    )
+    assert stored.job_id == f"id-{result.job}"
+    assert stored.status == ("running" if failure == "lost-response" else "pending")
+    assert calls == (1 if failure == "lost-response" else 2)
+    if failure == "conflict":
+        assert stored.allowed_registries == ["registry.test"]
+    again = await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+    assert again is not None and again.id == result.id
+    assert list(jobs.created) == [result.job]
+
+
+@pytest.mark.parametrize("changed", ["job", "binding"])
+async def test_binding_recovery_rejects_different_owner(
+    entity_store, store_task, jobs, authorizer, monkeypatch, changed
+):
+    digest = await store_task()
+    update = entity_store.update
+    get_job = jobs.get
+    calls = 0
+
+    async def interrupted_update(build):
+        nonlocal calls
+        calls += 1
+        if changed == "binding":
+            current = await entity_store.get_by_id(TaskImageBuildEntity, build.id)
+            current.job_id = "another-job-id"
+            await update(current)
+        else:
+
+            async def replacement(name):
+                existing = await get_job(name)
+                assert existing is not None
+                return BuildJob(id="replacement-id", status="active", custom_fields=existing.custom_fields)
+
+            monkeypatch.setattr(jobs, "get", replacement)
+        raise NemoTransportError(httpx.ReadTimeout("binding response unavailable"))
+
+    monkeypatch.setattr(entity_store, "update", interrupted_update)
+    with pytest.raises(ImageBuildJobConflictError):
+        await ImageBuildService(entity_store, jobs, authorizer).request_build(
+            "default", "sort-task", digest, ImageBuildRequest()
+        )
+    assert calls == 1
+    assert len(jobs.created) == 1
 
 
 def test_replacement_job_with_same_name_and_metadata_is_rejected(client, store_task, jobs, monkeypatch) -> None:

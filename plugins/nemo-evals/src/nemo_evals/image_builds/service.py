@@ -28,7 +28,13 @@ from nemo_evals.image_builds.runner import TaskImageBuildSpec
 from nemo_evals.jobs.task_image_build import task_image_build_job_request
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.task_identity import UnsupportedTaskKindError
-from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.client.errors import (
+    ConflictError,
+    InternalServerError,
+    NemoTransportError,
+    NotFoundError,
+    PermissionDeniedError,
+)
 from nemo_helix_plugin.dependencies import RequestAuthorizer
 from nemo_helix_plugin.entities import EntityClient, ListResponse, PaginationInfo
 from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
@@ -345,8 +351,29 @@ class ImageBuildService:
             if current.job_id:
                 return await self._ensure_job(current)
             raise ImageBuildJobConflictError(f"Job {build.job} exists without a trusted build binding") from None
-        build.job_id = job_id
-        build = await self.entity_client.update(build)
+        for attempt in range(3):
+            build.job_id = job_id
+            try:
+                build = await self.entity_client.update(build)
+                break
+            except (NemoEntityConflictError, NemoTransportError, InternalServerError):
+                if attempt == 2:
+                    raise
+                # Only this request knows the ID returned by successful creation.
+                # Reload by entity ID so a recreated build cannot inherit its Job.
+                current = await self.entity_client.get_by_id(TaskImageBuildEntity, build.id)
+                existing = await self.jobs.get(build.job)
+                if (
+                    existing is None
+                    or existing.id != job_id
+                    or current.job != build.job
+                    or current.job_id not in (None, job_id)
+                ):
+                    raise ImageBuildJobConflictError(f"Job {build.job} no longer belongs to this build") from None
+                if current.job_id == job_id:
+                    # The write committed but its response may have been lost.
+                    return current
+                build = current
         logger.info("Started image build %s of %s as job %s", build.name, build.task, build.job)
         return build
 
