@@ -47,6 +47,18 @@ The platform images must match your node's architecture:
       DOCKER_PLATFORMS=linux/arm64 IMAGE_REGISTRY=local BAKE_TAG="${tag}"
   ```
 
+  If the build stops at `Unable to prepare OPA v1.8.0` (the policy WASM step allows 30 s to download OPA from
+  GitHub), build the policy on the host with a local OPA v1.8.0 binary and hand it to the bake:
+
+  ```bash
+  wasm="$(mktemp -d)" && mkdir "${wasm}/artifacts"
+  OPA_BIN=/path/to/opa-1.8.0 OPA_VERSION=1.8.0 REPO_ROOT="${PWD}" OUTPUT_DIR="${wasm}/artifacts" \
+      sh script/build_policy_wasm.sh && chmod 644 "${wasm}/artifacts/policy.wasm"
+  IMAGE_REGISTRY=local BAKE_TAG="${tag}" docker buildx bake --allow=fs.read="${wasm}" -f docker-bake.hcl \
+      nhx-api-docker nhx-tasks-docker nhx-builder-tasks-docker nhx-kaniko-docker \
+      --set "*.platform=linux/arm64" --set "*.contexts.policy-wasm-artifacts=${wasm}" --load
+  ```
+
   Then export the variables; `NHX_E2E_LOAD_IMAGES=1` makes the setup load the images into kind:
 
   ```bash
@@ -65,7 +77,8 @@ starts the taskset-run controller. The gateway listens on `https://127.0.0.1:180
 up. The setup also makes `nemo-setup` the platform admin and creates the builder's secrets in the `system`
 workspace.
 
-The setup is idempotent: rerun it after a code or image change. Set `KIND_CLUSTER_NAME` for a different cluster.
+The setup is idempotent: rerun it after a code or image change. Set `KIND_CLUSTER_NAME` for a different cluster,
+and `NHX_AUTHENTIK_K8S_GATEWAY_PORT` for another gateway port when 18082 is taken, such as by a second cluster.
 Secrets go to `~/.cache/nhx-e2e/<cluster>/` (0700) and are never printed; `NHX_E2E_STATE_DIR` changes where.
 These are the builder registry's password, the signing key, app passwords and tokens.
 
@@ -99,9 +112,12 @@ NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}" NHX_ACCESS_TOKEN="${token}" NHX_E2E_ACCESS
 The evidence JSON in `E2E_SERVICES_LOG_DIR` records each step. These are the outcomes to expect:
 
 - `[image-build] task-image-build-…: PermissionDeniedError: HTTP 403: Not allowed to read entities in workspace …`
-  is NVBug 7083853, as on `main` until its fix lands. The test reads the error from the failed Job's pod log,
+  is NVBug 7083853, on a build without its fix: build Jobs record progress through Evals' `job-runtime` routes
+  once it lands. The test reads the error from the failed Job's pod log,
   because the build stays "building" until `JOB_GRACE` (2 min) runs out and `runs submit` times out without the
   cause. The evidence's `job_pods` shows who each pod ran as.
+- `[image-build] … x509: certificate signed by unknown authority` in a `builder-…` Job's log means the build-*
+  profiles lack the gateway CA: rerun the setup, whose step 4b adds it. A `helm upgrade` on its own drops it.
 - `[identity] …` means the run didn't exercise the row's Job identity: discovery disagrees with
   `NHX_E2E_WORKLOAD_TOKEN_EXCHANGE`, or a Job pod ran as another ServiceAccount, without the workload token with
   exchange on, or with it with exchange off.
@@ -123,7 +139,12 @@ kind delete cluster --name "${KIND_CLUSTER_NAME:-nhx-authentik-reuse}"
   `tests/auth_idp/static` do too. Set up an existing cluster from another checkout and those secrets don't match
   it. Run the setup from the checkout that created the cluster, or copy that checkout's `.generated/` first.
 - **Only one gateway port-forward fits on port 18082.** The setup stops `run.sh`'s port-forward and its own
-  earlier loop, but not one started by another tool. Check with `lsof -iTCP:18082 -sTCP:LISTEN`.
+  earlier loop, but not one started by another tool or for another cluster. Check with
+  `lsof -iTCP:18082 -sTCP:LISTEN`, and set `NHX_AUTHENTIK_K8S_GATEWAY_PORT` to use another port.
+- **Build images from a clean checkout.** The images are built from the working tree, uncommitted edits included.
+  To test a commit, build from a separate `git worktree` at that commit.
+- **A corrupt BuildKit cache entry** fails one stage on every retry with `snapshot … does not exist`. Rebuild that
+  stage alone uncached: add `--set "*.no-cache-filter=<stage>"` to the bake.
 - **`run.sh up k8s` resets the values.** Its `helm upgrade` has no `--reuse-values`, so it drops the taskset
   values. The setup reapplies them right after; never run `run.sh up k8s` alone on this cluster.
 - **`run.sh` registers a NeMo CLI context.** It adds `authentik-k8s` to your `nemo` config.

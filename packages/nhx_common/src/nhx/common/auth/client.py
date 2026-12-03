@@ -109,6 +109,14 @@ class AuthClient(BaseModel):
         return self.config.enabled
 
     @property
+    def trusted_header_identity(self) -> bool:
+        """Whether auth is on, workload token exchange is off, and trusted headers, not a bearer token, set the caller.
+
+        Middleware already refuses trusted headers under exchange; the exchange check keeps this false there anyway.
+        """
+        return self.config.enabled and self.config.oidc.workload is None and self.resolved_bearer_token is None
+
+    @property
     def acting_service(self) -> Optional[str]:
         """The platform service making this request, whether or not it acts for a principal.
 
