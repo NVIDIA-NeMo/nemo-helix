@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 #: Prefix for the directory an agent tree is copied to when its mounted location
 #: cannot be written to.
 RUNTIME_BASE_DIR_PREFIX = "nemo-agent-runtime"
+PI_RUNTIME_ARTIFACTS = "./artifacts/pi"
 DEEPAGENTS_WORKSPACE_DIR = ".nemo-deepagents"
 DEEPAGENTS_SKILLS_DIR = f"{DEEPAGENTS_WORKSPACE_DIR}/skills"
 WORKSPACE_OUTPUT_DIRS = (DEEPAGENTS_WORKSPACE_DIR, "large_tool_results", "conversation_history", ".fabric")

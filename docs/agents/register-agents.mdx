@@ -105,12 +105,12 @@ files.
 
 For Fabric agents, `register` and `redeploy` skip these files and directories by default.
 
-- Files named `.env` and configured local Relay traces
-- `.fabric/` run records in the workspace and artifacts directories
+- Files named `.env`
+- `.fabric/` run records in the workspace and artifacts directories, including `artifacts/pi/.fabric/`
 - `.nemo-deepagents/`, `conversation_history/`, and `large_tool_results/` at the workspace root, regardless of harness
 
 The CLI reads Git-style rules only from the `.helixignore` beside `agent.yaml`.
-Use `!` to include a file, even one excluded by default.
+Add your local Relay trace directory here if you want to skip it. Use `!` to include a file, even one excluded by default.
 
 ```text
 /data/*

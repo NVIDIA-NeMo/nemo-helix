@@ -53,7 +53,7 @@ dependencies = [
     "nemo-fabric-adapters-hermes>=0.7.0,<0.8.0; python_version < '3.14'",
     # The deepagents adapter caps langchain-mcp-adapters below 0.3, whose 0.2.x releases break on mcp 2.
     "mcp>=1.28.1,<2",
-    "pathspec>=1.1.1",
+    "dulwich>=1.2.20",
 ]
 version = "0.0.0"
 

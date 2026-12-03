@@ -31,6 +31,7 @@ def test_helixignore_defaults_and_overrides(tmp_path: Path, config: FabricConfig
         ".env",
         "work/.env",
         "out/.fabric/run.json",
+        "artifacts/pi/.fabric/run.json",
         "records/.fabric/run.json",
         "work/.nemo-deepagents/inputs/copy",
         "work/conversation_history/chat.md",
@@ -41,6 +42,7 @@ def test_helixignore_defaults_and_overrides(tmp_path: Path, config: FabricConfig
         ".env.example",
         "work/input.csv",
         "out/README.md",
+        "artifacts/pi/README.md",
         "work/inputs/conversation_history/chat.md",
     ):
         assert not ignored(Path(path)), path
@@ -57,23 +59,35 @@ def test_helixignore_defaults_and_overrides(tmp_path: Path, config: FabricConfig
     assert not ignored(Path("work/conversation_history/chat.md"))
 
 
-def test_helixignore_relay_trace_files(tmp_path: Path, config: FabricConfig) -> None:
-    config.enable_relay(
-        observability={
-            "atof": {"enabled": True, "sinks": [{"type": "file"}]},
-            "atif": {"enabled": True, "output_directory": "traces", "filename_template": "chat-{session_id}.json"},
-            "opentelemetry": {
-                "enabled": True,
-                "file_sinks": [{"output_directory": "traces", "filename": "otel.jsonl"}],
-            },
-        }
-    )
+@pytest.mark.parametrize(("runtime_artifacts", "env_artifacts"), [("", "out"), (None, "")])
+def test_empty_artifact_path_excludes_root_run_records(
+    tmp_path: Path, config: FabricConfig, runtime_artifacts: str | None, env_artifacts: str
+) -> None:
+    config.runtime.artifacts = runtime_artifacts
+    assert config.environment is not None
+    config.environment.artifacts = env_artifacts
     ignored = load_helixignore(tmp_path, config)
-    assert ignored(Path("artifacts/relay/run-1/events.atof.jsonl"))
-    assert ignored(Path("traces/run-1/chat-123.json"))
-    assert ignored(Path("traces/run-1/otel.jsonl"))
-    assert not ignored(Path("traces/run-1/input.json"))
-    assert not ignored(Path("traces/chat-123.json"))
+    assert ignored(Path(".fabric/run/relay-config.json"))
+    assert not ignored(Path("data/catalog.json"))
+
+
+def test_helixignore_directory_rules(tmp_path: Path, config: FabricConfig) -> None:
+    (tmp_path / ".helixignore").write_text("*\n!*/\n!*.md\n!data/**\ndata/private/\n")
+    ignored = load_helixignore(tmp_path, config)
+    assert not ignored(Path("skills/SKILL.md"))
+    assert not ignored(Path("data/public/catalog.csv"))
+    assert ignored(Path("data/private/chat.md"))
+    assert ignored(Path("skills/draft.txt"))
+
+
+def test_trace_filename_can_match_an_agent_input(tmp_path: Path, config: FabricConfig) -> None:
+    config.enable_relay(
+        observability={"atif": {"enabled": True, "output_directory": ".", "filename_template": "{session_id}.json"}}
+    )
+    catalog = Path("data/catalog.json")
+    assert not load_helixignore(tmp_path, config)(catalog)
+    (tmp_path / ".helixignore").write_text("/data/*.json\n")
+    assert load_helixignore(tmp_path, config)(catalog)
 
 
 def test_helixignore_rejects_symlink(tmp_path: Path, config: FabricConfig) -> None:
