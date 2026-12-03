@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from fastapi import HTTPException, Request
 from nemo_helix_plugin.models.backends import (
+    BedrockMantleBackendConfig,
     BedrockRuntimeBackendConfig,
     GenericHTTPBackendConfig,
     ModelProviderBackendType,
@@ -60,13 +61,18 @@ async def build_provider_request(
 ) -> NextRequestInfo:
     config = provider.connection_config
     try:
+        service = "bedrock"
         if isinstance(config, GenericHTTPBackendConfig):
             endpoint = config.host_url
             region = None
         else:
-            assert isinstance(config, BedrockRuntimeBackendConfig)
-            endpoint, region = await aws_session.runtime_endpoint(config.region)
-            endpoint = config.endpoint_url or endpoint
+            if isinstance(config, BedrockMantleBackendConfig):
+                endpoint, region = await aws_session.mantle_endpoint(config.region, config.endpoint_url)
+                service = "bedrock-mantle"
+            else:
+                assert isinstance(config, BedrockRuntimeBackendConfig)
+                endpoint, region = await aws_session.runtime_endpoint(config.region)
+                endpoint = config.endpoint_url or endpoint
             trailing_uri = _encoded_request_path(request, trailing_uri)
         prepared = await build_next_request(
             request,
@@ -85,7 +91,7 @@ async def build_provider_request(
         if region is not None:
             # Unlike legacy HTTP, signed requests preserve duplicate query parameters.
             prepared.query_params = list(request.query_params.multi_items())
-            return await aws_session.sign(prepared, region)
+            return await aws_session.sign(prepared, region, service)
         return prepared
     except Exception as exc:
         if isinstance(config, GenericHTTPBackendConfig):

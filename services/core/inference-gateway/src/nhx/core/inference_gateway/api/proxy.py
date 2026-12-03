@@ -510,6 +510,8 @@ async def fetch_proxy_response(
     served_model_name: str | None = None,
     restored_model_id: str | None = None,
     upstream_context: UpstreamProviderContext | None = None,
+    *,
+    allow_streaming: bool = True,
 ) -> tuple[ResponseResult, CIMultiDict[str], int]:
     """Execute a proxied HTTP request and return the response as a ``ResponseResult``.
 
@@ -521,7 +523,9 @@ async def fetch_proxy_response(
     aiohttp decodes the upstream ``Content-Encoding`` for this middleware-aware
     path. ``Content-Type: text/event-stream`` responses remain backed by the live
     response, so the iterator **must** be fully consumed or the connection will
-    leak. Other responses are buffered and parsed as JSON.
+    leak. With ``allow_streaming=False``, all responses (including event streams)
+    are buffered to EOF and parsed as JSON; this flag does not reject SSE.
+    Other responses are always buffered and parsed as JSON.
 
     When *served_model_name* and *restored_model_id* are both supplied, upstream
     error bodies (a 4xx/5xx *status* response) have the served model name rewritten
@@ -548,7 +552,8 @@ async def fetch_proxy_response(
         status. The SUCCESS path is deliberately NOT recorded here: the caller
         (:func:`virtual_model_proxy`) runs response middleware AFTER this returns,
         which can turn a 2xx into a client-facing 4xx/5xx, so the success count
-        is finalized there against the true post-middleware client status.
+        is finalized there against the true post-middleware client status. Other
+        callers must likewise finalize returned responses after their own validation.
     """
     response: aiohttp.ClientResponse | None = None
     metric_labels = _upstream_request_labels(upstream_context)
@@ -598,7 +603,7 @@ async def fetch_proxy_response(
         status_code = response.status
         content_type = response.headers.get("content-type", "")
 
-        if "text/event-stream" in content_type:
+        if allow_streaming and "text/event-stream" in content_type:
             # Ownership of the live aiohttp response is transferred to the
             # generator for streaming responses.
             result: ResponseResult = _parse_sse_stream(response, next_request_info)

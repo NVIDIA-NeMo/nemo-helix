@@ -97,6 +97,7 @@ def _discriminate_backend_config(schema: dict[str, Any]) -> None:
     for backend_type, config_name in (
         ("generic_http", "GenericHTTPBackendConfig"),
         ("aws_bedrock_runtime", "BedrockRuntimeBackendConfig"),
+        ("aws_bedrock_mantle", "BedrockMantleBackendConfig"),
     ):
         config = [item for item in alternatives if config_name in item.get("$ref", "")]
         condition: dict[str, Any] = {"properties": {"backend_type": {"const": backend_type}}}
@@ -134,6 +135,7 @@ def update_connection_schema(schema: dict[str, Any]) -> None:
 class ModelProviderBackendType(StrEnum):
     GENERIC_HTTP = "generic_http"
     AWS_BEDROCK_RUNTIME = "aws_bedrock_runtime"
+    AWS_BEDROCK_MANTLE = "aws_bedrock_mantle"
 
 
 class GenericHTTPBackendConfig(BaseModel):
@@ -162,7 +164,7 @@ class BedrockRuntimeModelDiscovery(BaseModel):
     global_profiles: StrictBool = False
 
 
-class BedrockRuntimeBackendConfig(BaseModel):
+class _AWSBackendConfig(BaseModel):
     """AWS SDK configuration; credentials come from the gateway process credential chain."""
 
     model_config = ConfigDict(extra="forbid", json_schema_extra=connection_schema)
@@ -171,9 +173,8 @@ class BedrockRuntimeBackendConfig(BaseModel):
     endpoint_url: str | None = Field(
         default=None,
         max_length=2048,
-        description="Optional HTTPS inference endpoint. Discovery uses the normal regional Bedrock control plane.",
+        description="Optional HTTPS endpoint override.",
     )
-    model_discovery: BedrockRuntimeModelDiscovery = Field(default_factory=BedrockRuntimeModelDiscovery)
 
     @field_validator("endpoint_url")
     @classmethod
@@ -191,7 +192,28 @@ class BedrockRuntimeBackendConfig(BaseModel):
         return value
 
 
-ModelProviderBackendConfig = GenericHTTPBackendConfig | BedrockRuntimeBackendConfig
+class BedrockRuntimeBackendConfig(_AWSBackendConfig):
+    """Bedrock Runtime configuration using the gateway's AWS SDK credential chain."""
+
+    endpoint_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="Optional HTTPS inference endpoint. Discovery uses the normal regional Bedrock control plane.",
+    )
+    model_discovery: BedrockRuntimeModelDiscovery = Field(default_factory=BedrockRuntimeModelDiscovery)
+
+
+class BedrockMantleBackendConfig(_AWSBackendConfig):
+    """Bedrock Mantle configuration using the gateway's AWS SDK credential chain."""
+
+    endpoint_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="Optional HTTPS inference endpoint. Discovery uses /v1/models on this endpoint's origin.",
+    )
+
+
+ModelProviderBackendConfig = GenericHTTPBackendConfig | BedrockRuntimeBackendConfig | BedrockMantleBackendConfig
 
 
 class ModelProviderConnection(BaseModel):
@@ -216,11 +238,11 @@ class ModelProviderConnection(BaseModel):
         if value is None:
             return None
         # The sibling discriminator is authoritative, not the overlapping config fields.
-        config_type = (
-            BedrockRuntimeBackendConfig
-            if info.data.get("backend_type") == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
-            else GenericHTTPBackendConfig
-        )
+        config_type = {
+            ModelProviderBackendType.GENERIC_HTTP: GenericHTTPBackendConfig,
+            ModelProviderBackendType.AWS_BEDROCK_RUNTIME: BedrockRuntimeBackendConfig,
+            ModelProviderBackendType.AWS_BEDROCK_MANTLE: BedrockMantleBackendConfig,
+        }.get(info.data.get("backend_type"), GenericHTTPBackendConfig)
         return config_type.model_validate(value)
 
     @property
@@ -231,6 +253,12 @@ class ModelProviderConnection(BaseModel):
                 self.backend_config
                 if isinstance(self.backend_config, BedrockRuntimeBackendConfig)
                 else BedrockRuntimeBackendConfig()
+            )
+        if self.backend_type == ModelProviderBackendType.AWS_BEDROCK_MANTLE:
+            return (
+                self.backend_config
+                if isinstance(self.backend_config, BedrockMantleBackendConfig)
+                else BedrockMantleBackendConfig()
             )
         return self.http_config
 
@@ -255,7 +283,7 @@ class ModelProviderConnection(BaseModel):
 
     def validate_connection(self, *, allow_mirrors: bool = False) -> None:
         """Require a connection; only updates may submit populated compatibility mirrors."""
-        if self.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+        if self.backend_type != ModelProviderBackendType.GENERIC_HTTP:
             if self.has_legacy_connection:
                 raise ValueError("AWS backends do not accept legacy HTTP connection fields; use backend_config")
             if getattr(self, "calls_back_as_caller", False):
