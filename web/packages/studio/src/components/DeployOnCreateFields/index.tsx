@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ControlledCheckbox } from '@nemo/common/src/components/form/ControlledCheckbox';
 import type { UseControllerComponentProps } from '@nemo/common/src/types';
 import { Banner, Button, Stack } from '@nvidia/foundations-react-core';
 import type { DeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
@@ -14,13 +13,11 @@ type ControllerProps = UseControllerComponentProps['useControllerProps'];
 
 interface DeployOnCreateFieldsProps {
   deployOnCreate: DeployOnCreate;
-  /** The form's `deploy` field. */
-  deployControllerProps: ControllerProps;
   /** The form's `deploymentMode` field. */
   modeControllerProps: ControllerProps;
 }
 
-/** The "Deploy after creating" checkbox and runtime picker for a flow that creates an agent. */
+/** The runtime picker for a flow that creates an agent and then deploys it. */
 export const DeployOnCreateFields: FC<DeployOnCreateFieldsProps> = ({
   deployOnCreate: {
     modes,
@@ -31,12 +28,8 @@ export const DeployOnCreateFields: FC<DeployOnCreateFieldsProps> = ({
     isRetrying,
     retry,
   },
-  deployControllerProps,
   modeControllerProps,
 }) => {
-  const {
-    field: { value: deploy },
-  } = useController(deployControllerProps);
   const {
     field: { value: mode, onChange: setMode },
   } = useController(modeControllerProps);
@@ -51,19 +44,15 @@ export const DeployOnCreateFields: FC<DeployOnCreateFieldsProps> = ({
 
   return (
     <Stack gap="density-md">
-      <ControlledCheckbox
-        useControllerProps={deployControllerProps}
-        slotLabel="Deploy after creating"
-      />
-      {deploy && modes.length > 1 ? (
+      {modes.length > 1 ? (
         <DeploymentModeSelect
           useControllerProps={modeControllerProps}
           modes={modes}
           loading={isLoading}
         />
       ) : null}
-      {deploy && needsImageBuild(mode) ? <ImageBuildFirstNotice mode={mode} /> : null}
-      {deploy && discoveryError ? (
+      {needsImageBuild(mode) ? <ImageBuildFirstNotice mode={mode} /> : null}
+      {discoveryError ? (
         <Banner
           kind="inline"
           status="error"
@@ -73,8 +62,8 @@ export const DeployOnCreateFields: FC<DeployOnCreateFieldsProps> = ({
             </Button>
           }
         >
-          Could not load the available runtimes: {discoveryError}. Retry, or uncheck &quot;Deploy
-          after creating&quot; to create the agent without deploying it.
+          Could not load the available runtimes: {discoveryError}. The agent will be created without
+          being deployed. Retry to deploy it.
         </Banner>
       ) : null}
     </Stack>
