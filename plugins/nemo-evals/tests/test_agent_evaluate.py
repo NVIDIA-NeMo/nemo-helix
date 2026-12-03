@@ -3390,7 +3390,7 @@ def test_bundle_failure_attempts_summary_and_preserves_the_original_error(
 def test_summary_failure_preserves_the_run_outcome_publication_and_cleanup(
     tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture, failed: bool
 ) -> None:
-    """Keep summary-copy failure nonfatal and complete publication and snapshot cleanup once."""
+    """Keep summary-copy failure nonfatal and complete publication, and snapshot cleanup once the run succeeds."""
     ctx = _job_context(tmp_path)
     evaluator = _FakeEvaluator(failed=failed)
     run = mocker.spy(evaluator, "run_sync")
@@ -3433,7 +3433,11 @@ def test_summary_failure_preserves_the_run_outcome_publication_and_cleanup(
     run.assert_called_once()
     persist.assert_called_once()
     publish.assert_called_once()
-    discard.assert_called_once_with(spec.target, client)
+    if failed:
+        # The job ends in error, and a rerun stages the agent's files from the snapshot again.
+        discard.assert_not_called()
+    else:
+        discard.assert_called_once_with(spec.target, client)
 
 
 @pytest.mark.parametrize("failed_step", ["publish", "client"])
