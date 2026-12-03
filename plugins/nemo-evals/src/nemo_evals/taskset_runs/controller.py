@@ -284,15 +284,18 @@ class _RunState:
     run: TasksetRunEntity
     creator: str
     members: list[TasksetRunMemberEntity]
+    store: TasksetRunStore
     plan: TasksetRunPlan | None = None
     cap: int | None = 0
     no_grant: bool = True  # stopping, finalizing, plan unavailable, or an error: the grant phase skips the run
     missing: set[str] = field(default_factory=set)  # intents whose Job read 404 this cycle: granting retries them
     matched: set[str] = field(default_factory=set)  # members whose running Job read as theirs (job_id) this pass
     action: str = "waiting"
-    # A step failed or lost a race this cycle, so ``members`` may not be what is stored: the snapshot is counted
-    # from a fresh listing instead.
-    stale: bool = False
+    # A member write raised this cycle. It may have been stored anyway (a lost reply) or have lost to another
+    # write, so ``members`` is no longer known to be what is stored and this cycle's snapshot is withheld; the next
+    # cycle lists the members again. Every other failure leaves ``members`` exactly as stored, because each
+    # successful write is applied to them at once.
+    members_unconfirmed: bool = False
 
     def tally(self) -> RunTally:
         held = sum(holds_slot(m) for m in self.members)
@@ -304,6 +307,19 @@ class _RunState:
     def replace(self, member: TasksetRunMemberEntity) -> TasksetRunMemberEntity:
         self.members = [member if m.task_index == member.task_index else m for m in self.members]
         return member
+
+    async def update_member(self, member: TasksetRunMemberEntity, **changes: object) -> TasksetRunMemberEntity:
+        """Write ``changes`` to ``member`` and apply the stored result to ``members`` at once.
+
+        Every member write of a cycle goes through here (``register_member`` takes the state as its
+        ``MemberWrites``), so ``members`` is what is stored unless a write raised.
+        """
+        try:
+            written = await self.store.update_member(member, **changes)
+        except Exception:
+            self.members_unconfirmed = True
+            raise
+        return self.replace(written)
 
 
 @dataclass
@@ -558,17 +574,17 @@ class TasksetRunReconciler:
     async def _settle(self, run: TasksetRunEntity, now: datetime, breaker: JobsBreaker) -> _RunState:
         """Settle one run. Raises only when its members can't all be listed; every other exit reports a tally."""
         members = await self.store.list_all_members(run)
-        state = _RunState(run=run, creator=run.created_by or DEVELOPMENT_CALLER, members=members)
+        state = _RunState(run=run, creator=run.created_by or DEVELOPMENT_CALLER, members=members, store=self.store)
         try:
             await self._settle_run(state, now, breaker)
         except MemberListingIncompleteError:
             raise
         except NemoEntityConflictError:
             logger.debug("Run %s changed during the pass; next pass re-reads it", run.name)
-            state.no_grant, state.action, state.stale = True, "conflict", True
+            state.no_grant, state.action = True, "conflict"
         except Exception as exc:
             logger.exception("Run %s/%s: settling failed; no grants this cycle", run.workspace, run.name)
-            state.no_grant, state.action, state.stale = True, f"error: {type(exc).__name__}", True
+            state.no_grant, state.action = True, f"error: {type(exc).__name__}"
         return state
 
     async def _settle_run(self, state: _RunState, now: datetime, breaker: JobsBreaker) -> None:
@@ -613,9 +629,13 @@ class TasksetRunReconciler:
         for index in range(len(plan.spec.tasks)):
             if index in have:
                 continue
-            created = await self.store.create_member(
-                state.run, index, plan.spec.tasks[index].id, planned_trials=_planned_trials(plan), phase=phase
-            )
+            try:
+                created = await self.store.create_member(
+                    state.run, index, plan.spec.tasks[index].id, planned_trials=_planned_trials(plan), phase=phase
+                )
+            except Exception:
+                state.members_unconfirmed = True  # it may have been created: no snapshot of a partial listing
+                raise
             if created is None:
                 raise MemberListingIncompleteError(
                     f"run {state.run.name}: member task-{index} exists but wasn't listed"
@@ -670,7 +690,7 @@ class TasksetRunReconciler:
                     member.name,
                     f"overdue, {why}" if overdue else why,
                 )
-            state.replace(await self.store.update_member(member, phase=MemberPhase.IMAGE_READY, agent_layer=image))
+            await state.update_member(member, phase=MemberPhase.IMAGE_READY, agent_layer=image)
 
     async def _read_jobs(
         self,
@@ -751,16 +771,16 @@ class TasksetRunReconciler:
         if job is None:
             state.missing.add(member.name)  # pending; the grant phase retries the create, a stop may settle it
         elif found == "ours":
-            registered = await self.store.update_member(
+            registered = await state.update_member(
                 member, phase=MemberPhase.REGISTERED, job_id=job.id, job_status=job.status
             )
-            return state.replace(registered), job
+            return registered, job
         elif found == "foreign":
             error = f"job_name_conflict: Job {request.name} exists and runs something else"
-            return state.replace(await self.store.update_member(member, phase=_member_phase(stop), error=error)), None
+            return await state.update_member(member, phase=_member_phase(stop), error=error), None
         elif past_grace(member.create_sent_at, now, self.grace):  # stepless
             error = f"job_name_conflict: Job {request.name} was saved without its first step and will never run"
-            return state.replace(await self.store.update_member(member, phase=_member_phase(stop), error=error)), None
+            return await state.update_member(member, phase=_member_phase(stop), error=error), None
         return member, None
 
     async def _settle_registered(
@@ -789,39 +809,35 @@ class TasksetRunReconciler:
             return  # keeps its slot and its last job_status
         if job is None:
             phase = MemberPhase.CANCELLED if stop is TasksetRunPhase.CANCELLED else MemberPhase.FAILED
-            state.replace(await self.store.update_member(member, phase=phase, error="job_missing"))
+            await state.update_member(member, phase=phase, error="job_missing")
         elif status not in TERMINAL_JOB_STATUSES:
             state.matched.add(member.name)
             counts = _trial_counts(job) or member.trial_counts
             if job.status != member.job_status or counts != member.trial_counts:
-                state.replace(await self.store.update_member(member, job_status=job.status, trial_counts=counts))
+                await state.update_member(member, job_status=job.status, trial_counts=counts)
         elif result is not None and result.job != member.job_id:
             # The name changed hands between the two reads; the next read sees the other id and settles it.
             logger.info("Run %s: Job %s was replaced before its result was read", state.run.name, member.task_job)
         elif result is not None:
-            state.replace(
-                await self.store.update_member(
-                    member,
-                    phase=MemberPhase.SUCCEEDED,
-                    bundle_ref=result.artifact_url,
-                    job_status=job.status,
-                    publication=_publication(job),
-                    trial_counts=_trial_counts(job) or member.trial_counts,
-                )
+            await state.update_member(
+                member,
+                phase=MemberPhase.SUCCEEDED,
+                bundle_ref=result.artifact_url,
+                job_status=job.status,
+                publication=_publication(job),
+                trial_counts=_trial_counts(job) or member.trial_counts,
             )
         else:
             assert status is not None
             error = {"completed": "no_result", "cancelled": "job_cancelled"}.get(status) or _job_error(job)
             # A cancelled or expired task may have published before its Job ended (AC 9 issue 19): record it too.
-            state.replace(
-                await self.store.update_member(
-                    member,
-                    phase=_ended_phase(stop, status),
-                    error=error,
-                    job_status=job.status,
-                    publication=_publication(job),
-                    trial_counts=_trial_counts(job) or member.trial_counts,
-                )
+            await state.update_member(
+                member,
+                phase=_ended_phase(stop, status),
+                error=error,
+                job_status=job.status,
+                publication=_publication(job),
+                trial_counts=_trial_counts(job) or member.trial_counts,
             )
 
     async def _stop(self, state: _RunState, jobs: RunJobs, now: datetime, stop: TasksetRunPhase) -> None:
@@ -841,10 +857,10 @@ class TasksetRunReconciler:
         reason = "run cancelled" if stop is TasksetRunPhase.CANCELLED else "execution deadline passed"
         for member in _rotated([m for m in state.members if not _settled(m)], self._cycle):
             if _waiting(member):
-                state.replace(await self.store.update_member(member, phase=phase, error=f"{reason}{NOT_STARTED}"))
+                await state.update_member(member, phase=phase, error=f"{reason}{NOT_STARTED}")
             elif member.phase is MemberPhase.IMAGE_READY:  # an intent: its Job wasn't proven ours this pass
                 if member.name in state.missing and past_grace(member.create_sent_at, now, self.grace):
-                    state.replace(await self.store.update_member(member, phase=phase, error=f"{reason}; no Job"))
+                    await state.update_member(member, phase=phase, error=f"{reason}; no Job")
                 elif forced:
                     await self._force_settle(state, member, phase, f"{reason}; its create's outcome is unknown")
             else:
@@ -890,7 +906,7 @@ class TasksetRunReconciler:
         )
         # Counted first: a write that commits and then errors must not drop the Job from the count.
         self._add_stuck(state, member)
-        state.replace(await self.store.update_member(member, phase=phase, error=error))
+        await state.update_member(member, phase=phase, error=error)
 
     def _add_stuck(self, state: _RunState, member: TasksetRunMemberEntity) -> None:
         """Count ``member``'s Job until it ends; call before the member's settle is written."""
@@ -927,13 +943,13 @@ class TasksetRunReconciler:
             jobs = GuardedRunJobs(inner, breaker)
             for member in _rotated([m for m in state.members if not _settled(m)], self._cycle):
                 if _waiting(member):
-                    state.replace(await self.store.update_member(member, phase=phase, error=error))
+                    await state.update_member(member, phase=phase, error=error)
                 elif member.phase is MemberPhase.IMAGE_READY:
                     logger.warning(
                         "Run %s: intent %s settled without a Job read; never cancelled", run.name, member.task_job
                     )
                     self._add_stuck(state, member)
-                    state.replace(await self.store.update_member(member, phase=phase, error=error))
+                    await state.update_member(member, phase=phase, error=error)
                 else:
                     await self._settle_unreadable_registered(state, member, jobs, phase, error, forced)
         if all(_settled(m) for m in state.members):
@@ -965,24 +981,22 @@ class TasksetRunReconciler:
             logger.debug("Run %s: reading Job %s failed: %s", state.run.name, member.task_job, exc)
         else:
             if job is None:
-                state.replace(await self.store.update_member(member, phase=phase, error=f"{error}; job_missing"))
+                await state.update_member(member, phase=phase, error=f"{error}; job_missing")
                 return
             if _status(job) in TERMINAL_JOB_STATUSES:
                 ended = f"{error}; its Job ended {_status(job)}"
-                state.replace(
-                    await self.store.update_member(
-                        member,
-                        phase=phase,
-                        error=ended,
-                        job_status=job.status,
-                        publication=_publication(job),
-                        trial_counts=_trial_counts(job) or member.trial_counts,
-                    )
+                await state.update_member(
+                    member,
+                    phase=phase,
+                    error=ended,
+                    job_status=job.status,
+                    publication=_publication(job),
+                    trial_counts=_trial_counts(job) or member.trial_counts,
                 )
                 return
             state.matched.add(member.name)
             if job.status != member.job_status:
-                member = state.replace(await self.store.update_member(member, job_status=job.status))
+                member = await state.update_member(member, job_status=job.status)
         await self._cancel(state, member, jobs, phase, error, forced=forced)
 
     async def _refresh_stuck(self, breaker: JobsBreaker) -> None:
@@ -1108,15 +1122,13 @@ class TasksetRunReconciler:
                 if now >= _utc(state.run.execution_deadline_at):
                     state.no_grant = True
                     return True
-            outcome, written = await register_member(
-                member, state.run, state.plan, jobs, self.store, now=now, grace=self.grace
-            )
-            state.replace(written)
+            # The state takes the member writes, so each one is in ``state.members`` as soon as it is stored.
+            outcome, _ = await register_member(member, state.run, state.plan, jobs, state, now=now, grace=self.grace)
             if outcome is Registration.REGISTERED:
                 report.created += 1
         except Exception:
             logger.exception("Run %s/%s: registering %s failed", state.run.workspace, state.run.name, member.name)
-            state.no_grant = state.stale = True
+            state.no_grant = True
             return True
         return outcome is not Registration.AMBIGUOUS
 
@@ -1125,12 +1137,18 @@ class TasksetRunReconciler:
 
         Counted from the members the cycle already holds, as the settle and grant phases last wrote them: no
         member is read for it, and a run whose counts didn't change gets no write. Skipped for a run that ended
-        this cycle (its final snapshot went with its phase) and one without members. A run whose settling or
-        registration raised this cycle (``stale``) may hold members that differ from what is stored, so its
-        members are listed again first: one extra list for that run, so a run whose finalization keeps failing
-        still shows the tasks that settled. A write that fails or loses to a cancel request is only logged: the
-        next cycle re-reads the run and its members and stores the snapshot then, so a snapshot is at most one
-        cycle behind the members while the controller runs. A stored snapshot's ``changed_at`` is this
+        this cycle (its final snapshot went with its phase) and one without members.
+
+        Two more runs get none this cycle, because their members aren't known to be the whole stored set:
+
+        - one whose member write raised (``members_unconfirmed``): the write may have been stored anyway. A
+          failure anywhere else (a Jobs call, the bundle Job, the run's own write) leaves the members as
+          stored, so a run whose finalization keeps failing still shows the tasks that settled;
+        - one with no snapshot yet whose plan wasn't read this cycle: its members may be fewer than its tasks
+          (a creation that failed partway), and a first snapshot of them would read as a smaller run.
+
+        A write that fails or loses to a cancel request is only logged. In each of these cases the next cycle
+        re-reads the run and its members and stores the snapshot then. A stored snapshot's ``changed_at`` is this
         cycle's time, and stays until its counts change again. A shutdown requested meanwhile sends no further
         write: the next process stores the rest in its first cycle.
         """
@@ -1141,12 +1159,10 @@ class TasksetRunReconciler:
             async with limit:
                 if self._stop_requested():
                     return False
+                progress = progress_snapshot(state.members, stored=state.run.progress, now=now)
+                if progress is None or progress == state.run.progress:
+                    return False
                 try:
-                    if state.stale:
-                        state.members = await self.store.list_all_members(state.run)
-                    progress = progress_snapshot(state.members, stored=state.run.progress, now=now)
-                    if progress is None or progress == state.run.progress:
-                        return False
                     state.run = await self.store.write_progress(state.run, progress)
                 except NemoEntityConflictError:
                     logger.debug("Run %s changed before its progress was stored; next cycle stores it", state.run.name)
@@ -1161,8 +1177,14 @@ class TasksetRunReconciler:
                     return False
             return True
 
-        open_runs = [state for state in states if state.run.phase not in TERMINAL_RUN_PHASES]
-        return sum(await asyncio.gather(*(write(state) for state in open_runs)))
+        due = [
+            state
+            for state in states
+            if state.run.phase not in TERMINAL_RUN_PHASES
+            and not state.members_unconfirmed
+            and (state.run.progress is not None or state.plan is not None)
+        ]
+        return sum(await asyncio.gather(*(write(state) for state in due)))
 
     def _report(
         self,
@@ -1320,7 +1342,7 @@ async def _finish(
     result_state: ResultState,
     *,
     error: str | None = None,
-    progress: TasksetRunProgress | None = None,
+    progress: TasksetRunProgress | None,
 ) -> TasksetRunEntity:
     """End the run: stamp its Intake Evaluation (when it publishes), then write its final state and ``progress``,
     its final snapshot, in one write. Returns the run as written.
@@ -1348,7 +1370,7 @@ async def _miss_finalization(
     *,
     ending: TasksetRunPhase,
     error: str | None,
-    progress: TasksetRunProgress | None = None,
+    progress: TasksetRunProgress | None,
 ) -> PassOutcome:
     """Past the finalization deadline without a saved result: cancel the bundle Job and fail the result.
 

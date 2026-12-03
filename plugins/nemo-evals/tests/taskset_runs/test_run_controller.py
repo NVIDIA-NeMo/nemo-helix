@@ -688,6 +688,8 @@ async def test_a_cancel_between_the_stamp_and_the_state_write_leaves_the_evaluat
     await harness.cycle()
     run = await harness.run(run)
     assert run.phase is TasksetRunPhase.EXPIRED and run.cancel_requested_at is not None
+    # The refused write carried the final snapshot too; the one that won carries it with the phase.
+    assert run.progress is not None and set(run.progress.members) == {MemberPhase.EXPIRED}
     assert [patch.status for _, patch in fake_evaluations.patches] == ["expired", "expired"]
     evaluation = fake_evaluations.evaluations[run.name]
     assert evaluation.status == run.phase.value and evaluation.metadata[RESULT_STATE_KEY] == run.result_state.value
@@ -2422,6 +2424,34 @@ async def ends_past_finalization(harness, harbor_plan, jobs) -> TasksetRunEntity
     return run
 
 
+async def ends_with_every_bundle_attempt_failed(harness, harbor_plan, jobs) -> TasksetRunEntity:
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish_all()
+    await harness.cycle()
+    for attempt in (1, 2, 3):
+        await harness.cycle()
+        jobs.finish(f"{run.name}-bundle-{attempt}", "error")
+    await harness.cycle()
+    return run
+
+
+async def ends_on_a_result_saved_before_the_deadline(harness, harbor_plan, jobs) -> TasksetRunEntity:
+    """The result record is saved but the run's write fails; past the finalization deadline the record is found."""
+    run = await stopped_with_one_finished(harness, harbor_plan, jobs, "expired")
+    jobs.finish(f"{run.name}-bundle-1", "completed")
+    real = harness.store.set_state
+
+    async def lost(*args, **kwargs):
+        raise RuntimeError("the run's write failed")
+
+    harness.store.set_state = lost
+    await harness.cycle()
+    harness.store.set_state = real
+    await harness.cycle(at=AFTER_FINALIZATION)
+    return run
+
+
 @pytest.mark.parametrize("earlier_snapshots_fail", [False, True])
 @pytest.mark.parametrize(
     "ends,phase,result_state",
@@ -2432,6 +2462,8 @@ async def ends_past_finalization(harness, harbor_plan, jobs) -> TasksetRunEntity
         (ends_expired_in_the_queue, "expired", ResultState.NONE),
         (ends_unreadable, "failed", ResultState.NONE),
         (ends_past_finalization, "expired", ResultState.FAILED),
+        (ends_with_every_bundle_attempt_failed, "completed", ResultState.FAILED),
+        (ends_on_a_result_saved_before_the_deadline, "expired", ResultState.READY),
     ],
 )
 async def test_the_final_snapshot_is_written_with_the_terminal_phase(
@@ -2562,19 +2594,54 @@ async def test_a_crash_between_the_member_writes_and_the_snapshot_recovers_witho
     assert progress.tasks == 2 and progress.members == {MemberPhase.REGISTERED: 2}  # counted once, not added to
 
 
-async def test_a_snapshot_is_stored_while_the_plan_is_unavailable(harness, store, harbor_plan, monkeypatch):
-    """A Files outage stops the run's settling, not its snapshot: it is counted from the members just listed."""
+async def test_a_failed_snapshot_write_is_caught_up_while_the_plan_is_unavailable(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """A Files outage stops the run's settling, not its snapshot: the run already has one, so its listed members
+    are known to be all of its tasks, and the counts a failed write left behind are stored."""
     run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
     real = store.write_progress
     monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
-    await harness.cycle()
+    await harness.cycle()  # the member's new Job status is stored; its snapshot is not
     monkeypatch.setattr(store, "write_progress", real)
     harness.plan_errors[run.name] = RuntimeError("Files is down")
 
     report = await harness.cycle()
 
     assert report.progress_writes == 1
-    assert (await stored_progress(harness, run)).members == {MemberPhase.REGISTERED: 2}
+    assert (await stored_progress(harness, run)).task_jobs == {HelixJobStatus.ACTIVE: 1, HelixJobStatus.CREATED: 1}
+
+
+async def test_members_created_only_partway_are_never_stored_as_a_smaller_run(
+    harness, store, harbor_plan, monkeypatch, run_writes
+):
+    """The second of three member creates fails, then Files goes down. The run has one member and no snapshot;
+    without its plan nothing says one member isn't all of it, so it stays without one until the plan is read."""
+    run = await harness.submit(sized(harbor_plan, 3), name="run-a")
+    real = store.create_member
+    creates = 0
+
+    async def fail_the_second(*args, **kwargs):
+        nonlocal creates
+        creates += 1
+        if creates == 2:
+            raise RuntimeError("the Entity Store dropped the request")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "create_member", fail_the_second)
+    report = await harness.cycle()
+    assert len(await harness.members(run)) == 1
+    assert report.progress_writes == 0 and (await harness.run(run)).progress is None
+
+    harness.plan_errors[run.name] = RuntimeError("Files is down")
+    report = await harness.cycle()
+    assert report.progress_writes == 0 and (await harness.run(run)).progress is None and not run_writes
+
+    del harness.plan_errors[run.name]
+    await harness.cycle()
+    assert (await stored_progress(harness, run)).tasks == 3
 
 
 async def test_a_shutdown_stores_no_snapshot_and_the_next_process_does(entity_store, store, jobs, harbor_plan):
@@ -2644,25 +2711,188 @@ async def test_a_shutdown_during_the_snapshot_writes_sends_no_more_of_them(
         await stored_progress(harness, run)
 
 
+@pytest.mark.parametrize("failing", ["create", "get"])
 async def test_a_run_whose_finalization_keeps_failing_still_shows_the_tasks_that_settled(
-    harness, harbor_plan, jobs, run_writes
+    harness, harbor_plan, jobs, run_writes, failing
 ):
-    """The bundle Job's create fails every cycle after both tasks succeeded. Settling raised, so the cycle's
-    members are listed again and the snapshot is counted from that listing instead of being skipped."""
+    """The bundle Job's lookup or create fails every cycle after both tasks succeeded. Every member write
+    succeeded, so the members in hand are what is stored: the snapshot is counted from them, with no second list."""
     run = await harness.submit(harbor_plan, name="run-a")
     await harness.cycle()
     jobs.finish_all()
-    jobs.script("create", *[RuntimeError("Jobs is down")] * 3)
+    jobs.script(failing, *[RuntimeError("Jobs is down")] * 3)
     member_lists = AsyncMock(wraps=harness.store.list_all_members)
     harness.store.list_all_members = member_lists
 
     report = await harness.cycle()
 
-    assert member_lists.await_count == 2  # the cycle's own list, and one more because settling raised
+    assert member_lists.await_count == 1  # the cycle's own list: none is made for the snapshot
     assert await harness.phases(run) == ["succeeded", "succeeded"]
     assert (await harness.run(run)).phase is TasksetRunPhase.RUNNING
     assert report.progress_writes == 1
     assert (await stored_progress(harness, run)).members == {MemberPhase.SUCCEEDED: 2}
 
-    written = len(run_writes)
+    written, listed = len(run_writes), member_lists.await_count
     assert (await harness.cycle()).progress_writes == 0 and len(run_writes) == written  # still failing: unchanged
+    assert member_lists.await_count == listed + 1
+
+
+async def test_a_terminal_write_that_fails_still_leaves_the_settled_counts(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Both tasks failed and the write that ends the run is refused outright. The members were written, so the
+    snapshot is stored on the open run; the next cycle ends the run with the same counts."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish_all("error")
+    real = store.set_state
+    monkeypatch.setattr(store, "set_state", AsyncMock(side_effect=RuntimeError("the run's write failed")))
+
+    report = await harness.cycle()
+
+    stored = await harness.run(run)
+    assert stored.phase is TasksetRunPhase.RUNNING and report.progress_writes == 1
+    settled = await stored_progress(harness, run)
+    assert settled.members == {MemberPhase.FAILED: 2}
+
+    monkeypatch.setattr(store, "set_state", real)
+    await harness.cycle()
+    ended = await harness.run(run)
+    assert ended.phase is TasksetRunPhase.FAILED and ended.progress == settled  # the same counts and stamp
+
+
+async def test_a_terminal_write_whose_reply_was_lost_is_not_overwritten_by_the_snapshot_write(
+    harness, store, harbor_plan, jobs, monkeypatch, run_writes
+):
+    """The write that ends the run is stored but its reply is lost, so the cycle still holds the open run. Its
+    snapshot write carries that old version and is refused: the ended run and its final snapshot stay as written."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish_all("error")
+    real = store.set_state
+
+    async def commit_then_lose_the_reply(*args, **kwargs):
+        await real(*args, **kwargs)
+        raise httpx.ReadTimeout("reply lost")
+
+    monkeypatch.setattr(store, "set_state", commit_then_lose_the_reply)
+    report = await harness.cycle()
+
+    stored = await harness.run(run)
+    assert stored.phase is TasksetRunPhase.FAILED and report.progress_writes == 0
+    assert (await stored_progress(harness, run)).members == {MemberPhase.FAILED: 2}
+    assert [write.phase.value for write in run_writes[-2:]] == ["failed", "running"]  # stored, then refused
+    monkeypatch.setattr(store, "set_state", real)
+    await harness.cycle()
+    assert (await harness.run(run)).db_version == stored.db_version
+
+
+def fail_one_member_write(store, monkeypatch, *, when: Callable[[TasksetRunMemberEntity], bool], error, stored):
+    """The first member write ``when`` selects raises ``error``, after being stored when ``stored`` is set."""
+    real = store.update_member
+    failed = False
+
+    async def update_member(member, **changes):
+        nonlocal failed
+        if failed or not when(member):
+            return await real(member, **changes)
+        failed = True
+        if stored:
+            await real(member, **changes)
+        raise error
+
+    monkeypatch.setattr(store, "update_member", update_member)
+
+
+MEMBER_WRITE_FAILURES = [
+    pytest.param(RuntimeError("not stored"), False, id="not-stored"),
+    pytest.param(httpx.ReadTimeout("reply lost"), True, id="stored-reply-lost"),
+    pytest.param(NemoEntityConflictError("lost to another write"), False, id="conflict"),
+]
+
+
+@pytest.mark.parametrize("error,stored", MEMBER_WRITE_FAILURES)
+async def test_a_member_write_that_fails_mid_settle_withholds_that_cycles_snapshot(
+    harness, store, harbor_plan, jobs, monkeypatch, run_writes, error, stored
+):
+    """Three tasks' Jobs completed; the second member's write raises. Whether it was stored isn't known, so the
+    members in hand may be behind the store: no snapshot is counted from them, and none is listed for it."""
+    run = await harness.submit(sized(harbor_plan, 3), name="run-a")
+    await harness.cycle()
+    before = (await harness.run(run)).progress
+    jobs.finish_all()
+    fail_one_member_write(store, monkeypatch, when=lambda m: m.task_index == 1, error=error, stored=stored)
+    written = len(run_writes)
+    member_lists = AsyncMock(wraps=harness.store.list_all_members)
+    harness.store.list_all_members = member_lists
+
+    report = await harness.cycle()
+
+    assert member_lists.await_count == 1
+    assert report.progress_writes == 0 and len(run_writes) == written  # not even attempted
+    assert (await harness.run(run)).progress == before
+    assert (await harness.phases(run))[1] == ("succeeded" if stored else "registered")
+
+    assert (await harness.cycle()).progress_writes == 1  # the next cycle lists the members again
+    assert (await stored_progress(harness, run)).members == {MemberPhase.SUCCEEDED: 3}
+
+
+async def test_a_failed_member_write_withholds_only_its_own_runs_snapshot(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    failing = await harness.submit(harbor_plan, name="run-a")
+    other = await harness.submit(harbor_plan, name="run-b")
+    await harness.cycle()
+    before = (await harness.run(failing)).progress
+    jobs.finish(task(failing, 0), "active")
+    jobs.finish(task(other, 0), "active")
+    fail_one_member_write(
+        store,
+        monkeypatch,
+        when=lambda m: m.task_job == task(failing, 0),
+        error=RuntimeError("write failed"),
+        stored=True,
+    )
+
+    report = await harness.cycle()
+
+    assert report.progress_writes == 1
+    assert (await harness.run(failing)).progress == before
+    assert (await stored_progress(harness, other)).task_jobs == {HelixJobStatus.ACTIVE: 1, HelixJobStatus.CREATED: 1}
+    assert (await harness.cycle()).progress_writes == 1
+    await stored_progress(harness, failing)
+
+
+async def test_a_settle_that_fails_after_a_member_was_written_still_counts_that_member(
+    harness, harbor_plan, jobs, monkeypatch
+):
+    """Task 0 settles, then building task 1's Job request raises. That isn't a member write, so the snapshot
+    counts the member that was just written."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    jobs.script("create", None, timeout())  # task 1's create is left pending: an intent
+    await harness.cycle()
+    assert await harness.phases(run) == ["registered", "image_ready"]
+    jobs.finish(task(run, 0), "completed")
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("the Job request can't be built")
+
+    monkeypatch.setattr(controller_module, "task_job_request", broken)
+    report = await harness.cycle()
+
+    assert report.progress_writes == 1
+    assert (await stored_progress(harness, run)).members == {MemberPhase.SUCCEEDED: 1, MemberPhase.IMAGE_READY: 1}
+
+
+async def test_a_run_that_ends_before_it_has_members_keeps_no_snapshot(harness, harbor_plan, run_writes):
+    """Its plan is unreadable on its first pass, so no member is ever created: it ends failed with no progress,
+    never a snapshot of zero tasks."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    harness.plan_errors[run.name] = PlanDigestMismatchError("ref", "a", "b")
+
+    await harness.cycle()
+
+    stored = await harness.run(run)
+    assert stored.phase is TasksetRunPhase.FAILED and stored.progress is None
+    assert not await harness.members(run)
+    assert [(write.phase.value, write.progress) for write in run_writes] == [("failed", None)]
