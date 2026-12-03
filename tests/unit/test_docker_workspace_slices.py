@@ -197,13 +197,9 @@ def test_ngc_notebook_is_replaced_before_system_copy_cleanup() -> None:
 
 def test_safe_synthesizer_generation_stack_uses_patched_upstream_release() -> None:
     project = _load_pyproject(ROOT / "plugins/nemo-safe-synthesizer/pyproject.toml")
-    assert "nemo-safe-synthesizer>=0.2.0" in project["project"]["dependencies"]
+    assert "nemo-safe-synthesizer>=0.2.1" in project["project"]["dependencies"]
     dockerfile = ROOT / "docker/Dockerfile.nhx-safe-synthesizer-tasks"
-    source = _load_pyproject(ROOT / "pyproject.toml")["tool"]["uv"]["sources"]["nemo-safe-synthesizer"]
-    assert f"ARG SAFE_SYNTHESIZER_REV={source['rev']}\n" in dockerfile.read_text()
-    assert (
-        f"nemo-safe-synthesizer[engine,cu129] @ git+{source['git']}@${{SAFE_SYNTHESIZER_REV}}" in dockerfile.read_text()
-    )
+    assert "nemo-safe-synthesizer[engine,cu129]==0.2.1" in dockerfile.read_text()
     assert "--no-install-package nemo-safe-synthesizer " in dockerfile.read_text()
     constraints = ROOT / "plugins/nemo-safe-synthesizer/constraints.txt"
     assert _package_specs(constraints, "gliner2") == ["gliner2==2.1.0"]

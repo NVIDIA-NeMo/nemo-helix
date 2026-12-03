@@ -38,7 +38,7 @@ botocore>=1.40.46,<1.40.62
 opacus==1.5.4
 transformers==5.19.0
 
-# Match the NSS 0.2 training stack, retaining Helix's Accelerate and
+# Match the NSS 0.2.1 training stack, retaining Helix's Accelerate and
 # safetensors floors. Keep datasets platform-resolvable, as upstream locks
 # different 5.x versions on amd64 and arm64.
 datasets>=5.0.1,<6
