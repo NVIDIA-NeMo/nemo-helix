@@ -43,12 +43,21 @@ export type LoadFilePreview = (
   signal: AbortSignal
 ) => Promise<FilePreview | null>;
 
+export interface FilesetFileSectionUpload {
+  /** Where an uploaded file goes, such as `train/${fileName}`. `assignFiles` must place it in this section. */
+  destinationPath: (fileName: string) => string;
+  acceptedFileExtensions?: readonly string[];
+  /** False hides the upload once the section has a file. */
+  multiple?: boolean;
+}
+
 export interface FilesetFileSection {
   id: string;
   label: string;
   required: boolean;
   showSampleCount?: boolean;
   emptyMessage?: ReactNode;
+  upload?: FilesetFileSectionUpload;
 }
 
 export type AssignFilesetFiles = (

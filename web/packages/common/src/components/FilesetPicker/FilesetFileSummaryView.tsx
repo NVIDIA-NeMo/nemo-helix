@@ -4,15 +4,18 @@
 import {
   getFilesetFilesQueryKey,
   type ListFilesetFiles,
+  type UploadFilesetFile,
 } from '@nemo/common/src/api/filesets/filesetPages';
 import { FilesetFilePreviewPanel } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewPanel';
 import { FilesetFileSummaryRow } from '@nemo/common/src/components/FilesetPicker/FilesetFileSummaryRow';
+import { FilesetSectionUploader } from '@nemo/common/src/components/FilesetPicker/FilesetSectionUploader';
 import type {
   AssignFilesetFiles,
   FilesetFileSection,
   LoadFilePreview,
 } from '@nemo/common/src/components/FilesetPicker/types';
-import { Text } from '@nvidia/foundations-react-core';
+import { Add } from '@nemo/icons/icons';
+import { Button, Text } from '@nvidia/foundations-react-core';
 import { useQuery } from '@tanstack/react-query';
 import { type FC, type ReactNode, useState } from 'react';
 
@@ -23,12 +26,21 @@ export interface FilesetFileSummaryViewProps {
   assignFiles: AssignFilesetFiles;
   listFilesetFiles: ListFilesetFiles;
   loadContent: LoadFilePreview;
+  /** Offers uploads in sections with `upload`. Pass it only for local filesets. */
+  uploadFile?: UploadFilesetFile;
+  onUploadingChange?: (uploading: boolean) => void;
 }
 
 interface PreviewSelection {
   workspace: string;
   filesetName: string;
   path: string;
+}
+
+interface UploadSelection {
+  workspace: string;
+  filesetName: string;
+  sectionId: string;
 }
 
 const rowClassName = 'flex min-h-10 items-center px-3 text-secondary';
@@ -57,11 +69,19 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   assignFiles,
   listFilesetFiles,
   loadContent,
+  uploadFile,
+  onUploadingChange,
 }) => {
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  const [openUpload, setOpenUpload] = useState<UploadSelection | null>(null);
+  const [uploading, setUploading] = useState(false);
   let previewPath: string | null = null;
   if (preview?.workspace === workspace && preview.filesetName === filesetName) {
     previewPath = preview.path;
+  }
+  let openUploadSectionId: string | null = null;
+  if (openUpload?.workspace === workspace && openUpload.filesetName === filesetName) {
+    openUploadSectionId = openUpload.sectionId;
   }
   const listing = useQuery({
     queryKey: getFilesetFilesQueryKey(workspace, filesetName),
@@ -89,6 +109,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   }
 
   const filesBySection = assignFiles(listing.data.data);
+  const existingPaths = new Set(listing.data.data.map((file) => file.path));
 
   return (
     <>
@@ -96,6 +117,11 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
         {sections.map((section) => {
           const files = filesBySection[section.id] ?? [];
           const empty = files.length === 0 ? emptyMessage(section) : null;
+          const sectionUpload = section.upload;
+          const canUpload =
+            uploadFile !== undefined &&
+            sectionUpload !== undefined &&
+            (sectionUpload.multiple !== false || files.length === 0);
           return (
             <section key={section.id} className="border-b border-base last:border-b-0">
               <Text kind="label/regular/md" className={rowClassName}>
@@ -120,6 +146,33 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
                     />
                   ))}
                 </ul>
+              ) : null}
+              {canUpload && openUploadSectionId !== section.id ? (
+                <Button
+                  kind="tertiary"
+                  className="min-h-10 w-full justify-start px-3"
+                  disabled={uploading}
+                  onClick={() => setOpenUpload({ workspace, filesetName, sectionId: section.id })}
+                >
+                  <Add size="16" aria-hidden="true" />
+                  Upload {section.label.toLowerCase()} files
+                </Button>
+              ) : null}
+              {canUpload && openUploadSectionId === section.id ? (
+                <FilesetSectionUploader
+                  key={`${workspace}/${filesetName}`}
+                  workspace={workspace}
+                  filesetName={filesetName}
+                  sectionLabel={section.label}
+                  upload={sectionUpload}
+                  existingPaths={existingPaths}
+                  uploadFile={uploadFile}
+                  onUploadingChange={(next) => {
+                    setUploading(next);
+                    onUploadingChange?.(next);
+                  }}
+                  onClose={() => setOpenUpload(null)}
+                />
               ) : null}
             </section>
           );
