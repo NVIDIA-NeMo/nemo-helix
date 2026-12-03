@@ -264,8 +264,11 @@ describe('getModelDetailRoute', () => {
       '/workspaces/ws/fine-tune/models/my-model/training'
     );
     expect(
-      getModelDetailRoute('ws', 'my-model', { adapterName: 'my-adapter', tab: ModelDetailTab.Chat })
-    ).toBe('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter/chat');
+      getModelDetailRoute('ws', 'my-model', {
+        adapterName: 'my-adapter',
+        tab: ModelDetailTab.Files,
+      })
+    ).toBe('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter/files');
     expect(getModelDetailRoute('ws', 'my-model', { tab: ModelDetailTab.Details })).toBe(
       '/workspaces/ws/fine-tune/models/my-model'
     );

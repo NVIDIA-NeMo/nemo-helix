@@ -4,7 +4,6 @@
 /** Tab ids for the model detail page, used as tab values and as the tab's URL path segment. */
 export enum ModelDetailTab {
   Details = 'details',
-  Chat = 'chat',
   Evaluations = 'evaluations',
   Files = 'files',
   Deployment = 'deployment',

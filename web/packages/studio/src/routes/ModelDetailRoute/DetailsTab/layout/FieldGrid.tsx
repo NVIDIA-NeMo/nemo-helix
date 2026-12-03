@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { Grid } from '@nvidia/foundations-react-core';
 import {
   type DetailField,
@@ -20,7 +21,13 @@ export const FieldGrid: FC<{ fields: DetailField[] }> = ({ fields }) => (
           key={field.label}
           orientation="vertical"
           label={field.label}
-          value={formatMaybe(field.value)}
+          value={
+            field.kind === 'timestamp' && typeof field.value === 'string' ? (
+              <RelativeTime datetime={field.value} />
+            ) : (
+              formatMaybe(field.value)
+            )
+          }
           attributes={{ value: { className: 'break-words min-w-0' } }}
         />
       ))}

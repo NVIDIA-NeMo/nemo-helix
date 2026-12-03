@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isBaseModel } from '@nemo/common/src/utils/models';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { Button } from '@nvidia/foundations-react-core';
+import { Button, Flex } from '@nvidia/foundations-react-core';
+import { DeployModelCta } from '@studio/components/ModelChat/DeployModelCta';
 import type { ModelLineage } from '@studio/hooks/useModelLineage';
 import { type ModelDetailParent, ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { DeploymentActions } from '@studio/routes/ModelDetailRoute/DeploymentTab/DeploymentActions';
@@ -37,11 +39,24 @@ export const ModelDetailActions: FC<ModelDetailActionsProps> = ({
   );
 
   switch (selectedTab) {
-    case ModelDetailTab.Details:
-      // A base model can only be deleted while no provider serves it.
-      return parent === 'catalog' ? (
-        <DetailsActions model={model} canDelete={!adapter && !model.model_providers?.length} />
-      ) : null;
+    case ModelDetailTab.Details: {
+      // A fine-tune or adapter is checked by chatting, then measured: evaluation is the next step.
+      if (adapter || !isBaseModel(model)) {
+        return linkAction('Run Evaluation', runEvaluationRoute);
+      }
+      // A base model only needs deploying while nothing serves it, and can only be deleted
+      // while no provider does.
+      return (
+        <Flex gap="density-sm">
+          {lineage.baseDeployment.kind === 'not-deployed' && (
+            <DeployModelCta modelRef={`${model.workspace}/${model.name}`} label="Deploy" />
+          )}
+          {parent === 'catalog' && (
+            <DetailsActions model={model} canDelete={!model.model_providers?.length} />
+          )}
+        </Flex>
+      );
+    }
     case ModelDetailTab.Deployment:
       return (
         <DeploymentActions model={model} adapter={adapter} deployment={lineage.baseDeployment} />

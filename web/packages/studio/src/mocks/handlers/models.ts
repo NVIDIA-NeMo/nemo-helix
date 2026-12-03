@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
+  ModelEntity,
   ModelEntitySortField,
   ModelEntitysPage,
   ModelProvider,
@@ -102,6 +103,17 @@ export const modelsHandlers = [
       return HttpResponse.json({
         data: models,
       });
+    }
+  ),
+
+  // Get a single model: the fully-populated fixtures for the Model details layout review
+  http.get<{ workspace: string; name: string }, never, ModelEntity>(
+    `${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models/:name`,
+    async ({ params: { name } }) => {
+      const { modelDetailFixtures } =
+        await import('@studio/mocks/entity-store/modelDetailFixtures');
+      const model = modelDetailFixtures.find((candidate) => candidate.name === name);
+      return model ? HttpResponse.json(model) : new HttpResponse(null, { status: 404 });
     }
   ),
 

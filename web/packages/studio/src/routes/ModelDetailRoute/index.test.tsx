@@ -37,7 +37,9 @@ vi.mock('@studio/routes/ModelDetailRoute/DeploymentTab', () => ({
 vi.mock('@studio/routes/ModelDetailRoute/DeploymentTab/DeploymentActions', () => ({
   DeploymentActions: () => <button type="button">deployment actions</button>,
 }));
-vi.mock('@studio/routes/ModelDetailRoute/ChatTab', () => ({ ChatTab: () => <div /> }));
+vi.mock('@studio/routes/ModelDetailRoute/chat/ChatCodeTabs', () => ({
+  ChatCodeTabs: () => <div />,
+}));
 vi.mock('@studio/components/dataViews/EvaluationResultsDataView', () => ({
   EvaluationResultsDataView: ({ targetModelName }: { targetModelName?: string }) => (
     <div>evaluations for {targetModelName}</div>
@@ -93,15 +95,7 @@ describe('ModelDetailRoute', () => {
     renderPage('/workspaces/ws/fine-tune/models/my-model');
 
     expect(await screen.findByTestId('nv-page-header-heading')).toHaveTextContent('my-model');
-    for (const name of [
-      'Details',
-      'Chat',
-      'Evaluations',
-      'Files',
-      'Deployment',
-      'Training',
-      'Logs',
-    ]) {
+    for (const name of ['Details', 'Evaluations', 'Files', 'Deployment', 'Training', 'Logs']) {
       expect(screen.getByRole('tab', { name })).toBeInTheDocument();
     }
     expect(screen.getAllByRole('tab')).toHaveLength(7);

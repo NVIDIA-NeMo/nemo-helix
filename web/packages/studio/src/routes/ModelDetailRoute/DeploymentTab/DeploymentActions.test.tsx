@@ -50,7 +50,7 @@ describe('DeploymentActions', () => {
 
     expect(await screen.findByRole('link', { name: 'Chat' })).toHaveAttribute(
       'href',
-      '/workspaces/ws/base-models/my-model/chat'
+      '/workspaces/ws/base-models/my-model/details'
     );
 
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }));

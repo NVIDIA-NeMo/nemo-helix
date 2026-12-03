@@ -15,7 +15,6 @@ import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useCustomizationJobForModel } from '@studio/hooks/useCustomizationJobForModel';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { getEvaluationResultsRoute, getModelDetailRoute } from '@studio/routes/utils';
 import { type FC, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -58,10 +57,8 @@ export const CustomizationJobListRoute: FC = () => {
           onRowClick={(model: ModelEntity, tab: ModelPanelTab, adapter?: Adapter) => {
             if (MODEL_DETAILS_ENABLED) {
               navigate(
-                getModelDetailRoute(workspace, model.name, {
-                  adapterName: adapter?.name,
-                  tab: tab === 'chat-playground' ? ModelDetailTab.Chat : undefined,
-                })
+                // Chat lives on the default Details tab, so every row lands there.
+                getModelDetailRoute(workspace, model.name, { adapterName: adapter?.name })
               );
               return;
             }

@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { CopyButton } from '@nemo/common/src/components/CopyButton';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { formatFinetuningType } from '@nemo/common/src/utils/formatters';
 import { toInferenceModelName } from '@nemo/common/src/utils/models';
 import { getJobRefetchInterval } from '@nemo/common/src/utils/query';
 import { Badge, Stack, TabsContent } from '@nvidia/foundations-react-core';
 import { CustomizationOverview } from '@studio/components/CustomizationOverview';
-import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModelsDataView/DeploymentStatusBadge';
 import { EvaluationResultsDataView } from '@studio/components/dataViews/EvaluationResultsDataView';
 import { DetailPageLayout, type DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
 import { Loading } from '@studio/components/Layouts/Loading';
@@ -19,7 +19,7 @@ import { useModelLineage } from '@studio/hooks/useModelLineage';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { LogsTab } from '@studio/routes/CustomizationJobDetailsRoute/LogsTab';
-import { ChatTab } from '@studio/routes/ModelDetailRoute/ChatTab';
+import { toGatewayModelRef } from '@studio/routes/ModelDetailRoute/chat/codeSnippets';
 import { type ModelDetailParent, ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { DeploymentTab } from '@studio/routes/ModelDetailRoute/DeploymentTab';
 import { DetailsTab } from '@studio/routes/ModelDetailRoute/DetailsTab';
@@ -76,7 +76,6 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
   const hasJobTabs = job.isLoading || Boolean(job.jobName);
   const tabs: DetailPageTab<ModelDetailTab>[] = [
     { value: ModelDetailTab.Details, label: 'Details' },
-    { value: ModelDetailTab.Chat, label: 'Chat' },
     { value: ModelDetailTab.Evaluations, label: 'Evaluations' },
     { value: ModelDetailTab.Files, label: 'Files' },
     { value: ModelDetailTab.Deployment, label: 'Deployment' },
@@ -139,7 +138,13 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
         title={name}
         slotBadges={
           <>
-            <DeploymentStatusBadge state={lineage.deployment} isAdapter={Boolean(adapter)} />
+            <CopyButton
+              kind="tertiary"
+              color="neutral"
+              aria-label="Copy model name for code"
+              title={`Copy ${toGatewayModelRef(model, adapter)}`}
+              text={toGatewayModelRef(model, adapter)}
+            />
             {tags.map((tag) => (
               <Badge key={tag} kind="solid" color="gray">
                 {tag}
@@ -147,7 +152,6 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
             ))}
           </>
         }
-        slotDescription={(adapter ?? model).description}
         tabs={tabs}
         selectedTab={selectedTab}
         onTabChange={(tab) => navigate(getTabRoute(tab))}
@@ -164,18 +168,9 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
       >
         <TabsContent
           value={ModelDetailTab.Details}
-          className="min-h-0 flex-1 overflow-y-auto p-0 pt-6"
+          className="min-h-0 flex-1 overflow-hidden p-0 py-6"
         >
           <DetailsTab model={model} adapter={adapter} lineage={lineage} jobRecord={jobDetails} />
-        </TabsContent>
-
-        <TabsContent value={ModelDetailTab.Chat} className="flex min-h-0 flex-1 p-0 pt-6">
-          <ChatTab
-            // The baseline panel is seeded once, so start over on another model or adapter.
-            key={`${model.workspace}/${model.name}:${adapter?.name ?? ''}`}
-            model={model}
-            adapter={adapter}
-          />
         </TabsContent>
 
         <TabsContent

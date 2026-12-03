@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { parametersToString } from '@nemo/common/src/components/ModelDetailsTooltip/utils';
-import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTime/util';
 import type { StatTileDiagnosticProps } from '@nemo/common/src/components/StatTile';
 import { formatFinetuningType, kebabCaseToTitleCase } from '@nemo/common/src/utils/formatters';
 import type {
@@ -18,6 +17,10 @@ export type DetailValue = string | number | boolean | null | undefined;
 export interface DetailField {
   label: string;
   value: DetailValue;
+  /** `timestamp` values are ISO strings, shown as relative time with the full date on hover. */
+  kind?: 'timestamp';
+  /** Cut with an ellipsis to fit the row instead of wrapping, for values like an email address. */
+  truncate?: boolean;
 }
 
 export type DetailTile = Pick<StatTileDiagnosticProps, 'label' | 'value' | 'trailingLabel'>;
@@ -77,8 +80,12 @@ export const getModelFields = (model: ModelEntity): DetailField[] => {
     { label: 'Min GPUs for LoRA', value: spec?.minimum_gpus_lora },
     // Only worth calling out when set: it lets the model run code from its repository.
     { label: 'Trust Remote Code', value: model.trust_remote_code || undefined },
-    { label: 'Created', value: model.created_at && formatAbsoluteTimestamp(model.created_at) },
-    { label: 'Owner', value: typeof createdBy === 'string' ? createdBy : undefined },
+    { label: 'Created', value: model.created_at, kind: 'timestamp' },
+    {
+      label: 'Owner',
+      value: typeof createdBy === 'string' ? createdBy : undefined,
+      truncate: true,
+    },
   ];
 };
 
@@ -92,8 +99,8 @@ export const getAdapterTiles = (adapter: Adapter): DetailTile[] => {
 
 export const getAdapterFields = (adapter: Adapter): DetailField[] => [
   { label: 'Enabled', value: adapter.enabled },
-  { label: 'Created', value: adapter.created_at && formatAbsoluteTimestamp(adapter.created_at) },
-  { label: 'Updated', value: adapter.updated_at && formatAbsoluteTimestamp(adapter.updated_at) },
+  { label: 'Created', value: adapter.created_at, kind: 'timestamp' },
+  { label: 'Updated', value: adapter.updated_at, kind: 'timestamp' },
 ];
 
 export const getArchitectureTiles = (spec: ModelSpec): DetailTile[] => {

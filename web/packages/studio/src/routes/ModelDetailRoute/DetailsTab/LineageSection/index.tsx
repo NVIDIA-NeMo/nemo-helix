@@ -3,50 +3,15 @@
 
 import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTime/util';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
-import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import type { HelixJobStatus } from '@nemo/sdk/generated/platform/schema';
 import { Grid } from '@nvidia/foundations-react-core';
 import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModelsDataView/DeploymentStatusBadge';
 import type { DeploymentIndicatorState } from '@studio/hooks/useModelDeploymentStatuses';
 import type { FilesetRef } from '@studio/hooks/useModelLineage';
+import { getDeploymentCard } from '@studio/routes/ModelDetailRoute/DetailsTab/LineageSection/getDeploymentCard';
 import { LineageCard } from '@studio/routes/ModelDetailRoute/DetailsTab/LineageSection/LineageCard';
-import { getFilesetRoute, getWorkspaceDeploymentDetailsRoute } from '@studio/routes/utils';
+import { getFilesetRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
-
-/** What the deployment lineage card shows for each deployment state. */
-const getDeploymentCard = (
-  state: DeploymentIndicatorState,
-  isAdapter: boolean
-): { value: string; note?: string; to?: string } => {
-  switch (state.kind) {
-    case 'served': {
-      if (state.deploymentRef) {
-        const { workspace, name } = getPartsFromReference(state.deploymentRef);
-        return { value: name, to: getWorkspaceDeploymentDetailsRoute(workspace, name) };
-      }
-      return {
-        value: state.providerRef ? getPartsFromReference(state.providerRef).name : 'External',
-        note: 'Served by an external provider',
-      };
-    }
-    case 'not-serving': {
-      const { workspace, name, status_message: statusMessage } = state.deployment;
-      return {
-        value: name,
-        to: getWorkspaceDeploymentDetailsRoute(workspace, name),
-        note: statusMessage || 'Not serving yet',
-      };
-    }
-    case 'adapter-not-loaded':
-      return { value: 'Not loaded', note: "The model's deployment hasn't loaded this adapter" };
-    case 'not-deployed':
-      return isAdapter
-        ? { value: 'Base not deployed', note: 'Deploy the base model to serve this adapter' }
-        : { value: 'Not deployed', note: 'Deploy it to chat and serve inference' };
-    default:
-      return { value: 'Unknown', note: "Couldn't check where this is served" };
-  }
-};
 
 export interface LineageSectionProps {
   /**

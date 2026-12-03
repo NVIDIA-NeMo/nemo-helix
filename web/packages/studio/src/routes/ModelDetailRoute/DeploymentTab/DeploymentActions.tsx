@@ -39,7 +39,7 @@ export const DeploymentActions: FC<DeploymentActionsProps> = ({ model, adapter, 
       return (
         <Flex gap="density-sm">
           <Button kind="secondary" asChild>
-            <Link to={getTabRoute(ModelDetailTab.Chat)}>Chat</Link>
+            <Link to={getTabRoute(ModelDetailTab.Details)}>Chat</Link>
           </Button>
           {servedDeployment && (
             <DeleteDeploymentButton model={model} deployment={servedDeployment} />
