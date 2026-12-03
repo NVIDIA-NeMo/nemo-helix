@@ -1,17 +1,31 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
 import type { WithFilterOperators } from '@nemo/common/src/api/filterOperators';
+import {
+  MODEL_CAPABILITY_OPTIONS,
+  MODEL_INPUT_MODALITY_OPTIONS,
+  MODEL_SIZE_OPTIONS,
+  modelMetadataFilter,
+  withSelectedOptions,
+  type ModelFilterControls,
+  type ModelFilterOption,
+  type ModelFilterValues,
+  type ParameterCountFilter,
+} from '@nemo/common/src/api/models/modelFilters';
 import {
   getNextModelsPageParam,
   getQueryKeyInfiniteModels,
+  getQueryKeyModelProviderOptions,
   type ListModels,
+  type ListProviders,
   type ModelWorkspaceGroup,
 } from '@nemo/common/src/api/models/modelPages';
 import { groupModelsByWorkspace } from '@nemo/common/src/utils/models';
 import type { ModelEntity, ModelEntityFilter } from '@nemo/sdk/generated/platform/schema';
 import { ModelEntitySortField } from '@nemo/sdk/generated/platform/schema/ModelEntitySortField';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { skipToken, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 /**
@@ -22,10 +36,27 @@ export const MODEL_SEARCH_PAGE_SIZE = 25;
 
 export type ModelSearchFilter = WithFilterOperators<ModelEntityFilter>;
 
+// The API JSON-decodes operands that start with a bracket; a leading % is a no-op in its %term% match.
+const toLikeOperand = (term: string): string => {
+  if (term.startsWith('[') || term.startsWith('{')) {
+    return `%${term}`;
+  }
+  return term;
+};
+
+const providerFilter = (providers: string[]): ModelSearchFilter['model_providers'] => {
+  if (providers.length === 1) {
+    return providers[0];
+  }
+  return { $in: providers };
+};
+
 export interface UseModelSearchCoreOptions {
   /** Workspace to search. The query stays idle while this is null. */
   workspace: string | null;
   listModels: ListModels;
+  /** Fills the provider filter's options. Without it the provider filter offers only its current value. */
+  listProviders?: ListProviders;
   /** Extra filters merged into the request (e.g. `lora_enabled`, `base_model`). */
   filter?: ModelSearchFilter;
   sort?: ModelEntitySortField;
@@ -50,12 +81,13 @@ export interface ModelSearchProps {
   onLoadMore: () => Promise<void>;
   hasMore: boolean;
   isLoadingMore: boolean;
+  modelFilters: ModelFilterControls;
+  error: Error | null;
 }
 
 export interface UseModelSearchResult extends ModelSearchProps {
   models: ModelEntity[];
   search: string;
-  error: Error | null;
 }
 
 /**
@@ -73,6 +105,7 @@ export interface UseModelSearchResult extends ModelSearchProps {
 export const useModelSearchCore = ({
   workspace,
   listModels,
+  listProviders,
   filter,
   sort = ModelEntitySortField.name,
   pageSize = MODEL_SEARCH_PAGE_SIZE,
@@ -80,19 +113,36 @@ export const useModelSearchCore = ({
   include,
 }: UseModelSearchCoreOptions): UseModelSearchResult => {
   const [search, setSearch] = useState('');
+  const [filterState, setFilterState] = useState<{
+    workspace: string | null;
+    values: ModelFilterValues;
+  }>({ workspace, values: {} });
+  if (filterState.workspace !== workspace) {
+    setFilterState({ workspace, values: {} });
+  }
+  const filters = filterState.values;
+  const setFilters = useCallback(
+    (values: ModelFilterValues) => setFilterState({ workspace, values }),
+    [workspace]
+  );
 
   const query = useMemo(() => {
     const trimmed = search.trim();
-    const merged: ModelSearchFilter = {
+    const { providers, capabilities, inputModalities, sizes } = filters;
+    const merged: Omit<ModelSearchFilter, 'parameter_count'> & {
+      parameter_count?: ModelSearchFilter['parameter_count'] | ParameterCountFilter;
+    } = {
       ...filter,
-      ...(trimmed ? { name: { $like: trimmed } } : {}),
+      ...(trimmed ? { name: { $like: toLikeOperand(trimmed) } } : {}),
+      ...(providers?.length ? { model_providers: providerFilter(providers) } : {}),
+      ...modelMetadataFilter({ capabilities, inputModalities, sizes }),
     };
     return {
       page_size: pageSize,
       sort,
       ...(Object.keys(merged).length > 0 ? { filter: merged as ModelEntityFilter } : {}),
     };
-  }, [filter, pageSize, search, sort]);
+  }, [filter, filters, pageSize, search, sort]);
 
   const isEnabled = enabled && !!workspace;
   const queryWorkspace = workspace ?? 'default';
@@ -104,6 +154,7 @@ export const useModelSearchCore = ({
     isFetchNextPageError,
     isFetchingNextPage,
     isLoading,
+    isPending,
   } = useInfiniteQuery({
     queryKey: getQueryKeyInfiniteModels(queryWorkspace, query),
     queryFn: ({ pageParam }) => listModels(queryWorkspace, { ...query, page: pageParam }),
@@ -118,6 +169,42 @@ export const useModelSearchCore = ({
   }, [data?.pages, include]);
 
   const groups = useMemo(() => groupModelsByWorkspace(models, { sort: true }), [models]);
+
+  const { data: providers, isLoading: providersLoading } = useQuery({
+    queryKey: getQueryKeyModelProviderOptions(queryWorkspace),
+    queryFn: listProviders
+      ? () =>
+          fetchAllPages((page, page_size) =>
+            listProviders(queryWorkspace, { page, page_size, sort: 'name' })
+          )
+      : skipToken,
+    enabled: isEnabled,
+  });
+
+  const providerOptions = useMemo<ModelFilterOption[]>(
+    () =>
+      withSelectedOptions(
+        (providers ?? []).map((provider) => ({
+          value: `${provider.workspace}/${provider.name}`,
+          label: provider.name,
+        })),
+        filters.providers
+      ),
+    [filters.providers, providers]
+  );
+
+  const modelFilters = useMemo<ModelFilterControls>(
+    () => ({
+      values: filters,
+      onChange: setFilters,
+      providerOptions,
+      capabilityOptions: MODEL_CAPABILITY_OPTIONS,
+      inputModalityOptions: MODEL_INPUT_MODALITY_OPTIONS,
+      sizeOptions: MODEL_SIZE_OPTIONS,
+      providersLoading: !!listProviders && providersLoading,
+    }),
+    [filters, listProviders, providerOptions, providersLoading, setFilters]
+  );
 
   const hasMore = !!hasNextPage;
 
@@ -154,10 +241,12 @@ export const useModelSearchCore = ({
     groups,
     search,
     error,
-    loading: isLoading,
+    // An enabled initial query remains pending when offline, even while it is not fetching.
+    loading: isEnabled && isPending,
     onSearchChange: setSearch,
     onLoadMore,
     hasMore,
     isLoadingMore: isFetchingNextPage,
+    modelFilters,
   };
 };

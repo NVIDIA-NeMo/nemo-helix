@@ -4,7 +4,7 @@
 from types import SimpleNamespace
 
 import pytest
-from nhx.core.models.parallelism.checkpoint import inspect_checkpoint
+from nhx.core.models.parallelism.checkpoint import inspect_checkpoint, processor_config_keys
 
 
 def test_vision_tower_is_seen_on_the_root_and_on_a_nested_config() -> None:
@@ -34,6 +34,25 @@ def test_omni_experts_and_mtp_live_on_the_language_config() -> None:
     assert traits.has_vision_tower
     assert traits.expert_count == 128
     assert traits.num_nextn_predict_layers == 1
+
+
+def test_vision_patch_size_is_the_patch_times_the_spatial_merge() -> None:
+    qwen = inspect_checkpoint({"vision_config": {"patch_size": 16, "spatial_merge_size": 2}})
+    merge_alias = inspect_checkpoint({"text_config": {"vision_config": {"patch_size": 14, "merge_size": 2}}})
+    patch_only = inspect_checkpoint({"vision_config": {"patch_size": 16}})
+
+    assert qwen.vision_patch_size == 32
+    assert merge_alias.vision_patch_size == 28
+    assert patch_only.vision_patch_size == 16
+    nemotron = inspect_checkpoint({"downsample_ratio": 0.5, "vision_config": {"patch_size": 16}})
+    assert nemotron.vision_patch_size == 32
+    explicit_merge = inspect_checkpoint(
+        {"downsample_ratio": 0.5, "vision_config": {"patch_size": 14, "spatial_merge_size": 3}}
+    )
+    assert explicit_merge.vision_patch_size == 42
+    assert inspect_checkpoint({"downsample_ratio": 1.0, "vision_config": {"patch_size": 16}}).vision_patch_size == 16
+    assert inspect_checkpoint({"vision_config": {"hidden_size": 4}}).vision_patch_size is None
+    assert inspect_checkpoint({"hidden_size": 8}).vision_patch_size is None
 
 
 def test_a_single_expert_is_not_mixture_of_experts() -> None:
@@ -75,3 +94,26 @@ def test_moe_detection_reads_a_nested_language_config() -> None:
 
     assert moe is not None
     assert moe.num_experts == 16
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        # Nemotron 3.5 Super VL processor_config.json nests the image processor and has no ``size``.
+        (
+            {
+                "processor_class": "NemotronOmniProcessor",
+                "image_processor": {"patch_size": 16, "min_num_patches": 1024, "max_num_patches": 13312},
+            },
+            ["max_num_patches", "min_num_patches", "patch_size", "processor_class"],
+        ),
+        # Qwen3-VL preprocessor_config.json is flat.
+        (
+            {"size": {"longest_edge": 16_777_216, "shortest_edge": 65_536}, "patch_size": 16},
+            ["patch_size", "size"],
+        ),
+        ({}, []),
+    ],
+)
+def test_processor_keys_come_from_the_flat_or_the_nested_image_processor(config: dict, expected: list) -> None:
+    assert processor_config_keys(config) == expected

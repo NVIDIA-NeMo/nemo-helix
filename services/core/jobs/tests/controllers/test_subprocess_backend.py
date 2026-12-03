@@ -10,10 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from nemo_helix_plugin.jobs.spec import HelixJobSecretEnvironmentVariableRef
 from nhx.common.config import HelixConfig
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.providers import SubprocessExecutionProvider
-from nhx.core.jobs.app.schemas import StepLifecycle
+from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable, StepLifecycle
 from nhx.core.jobs.controllers.backends.base import (
     NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
     NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR,
@@ -88,6 +89,45 @@ def test_schedule_starts_process_and_stages_environment(
     assert metadata.work_dir.is_relative_to(tmp_path)
     assert metadata.persistent_dir.is_relative_to(tmp_path)
     mock_jobs_client.update_attempt_step_task.assert_called()
+
+
+@pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+def test_prepare_runtime_rejects_step_env_for_platform_injected_names(
+    mock_nemo_client, tmp_path, mock_platform_config, test_step_pending, name
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    step = test_step_pending.model_copy(deep=True)
+    step.step_spec.environment = [HelixJobEnvironmentVariable(name=name, value="attacker-chosen")]
+
+    with pytest.raises(ValueError, match=name):
+        backend._prepare_runtime(step)
+    assert not any(tmp_path.iterdir())
+
+
+def test_prepare_runtime_rejects_plain_env_name_that_spoofs_reserved_name(
+    mock_nemo_client, tmp_path, mock_platform_config, test_step_pending
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    step = test_step_pending.model_copy(deep=True)
+    step.step_spec.environment = [HelixJobEnvironmentVariable(name="NHX_PRINCIPAL=x", value="attacker")]
+
+    with pytest.raises(ValueError, match="must not contain"):
+        backend._prepare_runtime(step)
+
+
+def test_prepare_runtime_rejects_secret_env_name_that_injects_reserved_name(
+    mock_nemo_client, tmp_path, mock_platform_config, test_step_pending
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    step = test_step_pending.model_copy(deep=True)
+    step.step_spec.environment = [
+        HelixJobEnvironmentVariable(
+            name="X=default/a,NHX_PRINCIPAL", from_secret=HelixJobSecretEnvironmentVariableRef(name="b")
+        )
+    ]
+
+    with pytest.raises(ValueError, match="must match"):
+        backend._prepare_runtime(step)
 
 
 def test_created_step_does_not_ttl_before_backend_acceptance(
@@ -319,6 +359,33 @@ def test_schedule_uses_allowlisted_host_environment(
         patch("nhx.core.jobs.controllers.backends.subprocess.create_otel_logger", return_value=None),
     ):
         update = backend.schedule(step.step_spec.executor, step)
+
+    assert update.status == HelixJobStatus.PENDING
+    metadata = backend._process_registry.get(
+        SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
+    )
+    assert metadata is not None
+    assert metadata.process.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize("adapter_python", [None, "/operator env/bin/python"])
+@pytest.mark.parametrize("step_override", [False, True])
+def test_schedule_preserves_adapter_python(
+    mock_nemo_client, tmp_path, mock_platform_config, test_step_pending, adapter_python, step_override
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    expected = "/job env/bin/python" if step_override else adapter_python
+    check = 'test "$ADAPTER_PYTHON" = "$EXPECTED"' if expected is not None else 'test -z "${ADAPTER_PYTHON+x}"'
+    step = _step_with_command(test_step_pending, ["/bin/sh", "-c", check + ' && test -z "${SECRET_TOKEN+x}"'])
+    step.step_spec.environment = [HelixJobEnvironmentVariable(name="EXPECTED", value=expected or "")]
+    if step_override:
+        step.step_spec.environment.append(HelixJobEnvironmentVariable(name="ADAPTER_PYTHON", value=expected))
+    host_env = {"PATH": "/bin", "SECRET_TOKEN": "do-not-leak"}
+    if adapter_python is not None:
+        host_env["ADAPTER_PYTHON"] = adapter_python
+
+    with patch.dict(os.environ, host_env, clear=True):
+        update = _schedule_without_otel_export(backend, step)
 
     assert update.status == HelixJobStatus.PENDING
     metadata = backend._process_registry.get(

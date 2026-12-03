@@ -120,6 +120,15 @@ opensandbox:
     serverPodSelector: {}
     # -- Extra NetworkPolicy ingress rules appended to the sandbox policy, such as a gateway in ingress gateway mode. `[{}]` admits all ingress.
     extraIngress: []
+    # -- CIDRs the kubelet probes sandbox pods from, admitted to `probePort` only. Leave empty unless sandbox pods never
+    # become Ready. Some CNIs, such as kube-router, apply NetworkPolicy to traffic from the node itself, so the policy
+    # blocks the readiness probe on the egress sidecar OpenSandbox adds to sandboxes with a network policy, which Harbor
+    # trials have. Set it to the nodes' address range, from the `INTERNAL-IP` column of `kubectl get nodes -o wide`.
+    probeSourceCIDRs: []
+    # -- Port of the readiness probe `probeSourceCIDRs` admits: the egress sidecar's `/healthz`, which the OpenSandbox
+    # server hard-codes as 18080. Change it only if the server you run probes another port. With `composeServices`
+    # enabled, the rule also admits 18081-18099, where the extension moves the probe when a compose service takes 18080.
+    probePort: 18080
 
 # -- RBAC configuration settings for optional dependencies
 rbac:
@@ -139,10 +148,12 @@ builder:
   # `ttl_seconds_before_active`. Longer than the 30-minute profile default: a burst of builds (113 for one DeepSWE run)
   # queues steps behind the Jobs controller, and that queue time counts.
   ttlSecondsBeforeActive: 3600
-  # -- Most builds running at once, across all workspaces: the builder's `max_concurrent_builds`. Set, every submit
-  # returns its images `queued`, and they start oldest first while fewer than this many run. Size it to
-  # `resourceQuota`: each running build holds a sandbox and a step pod. Null skips the queue and starts every build
-  # as it is submitted; builds the quota then rejects fail without a retry.
+  # -- Most build steps running at once on each build profile, across all workspaces: the profiles' `max_active_jobs`.
+  # Jobs starts a build step only while fewer than this many run on its profile, and queues the rest; their images stay
+  # `pending` meanwhile. It caps steps, not builds: at most this many sandboxes and this many step pods per profile run,
+  # but a build between steps holds no slot, so a burst's contexts pile up on the work volume. Size `resourceQuota` to
+  # it, and `workVolume` to the largest burst. Null leaves the profiles at Jobs' own default, and a sandbox the quota
+  # then refuses fails its build.
   maxConcurrentBuilds: 3
   # -- Extra labels for the build namespace, such as one that has a cluster tool copy an image pull secret into it.
   namespaceLabels: {}
@@ -268,6 +279,10 @@ networkPolicies:
     # -- Allow Models-controller weight-puller pods in the same namespace to reach the Files API. Model servers and sandbox pods are not included.
     modelPullers:
       # -- Enable ingress from Models-controller weight-puller pods.
+      enabled: true
+    # -- Allow Models-controller serving pods with LoRA sidecars in the same namespace to reach the Models and Files APIs.
+    modelAdapters:
+      # -- Enable ingress from Models-controller serving pods with LoRA sidecars.
       enabled: true
     # -- Extra NetworkPolicy ingress rules appended to the API policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
     extraIngress: []

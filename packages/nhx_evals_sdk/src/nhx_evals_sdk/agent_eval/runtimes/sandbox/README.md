@@ -60,13 +60,13 @@ Compose still normalizes container destinations and performs its leaf ownership 
 
 The Docker provider does **not** default to `--network none`: the agent harness needs egress to reach
 its model endpoint. `network` is a provider option. Endpoint-scoped egress control (allow the model
-API, deny the rest) is future work for a policy-capable backend (e.g. NVIDIA OpenShell), not this
+API, deny the rest) is future work for a policy-capable backend (e.g. OpenShell), not this
 provider.
 
 ## Roadmap
 
 Docker (local, here) → agent-sandbox / k8s-sigs (remote scale; `Sandbox` CRD + Python SDK) →
-NVIDIA OpenShell (once it exposes a programmatic file-I/O API; CLI/SSH-only today).
+OpenShell (once it exposes a programmatic file-I/O API; CLI/SSH-only today).
 
 ## Tests
 

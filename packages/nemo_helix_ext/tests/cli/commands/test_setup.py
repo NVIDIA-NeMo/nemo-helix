@@ -467,11 +467,15 @@ def _make_mock_client(*, provider_exists: bool = False, secret_exists: bool = Fa
     asserting on ``create_provider``/``upsert_provider``,
     ``get_secret``/``create_secret``/``update_secret`` and ``openai_post``.
     """
-    return SetupClients(
+    client = SetupClients(
         models=_make_mock_models_client(provider_exists=provider_exists),
         secrets=_make_mock_secrets_client(secret_exists=secret_exists),
         gateway=MagicMock(spec=InferenceGatewayClient),
     )
+    # Selection probes each candidate for a tool call, so the shared probe client
+    # answers with one by default. Tests that care override the side effect.
+    _probe_post(client).return_value = _tool_call_response()
+    return client
 
 
 def _create_body(client: Any) -> CreateModelProviderRequest:
@@ -2679,6 +2683,18 @@ class TestPickDefaultChatEntity:
 _PROBE_URL = "http://localhost:8080/apis/inference-gateway/v2/workspaces/default/openai/v1/chat/completions"
 
 
+class _ToolCallPayload:
+    """Gateway response whose decoded body carries a tool call."""
+
+    def data(self) -> object:
+        return {"choices": [{"message": {"tool_calls": [{"id": "call-1"}]}}]}
+
+
+def _tool_call_response() -> _ToolCallPayload:
+    """Return the response a model gives when it calls the probe tool."""
+    return _ToolCallPayload()
+
+
 def _probe_error(status_code: int, text: str = "", body: object | None = None) -> NemoHTTPError:
     """Build the typed-client error the gateway raises for a non-2xx probe response."""
     return _http_error(status_code, text=text, body=body, url=_PROBE_URL)
@@ -2708,6 +2724,8 @@ def _client_answering(outcomes: dict[str, object]) -> Any:
     client = _make_mock_client()
 
     def post(*, trailing_uri: str, workspace: str, body: JsonBody) -> object:
+        if "tools" in body.root:
+            return _tool_call_response()
         outcome = outcomes[str(body.root["model"])]
         if isinstance(outcome, Exception):
             raise outcome
@@ -2911,6 +2929,7 @@ class TestUsableModelPairSelection:
         _probe_post(client).side_effect = [
             _probe_error(404),
             MagicMock(),
+            _tool_call_response(),
         ]
 
         assert _select_usable_model_pair(client, "default", entity_ids) == ModelPair(
@@ -2926,6 +2945,8 @@ class TestUsableModelPairSelection:
         clock = {"now": 0.0}
 
         def post(*, trailing_uri: str, workspace: str, body: JsonBody) -> object:
+            if "tools" in body.root:
+                return _tool_call_response()
             entity_id = str(body.root["model"])
             attempts[entity_id] += 1
             if entity_id == large:
@@ -3027,7 +3048,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3037,7 +3058,7 @@ class TestAutoModelPairSelection:
 
     def test_discovered_default_is_scoped_to_auto_configured_provider(self):
         cli_context = MagicMock()
-        client = MagicMock()
+        client = _make_mock_client()
         with (
             patch.dict("os.environ", {}, clear=True),
             patch(f"{SETUP_MOD}._auto_setup", return_value="anthropic"),
@@ -3081,7 +3102,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3111,7 +3132,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3144,7 +3165,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3167,7 +3188,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3192,7 +3213,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3245,7 +3266,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3268,7 +3289,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3718,6 +3739,66 @@ class TestValidateApiKeyIntegration:
         assert exc_info.value.exit_code == 1
         mock_register.assert_not_called()
         mock_wait.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "host,expected",
+        [
+            ("127.0.0.1:11434", "provider-127-0-0-1"),
+            ("[::1]:11434", "provider-1"),
+            ("[2001:db8::1]", "provider-2001-db8-1"),
+            ("123.example.com", "provider-123-example-com"),
+            ("inference.example.com", "inference-example-com"),
+            ("a--b.example.com", "a-b-example-com"),
+            ("é.example.com", "example-com"),
+            ("x", "provider-x"),
+            ("é", "provider"),
+            ("", "custom"),
+            ("a" * 55, "a" * 55),
+            ("localhost:11434", "ollama"),
+            ("integrate.api.nvidia.com", "nvidia-build"),
+        ],
+    )
+    def test_auto_url_derives_valid_provider_and_secret_names(self, host, expected):
+        client = _make_mock_client()
+        scheme = "https" if host == "integrate.api.nvidia.com" else "http"
+        base_url = f"{scheme}://{host}" if scheme == "https" else f"{scheme}://{host}/v1"
+        with (
+            patch.dict(
+                "os.environ",
+                {"NEMO_DEFAULT_INFERENCE_KEY": "placeholder", "NEMO_DEFAULT_INFERENCE_BASE_URL": base_url},
+                clear=True,
+            ),
+            patch(
+                f"{self._MOD}._validate_api_key",
+                return_value=KeyValidationResult(status=KeyValidationStatus.VALID, message="OK"),
+            ),
+            patch(f"{self._MOD}.console"),
+        ):
+            assert _auto_setup(client, "default") == expected
+        client.models.create_provider.assert_called_once()
+        client.secrets.create_secret.assert_called_once()
+        assert client.models.create_provider.call_args.kwargs["body"].name == expected
+        assert client.secrets.create_secret.call_args.kwargs["body"].name == f"{expected}-api-key"
+
+    @pytest.mark.parametrize("host", ["a" * 56, "a" * 63 + ".example.com", "1" * 48])
+    def test_auto_overlong_derived_name_fails_before_network_or_mutations(self, host):
+        client = _make_mock_client()
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "NEMO_DEFAULT_INFERENCE_KEY": "placeholder",
+                    "NEMO_DEFAULT_INFERENCE_BASE_URL": f"http://{host}/v1",
+                },
+                clear=True,
+            ),
+            patch(f"{self._MOD}._validate_api_key") as validate_key,
+            pytest.raises(typer.BadParameter, match="longer than 55 characters.*shorter hostname"),
+        ):
+            _auto_setup(client, "default")
+        validate_key.assert_not_called()
+        assert client.models.mock_calls == []
+        assert client.secrets.mock_calls == []
 
     def test_auto_invalid_key_raises_exit(self):
         """When key validation fails in auto mode, _auto_setup should raise typer.Exit(1)."""

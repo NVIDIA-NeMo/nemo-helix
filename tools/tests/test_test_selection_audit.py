@@ -34,7 +34,7 @@ def test_change_action_resolves_output_aliases() -> None:
     action = parse_change_action((REPO_ROOT / ".github/actions/changes/action.yaml").read_text(encoding="utf-8"))
 
     assert action.output_filters["test"] == ("tests",)
-    assert action.output_filters["scaled-evals"] == ("scaled-evals",)
+    assert action.output_filters["nhx-sandbox-ext"] == ("nhx-sandbox-ext",)
     assert "deps" in action.output_filters["cpu-smoke"]
     assert "docker-scripts" in action.output_filters["cpu-smoke"]
 
@@ -42,13 +42,13 @@ def test_change_action_resolves_output_aliases() -> None:
 def test_workflow_parser_finds_gated_test_commands() -> None:
     jobs = parse_workflow_jobs((REPO_ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8"))
 
-    assert jobs["python-unit-test-scaled-evals"].referenced_outputs == ("deps", "scaled-evals")
-    scaled_evals = jobs["python-unit-test-scaled-evals"]
-    assert scaled_evals.run_blocks[0] == (
-        "uv run --frozen --group scaled-evals pytest plugins/_temporary-scaled-evals/tests -v"
+    sandbox = jobs["python-unit-test-nhx-sandbox-ext"]
+    assert sandbox.referenced_outputs == ("deps", "nhx-sandbox-ext")
+    assert sandbox.run_blocks[0] == (
+        "uv run --frozen --group opensandbox-ext pytest packages/nhx_sandbox/tests/opensandbox_ext -v"
     )
     # The per-runner Harbor step runs from the nhx-sandbox package, which owns harbor_opensandbox.
-    assert scaled_evals.run_block_working_directories == ("", "packages/nhx_sandbox")
+    assert sandbox.run_block_working_directories == ("", "packages/nhx_sandbox")
     assert jobs["openshell-tests"].referenced_outputs == ("deps", "deployments-openshell", "jobs-openshell")
     assert jobs["openshell-tests"].run_blocks == ("make test-deployments-openshell", "make test-jobs-openshell")
 

@@ -7,9 +7,10 @@ import {
 } from '@nemo/common/src/api/models/modelPages';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import type { ResourceRef } from '@nemo/common/src/types';
-import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import type { Adapter, ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { FinetuningType } from '@nemo/sdk/generated/platform/schema/FinetuningType';
 import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
+import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 
 const DEFAULT_WORKSPACE = 'default';
 
@@ -85,8 +86,10 @@ export const getBaseModelURN = (model: ModelEntity) => {
  * @param adapter - The adapter to target, if any
  * @returns The value for the request's `model` field
  */
+export const ADAPTERS_INFIX = '&adapters/';
+
 export const toInferenceModelName = (model: ModelEntity, adapter?: Adapter | null): string =>
-  adapter ? `${model.name}&adapters/${adapter.workspace}/${adapter.name}` : model.name;
+  adapter ? `${model.name}${ADAPTERS_INFIX}${adapter.workspace}/${adapter.name}` : model.name;
 
 /**
  * Platform-side model entity id, as it appears in a provider's `served_models`.
@@ -202,6 +205,39 @@ const DEPLOYMENT_TERMINAL_DISABLED: ReadonlySet<ModelDeploymentStatus> = new Set
   ModelDeploymentStatus.LOST,
   ModelDeploymentStatus.DELETING,
 ]);
+
+const PROVIDER_FAILED: ReadonlySet<ModelProviderStatus> = new Set([
+  ModelProviderStatus.ERROR,
+  ModelProviderStatus.LOST,
+  ModelProviderStatus.DELETING,
+  ModelProviderStatus.DELETED,
+]);
+
+const PROVIDER_STARTING: ReadonlySet<ModelProviderStatus> = new Set([
+  ModelProviderStatus.CREATED,
+  ModelProviderStatus.PENDING,
+]);
+
+export interface ProviderChatStatus {
+  readonly status: ModelChatStatus;
+  readonly reason?: string;
+}
+
+export function getProviderChatStatus({
+  workspace,
+  name,
+  status,
+  status_message: message,
+}: ModelProvider): ProviderChatStatus {
+  if (status && PROVIDER_FAILED.has(status)) {
+    const detail = message?.trim() ? `: ${message.trim()}` : '.';
+    return { status: 'disabled', reason: `Provider ${workspace}/${name} is ${status}${detail}` };
+  }
+  if (status && PROVIDER_STARTING.has(status)) {
+    return { status: 'pending' };
+  }
+  return { status: 'enabled' };
+}
 
 export type GetModelEntityChatStatusOptions = {
   /**

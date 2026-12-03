@@ -61,6 +61,7 @@ def _build_training_block(spec: dict[str, Any]) -> SFTTraining | DistillationTra
         "adam_beta2": optimizer.get("adam_beta2", 0.999),
         "adam_eps": optimizer.get("adam_eps", 1e-8),
         "optimizer": optimizer.get("optimizer", "auto"),
+        "fused_adam": optimizer.get("fused_adam"),
         "lr_decay_style": optimizer.get("lr_decay_style", "cosine"),
         "epochs": schedule.get("epochs", 1),
         "max_steps": schedule.get("max_steps"),
@@ -79,10 +80,13 @@ def _build_training_block(spec: dict[str, Any]) -> SFTTraining | DistillationTra
         "backend": training.get("backend"),
         "shuffle": (spec.get("dataset") or {}).get("shuffle", True) if isinstance(spec.get("dataset"), dict) else True,
         "max_seq_length": training.get("max_seq_length", 2048),
+        "processor_arguments": training.get("processor_arguments"),
         "precision": training.get("precision"),
         "attn_implementation": training.get("attn_implementation", "sdpa"),
         "tokenizer_backend": training.get("tokenizer_backend"),
         "mask_generation_prompt": training.get("mask_generation_prompt", False),
+        "freeze_modules": training.get("freeze_modules"),
+        "unfreeze_modules": training.get("unfreeze_modules"),
         "seed": schedule.get("seed"),
         "retrieval": training.get("retrieval"),
         "parallelism": ParallelismParams(
@@ -110,16 +114,19 @@ def _build_training_block(spec: dict[str, Any]) -> SFTTraining | DistillationTra
         if source.get(key) is not None:
             common[target] = source[key]
 
-    training_type: Literal["sft", "distillation"] = training.get("training_type", "sft")
-    if training_type == "distillation":
+    training_type: Literal["sft", "distillation", "partial_sft", "partial_distillation"] = training.get(
+        "training_type", "sft"
+    )
+    if training_type in ("distillation", "partial_distillation"):
         return DistillationTraining(
             **common,
+            type=training_type,
             teacher_model=training["teacher_model"],
             teacher_precision=training.get("teacher_precision", "bf16"),
             distillation_ratio=training.get("distillation_ratio", 0.5),
             distillation_temperature=training.get("distillation_temperature", 1.0),
         )
-    return SFTTraining(**common)
+    return SFTTraining(**common, type=training_type)
 
 
 def _build_integrations(spec: dict[str, Any]) -> IntegrationsSpec | None:

@@ -5,7 +5,8 @@
 
 A Compose task (one that ships ``docker-compose.yaml``) runs helper services next to ``main``.
 OpenSandbox can't run Compose, so the evaluation profile lists the services with prebuilt
-images, and the OpenSandbox server's NeMo extension adds them to the sandbox pod as extra containers:
+images, and the OpenSandbox server's NeMo extension (``opensandbox_ext`` in this package)
+adds them to the sandbox pod as extra containers:
 
 .. code-block:: yaml
 
@@ -83,6 +84,10 @@ AGENT_BUNDLE_POD_ANNOTATION = "opensandbox.io/extensions.nemo-agent-bundle"
 # The init container that installs the bundle, and where it puts the agent in ``main``.
 AGENT_BUNDLE_CONTAINER = "agent-bundle"
 INSTALLED_AGENT_DIR = "/installed-agent"
+
+# The OOM kill request's extensions key and pod annotation, copied the same way as the services'. Its value is unused.
+OOM_KILL_PROCESS_EXTENSION_KEY = "opensandbox.extensions.nemo-oom-kill-process"
+OOM_KILL_PROCESS_POD_ANNOTATION = "opensandbox.io/extensions.nemo-oom-kill-process"
 
 # Names the sandbox pod already uses: its containers (sandbox, egress, execd-installer, and the
 # agent bundle's), and ``main``, which every container resolves to 127.0.0.1.

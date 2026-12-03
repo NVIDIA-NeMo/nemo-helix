@@ -16,9 +16,9 @@ import {
   getFilesetRoute,
   getIntakeSessionRoute,
   getIntakeSessionTraceRoute,
-  getIntakeTracesRoute,
   getWorkspaceBaseModelsRoute,
   getWorkspaceInferenceProvidersRoute,
+  getBaseModelDetailRoute,
   getModelDetailRoute,
   getNewFilesetRoute,
 } from '@studio/routes/utils';
@@ -251,23 +251,6 @@ describe('getDatasetDetailRoute', () => {
   });
 });
 
-describe('getIntakeTracesRoute', () => {
-  it('links to the unfiltered traces list by default', () => {
-    expect(getIntakeTracesRoute('default')).toBe('/workspaces/default/intake/traces');
-  });
-
-  it('encodes an agent filter the traces table reads back', () => {
-    const url = new URL(
-      getIntakeTracesRoute('ws-a', { agentName: 'email-security-triage' }),
-      'http://x'
-    );
-    expect(url.pathname).toBe('/workspaces/ws-a/intake/traces');
-    expect(JSON.parse(decodeURIComponent(url.searchParams.get('filters') ?? ''))).toEqual([
-      { id: 'agent_name', value: 'email-security-triage' },
-    ]);
-  });
-});
-
 describe('getModelDetailRoute', () => {
   it('builds model and adapter paths under fine-tune', () => {
     expect(getModelDetailRoute('ws', 'my-model')).toBe('/workspaces/ws/fine-tune/models/my-model');
@@ -276,9 +259,24 @@ describe('getModelDetailRoute', () => {
     );
   });
 
-  it('adds the tab as a query parameter', () => {
+  it('adds the tab as a path segment, except for the default Details tab', () => {
     expect(getModelDetailRoute('ws', 'my-model', { tab: ModelDetailTab.Training })).toBe(
-      '/workspaces/ws/fine-tune/models/my-model?tab=training'
+      '/workspaces/ws/fine-tune/models/my-model/training'
     );
+    expect(
+      getModelDetailRoute('ws', 'my-model', { adapterName: 'my-adapter', tab: ModelDetailTab.Chat })
+    ).toBe('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter/chat');
+    expect(getModelDetailRoute('ws', 'my-model', { tab: ModelDetailTab.Details })).toBe(
+      '/workspaces/ws/fine-tune/models/my-model'
+    );
+  });
+});
+
+describe('getBaseModelDetailRoute', () => {
+  it('puts the tab in the catalog URL', () => {
+    expect(getBaseModelDetailRoute('ws', 'my-model', ModelDetailTab.Deployment)).toBe(
+      '/workspaces/ws/base-models/my-model/deployment'
+    );
+    expect(getBaseModelDetailRoute('ws', 'my-model')).toBe('/workspaces/ws/base-models/my-model');
   });
 });

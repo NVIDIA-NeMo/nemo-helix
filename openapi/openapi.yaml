@@ -1411,8 +1411,11 @@ paths:
       tags:
       - Entity Store
       summary: Update workspace
-      description: "Update a workspace's description.\n\nExample:\n```\nPUT /apis/entities/v2/workspaces/ml-team\n\
-        {\n    \"description\": \"Updated description for ML Team\"\n}\n```"
+      description: "Update a workspace's description and/or limits.\n\nSetting `limits`\
+        \ requires the Admin role on the workspace. Omitted fields are unchanged.\n\
+        \nExample:\n```\nPUT /apis/entities/v2/workspaces/ml-team\n{\n    \"description\"\
+        : \"Updated description for ML Team\",\n    \"limits\": {\"max_concurrent_jobs\"\
+        : 50}\n}\n```"
       operationId: update_workspace_apis_entities_v2_workspaces__name__put
       parameters:
       - name: name
@@ -2996,6 +2999,15 @@ paths:
               schema:
                 type: string
                 format: binary
+        '409':
+          description: Upstream object changed; retry the request
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
         '422':
           description: Validation Error
           content:
@@ -3529,6 +3541,77 @@ paths:
                     type: string
         '502':
           description: Storage backend unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/files/v2/workspaces/{workspace}/git-repositories/find-files:
+    post:
+      tags:
+      - Files
+      summary: Find Files in a Git Repository
+      description: 'Find every file with a given name in the commit a git storage
+        config resolves to.
+
+
+        Without `known_hosts`, returns the host''s public keys instead and reads nothing,
+        as
+
+        ssh prompts on a first connection: confirm one key''s fingerprint, then repeat
+        the
+
+        request with only that key''s `known_hosts_line`. This needs only the storage
+        `url`.
+
+
+        With `known_hosts`, `ssh_key_secret` and `file_name` are required. It runs
+        the same
+
+        checks as creating a fileset with this storage, without creating one. A fileset
+        created afterwards from the same branch or tag
+
+        resolves it again, so if the branch has moved since, its files may differ.'
+      operationId: find_git_repository_files_apis_files_v2_workspaces__workspace__git_repositories_find_files_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FindGitRepositoryFilesRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FindGitRepositoryFilesResponse'
+        '400':
+          description: The storage, its secret, or its host was rejected
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '502':
+          description: The host or repository could not be reached
           content:
             application/json:
               schema:
@@ -5373,6 +5456,79 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/intake/v2/workspaces/{workspace}/evaluations/compare:
+    get:
+      tags:
+      - Evaluations
+      summary: Compare Evaluations
+      description: 'Pair two evaluations per test case and compare them on one metric.
+
+
+        Both runs'' attempts are averaged per test case (a failed evaluator result
+        scores
+
+        0; an unscored attempt is omitted), the shared test cases are paired, and
+        the
+
+        response reports the mean paired difference with a 95% bootstrap interval,
+        the
+
+        fraction of resamples favoring the candidate, and the better/same/worse counts.'
+      operationId: compare_evaluations_apis_intake_v2_workspaces__workspace__evaluations_compare_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: baseline
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Name of the baseline Evaluation.
+          title: Baseline
+        description: Name of the baseline Evaluation.
+      - name: candidate
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Name of the candidate Evaluation.
+          title: Candidate
+        description: Name of the candidate Evaluation.
+      - name: metric
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'Metric to compare: an evaluator as ''evaluators.<name>'',
+            or one of ''cost_usd'', ''latency_ms'', ''tokens''. Evaluator scores are
+            higher-is-better; the rollup metrics are lower-is-better.'
+          title: Metric
+        description: 'Metric to compare: an evaluator as ''evaluators.<name>'', or
+          one of ''cost_usd'', ''latency_ms'', ''tokens''. Evaluator scores are higher-is-better;
+          the rollup metrics are lower-is-better.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluationCompareResponse'
+        '400':
+          description: Unsupported metric
+        '404':
+          description: Baseline or candidate Evaluation not found
+        '503':
+          description: Telemetry store unavailable
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/intake/v2/workspaces/{workspace}/evaluations/{name}:
     get:
       tags:
@@ -6638,7 +6794,8 @@ paths:
         description: Filter spans by session_id, trace_id, parent_span_id, project,
           evaluation_name, test_case_name, source, kind, status, model, tool_name,
           provider, agent_id, agent_name, and started_at. Every field takes one exact
-          value, except started_at, which takes gte and lte.
+          value, except started_at, which takes gte and lte. Use attributes for AND-combined
+          stored span key/value pairs, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}.
       responses:
         '200':
           description: Successful Response
@@ -6765,6 +6922,14 @@ paths:
         schema:
           type: string
           title: Span Id
+      - name: session_id
+        in: query
+        required: false
+        schema:
+          description: Session containing the span. Required for ambiguous span IDs.
+          title: Session Id
+          type: string
+        description: Session containing the span. Required for ambiguous span IDs.
       responses:
         '200':
           description: Successful Response
@@ -6778,6 +6943,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Span ID belongs to multiple sessions; supply session_id.
         '422':
           description: Validation Error
           content:
@@ -6885,8 +7052,11 @@ paths:
         explode: true
         schema:
           $ref: '#/components/schemas/TraceFilter'
-        description: Filter root-span-backed traces by id, session_id, root status,
-          root span started_at, evaluation_name, test_case_name, and agent_name.
+        description: 'Filter root-span-backed traces by id, session_id, root status,
+          root span started_at, evaluation_name, test_case_name, and agent_name. Use
+          attributes for stored span key/value pairs: all pairs must match on one
+          live span anywhere in the trace, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}.
+          Returned rollups still cover the entire trace.'
       responses:
         '200':
           description: Successful Response
@@ -6997,6 +7167,15 @@ paths:
         schema:
           type: string
           title: Id
+      - name: session_id
+        in: query
+        required: false
+        schema:
+          description: Session containing the trace. Required for ambiguous trace
+            IDs.
+          title: Session Id
+          type: string
+        description: Session containing the trace. Required for ambiguous trace IDs.
       - name: mode
         in: query
         required: false
@@ -7027,6 +7206,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Trace ID belongs to multiple sessions; supply session_id.
         '422':
           description: Validation Error
           content:
@@ -7066,6 +7247,200 @@ paths:
                 type: array
                 title: Response Get Execution Profiles Apis Jobs V2 Execution Profiles
                   Get
+  /apis/jobs/v2/user-concurrency-limits:
+    post:
+      tags:
+      - Jobs
+      summary: Create User Concurrency Limit
+      description: Grant a user a non-default concurrency limit.
+      operationId: create_user_concurrency_limit_apis_jobs_v2_user_concurrency_limits_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserConcurrencyLimitRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserConcurrencyLimitResponse'
+        '409':
+          description: An override already exists for this user
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Jobs
+      summary: List User Concurrency Limits
+      description: List all per-user concurrency limit overrides.
+      operationId: list_user_concurrency_limits_apis_jobs_v2_user_concurrency_limits_get
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+          title: Page
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          default: 100
+          title: Page Size
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserConcurrencyLimitResponsesPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/user-concurrency-limits/{user_id}:
+    get:
+      tags:
+      - Jobs
+      summary: Get User Concurrency Limit
+      description: Get a user's concurrency limit override.
+      operationId: get_user_concurrency_limit_apis_jobs_v2_user_concurrency_limits__user_id__get
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserConcurrencyLimitResponse'
+        '404':
+          description: No override for this user
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - Jobs
+      summary: Update User Concurrency Limit
+      description: Change a user's concurrency limit override.
+      operationId: update_user_concurrency_limit_apis_jobs_v2_user_concurrency_limits__user_id__put
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserConcurrencyLimitRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserConcurrencyLimitResponse'
+        '404':
+          description: No override for this user
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Jobs
+      summary: Delete User Concurrency Limit
+      description: Remove a user's override so they fall back to the default limit.
+      operationId: delete_user_concurrency_limit_apis_jobs_v2_user_concurrency_limits__user_id__delete
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      responses:
+        '204':
+          description: Successful Response
+        '404':
+          description: No override for this user
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-codeSamples:
+      - lang: Python
+        source: 'import requests
+
+
+          url = "http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit"
+
+
+          response = requests.request("DELETE", url)
+
+          response.raise_for_status()
+
+          print(response.status_code)  # no response body
+
+          '
+      - lang: JavaScript
+        source: "const response = await fetch(\"http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit\"\
+          , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+          \ ${response.status}`);\nconsole.log(response.status); // no response body\n"
+      x-fern-examples:
+      - code-samples:
+        - sdk: curl
+          code: "curl --fail-with-body \\\n  --request DELETE \\\n  http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit\n"
+        - sdk: python
+          code: 'import requests
+
+
+            url = "http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit"
+
+
+            response = requests.request("DELETE", url)
+
+            response.raise_for_status()
+
+            print(response.status_code)  # no response body
+
+            '
+        - sdk: javascript
+          code: "const response = await fetch(\"http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit\"\
+            , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+            \ ${response.status}`);\nconsole.log(response.status); // no response\
+            \ body\n"
   /apis/jobs/v2/workspaces/{workspace}/jobs:
     post:
       tags:
@@ -9947,7 +10322,8 @@ paths:
           $ref: '#/components/schemas/ModelEntityFilter'
         description: Filter models by name, project, workspace, base_model, adapters,
           finetuning_type, prompt, lora_enabled, family, model_providers, description,
-          created_at, and updated_at.
+          metadata fields (display_name, capabilities, input_modalities, output_modalities,
+          context_length, max_output_tokens, parameter_count), created_at, and updated_at.
       responses:
         '200':
           description: Return a list of models
@@ -13843,6 +14219,11 @@ components:
           - $ref: '#/components/schemas/ModelSpec'
           description: Detailed specification for the model - Automatically generated
             by the platform at creation when fileset provided.
+        metadata:
+          allOf:
+          - $ref: '#/components/schemas/ModelMetadata'
+          description: Descriptive model details such as capabilities, modalities,
+            and context length.
         finetuning_type:
           allOf:
           - $ref: '#/components/schemas/FinetuningType'
@@ -14079,6 +14460,26 @@ components:
       - name
       title: CreatePromptRequest
       description: Request model for creating a Prompt.
+    CreateUserConcurrencyLimitRequest:
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          title: User Id
+          description: Identity of the user this limit applies to. Must match the
+            submitting user's identity exactly (including case). Cannot contain '/'
+            or leading/trailing whitespace.
+        max_concurrent_jobs:
+          type: integer
+          minimum: 1.0
+          title: Max Concurrent Jobs
+          description: Maximum active jobs this user may have at once
+      type: object
+      required:
+      - user_id
+      - max_concurrent_jobs
+      title: CreateUserConcurrencyLimitRequest
+      description: Grant a user a non-default concurrency limit.
     CreateVirtualModelRequest:
       properties:
         default_model_entity:
@@ -14806,6 +15207,104 @@ components:
       required:
       - detail
       title: ErrorResponse
+    EvaluationCompareResponse:
+      properties:
+        workspace:
+          type: string
+          title: Workspace
+        baseline:
+          type: string
+          title: Baseline
+          description: Name of the baseline Evaluation.
+        candidate:
+          type: string
+          title: Candidate
+          description: Name of the candidate Evaluation.
+        metric:
+          type: string
+          title: Metric
+          description: 'The compared metric: ''evaluators.<name>'', ''cost_usd'',
+            ''latency_ms'', or ''tokens''.'
+        higher_is_better:
+          type: boolean
+          title: Higher Is Better
+          description: 'Direction of the metric: true when a higher value is better
+            (evaluator scores), false when lower is better (cost, latency, tokens).'
+        n_pairs:
+          type: integer
+          title: N Pairs
+          description: Test cases present on both sides, i.e. the pairs compared.
+        better:
+          type: integer
+          title: Better
+          description: Paired test cases where the candidate is better.
+        same:
+          type: integer
+          title: Same
+          description: Paired test cases within a 1e-9 absolute difference of the
+            baseline.
+        worse:
+          type: integer
+          title: Worse
+          description: Paired test cases where the candidate is worse.
+        mean_paired_difference:
+          title: Mean Paired Difference
+          description: Mean of the per-test-case differences, signed candidate minus
+            baseline. Null when no test case is shared.
+          nullable: true
+          type: number
+        interval_low:
+          title: Interval Low
+          description: Lower bound of the 95% bootstrap interval of the mean paired
+            difference.
+          nullable: true
+          type: number
+        interval_high:
+          title: Interval High
+          description: Upper bound of the 95% bootstrap interval of the mean paired
+            difference.
+          nullable: true
+          type: number
+        p_candidate_better:
+          title: P Candidate Better
+          description: Fraction of bootstrap resamples whose mean paired difference
+            favors the candidate under the metric's direction. Resamples within 1e-9
+            of zero are ties and count as neither better nor worse, so 1 minus this
+            value is not the chance the candidate is worse. Null when no test case
+            is shared.
+          nullable: true
+          type: number
+        interval_caveat:
+          title: Interval Caveat
+          description: 'Plain-language caveat about the interval: absent pairs, or
+            a small pair count, make it a weak estimate.'
+          nullable: true
+          type: string
+      type: object
+      required:
+      - workspace
+      - baseline
+      - candidate
+      - metric
+      - higher_is_better
+      - n_pairs
+      - better
+      - same
+      - worse
+      title: EvaluationCompareResponse
+      description: 'Paired baseline-vs-candidate comparison of one metric across shared
+        test cases.
+
+
+        Differences are signed ``candidate - baseline``. ``interval_low``/``interval_high``
+
+        bound a 95% bootstrap interval over the paired test-case mean differences,
+        and
+
+        ``p_candidate_better`` is the fraction of resamples whose mean favors the
+        candidate
+
+        under the metric''s direction. All three are null when no test case is shared.'
     EvaluationContext:
       properties:
         evaluation_name:
@@ -16263,6 +16762,50 @@ components:
         storage backend recorded on the fileset. Prefix a field with ``-`` for
 
         descending order.'
+    FindGitRepositoryFilesRequest:
+      properties:
+        storage:
+          allOf:
+          - $ref: '#/components/schemas/GitLookupStorageConfig'
+          description: The storage a git fileset would be created with. Leave known_hosts
+            empty to get the host's keys; that needs only the url.
+        file_name:
+          title: File Name
+          description: A file name, without a directory, to look for anywhere under
+            the storage path. Required with known_hosts.
+          type: string
+          minLength: 1
+          pattern: ^[^/]+$
+      type: object
+      required:
+      - storage
+      title: FindGitRepositoryFilesRequest
+    FindGitRepositoryFilesResponse:
+      properties:
+        host_keys:
+          items:
+            $ref: '#/components/schemas/SshHostKey'
+          type: array
+          title: Host Keys
+          description: 'Set when the storage had no known_hosts: the keys the host
+            presents, ed25519 first. Each was fetched over its own unverified connection,
+            so confirm one key''s fingerprint and repeat the request with only that
+            key''s known_hosts_line. The repository is not read.'
+        revision:
+          title: Revision
+          description: The commit SHA the storage's revision resolved to. Unset when
+            host_keys is set.
+          type: string
+        paths:
+          items:
+            type: string
+          type: array
+          title: Paths
+          description: 'Paths of every file with that name, relative to the storage
+            path. Empty when host_keys is set: the repository was not read, so an
+            empty list then says nothing about its files.'
+      type: object
+      title: FindGitRepositoryFilesResponse
     FinetuningType:
       type: string
       enum:
@@ -16817,6 +17360,61 @@ components:
         with ``-`` for
 
         descending order.'
+    GitLookupStorageConfig:
+      properties:
+        read_chunk_size:
+          type: integer
+          title: Read Chunk Size
+          description: 'Chunk size in bytes for reading/streaming files. Larger chunks
+            reduce async overhead but increase memory per concurrent download. Default:
+            1MB.'
+          default: 1048576
+        type:
+          type: string
+          const: git
+          title: Type
+          default: git
+        url:
+          type: string
+          title: Url
+          description: SSH remote, e.g. 'git@gitlab.example.com:org/repo.git' or 'ssh://host:2222/org/repo.git'
+        revision:
+          type: string
+          title: Revision
+          description: Branch, tag, or commit SHA. 'HEAD' resolves to the remote's
+            default branch.
+          default: HEAD
+        original_revision:
+          title: Original Revision
+          description: The original revision requested by the user before resolution
+            (e.g., 'main'). The 'revision' field contains the resolved commit SHA.
+          type: string
+        path:
+          type: string
+          title: Path
+          description: Optional directory within the repository. All paths are relative
+            to it.
+          default: ''
+        ssh_key_secret:
+          allOf:
+          - $ref: '#/components/schemas/SecretRef'
+          description: Secret holding an unencrypted SSH private key with read access.
+            Required with known_hosts; not used to return the host's keys.
+        known_hosts:
+          type: string
+          title: Known Hosts
+          description: known_hosts lines for the remote host, e.g. the output of `ssh-keyscan
+            host` once its fingerprint has been checked against one obtained through
+            a trusted channel. The host key is verified against these and nothing
+            else. Required to read the repository; leave it empty only to have find-files
+            return the host's keys.
+          default: ''
+      type: object
+      required:
+      - url
+      title: GitLookupStorageConfig
+      description: 'A git storage as find-files takes it: the SSH key is needed to
+        read the repository, not to scan its host.'
     GitStorageConfig:
       properties:
         read_chunk_size:
@@ -16862,12 +17460,13 @@ components:
           description: known_hosts lines for the remote host, e.g. the output of `ssh-keyscan
             host` once its fingerprint has been checked against one obtained through
             a trusted channel. The host key is verified against these and nothing
-            else.
+            else. Required to read the repository; leave it empty only to have find-files
+            return the host's keys.
+          default: ''
       type: object
       required:
       - url
       - ssh_key_secret
-      - known_hosts
       title: GitStorageConfig
     GithubStorageConfig:
       properties:
@@ -17632,8 +18231,8 @@ components:
           type: string
           title: Id
         attempt_id:
-          type: string
           title: Attempt Id
+          type: string
         name:
           type: string
           title: Name
@@ -17665,7 +18264,7 @@ components:
         fileset:
           type: string
           title: Fileset
-          description: Fileset ID for storing job artifacts
+          description: Fileset name for storing job artifacts
         output_location:
           title: Output Location
           description: Caller-supplied artifact fileset; None when the fileset was
@@ -17702,7 +18301,6 @@ components:
       type: object
       required:
       - id
-      - attempt_id
       - name
       - workspace
       - source
@@ -17854,6 +18452,8 @@ components:
     HelixJobStatus:
       type: string
       enum:
+      - creation_pending
+      - deletion_pending
       - created
       - queued
       - pending
@@ -19979,6 +20579,15 @@ components:
           title: Num Shared Experts
           description: Number of shared experts (replicated, not sharded by EP)
           default: 0
+        shared_expert_ffn_size:
+          title: Shared Expert Ffn Size
+          description: FFN size for shared experts (if different from expert_ffn_size)
+          type: integer
+        expert_latent_size:
+          title: Expert Latent Size
+          description: Width the routed experts run in when narrower than hidden_size
+            (latent MoE).
+          type: integer
       type: object
       required:
       - num_experts
@@ -20047,6 +20656,16 @@ components:
       type: object
       title: ModelCacheConfig
       description: Configuration for model caching.
+    ModelCapability:
+      type: string
+      enum:
+      - tool_calling
+      - reasoning
+      - structured_output
+      - embedding
+      - reranking
+      title: ModelCapability
+      description: A capability a model advertises beyond plain text generation.
     ModelDeployment:
       properties:
         id:
@@ -20501,6 +21120,11 @@ components:
           allOf:
           - $ref: '#/components/schemas/ModelSpec'
           description: Detailed specification for the model
+        metadata:
+          allOf:
+          - $ref: '#/components/schemas/ModelMetadata'
+          description: Descriptive model details such as capabilities, modalities,
+            and context length.
         finetuning_type:
           allOf:
           - $ref: '#/components/schemas/FinetuningType'
@@ -20644,9 +21268,69 @@ components:
           description: Filter by model architecture family (e.g. 'llama', 'mixtral').
           title: Family
         model_providers:
-          description: Filter models served by this ModelProvider, in the form {workspace}/{provider_name}.
+          anyOf:
+          - type: string
+          - items:
+              type: string
+            type: array
+          description: Filter models served by a ModelProvider, in the form {workspace}/{provider_name}.
+            A name without a workspace is looked up in the workspace being listed.
+            A list matches models served by all of them; use $in for any and $nin
+            for none, e.g. filter[model_providers][$in]=default/a&filter[model_providers][$in]=default/b.
           title: Model Providers
-          type: string
+        display_name:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Filter by the display name in the model's metadata.
+          title: Display Name
+        capabilities:
+          anyOf:
+          - $ref: '#/components/schemas/ModelCapability'
+          - items:
+              $ref: '#/components/schemas/ModelCapability'
+            type: array
+          description: Filter models whose metadata lists this capability, e.g. 'tool_calling'.
+            A list matches models with all of them; use $in for any and $nin for none.
+          title: Capabilities
+        input_modalities:
+          anyOf:
+          - $ref: '#/components/schemas/ModelModality'
+          - items:
+              $ref: '#/components/schemas/ModelModality'
+            type: array
+          description: Filter models whose metadata says they accept this modality,
+            e.g. 'image'. A list matches models that accept all of them; use $in for
+            any and $nin for none.
+          title: Input Modalities
+        output_modalities:
+          anyOf:
+          - $ref: '#/components/schemas/ModelModality'
+          - items:
+              $ref: '#/components/schemas/ModelModality'
+            type: array
+          description: Filter models whose metadata says they produce this modality.
+            A list matches models that produce all of them; use $in for any and $nin
+            for none.
+          title: Output Modalities
+        context_length:
+          anyOf:
+          - $ref: '#/components/schemas/NumberFilter'
+          - type: integer
+          description: Filter by context window in tokens, e.g. filter[context_length][$gte]=128000.
+          title: Context Length
+        max_output_tokens:
+          anyOf:
+          - $ref: '#/components/schemas/NumberFilter'
+          - type: integer
+          description: Filter by maximum output tokens, e.g. filter[max_output_tokens][$gte]=8192.
+          title: Max Output Tokens
+        parameter_count:
+          anyOf:
+          - $ref: '#/components/schemas/NumberFilter'
+          - type: integer
+          description: Filter by total parameter count, e.g. filter[parameter_count][$lte]=10000000000.
+          title: Parameter Count
         created_at:
           allOf:
           - $ref: '#/components/schemas/DatetimeFilter'
@@ -20692,6 +21376,67 @@ components:
       required:
       - data
       title: ModelEntitysPage
+    ModelMetadata:
+      properties:
+        display_name:
+          title: Display Name
+          description: Human-readable model name.
+          type: string
+          maxLength: 255
+        description:
+          title: Description
+          description: Summary of what the model is for.
+          type: string
+          maxLength: 4000
+        capabilities:
+          items:
+            $ref: '#/components/schemas/ModelCapability'
+          type: array
+          title: Capabilities
+          description: Capabilities the model supports, such as tool calling or reasoning.
+        input_modalities:
+          items:
+            $ref: '#/components/schemas/ModelModality'
+          type: array
+          title: Input Modalities
+          description: Content types the model accepts.
+        output_modalities:
+          items:
+            $ref: '#/components/schemas/ModelModality'
+          type: array
+          title: Output Modalities
+          description: Content types the model produces.
+        parameter_count:
+          title: Parameter Count
+          description: Total number of model parameters.
+          type: integer
+          minimum: 0.0
+        context_length:
+          title: Context Length
+          description: Maximum context window, in tokens.
+          type: integer
+          minimum: 0.0
+        max_output_tokens:
+          title: Max Output Tokens
+          description: Maximum tokens in a single response.
+          type: integer
+          minimum: 0.0
+        sources:
+          items:
+            type: string
+          type: array
+          title: Sources
+          description: Metadata sources that contributed these values. Empty means
+            the metadata was set by hand, and automatic enrichment leaves it unchanged.
+        refreshed_at:
+          title: Refreshed At
+          description: When the metadata was last fetched.
+          type: string
+          format: date-time
+      type: object
+      title: ModelMetadata
+      description: Descriptive details about a model, gathered from the services that
+        serve it.
     ModelMetadataContent:
       properties:
         tool_calling:
@@ -20704,6 +21449,16 @@ components:
         Contains tool calling configuration that is merged into the ModelSpec
 
         during checkpoint analysis.'
+    ModelModality:
+      type: string
+      enum:
+      - text
+      - image
+      - audio
+      - video
+      - pdf
+      title: ModelModality
+      description: A kind of content a model accepts or produces.
     ModelParameters:
       properties:
         base_url:
@@ -21086,6 +21841,21 @@ components:
           title: Has Vision Tower
           description: True when the checkpoint config contains a vision tower.
           default: false
+        vision_patch_size:
+          title: Vision Patch Size
+          description: Side length, in pixels, of one image token. Read from the checkpoint
+            vision config as patch_size times the spatial merge. None when the checkpoint
+            does not declare a patch size.
+          type: integer
+        vision_processor_keys:
+          title: Vision Processor Keys
+          description: Keys in the image processor's config file (processor_config.json
+            or preprocessor_config.json). A job's processor_arguments are checked
+            against these. None for a text checkpoint, a checkpoint without a processor
+            config, or a spec registered before this field.
+          items:
+            type: string
+          type: array
         has_audio_tower:
           type: boolean
           title: Has Audio Tower
@@ -23219,6 +23989,23 @@ components:
       title: SpanEvaluationContext
     SpanFilter:
       properties:
+        attributes:
+          description: 'Exact, type-sensitive matches on stored span attribute keys,
+            e.g. {"label.source":"relay","label.task":"pick-place"}. All pairs must
+            match on the same span. Use string, number, or boolean values; null, arrays,
+            and non-equality operators are unsupported. For number and boolean values,
+            use a top-level JSON-encoded filter rather than deepObject bracket serialization
+            (including the generated web SDK''s default object serialization). Bracket
+            values are strings, except empty or comma-containing values: use top-level
+            JSON for those too. Keys address the stored attribute bags, not source
+            aliases or fields inside serialized JSON.'
+          title: Attributes
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: number
+            - type: boolean
+          type: object
         session_id:
           description: Filter by span session id.
           title: Session Id
@@ -23415,6 +24202,27 @@ components:
       required:
       - data
       title: SpansPage
+    SshHostKey:
+      properties:
+        key_type:
+          type: string
+          title: Key Type
+          description: Key algorithm, e.g. 'ssh-ed25519'
+        fingerprint:
+          type: string
+          title: Fingerprint
+          description: SHA256 fingerprint, in the form ssh prints it
+        known_hosts_line:
+          type: string
+          title: Known Hosts Line
+          description: The key as a known_hosts line. Store only the line of the key
+            whose fingerprint was confirmed
+      type: object
+      required:
+      - key_type
+      - fingerprint
+      - known_hosts_line
+      title: SshHostKey
     StatusEnum:
       type: string
       enum:
@@ -23428,8 +24236,8 @@ components:
           type: string
           pattern: ^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$
           title: Job Id Label
-          description: Label key on peer pods whose value must equal the job ID, e.g.
-            'nemo-rl-job-id'.
+          description: Label key on peer pods whose value must equal the job's unique
+            ID (its entity UUID, NEMO_JOB_UID), not its name, e.g. 'nemo-rl-job-id'.
         tcp_ports:
           items:
             type: integer
@@ -23445,7 +24253,7 @@ components:
       - tcp_ports
       title: StepIngressRule
       description: Ingress into the step's pods from peer pods that carry this job's
-        ID under ``job_id_label``.
+        unique ID under ``job_id_label``.
     StepLifecycle:
       properties:
         staleness_timeout_seconds:
@@ -23935,6 +24743,23 @@ components:
       title: Trace
     TraceFilter:
       properties:
+        attributes:
+          description: 'Exact, type-sensitive matches on stored span attribute keys,
+            e.g. {"label.source":"relay","label.task":"pick-place"}. All pairs must
+            match on the same span. Use string, number, or boolean values; null, arrays,
+            and non-equality operators are unsupported. For number and boolean values,
+            use a top-level JSON-encoded filter rather than deepObject bracket serialization
+            (including the generated web SDK''s default object serialization). Bracket
+            values are strings, except empty or comma-containing values: use top-level
+            JSON for those too. Keys address the stored attribute bags, not source
+            aliases or fields inside serialized JSON.'
+          title: Attributes
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: number
+            - type: boolean
+          type: object
         id:
           description: Filter by canonical Intake trace id.
           title: Id
@@ -24296,6 +25121,12 @@ components:
           allOf:
           - $ref: '#/components/schemas/ModelSpec'
           description: Detailed specification for the model
+        metadata:
+          allOf:
+          - $ref: '#/components/schemas/ModelMetadata'
+          description: Descriptive model details such as capabilities, modalities,
+            and context length. Send null to clear it.
+          nullable: true
         fileset:
           title: Fileset
           description: 'A set of checkpoint files, configs, and other auxiliary info
@@ -24443,6 +25274,18 @@ components:
 
 
         The prompt name and workspace come from the URL path and cannot be changed.'
+    UpdateUserConcurrencyLimitRequest:
+      properties:
+        max_concurrent_jobs:
+          type: integer
+          minimum: 1.0
+          title: Max Concurrent Jobs
+          description: Maximum active jobs this user may have at once
+      type: object
+      required:
+      - max_concurrent_jobs
+      title: UpdateUserConcurrencyLimitRequest
+      description: Change a user's concurrency limit.
     UpdateVirtualModelRequest:
       properties:
         default_model_entity:
@@ -24613,6 +25456,52 @@ components:
         reasons.
 
         Use PUT /status endpoint to update status-related fields only.'
+    UserConcurrencyLimitResponse:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        max_concurrent_jobs:
+          type: integer
+          title: Max Concurrent Jobs
+        created_at:
+          title: Created At
+          type: string
+          format: date-time
+        updated_at:
+          title: Updated At
+          type: string
+          format: date-time
+      type: object
+      required:
+      - user_id
+      - max_concurrent_jobs
+      title: UserConcurrencyLimitResponse
+      description: A user's concurrency limit override.
+    UserConcurrencyLimitResponsesPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/UserConcurrencyLimitResponse'
+          type: array
+          title: Data
+        pagination:
+          allOf:
+          - $ref: '#/components/schemas/PaginationData'
+          description: Pagination information.
+        sort:
+          title: Sort
+          description: The field on which the results are sorted.
+          type: string
+        filter:
+          title: Filter
+          description: Filtering information.
+          additionalProperties: true
+          type: object
+      type: object
+      required:
+      - data
+      title: UserConcurrencyLimitResponsesPage
     UserMessagesConfig:
       properties:
         embeddings_only:
@@ -25169,6 +26058,10 @@ components:
           title: Description
           description: Optional description
           type: string
+        limits:
+          allOf:
+          - $ref: '#/components/schemas/WorkspaceLimits'
+          description: Optional per-workspace resource limits
         created_at:
           type: string
           format: date-time
@@ -25239,11 +26132,33 @@ components:
           title: Description
           description: Optional description of the workspace
           type: string
+        limits:
+          allOf:
+          - $ref: '#/components/schemas/WorkspaceLimits'
+          description: Optional per-workspace limits. Only persisted when provided;
+            requires a platform admin.
       type: object
       required:
       - name
       title: WorkspaceInput
       description: Schema for creating a new workspace.
+    WorkspaceLimits:
+      properties:
+        max_concurrent_jobs:
+          title: Max Concurrent Jobs
+          description: Maximum number of jobs the workspace may have admitted concurrently.
+            When unset, the Jobs service default applies.
+          type: integer
+          minimum: 1.0
+      additionalProperties: false
+      type: object
+      title: WorkspaceLimits
+      description: 'Optional per-workspace resource limits.
+
+
+        A field left unset means "use the platform default"; the consumer applies
+
+        that default, it is never written back to the workspace record.'
     WorkspaceMember:
       properties:
         principal:
@@ -25333,6 +26248,11 @@ components:
           title: Description
           description: Updated description
           type: string
+        limits:
+          allOf:
+          - $ref: '#/components/schemas/WorkspaceLimits'
+          description: Updated per-workspace limits. Omit to leave unchanged; requires
+            workspace Admin.
       type: object
       title: WorkspaceUpdate
       description: Schema for updating a workspace.

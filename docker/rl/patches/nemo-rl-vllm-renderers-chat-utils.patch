@@ -1,0 +1,16 @@
+diff --git a/nemo_rl/models/generation/vllm/vllm_worker_async.py b/nemo_rl/models/generation/vllm/vllm_worker_async.py
+index 461814d..c311ba3 100644
+--- a/nemo_rl/models/generation/vllm/vllm_worker_async.py
++++ b/nemo_rl/models/generation/vllm/vllm_worker_async.py
+@@ -1158,7 +1158,10 @@ class VllmAsyncGenerationWorkerImpl(
+ 
+         from fastapi import Request
+         from fastapi.responses import JSONResponse, StreamingResponse
+-        from vllm.entrypoints.chat_utils import load_chat_template
++        try:
++            from vllm.renderers.chat_utils import load_chat_template
++        except ImportError:  # older vLLM keeps it under entrypoints
++            from vllm.entrypoints.chat_utils import load_chat_template
+         from vllm.entrypoints.openai.chat_completion.protocol import (
+             ChatCompletionRequest,
+             ChatCompletionResponse,

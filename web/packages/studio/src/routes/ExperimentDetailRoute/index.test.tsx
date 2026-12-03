@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getCompassGetInsightQueryKey } from '@nemo/sdk/generated/compass/compass-insights';
-import { getListEvaluationsQueryKey } from '@nemo/sdk/generated/platform/evaluations';
+import {
+  getCompareEvaluationsQueryKey,
+  getListEvaluationsQueryKey,
+} from '@nemo/sdk/generated/platform/evaluations';
 import { getGetExperimentQueryKey } from '@nemo/sdk/generated/platform/experiments';
 import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
 import { ROUTES } from '@studio/constants/routes';
@@ -53,7 +56,25 @@ const mockGroup = (overrides?: Partial<ExperimentResponse>, evaluations: object[
     http.get(mockApiUrl(getCompassGetInsightQueryKey, ':workspace', ':insightId'), () => {
       insightRequest();
       return HttpResponse.json({});
-    })
+    }),
+    http.get(mockApiUrl(getCompareEvaluationsQueryKey, ':workspace'), () =>
+      HttpResponse.json({
+        workspace: WORKSPACE,
+        baseline: 'first',
+        candidate: 'second',
+        metric: 'evaluators.judge',
+        higher_is_better: true,
+        n_pairs: 1,
+        better: 0,
+        same: 1,
+        worse: 0,
+        mean_paired_difference: 0,
+        interval_low: 0,
+        interval_high: 0,
+        p_candidate_better: 0.5,
+        interval_caveat: 'Only 1 paired test case: this 95% bootstrap interval is a weak estimate.',
+      })
+    )
   );
 
   renderRoute(<ExperimentDetailRoute />, {
@@ -83,7 +104,7 @@ describe('ExperimentDetailRoute', () => {
       await screen.findByRole('button', { name: `Delete experiment ${GROUP_NAME}` })
     );
     await userEvent.click(
-      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' })
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete Experiment' })
     );
     expect(await screen.findByText('Experiment list destination')).toBeVisible();
   });
@@ -99,7 +120,7 @@ describe('ExperimentDetailRoute', () => {
         /Evaluations belonging only to the selected experiments will also be deleted/
       )
     ).toBeVisible();
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeVisible();
+    expect(within(dialog).getByRole('button', { name: 'Delete Experiment' })).toBeVisible();
   });
 
   it('renders the group description and summary without requesting Optimizer when disabled', async () => {

@@ -31,6 +31,7 @@ from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, v
 from nemo_evals.jobs.publication_spec import PublicationSpec
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_helix_plugin.agents.types import EnvironmentSpecInline
+from nemo_helix_plugin.models.refs import split_adapter_ref
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
@@ -243,7 +244,9 @@ class HarborGatewayModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ref: ModelRef = Field(
-        description="A model the Inference Gateway serves, as `workspace/name`: a model or a VirtualModel. The "
+        description="A model the Inference Gateway serves, as `workspace/name`: a model or a VirtualModel. A LoRA "
+        "adapter is named by its base model and the adapter, `workspace/name&adapters/workspace/adapter`; it needs "
+        "an OpenAI-style agent and cannot be used with `closed_book`. The "
         "agent must declare an OpenAI- or Anthropic-style model connection, or take its provider from the model "
         "name, as `codex`, `claude-code`, `aider`, `goose` and `openhands` do; an agent of that last kind calls "
         "the gateway's OpenAI-style route and is given the model as `openai/<name>`. Other agents are refused."
@@ -445,6 +448,16 @@ class HarborRunnerTarget(_EvalTarget):
                 'an OpenAI- or Anthropic-style provider. Give the model as `{"name": ...}` instead.'
             )
         validate_gateway_env(env, self.env_vars, self.env_secrets)
+        if split_adapter_ref(self.gateway_model.root)[1] is not None:
+            if env.api_style != "openai":
+                raise ValueError(
+                    f"Harbor agent {self.source.name!r} calls the gateway in Anthropic style, which does not serve a "
+                    "LoRA adapter; use an OpenAI-style agent."
+                )
+            if self.closed_book:
+                raise ValueError(
+                    "`closed_book` needs a VirtualModel, not a LoRA adapter; give a closed-book VirtualModel."
+                )
         return self
 
     @property
@@ -486,7 +499,10 @@ class HarborRunnerTarget(_EvalTarget):
         if isinstance(source.model, HarborModelName):
             return source.model.name
         env = gateway_agent_env(source.name)
-        return (env.model_prefix if env is not None else "") + source.model.ref.root.partition("/")[2]
+        ref = source.model.ref.root
+        # An adapter is called by its full composite id on the workspace route; a model by its name on its own route.
+        name = ref if split_adapter_ref(ref)[1] is not None else ref.partition("/")[2]
+        return (env.model_prefix if env is not None else "") + name
 
 
 class GymAgentSource(BaseModel):
@@ -578,6 +594,12 @@ class GymRunnerTarget(_EvalTarget):
         default=True,
         description="Auto-bind the agent's `resources_server.name` via a Hydra override. Set False for "
         "self-contained agents that already bind their own resources-server.",
+    )
+    docker: bool = Field(
+        default=False,
+        description="Let the environment's resources servers and agents run `docker` and `docker compose`. "
+        "Requires sandboxed Gym and the deployment's `sandbox_docker_profile`; a deployment without them "
+        "refuses the job at submit.",
     )
     hydra_params: dict[str, Any] = Field(
         default_factory=dict,
@@ -1146,3 +1168,70 @@ class AgentEvalSpec(_AgentEvalSpecCommon):
         data = self.model_dump(mode="json")
         data["tasks"] = [data["tasks"][index]]
         return AgentEvalSpec.model_validate(data)
+
+
+class FrozenTasksRef(BaseModel):
+    """The file a job keeps its resolved tasks and trials in, and the SHA-256 of its exact bytes."""
+
+    # The file is `tasks.json` in a fileset of the job's workspace, stored the way a taskset run stores its plan
+    # (`nemo_evals.taskset_runs.plan_storage`). It holds `{"tasks": [...], "trials": [...] | null}` as canonical
+    # JSON, the bytes the step config's `tasks_digest` covers, so the worker refuses a file that changed after
+    # submission. Unknown fields are ignored, so a later release can add to it without this one failing to render
+    # the jobs it stores.
+    model_config = ConfigDict(extra="ignore")
+
+    ref: str = Field(min_length=1, description="The file, as `<workspace>/<fileset>#tasks.json`.")
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$", description="SHA-256 of the file's exact bytes, in hex.")
+
+
+class AgentEvalOutputSpec(_AgentEvalSpecCommon):
+    """An agent evaluation as its job stores and returns it.
+
+    It holds the resolved tasks, or, for a job that keeps them in a file, their count and that file.
+    """
+
+    # Replies describe an accepted job, not a request: an offline job whose trials are in its tasks file shows
+    # neither `target` nor `trials`, so the request-side ``oneOf`` doesn't apply. Unknown top-level fields are
+    # ignored, so a stored spec from a later release that adds one still renders, and a client parsing replies
+    # keeps working. The nested models (targets, tasks) still refuse unknown fields.
+    model_config = ConfigDict(json_schema_extra=None, extra="ignore")
+
+    tasks: Annotated[list[ResolvedTask], Field(min_length=1)] | None = Field(
+        default=None,
+        # Omitted, not null, for a job that keeps its tasks in a file: the schema allows only a list.
+        exclude_if=lambda value: value is None,
+        description="Resolved task snapshots in execution order. Only archive materialization remains on the worker.",
+    )
+    task_count: int | None = Field(
+        default=None,
+        ge=1,
+        # Shown only in place of `tasks`, so replies for jobs that keep their tasks inline are unchanged for
+        # clients that don't know the field.
+        exclude_if=lambda value: value is None,
+        description="Number of tasks the job runs, set when `tasks` is omitted because the job keeps its tasks "
+        "outside its record.",
+    )
+    frozen_tasks: FrozenTasksRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
+        "record. Helix deletes it once the job succeeds.",
+    )
+
+    @model_validator(mode="after")
+    def _require_exactly_one_trial_source(self) -> Self:
+        # Submission checks this on the canonical spec. A reply describes a job that was accepted, and an offline
+        # job whose trials are in its tasks file shows neither `target` nor `trials`.
+        return self
+
+    @model_validator(mode="after")
+    def _require_tasks_or_their_count(self) -> Self:
+        if (self.tasks is None) == (self.task_count is None):
+            raise ValueError("an agent-eval job spec carries exactly one of `tasks` or `task_count`")
+        return self
+
+    @classmethod
+    def keeping_tasks_in(cls, spec: AgentEvalSpec, frozen_tasks: FrozenTasksRef) -> AgentEvalOutputSpec:
+        """What a job stores and returns when it keeps ``spec``'s tasks and trials in the file ``frozen_tasks``."""
+        settings = {name: getattr(spec, name) for name in _AgentEvalSpecCommon.model_fields if name != "trials"}
+        return cls(**settings, task_count=len(spec.tasks), frozen_tasks=frozen_tasks)

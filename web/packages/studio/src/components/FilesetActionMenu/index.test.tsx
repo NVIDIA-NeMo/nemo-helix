@@ -16,15 +16,6 @@ vi.mock('@studio/components/DatasetCreateModal', () => ({
   }),
 }));
 
-vi.mock('@nemo/common/src/components/DeleteConfirmationModal', () => ({
-  DeleteConfirmationModal: vi.fn(({ open, title }) => {
-    if (!open) {
-      return null;
-    }
-    return <div data-testid="delete-confirmation-modal">{title}</div>;
-  }),
-}));
-
 describe('FilesetActionMenu', () => {
   const fileset: FilesetOutput = {
     id: '123',
@@ -72,8 +63,27 @@ describe('FilesetActionMenu', () => {
     await openMenu(user);
     await user.click(screen.getByText('Delete'));
 
-    expect(screen.getByTestId('delete-confirmation-modal')).toHaveTextContent(
-      'Delete Fileset: test-fileset'
-    );
+    expect(
+      await screen.findByRole('heading', { name: "Delete fileset 'test-fileset'?" })
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['dataset', { entity: 'dataset' }],
+    ['fileset', {}],
+  ])('words the delete confirmation for a %s', async (noun, props) => {
+    const user = userEvent.setup();
+    render(<FilesetActionMenu fileset={fileset} {...props} />);
+
+    await openMenu(user);
+    await user.click(screen.getByText('Delete'));
+
+    expect(
+      await screen.findByRole('heading', { name: `Delete ${noun} 'test-fileset'?` })
+    ).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`^The ${noun} and its files`))).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: `Delete ${noun[0].toUpperCase()}${noun.slice(1)}` })
+    ).toBeInTheDocument();
   });
 });

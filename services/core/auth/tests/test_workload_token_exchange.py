@@ -11,10 +11,10 @@ from urllib.parse import urlencode
 import nhx.common.auth.signing_keys as signing_keys_mod
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from jwt.algorithms import RSAAlgorithm
+from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nhx.common.auth import Principal
 from nhx.common.auth.signing_keys import RSASigningKeyCache
@@ -160,6 +160,7 @@ def _delegation_entity(**overrides: Any) -> WorkloadDelegationEntity:
         ),
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
     )
+    entity._id = "workload_delegation-test-id"
     return entity.model_copy(update=overrides)
 
 
@@ -190,6 +191,7 @@ def _deployment_delegation_entity(**overrides: Any) -> WorkloadDelegationEntity:
         ),
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
     )
+    entity._id = "workload_delegation-test-id"
     return entity.model_copy(update=overrides)
 
 
@@ -232,6 +234,7 @@ def _deployment_reference_delegation_entity(**overrides: Any) -> WorkloadDelegat
         bound_reference_value=pod_uid,
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
     )
+    entity._id = "workload_delegation-test-id"
     return entity.model_copy(update=overrides)
 
 
@@ -730,6 +733,7 @@ def test_token_exchange_mints_access_token_signed_by_configured_key(
             {
                 "sub": "workload-subject",
                 "email": "svc@example.com",
+                "email_verified": True,
                 "groups": ["svc-group", "system:serviceaccounts"],
             }
         )
@@ -757,6 +761,38 @@ def test_token_exchange_mints_access_token_signed_by_configured_key(
     assert claims["sub"] == "workload-subject"
     assert claims["email"] == "svc@example.com"
     assert claims["groups"] == "svc-group,system:serviceaccounts"
+
+
+def test_token_exchange_omits_unverified_subject_email(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def decode_subject_token(
+        config: AuthConfig, subject_token: str, audience: str
+    ) -> exchange.DecodedSubjectToken:
+        return _decoded_subject_token(
+            {"sub": "workload-subject", "email": "victim@example.com", "groups": ["svc-group"]}
+        )
+
+    monkeypatch.setattr(exchange_service, "decode_subject_token", decode_subject_token)
+
+    response = client.post(
+        "/token",
+        data={
+            "grant_type": exchange.TOKEN_EXCHANGE_GRANT_TYPE,
+            "client_id": "nemo-helix-workload",
+            "subject_token": "subject-token",
+            "subject_token_type": exchange.JWT_TOKEN_TYPE,
+        },
+    )
+
+    assert response.status_code == 200
+    claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
+    assert claims["sub"] == "workload-subject"
+    assert "email" not in claims
+    assert claims["groups"] == "svc-group"
 
 
 def test_token_exchange_ignores_non_string_subject_group_values(
@@ -873,6 +909,7 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
 
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
+    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["groups"] == "workspace-editors"
     # The job actor needs its own grant; submitter roles must not leak into act.
@@ -899,8 +936,46 @@ def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_r
 
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
+    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {"sub": delegation.name}
+
+
+def test_retry_jwt_references_new_grant_and_old_proof_is_rejected(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+) -> None:
+    name = _docker_delegation_name()
+    old_proof, old_hash = create_opaque_docker_proof_token(name)
+    old = _delegation_entity(opaque_subject_token_hash=old_hash)
+    old._id = "workload-delegation-old"
+    entity_client.entities[name] = old
+    old_response = client.post(
+        "/token", data=_exchange_form(old_proof, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE)
+    )
+    assert old_response.status_code == 200
+    old_jwt = old_response.json()["access_token"]
+
+    new_proof, new_hash = create_opaque_docker_proof_token(name)
+    current = _delegation_entity(opaque_subject_token_hash=new_hash)
+    current._id = "workload-delegation-new"
+    entity_client.entities[name] = current
+    rejected = client.post(
+        "/token", data=_exchange_form(old_proof, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE)
+    )
+    assert rejected.status_code == 400
+    assert rejected.json()["error"] == "invalid_request"
+    for _ in range(2):
+        refreshed = client.post(
+            "/token", data=_exchange_form(new_proof, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE)
+        )
+        assert refreshed.status_code == 200
+        claims = _decode_access_token(refreshed.json()["access_token"], exchange_config, exchange_service)
+        assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": current.id}}
+    old_claims = _decode_access_token(old_jwt, exchange_config, exchange_service)
+    assert old_claims["nhx_service_attributes"] == {"auth": {"delegation_id": old.id}}
 
 
 def test_opaque_docker_proof_token_requires_private_subject_token_type(
@@ -1059,6 +1134,7 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
     assert entity_client.get_calls == [delegation.name]
+    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {
         "sub": "system:serviceaccount:nemo-runs:job-runner",
@@ -1094,6 +1170,7 @@ def test_kubernetes_reference_row_mints_delegated_access_token_for_deployment_ro
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
     assert entity_client.get_calls == [delegation.name]
+    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {
         "sub": "system:serviceaccount:nemo-deployments:deployment-runner",
@@ -1582,6 +1659,73 @@ def test_jwt_subject_token_decoder_refreshes_cached_jwks_on_unknown_kid(
     assert captured["request_count"] == 2
 
 
+def _mock_subject_jwks(monkeypatch: pytest.MonkeyPatch, jwks: dict[str, Any]) -> None:
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback) -> None:
+            return None
+
+        async def get(self, url: str) -> _FakeResponse:
+            return _FakeResponse(jwks)
+
+    monkeypatch.setattr(exchange, "AsyncClient", FakeAsyncClient)
+
+
+def test_jwt_subject_token_decoder_accepts_es256_subject_token(
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Identity providers that sign with ES256 publish an EC key in their JWKS.
+    ec_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = json.loads(ECAlgorithm.to_jwk(ec_key.public_key()))
+    jwk.update({"kid": "ec-key", "use": "sig", "alg": "ES256"})
+    _mock_subject_jwks(monkeypatch, {"keys": [jwk]})
+    subject_token = exchange.jwt.encode(
+        {
+            "iss": _workload(exchange_config).subject_issuers[0],
+            "sub": "es256-user",
+            "aud": "nemo-helix-workload",
+            "exp": int(exchange.time.time()) + 300,
+        },
+        ec_key,
+        algorithm="ES256",
+        headers={"kid": "ec-key"},
+    )
+
+    claims = asyncio.run(exchange_service.decode_jwt_subject_token(exchange_config, subject_token))
+
+    assert claims["sub"] == "es256-user"
+
+
+def test_jwt_subject_token_decoder_rejects_unlisted_algorithm(
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_subject_jwks_client(exchange_config, exchange_service, monkeypatch)
+    signing_key = exchange_service.workload_signing_key(exchange_config)
+    subject_token = exchange.jwt.encode(
+        {
+            "iss": _workload(exchange_config).subject_issuers[0],
+            "sub": "authentik-user",
+            "aud": "nemo-helix-workload",
+            "exp": int(exchange.time.time()) + 300,
+        },
+        signing_key.private_key,
+        algorithm="PS256",
+        headers={"kid": signing_key.kid},
+    )
+
+    with pytest.raises(exchange.jwt.InvalidAlgorithmError):
+        asyncio.run(exchange_service.decode_jwt_subject_token(exchange_config, subject_token))
+
+
 def test_jwt_subject_token_decoder_rejects_wrong_audience(
     exchange_config: AuthConfig,
     exchange_service: exchange.WorkloadTokenExchangeService,
@@ -1636,15 +1780,14 @@ def test_subject_token_decoder_reports_all_validation_failures(
 ) -> None:
     subject_token = _signed_subject_token(exchange_config, exchange_service, audience="nemo-helix-workload")
     _workload(exchange_config).subject_jwks_uri = None
-    _workload(exchange_config).kubernetes_token_review_enabled = True
     monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
 
     with pytest.raises(exchange.jwt.InvalidTokenError) as exc_info:
         asyncio.run(exchange_service.decode_subject_token(exchange_config, subject_token, "nemo-helix"))
 
     assert str(exc_info.value) == (
-        "JWT subject token: JWT subject token validation is disabled; "
-        "Kubernetes TokenReview subject token: Kubernetes service environment is unavailable"
+        "Kubernetes TokenReview subject token: Kubernetes service environment is unavailable; "
+        "JWT subject token: JWT subject token validation is disabled"
     )
 
 
@@ -1670,12 +1813,60 @@ def test_subject_token_decoder_does_not_mask_unexpected_decoder_errors(
         asyncio.run(exchange_service.decode_subject_token(exchange_config, "subject-token", "nemo-helix"))
 
 
+@pytest.mark.parametrize("setup_failure", ["missing-token", "unreadable-token", "missing-ca", "invalid-ca"])
+@pytest.mark.parametrize("token_error", [None, "signature", "issuer", "audience", "expiry"])
+def test_subject_token_decoder_validates_jwks_after_kubernetes_setup_failure(
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    setup_failure: str,
+    token_error: str | None,
+) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
+    ca_path = tmp_path / "ca.crt"
+    if setup_failure == "invalid-ca":
+        ca_path.write_text("not a certificate", encoding="utf-8")
+
+    def reviewer_credentials() -> tuple[str, str]:
+        if setup_failure == "missing-token":
+            raise FileNotFoundError("Reviewer token is missing")
+        if setup_failure == "unreadable-token":
+            raise PermissionError("Reviewer token cannot be read")
+        return "reviewer-token", str(ca_path)
+
+    jwks = {"keys": [exchange_service.public_jwk(exchange_config)]}
+
+    async def fetch_jwks(config: AuthConfig, *, refresh: bool = False) -> dict[str, Any]:
+        return jwks
+
+    monkeypatch.setattr(exchange, "_kubernetes_reviewer_credentials", reviewer_credentials)
+    monkeypatch.setattr(exchange_service, "fetch_subject_jwks", fetch_jwks)
+    subject_token = _signed_subject_token(
+        exchange_config,
+        exchange_service,
+        audience="wrong-client" if token_error == "audience" else "nemo-helix-workload",
+        issuer="https://untrusted.example.test" if token_error == "issuer" else None,
+        private_key=rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        if token_error == "signature"
+        else None,
+        extra_claims={"exp": 1} if token_error == "expiry" else None,
+    )
+
+    if token_error is not None:
+        with pytest.raises(exchange.jwt.InvalidTokenError):
+            asyncio.run(exchange_service.decode_subject_token(exchange_config, subject_token, "nemo-helix"))
+    else:
+        decoded = asyncio.run(exchange_service.decode_subject_token(exchange_config, subject_token, "nemo-helix"))
+        assert decoded.claims["sub"] == "authentik-user"
+        assert decoded.bound_reference is None
+
+
 def test_kubernetes_subject_token_decoder_posts_token_review_with_async_client(
     exchange_config: AuthConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, Any] = {}
-    _workload(exchange_config).kubernetes_token_review_enabled = True
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
     monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "443")
     monkeypatch.setattr(exchange, "_kubernetes_reviewer_credentials", lambda: ("reviewer-token", "/tmp/ca.crt"))
@@ -1740,9 +1931,10 @@ def test_kubernetes_subject_token_decoder_posts_token_review_with_async_client(
 
 def test_kubernetes_subject_token_decoder_preserves_single_pod_uid_reference(
     exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _workload(exchange_config).kubernetes_token_review_enabled = True
+    exchange_config.oidc.workload = OIDCWorkloadConfig(client_id="nemo-helix-workload")
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
     monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "443")
     monkeypatch.setattr(exchange, "_kubernetes_reviewer_credentials", lambda: ("reviewer-token", "/tmp/ca.crt"))
@@ -1775,8 +1967,13 @@ def test_kubernetes_subject_token_decoder_preserves_single_pod_uid_reference(
 
     monkeypatch.setattr(exchange, "AsyncClient", FakeAsyncClient)
 
+    async def unexpected_jwt_decode(config: AuthConfig, subject_token: str) -> dict[str, Any]:
+        pytest.fail("Kubernetes tokens must retain the TokenReview pod UID instead of using generic JWT validation")
+
+    monkeypatch.setattr(exchange_service, "decode_jwt_subject_token", unexpected_jwt_decode)
+
     decoded = asyncio.run(
-        exchange._decode_kubernetes_subject_token(exchange_config, "kubernetes-subject-token", "nemo-helix")
+        exchange_service.decode_subject_token(exchange_config, "kubernetes-subject-token", "nemo-helix")
     )
 
     assert decoded.claims == {
@@ -1784,6 +1981,13 @@ def test_kubernetes_subject_token_decoder_preserves_single_pod_uid_reference(
         "groups": ["system:serviceaccounts"],
     }
     assert decoded.bound_reference == _pod_uid_bound_reference()
+
+
+def test_kubernetes_subject_token_decoder_requires_workload_profile(exchange_config: AuthConfig) -> None:
+    exchange_config.oidc.workload = None
+
+    with pytest.raises(exchange.jwt.InvalidTokenError, match="validation is disabled"):
+        asyncio.run(exchange._decode_kubernetes_subject_token(exchange_config, "subject-token", "nemo-helix"))
 
 
 @pytest.mark.parametrize(
@@ -1798,7 +2002,6 @@ def test_kubernetes_subject_token_decoder_rejects_ambiguous_pod_uid_reference(
     monkeypatch: pytest.MonkeyPatch,
     pod_uids: list[str],
 ) -> None:
-    _workload(exchange_config).kubernetes_token_review_enabled = True
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
     monkeypatch.setattr(exchange, "_kubernetes_reviewer_credentials", lambda: ("reviewer-token", "/tmp/ca.crt"))
 

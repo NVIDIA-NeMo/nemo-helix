@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useAgentsListAgents } from '@nemo/sdk/generated/agents/agents';
-import { useCompassListInsights } from '@nemo/sdk/generated/compass/compass-insights';
 import { useEvalsListEvaluateJobs } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import { useListExperiments } from '@nemo/sdk/generated/platform/experiments';
 import { useModelsListModels } from '@nemo/sdk/generated/platform/models';
@@ -15,10 +14,6 @@ import { MemoryRouter } from 'react-router';
 vi.mock('@nemo/sdk/generated/agents/agents', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nemo/sdk/generated/agents/agents')>()),
   useAgentsListAgents: vi.fn(),
-}));
-vi.mock('@nemo/sdk/generated/compass/compass-insights', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@nemo/sdk/generated/compass/compass-insights')>()),
-  useCompassListInsights: vi.fn(),
 }));
 vi.mock('@nemo/sdk/generated/evals/evals-plugin-jobs-routes', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nemo/sdk/generated/evals/evals-plugin-jobs-routes')>()),
@@ -34,7 +29,6 @@ vi.mock('@nemo/sdk/generated/platform/models', async (importOriginal) => ({
 }));
 
 const mockUseAgentsListAgents = vi.mocked(useAgentsListAgents);
-const mockUseInsightsListInsights = vi.mocked(useCompassListInsights);
 const mockUseEvalsListEvaluateJobs = vi.mocked(useEvalsListEvaluateJobs);
 const mockUseListExperiments = vi.mocked(useListExperiments);
 const mockUseModelsListModels = vi.mocked(useModelsListModels);
@@ -49,7 +43,6 @@ const renderStatTileRow = (props: Partial<ComponentProps<typeof StatTileRow>> = 
 describe('StatTileRow', () => {
   beforeEach(() => {
     mockUseAgentsListAgents.mockReturnValue(queryResult(1));
-    mockUseInsightsListInsights.mockReturnValue(queryResult(4));
     mockUseEvalsListEvaluateJobs.mockReturnValue(queryResult(120));
     mockUseListExperiments.mockReturnValue(queryResult(1));
     mockUseModelsListModels.mockReturnValue(queryResult(0));
@@ -60,8 +53,7 @@ describe('StatTileRow', () => {
 
     expect(screen.getByText('Agents')).toBeInTheDocument();
     expect(screen.getAllByText('1')).toHaveLength(2); // Agents and Experiments both show 1
-    expect(screen.getByText('Insights')).toBeInTheDocument();
-    expect(screen.getByText('4')).toBeInTheDocument();
+    expect(screen.queryByText('Insights')).not.toBeInTheDocument();
     expect(screen.getByText('Test Cases')).toBeInTheDocument();
     expect(screen.getByText('120')).toBeInTheDocument();
     expect(screen.getByText('Experiments')).toBeInTheDocument();
@@ -108,7 +100,6 @@ describe('StatTileRow', () => {
   it('renders nothing when every backing flag is disabled', () => {
     const { container } = renderStatTileRow({
       agentsEnabled: false,
-      optimizerEnabled: false,
       evalsEnabled: false,
       experimentEnabled: false,
       customizerEnabled: false,
