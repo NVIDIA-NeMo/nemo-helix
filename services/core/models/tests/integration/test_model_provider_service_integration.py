@@ -5,13 +5,16 @@
 
 import pytest
 from nhx.common.api.common import Page
+from nhx.common.api.filter import parse_json_filter
 from nhx.common.entities.client import EntityNotFoundError
 from nhx.core.models.api.service.model_provider_service import ModelProviderService
 from nhx.core.models.entities import Model
+from nhx.core.models.entities import ModelProvider as ModelProviderEntity
 from nhx.core.models.schemas import (
     CreateModelProviderRequest,
     DeleteModelProviderRequest,
     GetModelProviderRequest,
+    ModelProviderFilter,
     ModelProviderStatus,
     ServedModelMapping,
     UpdateModelProviderStatusRequest,
@@ -54,6 +57,63 @@ def sample_create_request():
 
 
 @pytest.mark.asyncio
+async def test_nested_provider_persists_and_round_trips(model_provider_service):
+    config = {"host_url": "https://nested.example/v1", "auth_header_format": "X-Key: <auth_secret>"}
+    await model_provider_service.create_model_provider(
+        CreateModelProviderRequest.model_validate({"name": "nested-provider", "backend_config": config}), "default"
+    )
+    retrieved = await model_provider_service.get_model_provider(
+        GetModelProviderRequest(workspace="default", name="nested-provider")
+    )
+    assert retrieved is not None
+    assert retrieved.host_url == config["host_url"]
+    assert retrieved.auth_header_format == config["auth_header_format"]
+    assert retrieved.backend_config is not None
+    assert retrieved.backend_config.host_url == config["host_url"]
+    assert retrieved.backend_config.auth_header_format == config["auth_header_format"]
+    listed = await model_provider_service.list_model_providers("default")
+    assert listed.data[0].backend_config == retrieved.backend_config
+
+    await model_provider_service.upsert_model_provider(
+        "default", "nested-provider", UpsertModelProviderRequest(host_url="https://legacy.example/v1")
+    )
+    migrated = await model_provider_service.get_model_provider(
+        GetModelProviderRequest(workspace="default", name="nested-provider")
+    )
+    assert migrated is not None
+    assert migrated.backend_config is not None
+    assert migrated.backend_config.host_url == "https://legacy.example/v1"
+    assert migrated.host_url == "https://legacy.example/v1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", ["$eq", "$like"])
+async def test_host_filter_matches_both_representations_before_pagination(
+    model_provider_service, client_context, operator
+):
+    for name, nested in [("flat-provider", False), ("nested-provider", True), ("other-provider", True)]:
+        connection = {"host_url": "https://other.example" if name == "other-provider" else "https://same.example/v1"}
+        await client_context.entity_client.create(
+            ModelProviderEntity(
+                name=name, workspace="default", **({"backend_config": connection} if nested else connection)
+            )
+        )
+        stored = await client_context.entity_client.get(ModelProviderEntity, name=name, workspace="default")
+        assert (stored.backend_config is not None) is nested
+        assert (stored.host_url is None) is nested
+    value = "https://same.example/v1" if operator == "$eq" else "%same.example%"
+    operation = ModelProviderFilter.translate_operation(
+        parse_json_filter('{"host_url": {"' + operator + '": "' + value + '"}}')
+    )
+    first = await model_provider_service.list_model_providers("default", page_size=1, filter_operation=operation)
+    second = await model_provider_service.list_model_providers(
+        "default", page=2, page_size=1, filter_operation=operation
+    )
+    assert first.pagination.total_results == 2
+    assert {first.data[0].name, second.data[0].name} == {"flat-provider", "nested-provider"}
+
+
+@pytest.mark.asyncio
 async def test_create_model_provider_integration(
     model_provider_service, sample_create_request, client_context, create_secret
 ):
@@ -77,6 +137,13 @@ async def test_create_model_provider_integration(
     assert created_provider.status_message == "Model provider created"
     assert created_provider.created_at is not None
     assert created_provider.updated_at is not None
+    stored = await client_context.entity_client.get(
+        ModelProviderEntity, name=sample_create_request.name, workspace="default"
+    )
+    assert stored.host_url is None
+    assert stored.api_key_secret_name is None
+    assert stored.backend_config.host_url == sample_create_request.host_url
+    assert created_provider.backend_config.host_url == created_provider.host_url
 
 
 @pytest.mark.asyncio
