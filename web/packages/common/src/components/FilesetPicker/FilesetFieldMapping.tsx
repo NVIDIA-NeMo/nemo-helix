@@ -141,6 +141,8 @@ const MappingField: FC<FieldProps> = ({
             setPreviewed(null);
           }}
           placeholder="Select a column"
+          // The trigger would otherwise reuse the selected item, tooltip included, and show it twice.
+          renderValue={(column: string) => (column ? <KeyPath path={`dataset.${column}`} /> : null)}
         />
       </Tooltip>
     </FormField>

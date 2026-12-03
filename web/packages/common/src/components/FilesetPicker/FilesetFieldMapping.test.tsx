@@ -163,6 +163,16 @@ describe('FilesetFieldMapping', () => {
       await expectOpenPreview('Row 1 · prompt', 'What is 2 + 2?');
     });
 
+    it('shows one preview, not two, when a selected field opens and its option is hovered', async () => {
+      const { user } = renderSection({ mapping: { input: 'prompt' } });
+      await openField(user, 'input');
+
+      await user.hover(optionFor('input', 'prompt'));
+
+      await expectOpenPreview('Row 1 · prompt', 'What is 2 + 2?');
+      expect(openTooltips()).toHaveLength(1);
+    });
+
     it('shows the first row value of an option that gets keyboard focus', async () => {
       const { user } = renderSection();
       await openField(user, 'input');
