@@ -295,7 +295,8 @@ path_under_denied_prefix(path, prefix) if {
 
 # Deny direct secret value access for non-service principals (including HelixAdmin).
 # Secret values must only be accessed through the service delegation pattern, where a
-# service principal or verified delegated workload reads for a creator with secrets.read.
+# service principal reads, or a verified delegated workload reads for a creator who holds
+# secrets.read and secrets.value.read (see common.workload_secret_value_permitted).
 # Matches: /apis/secrets/v2/workspaces/{workspace}/secrets/{name}/access
 deny_request if {
 	path := extract_path

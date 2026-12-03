@@ -257,11 +257,15 @@ authz:
       list:
         description: "List secrets"
       read:
-        description: "Read secrets"
+        description: "Read secret metadata and reference secrets from other resources"
       rotate:
         description: "Rotate encryption keys"
       update:
         description: "Update secrets"
+      value:
+        read:
+          has_endpoint: false
+          description: "Have secret values delivered to workloads you run"
     workspaces:
       create:
         description: "Create workspaces"
@@ -386,6 +390,7 @@ authz:
       - secrets.create
       - secrets.delete
       - secrets.update
+      - secrets.value.read
       - workspaces.update
     Admin:
       description: "Full workspace management capabilities"
