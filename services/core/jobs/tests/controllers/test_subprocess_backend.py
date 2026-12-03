@@ -180,20 +180,25 @@ def test_first_sync_of_a_queued_step_does_not_kill_its_running_process(
         metadata.process.wait(timeout=5)
 
 
+@pytest.mark.parametrize(
+    ("exit_code", "expected_status"),
+    [(0, HelixJobStatus.COMPLETED), (7, HelixJobStatus.ERROR)],
+)
 def test_first_sync_of_a_queued_step_reports_its_finished_process(
-    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending, exit_code, expected_status
 ):
     backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
-    step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "true"])
+    step = _step_with_command(test_step_pending, ["/bin/sh", "-c", f"exit {exit_code}"])
     metadata = _schedule_step_created_ago(
         backend, step, backend._execution_profile_config.ttl_seconds_before_active + 300
     )
-    assert metadata.process.wait(timeout=5) == 0
+    assert metadata.process.wait(timeout=5) == exit_code
 
     update = backend.sync(step)
 
-    assert update.status == HelixJobStatus.COMPLETED
-    assert mock_jobs_client.update_attempt_step_task.call_args.kwargs["body"].status == HelixJobStatus.COMPLETED
+    assert update.status == expected_status
+    assert update.status_details["exit_code"] == exit_code
+    assert mock_jobs_client.update_attempt_step_task.call_args.kwargs["body"].status == expected_status
 
 
 @pytest.mark.parametrize("status", [HelixJobStatus.PENDING, HelixJobStatus.ACTIVE])
@@ -802,7 +807,8 @@ def test_sync_after_restart_fails_only_after_the_subprocess_is_gone(
     finally:
         backend.shutdown()
 
-    update = restarted.sync(step)
+    # A controller starting after the child exits reports the error on its first sync.
+    update = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config).sync(step)
 
     assert update.status == HelixJobStatus.ERROR
     assert update.error_details is not None

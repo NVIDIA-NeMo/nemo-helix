@@ -497,7 +497,8 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
                 task.updated_at or task.created_at or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
             ),
         )
-        # schedule() publishes PENDING after launch; the first sync normally advances it to ACTIVE.
+        # schedule() records PENDING after launch. If the controller restarts before the first
+        # sync and the session leader is already gone, report ERROR directly from PENDING.
         if latest_task.status in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE) and self._session_leader_is_gone(
             latest_task.status_details
         ):
