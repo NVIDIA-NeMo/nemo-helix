@@ -238,6 +238,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/agents/{name}/images:
+    get:
+      tags:
+      - Agents
+      summary: List Agent Images
+      description: 'List the images the platform built for an agent, newest first.
+
+
+        Images are removed only by the image sweep; ``protected_by`` reports what
+        keeps each one.
+
+        Backends without a local image store, such as Kubernetes, return an empty
+        list.'
+      operationId: list_agent_images_apis_agents_v2_workspaces__workspace__agents__name__images_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AgentImage'
+                title: Response List Agent Images Apis Agents V2 Workspaces  Workspace  Agents  Name  Images
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/agents/v2/workspaces/{workspace}/agents/{name}/redeploy-locks/{lock_id}:
     put:
       tags:
@@ -3687,6 +3731,65 @@ components:
           type: object
       title: AgentFilter
       type: object
+    AgentImage:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Immutable image ID.
+        tags:
+          items:
+            type: string
+          type: array
+          title: Tags
+          description: Tags on the image.
+        spec_revision:
+          title: Spec Revision
+          description: Revision of the agent spec it was built from.
+          type: string
+        created:
+          type: string
+          format: date-time
+          title: Created
+          description: When the image was built.
+        size_bytes:
+          type: integer
+          title: Size Bytes
+          description: Image size in bytes.
+        deployments:
+          items:
+            type: string
+          type: array
+          title: Deployments
+          description: Deployments in this workspace that reference the image.
+        protected_by:
+          items:
+            type: string
+            enum:
+            - referenced
+            - current
+            - young
+          type: array
+          title: Protected By
+          description: 'Why the image sweep keeps the image: a deployment references
+            it, it is the agent''s newest image, or it is within the grace period.
+            Empty means the next sweep removes it.'
+        eligible_for_cleanup_at:
+          title: Eligible For Cleanup At
+          description: When the image stops being protected; absent while a deployment
+            or the agent keeps it.
+          type: string
+          format: date-time
+      type: object
+      required:
+      - id
+      - tags
+      - created
+      - size_bytes
+      - deployments
+      - protected_by
+      title: AgentImage
+      description: An image the platform built for an agent.
     AgentInline:
       properties:
         description:
