@@ -7,8 +7,6 @@ Automodel training subprocess entry point.
 Wraps nemo_automodel recipes with Jobs-service progress reporting (SFT, KD, embedding).
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import os
@@ -32,6 +30,7 @@ from nhx.automodel.tasks.tqdm_logging import install_line_tqdm
 from nhx.automodel.tasks.training.progress import JobsServiceProgressReporter
 from nhx.customization_common.service.context import NHXJobContext
 from nhx.customization_common.training.callbacks import DatasetQualifier, TrainingProgressCallback
+from nhx.customization_common.training.lora import save_trained_weights, trained_non_lora_weights
 from nhx.customization_common.training.pause import PausePoller, check_resumed_from_pause, write_pause_marker
 from nhx.customization_common.training.reporting import (
     DEFAULT_MIN_REPORT_INTERVAL_SECONDS,
@@ -465,6 +464,16 @@ class AutomodelRecipeWrapper:
             except Exception as e:
                 logger.warning(f"Failed to report validation progress: {e}")
 
+    def _save_trained_non_lora_weights(self, checkpoint_dir: Any, epoch: int, step: int) -> None:
+        """Keep the weights a LoRA job trains besides the adapter (an unfrozen embedding), which Automodel's
+        adapter checkpoint leaves out, so the merge can write them into the merged model."""
+        if getattr(self._recipe, "peft_config", None) is None or not checkpoint_dir:
+            return
+        weights = trained_non_lora_weights(getattr(self._recipe, "model_parts", []))
+        adapter_dir = Path(checkpoint_dir) / f"epoch_{epoch}_step_{step}" / "model"
+        if weights and _is_global_rank_zero() and adapter_dir.is_dir():
+            save_trained_weights(weights, adapter_dir)
+
     def _save_checkpoint(
         self,
         epoch: int,
@@ -482,6 +491,7 @@ class AutomodelRecipeWrapper:
         with self._without_consolidation_for_a_pause():
             self._original_save_checkpoint(epoch, step, train_loss, val_loss, best_metric_key)
         checkpoint_dir = self._checkpoint_dir()
+        self._save_trained_non_lora_weights(checkpoint_dir, epoch, step)
         if self.callback:
             try:
                 self.callback.report_checkpoint_saved(

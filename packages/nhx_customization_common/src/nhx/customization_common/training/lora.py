@@ -7,6 +7,10 @@ Automodel and NeMo-RL both call this at ``lora_merged`` export. It merges shard 
 (``lora_shard_merge``) and falls back to PEFT, which loads the whole model, for adapters that cannot.
 ``peft`` and ``transformers`` are imported inside the functions so the compiler and plugins can import this
 package without them.
+
+Automodel's adapter checkpoint keeps only ``lora_`` tensors. A job that also trains other weights, such as an
+unfrozen embedding, saves them beside the adapter as ``trained_weights.safetensors``, and the merge writes them
+over the merged checkpoint's tensors.
 """
 
 import json
@@ -14,6 +18,7 @@ import logging
 import os
 import shutil
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 from nhx.customization_common.training.lora_shard_merge import (
@@ -23,6 +28,68 @@ from nhx.customization_common.training.lora_shard_merge import (
 )
 
 logger = logging.getLogger(__name__)
+
+TRAINED_WEIGHTS_FILE = "trained_weights.safetensors"
+_WRAPPER_PREFIXES = ("_checkpoint_wrapped_module.", "_orig_mod.")
+
+
+def trained_non_lora_weights(model_parts) -> dict:
+    """Every trainable parameter that is not a LoRA tensor, whole on every rank (the gather is collective)."""
+    weights = {}
+    for part in model_parts:
+        for name, param in part.named_parameters():
+            if param.requires_grad and "lora_" not in name:
+                for prefix in _WRAPPER_PREFIXES:
+                    name = name.replace(prefix, "")
+                full = param.full_tensor() if hasattr(param, "full_tensor") else param
+                weights[name] = full.detach().cpu().contiguous()
+    return weights
+
+
+def save_trained_weights(weights: dict, adapter_path: Path) -> None:
+    from safetensors.torch import save_file
+
+    destination = Path(adapter_path) / TRAINED_WEIGHTS_FILE
+    partial = destination.with_name(destination.name + ".partial")
+    save_file(weights, str(partial), metadata={"format": "pt"})
+    os.replace(partial, destination)
+
+
+def apply_trained_weights(adapter_path: Path, merged_path: Path) -> None:
+    """Write the adapter's trained weights over the same-named tensors of the merged checkpoint, if it has any.
+
+    A name or shape the merged checkpoint does not have raises, so a trained weight is never dropped silently.
+    """
+    source = Path(adapter_path) / TRAINED_WEIGHTS_FILE
+    if not source.is_file():
+        return
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    merged_path = Path(merged_path)
+    index = merged_path / "model.safetensors.index.json"
+    weight_map = json.loads(index.read_text(encoding="utf-8"))["weight_map"] if index.is_file() else None
+    with safe_open(source, framework="pt") as handle:
+        trained = {name: handle.get_tensor(name) for name in handle.keys()}  # noqa: SIM118
+    by_shard: dict[str, dict] = defaultdict(dict)
+    for name, tensor in trained.items():
+        shard = weight_map.get(name) if weight_map is not None else "model.safetensors"
+        if shard is None:
+            raise ValueError(f"trained weight {name!r} is not a tensor of the merged checkpoint")
+        by_shard[shard][name] = tensor
+    for shard, tensors in by_shard.items():
+        path = merged_path / shard
+        with safe_open(path, framework="pt") as handle:
+            metadata = handle.metadata()
+            current = {name: handle.get_tensor(name) for name in handle.keys()}  # noqa: SIM118
+        for name, tensor in tensors.items():
+            if name not in current or current[name].shape != tensor.shape:
+                raise ValueError(f"trained weight {name!r} does not match a tensor of {shard}")
+            current[name] = tensor.to(current[name].dtype)
+        partial = path.with_name(path.name + ".partial")
+        save_file(current, str(partial), metadata=metadata or {"format": "pt"})
+        os.replace(partial, path)
+    logger.info("Wrote %d trained non-LoRA weights into the merged checkpoint", len(trained))
 
 
 def _has_builtin_model_class(base_model_path: str) -> bool:
@@ -67,7 +134,8 @@ def merge_lora_adapter(
     device_map: str = "auto",
 ) -> None:
     """Merge LoRA adapter weights into the base model one shard at a time, or through
-    ``merge_lora_adapter_with_peft`` (same arguments) when the adapter cannot be merged that way."""
+    ``merge_lora_adapter_with_peft`` (same arguments) when the adapter cannot be merged that way.
+    Weights the job trained besides the adapter (``trained_weights.safetensors``) are then written over the result."""
     try:
         plan = plan_shard_merge(adapter_path, Path(base_model_path), has_vision_tower)
     except ShardMergeUnsupported as reason:
@@ -85,6 +153,7 @@ def merge_lora_adapter(
         )
         merge_into_shards(plan, output_path)
         logger.info("Successfully merged LoRA adapter to %s", output_path)
+        apply_trained_weights(adapter_path, output_path)
         return
     merge_lora_adapter_with_peft(
         adapter_path,
@@ -95,6 +164,7 @@ def merge_lora_adapter(
         builtin_model_class=builtin_model_class,
         device_map=device_map,
     )
+    apply_trained_weights(adapter_path, output_path)
 
 
 def merge_lora_adapter_with_peft(

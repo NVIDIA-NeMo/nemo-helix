@@ -3,8 +3,6 @@
 
 """Automodel job input/output schemas (simplified JSON v1)."""
 
-from __future__ import annotations
-
 from typing import Any, Literal, Self
 
 from nemo_helix_plugin.deployment import (
@@ -426,6 +424,11 @@ class TrainingSpec(AutomodelSchema):
             raise ValueError(
                 "freeze_modules and unfreeze_modules need training_type partial_sft or partial_distillation, "
                 f"not {self.training_type}"
+            )
+        if self.unfreeze_modules and self.finetuning_type == "lora" and not (self.lora and self.lora.merge):
+            raise ValueError(
+                "unfreeze_modules with LoRA needs finetuning_type lora_merged: an unmerged adapter has nowhere "
+                "to keep the other trained weights"
             )
         return self
 

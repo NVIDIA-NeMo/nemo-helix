@@ -9,6 +9,7 @@ from typing import Self
 
 import pytest
 from nhx.customization_common.training import lora
+from nhx.customization_common.training.lora import apply_trained_weights, save_trained_weights
 
 
 class _Model:
@@ -157,3 +158,48 @@ def test_merge_loads_the_class_whose_module_names_the_adapter_uses(
     assert _Peft.loaded.kwargs["trust_remote_code"] is model_trust_remote_code
     # Saved from transformers' own class, the checkpoint ships no remote code for auto_map to name.
     assert ("auto_map" in json.loads((output / "config.json").read_text())) is model_trust_remote_code
+
+
+def _write_shards(path, shards):
+    from safetensors.torch import save_file
+
+    for name, tensors in shards.items():
+        save_file(tensors, str(path / name), metadata={"format": "pt"})
+    weight_map = {tensor: shard for shard, tensors in shards.items() for tensor in tensors}
+    (path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+
+
+def test_trained_weights_replace_merged_tensors_in_their_shard(tmp_path):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file
+
+    adapter, merged = tmp_path / "adapter", tmp_path / "merged"
+    adapter.mkdir()
+    merged.mkdir()
+    _write_shards(
+        merged,
+        {
+            "a.safetensors": {"embed.weight": torch.zeros(2, 2, dtype=torch.bfloat16)},
+            "b.safetensors": {"proj.weight": torch.ones(2, 2, dtype=torch.bfloat16)},
+        },
+    )
+    save_trained_weights({"embed.weight": torch.full((2, 2), 3.0)}, adapter)
+
+    apply_trained_weights(adapter, merged)
+
+    embed = load_file(str(merged / "a.safetensors"))["embed.weight"]
+    assert embed.dtype == torch.bfloat16 and embed.eq(3).all()
+    assert load_file(str(merged / "b.safetensors"))["proj.weight"].eq(1).all()
+
+
+def test_a_trained_weight_the_merged_checkpoint_lacks_fails_the_merge(tmp_path):
+    torch = pytest.importorskip("torch")
+
+    adapter, merged = tmp_path / "adapter", tmp_path / "merged"
+    adapter.mkdir()
+    merged.mkdir()
+    _write_shards(merged, {"a.safetensors": {"embed.weight": torch.zeros(2, 2)}})
+    save_trained_weights({"other.weight": torch.ones(2, 2)}, adapter)
+
+    with pytest.raises(ValueError, match="other.weight"):
+        apply_trained_weights(adapter, merged)
