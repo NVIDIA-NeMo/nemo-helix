@@ -45,7 +45,11 @@ class JobGroupMember(BaseModel):
         default_factory=dict,
         description="Overrides merged recursively into each template step's config.",
     )
-    timeout_seconds: int | None = Field(default=None, ge=0, description="Overrides the group step timeout.")
+    timeout_seconds: int | None = Field(
+        default=None,
+        ge=0,
+        description="Per-step inactivity timeout in seconds. Overrides the group default. Zero disables staleness detection.",
+    )
 
 
 class JobGroupSubmission(BaseModel):
@@ -57,7 +61,12 @@ class JobGroupSubmission(BaseModel):
     members: list[JobGroupMember] = Field(min_length=1)
     max_concurrent_jobs: int | None = Field(default=None, ge=1)
     fail_fast: bool = False
-    default_timeout_seconds: int | None = Field(default=None, ge=0)
+    default_timeout_seconds: int | None = Field(
+        default=None,
+        ge=0,
+        description="Default per-step inactivity timeout in seconds. If omitted, uses the template's staleness timeout. "
+        "Zero disables staleness detection.",
+    )
 
 
 class CreateJobGroupRequest(JobGroupSubmission):

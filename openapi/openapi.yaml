@@ -14454,6 +14454,8 @@ components:
           - 'null'
           minimum: 0.0
           title: Default Timeout Seconds
+          description: Default per-step inactivity timeout in seconds. If omitted,
+            uses the template's staleness timeout. Zero disables staleness detection.
         name:
           type:
           - string
@@ -20123,7 +20125,8 @@ components:
           - 'null'
           minimum: 0.0
           title: Timeout Seconds
-          description: Overrides the group step timeout.
+          description: Per-step inactivity timeout in seconds. Overrides the group
+            default. Zero disables staleness detection.
       additionalProperties: false
       type: object
       title: JobGroupMember
