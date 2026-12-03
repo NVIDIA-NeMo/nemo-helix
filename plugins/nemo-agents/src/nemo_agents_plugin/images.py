@@ -46,7 +46,7 @@ def build_labels(*, workspace: str, agent: str, resource_scope: str, spec_revisi
     return labels
 
 
-def _identity(image: ManagedImage) -> tuple[str, str] | None:
+def image_identity(image: ManagedImage) -> tuple[str, str] | None:
     workspace, agent = image.labels.get(IMAGE_WORKSPACE_LABEL), image.labels.get(IMAGE_AGENT_LABEL)
     return (workspace, agent) if workspace and agent else None
 
@@ -64,7 +64,7 @@ def classify_images(
     An image is kept while a deployment in any workspace and status references it, while it is
     the newest build of an agent that still exists, or while it is younger than the grace period.
     """
-    labeled = [(image, identity) for image in images if (identity := _identity(image))]
+    labeled = [(image, identity) for image in images if (identity := image_identity(image))]
     referenced = {d.image for d in deployments if d.image}
     existing = {(a.workspace, a.name) for a in agents}
     newest: dict[tuple[str, str], ManagedImage] = {}
