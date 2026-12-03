@@ -174,10 +174,13 @@ class ImageBuildService:
             job = await self.jobs.get(newest.job)
             if newest.job_id and job is not None and job.id != newest.job_id:
                 raise ImageBuildJobConflictError(f"Job {newest.job} no longer belongs to this build")
-            if job is None or job.status not in _ENDED_JOB_STATUSES:
+            if job is None and newest.job_id:
+                newest = await self._fail_abandoned(newest, "deleted")
+            elif job is None or job.status not in _ENDED_JOB_STATUSES:
                 newest = await self._ensure_job(newest)
                 return ImageBuild.from_entity(newest)
-            newest = await self._fail_abandoned(newest, job.status)
+            else:
+                newest = await self._fail_abandoned(newest, job.status)
             if newest.status != "failed":
                 return ImageBuild.from_entity(newest)
 

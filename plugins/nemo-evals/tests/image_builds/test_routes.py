@@ -216,6 +216,25 @@ def test_a_lost_job_is_created_again_on_the_next_request(client, store_task, job
     assert list(jobs.created) == [response.json()["job"]]
 
 
+def test_deleted_bound_job_fails_old_attempt_and_starts_a_new_one(client, store_task, jobs) -> None:
+    digest = _store(store_task)
+    first = client.post(f"{_BASE}/{digest}/image-builds")
+    assert first.status_code == 202
+    old_job = first.json()["job"]
+    del jobs.created[old_job]
+
+    retry = client.post(f"{_BASE}/{digest}/image-builds")
+
+    assert retry.status_code == 202
+    assert retry.json()["id"] == "2"
+    assert retry.json()["job"] == build_job_name("default/sort-task", digest, 2)
+    assert list(jobs.created) == [retry.json()["job"]]
+    abandoned = client.get(f"{_BASE}/{digest}/image-builds/1").json()
+    assert abandoned["status"] == "failed"
+    assert abandoned["job"] == old_job
+    assert abandoned["error"] == f"task-builder job {old_job} ended (deleted) without a result"
+
+
 def test_a_caller_jobs_refuses_is_forbidden(client, store_task, jobs) -> None:
     digest = _store(store_task)
     jobs.refuse = PermissionDeniedError(httpx.Response(403, json={"detail": "may not create jobs"}))
