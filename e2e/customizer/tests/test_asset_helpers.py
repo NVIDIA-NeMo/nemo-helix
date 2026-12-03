@@ -479,7 +479,13 @@ def test_collect_substrate_k8s_logs_writes_describe_current_and_previous_logs(tm
         "items": [
             {
                 "metadata": {"namespace": "nemo-helix", "name": "dep-ws-x-server-abc"},
-                "spec": {"initContainers": [{"name": "puller"}], "containers": [{"name": "server"}]},
+                "spec": {
+                    "initContainers": [{"name": "puller"}],
+                    "containers": [
+                        {"name": "server", "volumeMounts": [{"name": "weights", "mountPath": "/model-store"}]}
+                    ],
+                    "volumes": [{"name": "weights", "persistentVolumeClaim": {"claimName": "dep-vol-weights"}}],
+                },
             }
         ]
     }
@@ -491,6 +497,8 @@ def test_collect_substrate_k8s_logs_writes_describe_current_and_previous_logs(tm
             return _completed(json.dumps(pods))
         if args[0] == "describe":
             return _completed("Last State: Terminated (exit 1) HF_TOKEN=hunter2")
+        if args[0] == "run":
+            return _completed("total 0")
         if "--previous" in args:
             return _completed("crashed attempt log")
         return _completed("current log")
@@ -509,6 +517,20 @@ def test_collect_substrate_k8s_logs_writes_describe_current_and_previous_logs(tm
     describe = (tmp_path / "k8s-describe-dep-ws-x-server-abc.txt").read_text()
     assert "hunter2" not in describe
     assert "HF_TOKEN=<redacted>" in describe
+
+    run_args = next(call for call in calls if call[0] == "run")
+    overrides = json.loads(next(arg for arg in run_args if arg.startswith("--overrides="))[len("--overrides=") :])
+    assert overrides["spec"]["volumes"][0]["persistentVolumeClaim"] == {
+        "claimName": "dep-vol-weights",
+        "readOnly": True,
+    }
+    listing = (tmp_path / "k8s-model-store-dep-ws-x-server-abc.txt").read_text()
+    assert listing == "PVC dep-vol-weights mounted at /model-store:\ntotal 0"
+
+
+def test_model_store_claim_name_is_none_without_a_model_store_mount() -> None:
+    pod = {"spec": {"containers": [{"name": "server", "volumeMounts": []}], "volumes": []}}
+    assert customizer_jobs._model_store_claim_name(pod) is None
 
 
 def test_collect_substrate_k8s_logs_reports_no_pods_without_kubectl(tmp_path: Path) -> None:
