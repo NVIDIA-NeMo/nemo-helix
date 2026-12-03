@@ -632,6 +632,14 @@ def status_body(
             "timeout_seconds": 86400,
             "execution_deadline_at": "2026-11-10T08:32:10Z",
             "finalization_deadline_at": "2026-11-10T09:02:10Z",
+            # The controller's final snapshot, written with the terminal phase.
+            "progress": {
+                "tasks": len(task_phases),
+                "members": {phase: task_phases.count(phase) for phase in set(task_phases)},
+                "queued": 0,
+                "task_jobs": {},
+                "changed_at": STAMP,
+            },
         },
         "bundle": {"job": f"{RUN}-bundle-1", "attempt": 1, "status": "completed", "error": None},
         "tasks": [
@@ -840,6 +848,61 @@ def test_check_run_accepts_a_green_run() -> None:
     check_run(parse_status(status_body()))
 
 
+def test_check_run_rejects_an_ended_run_without_its_final_progress() -> None:
+    body = status_body()
+    del body["run"]["progress"]
+    with pytest.raises(AssertionError, match=r"\[progress\].*without a progress snapshot"):
+        check_run(parse_status(body))
+
+
+@pytest.mark.parametrize(
+    "progress,message",
+    [
+        ({"members": {"succeeded": 1, "registered": 1}}, "final progress counts"),
+        ({"tasks": 3}, "counts 3 tasks of 2"),
+        ({"queued": 1}, "still shows 1 queued"),
+        ({"task_jobs": {"active": 1}}, "still shows 0 queued tasks and task Jobs"),
+        ({"changed_at": None}, "no changed_at"),
+    ],
+)
+def test_check_run_rejects_progress_that_is_not_the_final_counts(progress: dict[str, Any], message: str) -> None:
+    body = status_body()
+    body["run"]["progress"].update(progress)
+    with pytest.raises(AssertionError, match=rf"\[progress\].*{message}"):
+        check_run(parse_status(body))
+
+
+def test_save_controller_cycles_keeps_only_the_cycle_lines(tmp_path: Path) -> None:
+    cycle = "Taskset runs: task slots 2/50, queued tasks 0, open runs 1, created 2, progress writes 1, cycle 6.2s"
+    calls: list[list[str]] = []
+
+    def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        if "get" in args:
+            return done("pod/nemo-helix-core-controller-abc\npod/nemo-helix-api-def\n")
+        return done(f"starting\n{cycle}\nControl loop is healthy\n{cycle}\n")
+
+    driver, _ = make_driver(
+        tmp_path, lambda args, timeout: done(), Clock(), kube_context="kind-e2e", kube_namespace="ns", kubectl=kubectl
+    )
+
+    assert driver.save_controller_cycles() == 2
+    assert [call[4] for call in calls] == ["get", "logs"] and "pod/nemo-helix-core-controller-abc" in calls[1]
+    saved = (tmp_path / "evidence" / "taskset-runs-e2e-inv-controller-cycles.txt").read_text()
+    assert saved == f"{cycle}\n{cycle}\n"
+
+
+def test_save_controller_cycles_without_a_cluster_or_with_a_failing_kubectl_saves_nothing(tmp_path: Path) -> None:
+    def broken(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        raise OSError("kubectl is not installed")
+
+    no_cluster, _ = make_driver(tmp_path, lambda args, timeout: done(), Clock())
+    failing, _ = make_driver(
+        tmp_path, lambda args, timeout: done(), Clock(), kube_context="kind-e2e", kube_namespace="ns", kubectl=broken
+    )
+    assert no_cluster.save_controller_cycles() == 0 and failing.save_controller_cycles() == 0
+
+
 def test_check_run_rejects_a_failed_task() -> None:
     body = status_body()
     body["tasks"][1]["task"].update(phase="failed", error="job_failed")
@@ -993,6 +1056,13 @@ def test_pause_refuses_to_outlive_the_budget(tmp_path: Path) -> None:
 def _queued_cancelled() -> dict[str, Any]:
     """``runs status --json`` of a one-task run cancelled while it waited for a slot."""
     body = status_body(phase="cancelled", result_state="none")
+    body["run"]["progress"] = {
+        "tasks": 1,
+        "members": {"cancelled": 1},
+        "queued": 0,
+        "task_jobs": {},
+        "changed_at": STAMP,
+    }
     body["bundle"] = None
     body["tasks"] = [
         {
