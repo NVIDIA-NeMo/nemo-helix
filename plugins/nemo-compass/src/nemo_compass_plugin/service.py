@@ -8,6 +8,7 @@ Discovered by the platform via the ``nemo.services`` entry-point.
 """
 
 import logging
+import re
 from typing import ClassVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -47,6 +48,8 @@ from nemo_helix_plugin.entity_client import (
     NemoEntityNotFoundError,
     get_entity_client,
 )
+from nemo_helix_plugin.entity_naming import NAME_PATTERN
+from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import PaginationData
 from nemo_helix_plugin.service import NemoService, RouterSpec
@@ -105,6 +108,42 @@ class CompassService(NemoService):
 _COMPASS_CALLERS = [CallerKind.PRINCIPAL, CallerKind.SERVICE_PRINCIPAL]
 
 
+async def _apply_resolution(
+    client: AsyncNemoClient, insight: Insight, body: CreateInsightRequest | UpdateInsightRequest
+) -> None:
+    status = body.status or insight.status
+    if status != InsightStatus.RESOLVED:
+        if body.resolved_by_evaluation is not None or body.resolution_note is not None:
+            raise HTTPException(status_code=422, detail="Resolution metadata requires resolved status.")
+        insight.resolved_by_evaluation = insight.resolved_by_evaluation_id = insight.resolution_note = None
+        return
+
+    if "resolved_by_evaluation" in body.model_fields_set:
+        name = body.resolved_by_evaluation
+        evaluation_id = None
+        if name is not None:
+            if not re.fullmatch(NAME_PATTERN, name):
+                raise HTTPException(status_code=422, detail="Expected a workspace-local evaluation name.")
+            # Use the request-scoped client: the caller must be allowed to read this evaluation.
+            try:
+                evaluation = (
+                    await AsyncIntakeClient.from_client(client).get_evaluation(workspace=insight.workspace, name=name)
+                ).data()
+            except NemoHTTPError as exc:
+                raise HTTPException(
+                    status_code=exc.status_code, detail="Could not read the resolving evaluation."
+                ) from exc
+            except NemoTransportError as exc:
+                raise HTTPException(status_code=503, detail="Intake is unavailable.") from exc
+            if evaluation.workspace != insight.workspace or evaluation.name != name:
+                raise HTTPException(status_code=404, detail="Resolving evaluation not found in this workspace.")
+            evaluation_id = evaluation.id
+        insight.resolved_by_evaluation = name
+        insight.resolved_by_evaluation_id = evaluation_id
+    if "resolution_note" in body.model_fields_set:
+        insight.resolution_note = body.resolution_note
+
+
 def _build_insights_router() -> APIRouter:
     router = APIRouter()
 
@@ -119,6 +158,7 @@ def _build_insights_router() -> APIRouter:
     async def create_insight(
         workspace: str,
         body: CreateInsightRequest,
+        client: AsyncNemoClient = Depends(get_nemo_client),
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
     ) -> Insight:
         """Create a new Insight. The store auto-generates the slug name."""
@@ -134,6 +174,7 @@ def _build_insights_router() -> APIRouter:
             severity=body.severity,
             confidence=body.confidence,
         )
+        await _apply_resolution(client, insight, body)
         try:
             saved = await entity_client.create(insight)
         except NemoEntityValidationError as exc:
@@ -246,11 +287,13 @@ def _build_insights_router() -> APIRouter:
         workspace: str,
         insight_id: str,
         body: UpdateInsightRequest,
+        client: AsyncNemoClient = Depends(get_nemo_client),
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
     ) -> Insight:
         """Partially update an Insight by id. Omitted fields are unchanged."""
         insight = await _get_insight(entity_client, workspace=workspace, insight_id=insight_id)
 
+        await _apply_resolution(client, insight, body)
         if body.title is not None:
             insight.title = body.title
         if body.agent is not None:

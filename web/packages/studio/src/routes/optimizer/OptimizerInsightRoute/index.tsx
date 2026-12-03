@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { ExpandableMessage } from '@nemo/common/src/components/ExpandableMessage';
@@ -33,9 +34,11 @@ import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { insightActions, insightStatusColor } from '@studio/routes/optimizer/insightStatus';
 import { InsightTracesTable } from '@studio/routes/optimizer/InsightTracesTable';
 import { InsightExperiments } from '@studio/routes/optimizer/OptimizerInsightRoute/InsightExperiments';
+import { ResolutionEvaluation } from '@studio/routes/optimizer/OptimizerInsightRoute/ResolutionEvaluation';
+import { ResolveInsightModal } from '@studio/routes/optimizer/OptimizerInsightRoute/ResolveInsightModal';
 import { getOptimizerRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import type { FC } from 'react';
+import { type FC, useState } from 'react';
 import { Link, useParams } from 'react-router';
 
 export const OptimizerInsightRoute: FC = () => {
@@ -43,6 +46,8 @@ export const OptimizerInsightRoute: FC = () => {
   const { insightId = '' } = useParams<{ insightId: string }>();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const insightKey = `${workspace}/${insightId}`;
+  const [resolving, setResolving] = useState<string>();
 
   const { data: insight, isLoading, isError, refetch } = useCompassGetInsight(workspace, insightId);
 
@@ -56,12 +61,16 @@ export const OptimizerInsightRoute: FC = () => {
           queryKey: getCompassListInsightsQueryKey(workspace),
         });
       },
-      onError: () => toast.error('Failed to update insight.'),
+      onError: (error, { data }) =>
+        toast.error(
+          data.resolved_by_evaluation ? getErrorMessage(error) : 'Failed to update insight.'
+        ),
     },
   });
 
   const handleAction = (target: InsightStatus) => {
-    updateInsight({ workspace, insightId, data: { status: target } });
+    if (target === 'resolved') setResolving(insightKey);
+    else updateInsight({ workspace, insightId, data: { status: target } });
   };
 
   useBreadcrumbs({
@@ -162,6 +171,50 @@ export const OptimizerInsightRoute: FC = () => {
             value={insight.updated_at ? <RelativeTime datetime={insight.updated_at} /> : '—'}
           />
         </div>
+
+        {resolving === insightKey && status === 'open' && (
+          <ResolveInsightModal
+            pending={isUpdating}
+            onClose={() => setResolving(undefined)}
+            onResolve={(name, note) =>
+              updateInsight(
+                {
+                  workspace,
+                  insightId,
+                  data: {
+                    status: 'resolved',
+                    resolved_by_evaluation: name,
+                    resolution_note: note,
+                  },
+                },
+                { onSuccess: () => setResolving(undefined) }
+              )
+            }
+          />
+        )}
+
+        {status === 'resolved' && (insight.resolved_by_evaluation || insight.resolution_note) && (
+          <Card>
+            <Stack gap="density-sm">
+              <Text kind="label/bold/md">Resolution</Text>
+              {insight.resolved_by_evaluation && (
+                <KVPair
+                  label="Resolving evaluation"
+                  value={
+                    <ResolutionEvaluation
+                      workspace={workspace}
+                      name={insight.resolved_by_evaluation}
+                      id={insight.resolved_by_evaluation_id}
+                    />
+                  }
+                />
+              )}
+              {insight.resolution_note && (
+                <KVPair label="Resolution note" value={insight.resolution_note} />
+              )}
+            </Stack>
+          </Card>
+        )}
 
         <div className="flex items-stretch gap-density-lg">
           <Card className="w-1/2">

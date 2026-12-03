@@ -36,6 +36,14 @@ Available actions depend on the insight's status:
 
 If the insight originated an experiment, that experiment's detail page links back here. See [NeMo Studio Experiments](/documentation/studio/experiments).
 
+### Record what resolved an insight
+
+Choose **Resolve** and optionally enter the name of an Intake evaluation you can read in this workspace, a resolution note, or both. For example, name the evaluation that tested the fix and use the note to explain which candidate passed. You can still resolve an insight without evidence. The **Experiments** list is not evidence that any particular evaluation resolved it.
+
+Under **Resolution**, select the evaluation to open its test cases. Studio shows the recorded name without a link if it cannot find the original evaluation and an accessible experiment it belongs to. Deleting an evaluation and creating another with the same name does not transfer the reference.
+
+The Compass API and Python SDK accept `resolved_by_evaluation` (the evaluation name) and `resolution_note` when creating or updating a resolved insight. Compass records `resolved_by_evaluation_id` itself; callers cannot set it. On update, omit a field to keep it, or pass `null` (`None` in Python) to clear it. Setting the evaluation name again records the current evaluation's ID. Reopening the insight clears both the reference and the note.
+
 ## Related Topics
 
 - [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces)

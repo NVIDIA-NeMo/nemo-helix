@@ -118,6 +118,55 @@ def test_import_reimports_against_real_entity_store(http: TestClient, tmp_path: 
         assert [e["trace_id"] for e in page["data"][0]["evidence"]] == ["one", "two"]
 
 
+def test_resolution_evidence_round_trip(http: TestClient) -> None:
+    # Compass and the entity store are real. Stub only the named Intake evaluation's HTTP response.
+    ids = iter(["eval-original", "eval-recreated", "eval-recreated"])
+    assert isinstance(http.app, FastAPI)
+
+    @http.app.get(f"/apis/intake/v2/workspaces/{OWNER}/evaluations/candidate")
+    def candidate():
+        return {
+            "workspace": OWNER,
+            "name": "candidate",
+            "id": next(ids),
+            "dataset_name": "val",
+            "experiment_ids": ["group"],
+        }
+
+    fields = {
+        "title": "Issue",
+        "description": "Slow",
+        "agent": "agent",
+        "status": "resolved",
+        "resolved_by_evaluation": "candidate",
+        "resolution_note": "Passed val",
+    }
+    assert http.post(_insights_url(OWNER), json={**fields, "resolved_by_evaluation_id": "forged"}).status_code == 422
+    # The name exists only in OWNER. Do not attach it when creating in OTHER.
+    assert http.post(_insights_url(OTHER), json=fields).status_code == 404
+    created = http.post(_insights_url(OWNER), json=fields)
+    assert created.status_code == 201, created.text
+    url = _insights_url(OWNER, created.json()["id"])
+
+    def evidence():
+        row = http.get(url).json()
+        return row["resolved_by_evaluation"], row["resolved_by_evaluation_id"], row["resolution_note"]
+
+    assert evidence() == ("candidate", "eval-original", "Passed val")
+    assert http.patch(url, json={"resolution_note": None}).is_success
+    assert evidence() == ("candidate", "eval-original", None)
+    assert http.patch(url, json={"resolved_by_evaluation": "candidate"}).is_success
+    assert evidence() == ("candidate", "eval-recreated", None)
+    assert http.patch(url, json={"resolved_by_evaluation": None, "resolution_note": "manual"}).is_success
+    assert evidence() == (None, None, "manual")
+    assert http.patch(url, json={"resolved_by_evaluation": "candidate"}).is_success
+    assert evidence() == ("candidate", "eval-recreated", "manual")
+    assert http.patch(url, json={"status": "open"}).is_success
+    assert evidence() == (None, None, None)
+    for patch in ({"resolution_note": "not resolved"}, {"resolved_by_evaluation_id": "forged"}):
+        assert http.patch(url, json=patch).status_code == 422
+
+
 def test_an_insight_is_readable_in_its_own_workspace(http: TestClient, insight: dict[str, Any]) -> None:
     """The control: the lookup the other tests rely on finds the Insight at all."""
     response = http.get(_insights_url(OWNER, insight["id"]))
