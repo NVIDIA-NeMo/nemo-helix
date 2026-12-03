@@ -1153,7 +1153,7 @@ def _status_table(
         f"  accepted  {_clock(run.accepted_at)}",
         *([queue] if queue else []),
         f"  status    {_run_state(run, bundle)} (phase {phase}, result {result})",
-        f"  progress  {_progress_line(run.progress)}",
+        f"  progress  {_progress_line(run.progress, ended=run.phase in _RUN_TERMINAL, has_tasks=bool(tasks))}",
     ]
     if bundle is not None:
         lines.append(f"  bundle    {bundle.job} (attempt {bundle.attempt} of {MAX_BUNDLE_ATTEMPTS}): {bundle.status}")
@@ -1179,9 +1179,17 @@ def _status_table(
     return lines
 
 
-def _progress_line(progress: TasksetRunProgress | None) -> str:
-    """The ``progress`` cell: tasks queued, being created, running (by Job status), then settled by phase."""
+def _progress_line(progress: TasksetRunProgress | None, *, ended: bool = False, has_tasks: bool = False) -> str:
+    """The ``progress`` cell: tasks queued, being created, running (by Job status), then settled by phase.
+
+    A run without a stored snapshot has no counts to show. That is "no tasks yet" only while the run is open and
+    has none: a run that ended before snapshots were stored, or before its tasks were created, never gets one.
+    """
     if progress is None:
+        if ended:
+            return "unavailable: no progress snapshot was stored for this run"
+        if has_tasks:
+            return "unavailable: the run controller stores it on its next pass"
         return "no tasks yet; the run controller creates them on its next pass"
     members, queued = progress.members, progress.queued
     parts = [f"{queued} queued"] if queued else []

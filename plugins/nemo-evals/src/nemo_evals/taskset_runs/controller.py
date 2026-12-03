@@ -1128,7 +1128,8 @@ class TasksetRunReconciler:
         write failed this cycle (``stale``). A write that fails or loses to a cancel request is only logged:
         the next cycle re-reads the run and its members and stores the snapshot then, so a snapshot is at most
         one cycle behind the members while the controller runs. A stored snapshot's ``changed_at`` is this
-        cycle's time, and stays until its counts change again.
+        cycle's time, and stays until its counts change again. A shutdown requested meanwhile sends no further
+        write: the next process stores the rest in its first cycle.
         """
         now = self._clock()
         due = [
@@ -1143,6 +1144,8 @@ class TasksetRunReconciler:
 
         async def write(state: _RunState, progress: TasksetRunProgress) -> bool:
             async with limit:
+                if self._stop_requested():
+                    return False
                 try:
                     state.run = await self.store.write_progress(state.run, progress)
                 except NemoEntityConflictError:

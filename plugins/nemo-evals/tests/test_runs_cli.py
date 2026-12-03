@@ -1497,6 +1497,20 @@ def test_progress_line_counts_queued_creating_running_and_settled(progress, line
     assert _progress_line(progress and TasksetRunProgress.model_validate(progress)) == line
 
 
+@pytest.mark.parametrize(
+    "ended,has_tasks,line",
+    [
+        (False, False, "no tasks yet; the run controller creates them on its next pass"),
+        (False, True, "unavailable: the run controller stores it on its next pass"),
+        # A run that ended before snapshots were stored, or before its tasks were created (an unreadable plan).
+        (True, True, "unavailable: no progress snapshot was stored for this run"),
+        (True, False, "unavailable: no progress snapshot was stored for this run"),
+    ],
+)
+def test_progress_line_without_a_snapshot_never_says_an_ended_or_populated_run_has_no_tasks(ended, has_tasks, line):
+    assert _progress_line(None, ended=ended, has_tasks=has_tasks) == line
+
+
 def results_of(*tasks: TaskResult, record: AgentEvalResult | None = None) -> TasksetRunResults:
     return TasksetRunResults(run=run_status(phase="completed"), tasks=list(tasks), result=record)
 

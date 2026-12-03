@@ -112,6 +112,7 @@ def test_record_defaults_and_json_roundtrip() -> None:
         trial_counts=TrialCounts(
             total=4, phases={TrialPhase.SUCCEEDED: 1, TrialPhase.PENDING: 3}, rewarded=1, reward=0.5
         ),
+        changed_at=NOW,
     )
     stored = json.loads(run.model_dump_json())["progress"]
     assert stored["members"] == {"registered": 2, "image_ready": 1, "succeeded": 1}

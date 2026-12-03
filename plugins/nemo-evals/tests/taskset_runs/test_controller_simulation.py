@@ -52,6 +52,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunMemberEntity,
     TasksetRunPhase,
 )
+from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.run_evaluation import RunEvaluations
 from nemo_evals.taskset_runs.slots import RunTally, allocate, run_cap
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
@@ -1225,6 +1226,14 @@ class Sim:
                 unsettled = [m.name for m in members if m.phase not in SETTLED_MEMBER_PHASES]
                 if unsettled:
                     self.violate(6, f"finished run {sim_run.label} ({stored.phase}) has unsettled {unsettled[:5]}")
+                # The final snapshot went with the terminal phase: no later pass could add it.
+                progress = stored.progress
+                if members and (
+                    progress is None
+                    or progress.changed_at is None
+                    or progress.model_copy(update={"changed_at": None}) != build_progress(members)
+                ):
+                    self.violate(6, f"finished run {sim_run.label}'s stored progress isn't its members': {progress}")
             elif (
                 self.cycle_start >= stored.finalization_deadline_at
                 and not disrupted_cycle

@@ -2603,3 +2603,31 @@ async def test_a_cycle_adds_one_run_write_per_run_whose_members_changed(make_har
     assert changed.progress_writes == 3 and len(run_writes) == 43 and member_lists.await_count == 60
     for run in runs:
         await stored_progress(harness, run)
+
+
+async def test_a_shutdown_during_the_snapshot_writes_sends_no_more_of_them(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    harness = Harness(entity_store, store, jobs, config())
+    runs = [await harness.submit(harbor_plan, name=f"run-{n}") for n in range(3)]
+    stopping = False
+    harness.reconciler._stop_requested = lambda: stopping
+    real = store.write_progress
+
+    async def write_then_stop(run, progress):
+        nonlocal stopping
+        written = await real(run, progress)
+        stopping = True  # SIGTERM arrives after the first snapshot write
+        return written
+
+    monkeypatch.setattr(store, "write_progress", write_then_stop)
+    report = await harness.cycle()
+
+    assert report.progress_writes == 1
+    assert [(await harness.run(run)).progress is not None for run in runs].count(True) == 1
+
+    stopping = False
+    monkeypatch.setattr(store, "write_progress", real)
+    assert (await harness.cycle()).progress_writes == 2  # the next cycle stores the rest
+    for run in runs:
+        await stored_progress(harness, run)

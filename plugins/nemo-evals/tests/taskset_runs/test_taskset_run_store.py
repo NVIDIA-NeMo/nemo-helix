@@ -1142,7 +1142,7 @@ async def test_plan_write_permission_denial_preserves_typed_error_and_cleanup(
     )
 
 
-@pytest.mark.parametrize("action", ["state", "start", "cancel"])
+@pytest.mark.parametrize("action", ["state", "start", "cancel", "progress"])
 async def test_run_mutations_pin_the_legacy_plan(
     store, entity_store, files_service, files_client, acceptance, action: str
 ) -> None:
@@ -1156,6 +1156,9 @@ async def test_run_mutations_pin_the_legacy_plan(
         updated = await store.set_state(run, error="progress")
     elif action == "start":
         updated = await store.start(run, now=acceptance.accepted_at)
+    elif action == "progress":
+        snapshot = TasksetRunProgress(tasks=1, members={MemberPhase.REGISTERED: 1}, queued=0, task_jobs={})
+        updated = await store.write_progress(run, snapshot)
     else:
         updated = await store.request_cancel(run.workspace, run.name, now=acceptance.accepted_at)
     assert updated.plan_fileset_id == allocation.id

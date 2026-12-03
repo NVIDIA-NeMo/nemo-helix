@@ -20,6 +20,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
 )
 from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.store import TasksetRunStore
@@ -560,7 +561,23 @@ async def test_cancel_records_the_intent_and_the_run_stays_active(read_client, s
     assert [run["run_id"] for run in active.json()["data"]] == ["run-selected"]
 
 
-async def test_cancel_and_submit_replay_responses_leave_the_stored_progress_out(
+async def test_a_submit_replay_leaves_the_stored_progress_out(read_client, run_store, published, request_body):
+    """A replayed submit returns the run as it is now, which may have a snapshot; the response still has none."""
+    submitted = await read_client.post(PATH, json=request_body)
+    assert submitted.status_code == 201
+    run_id = submitted.json()["run_id"]
+    run = await run_store.find("default", run_id)
+    snapshot = TasksetRunProgress(tasks=1, members={MemberPhase.REGISTERED: 1}, queued=0, task_jobs={})
+    await run_store.write_progress(run, snapshot)
+
+    replayed = await read_client.post(PATH, json=request_body)
+
+    assert replayed.status_code == 200 and replayed.json()["run_id"] == run_id
+    assert replayed.json()["progress"] is None  # submit responses keep their null fields
+    assert (await read_client.get(f"{PATH}/{run_id}")).json()["progress"]["tasks"] == 1
+
+
+async def test_a_cancel_response_leaves_the_stored_progress_out(
     read_client, seed_run, entity_store, run_store, cancel_clock
 ):
     """Only a GET of the run and a run list that asks for it return the snapshot."""

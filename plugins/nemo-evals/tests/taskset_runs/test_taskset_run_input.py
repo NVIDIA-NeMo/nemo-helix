@@ -28,6 +28,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
 )
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
@@ -405,6 +406,12 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
     run._db_version = 7
     run._created_at = accepted
     run._updated_at = execution
+    if populated:
+        run.progress = TasksetRunProgress(
+            tasks=1, members={MemberPhase.REGISTERED: 1}, queued=0, task_jobs={}, changed_at=execution
+        )
+    # Only a GET of the run and a run list that asks for progress return the stored snapshot.
+    assert to_status(run, progress=True).progress == run.progress
     status = to_status(run)
     assert status.model_dump() == {
         "run_id": "run-123",
@@ -421,7 +428,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
         "cancel_requested_at": execution if populated else None,
         "error": "failed task" if populated else None,
         "created_by": "user:alice" if populated else None,
-        "progress": None,  # set by GET /runs/{id} only
+        "progress": None,  # left out unless the caller asks for it
     }
     wire = json.loads(status.model_dump_json())
     assert wire["accepted_at"] == "2026-10-12T12:00:00Z"
