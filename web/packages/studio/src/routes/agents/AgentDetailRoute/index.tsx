@@ -37,6 +37,7 @@ import { DeploymentsTab } from '@studio/routes/agents/AgentDetailRoute/Deploymen
 import { EvaluationsTab } from '@studio/routes/agents/AgentDetailRoute/EvaluationsTab';
 import { HeaderDeploymentSelect } from '@studio/routes/agents/AgentDetailRoute/HeaderDeploymentSelect';
 import { shortRevision } from '@studio/routes/agents/AgentDetailRoute/helpers';
+import { ImagesTab } from '@studio/routes/agents/AgentDetailRoute/ImagesTab';
 import { InsightsTab } from '@studio/routes/agents/AgentDetailRoute/InsightsTab';
 import { LaunchOptimizeModal } from '@studio/routes/agents/AgentDetailRoute/optimizations/LaunchOptimizeModal';
 import { OptimizationsTab } from '@studio/routes/agents/AgentDetailRoute/optimizations/OptimizationsTab';
@@ -418,6 +419,12 @@ export const AgentDetailRoute: FC = () => {
             pendingBuild={pendingBuildForAgent}
           />
         </TabsContent>
+
+        {AGENT_CONTAINER_DEPLOYMENTS_ENABLED && (
+          <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="images">
+            <ImagesTab workspace={workspace} agentName={agentName} />
+          </TabsContent>
+        )}
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="logs">
           <DeploymentLogsView workspace={workspace} deployment={selectedDeployment} />
