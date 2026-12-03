@@ -969,3 +969,28 @@ def test_broker_redirects_advertise_302_location_responses(broker_app) -> None:
         assert "200" not in responses
         response = responses["302"]
         assert response["headers"]["Location"]["schema"] == {"type": "string"}
+
+
+def test_provider_token_error_is_logged_server_side_only(broker_app, caplog: pytest.LogCaptureFixture) -> None:
+    client, _transactions, _credentials = broker_app
+    with respx.mock, caplog.at_level("WARNING"):
+        respx.post("https://idp.example.com/token").mock(
+            return_value=httpx.Response(
+                400, json={"error": "invalid_grant", "error_description": "AADSTS50011 redirect mismatch"}
+            )
+        )
+        state, _redirect = _start_cli_authorization(client)
+
+        callback = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "auth-code", "state": state},
+            follow_redirects=False,
+        )
+
+    assert callback.status_code == 502
+    assert "AADSTS50011" not in callback.text
+    record = next(r for r in caplog.records if r.message == "Identity provider rejected token request")
+    assert record.status_code == 400
+    assert record.idp_error["error"] == "invalid_grant"
+    assert "AADSTS50011" in record.idp_error["error_description"]
+    assert "auth-code" not in caplog.text

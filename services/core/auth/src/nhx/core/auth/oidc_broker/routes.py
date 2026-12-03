@@ -12,6 +12,7 @@ confidential-client secrets never leave this service.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -49,6 +50,8 @@ from nhx.core.entities.app.repository import (
 from nhx.core.entities.app.repository.account_identity import AccountIdentityRecord
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import URL
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Authentication"])
 
@@ -320,6 +323,17 @@ async def _exchange_code(client: BrokerClient, code: str, verifier: str) -> dict
     )
 
 
+def _idp_error_summary(response: httpx.Response) -> dict[str, object]:
+    """Extract the standard OAuth error fields for server-side logs only (never returned to clients)."""
+    try:
+        body = response.json()
+    except ValueError:
+        return {"body": "<non-JSON>"}
+    if not isinstance(body, dict):
+        return {"body": "<unexpected JSON type>"}
+    return {key: body[key] for key in ("error", "error_description", "error_codes", "correlation_id") if key in body}
+
+
 async def _post_token(client_config: BrokerClient, form: dict[str, str]) -> dict[str, object]:
     headers: dict[str, str] = {}
     if client_config.client_secret_env_var is None:
@@ -331,8 +345,23 @@ async def _post_token(client_config: BrokerClient, form: dict[str, str]) -> dict
         async with httpx.AsyncClient() as client:
             response = await client.post(client_config.token_endpoint, data=form, headers=headers)
     except httpx.HTTPError as exc:
+        logger.warning(
+            "Identity provider token request failed: %s: %s",
+            type(exc).__name__,
+            exc,
+            extra={"token_endpoint": client_config.token_endpoint},
+        )
         raise HTTPException(status_code=502, detail="Identity provider token request failed") from exc
     if not response.is_success:
+        logger.warning(
+            "Identity provider rejected token request",
+            extra={
+                "token_endpoint": client_config.token_endpoint,
+                "status_code": response.status_code,
+                "grant_type": form.get("grant_type"),
+                "idp_error": _idp_error_summary(response),
+            },
+        )
         raise HTTPException(status_code=502, detail="Identity provider token request failed")
     try:
         payload = response.json()
