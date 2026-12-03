@@ -299,7 +299,11 @@ def test_a_row_names_a_qualified_task_a_digest_and_an_attempt(row: dict) -> None
 
 
 def test_every_kind_of_row_matches_the_published_schema(client, store_task, entity_store, authorizer) -> None:
-    """Clients validating against the spec must accept the rows the route sends, nulls included."""
+    """Clients validating against the spec must accept the page the route sends, nulls included.
+
+    The whole body is validated against the route's published 200 response, so the shared ``Page``
+    envelope's ``null`` ``sort`` and ``filter`` are checked along with the rows.
+    """
     ready = _store(store_task, "a-ready")
     _build(entity_store, "default/a-ready", ready, 1, "ready")
     _store(store_task, "b-new")
@@ -312,11 +316,13 @@ def test_every_kind_of_row_matches_the_published_schema(client, store_task, enti
     registry = Registry().with_resource(
         "urn:evals-openapi", Resource.from_contents(spec, default_specification=DRAFT202012)
     )
-    validator = Draft202012Validator(
-        {"$ref": "urn:evals-openapi#/components/schemas/TasksetMemberImageBuild"}, registry=registry
-    )
+    route = "/apis/evals/v2/workspaces/{workspace}/tasksets/{name}/revisions/{revision}/image-builds"
+    pointer = f"/paths/{route.replace('/', '~1')}/get/responses/200/content/application~1json/schema"
+    validator = Draft202012Validator({"$ref": f"urn:evals-openapi#{pointer}"}, registry=registry)
 
-    rows = client.get(_BUILDS.format(revision=revision)).json()["data"]
+    page = client.get(_BUILDS.format(revision=revision)).json()
+    validator.validate(page)
+    rows = page["data"]
 
     assert [(row["build"] is None, row["unavailable"]) for row in rows] == [
         (False, None),
@@ -324,5 +330,4 @@ def test_every_kind_of_row_matches_the_published_schema(client, store_task, enti
         (True, "missing"),
         (True, "forbidden"),
     ]
-    for row in rows:
-        validator.validate(row)
+    assert (page["sort"], page["filter"]) == (None, None)

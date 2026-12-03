@@ -40,7 +40,7 @@ export interface DashboardStatCountsEnabled {
 }
 
 const toStatCount = (query: {
-  data?: { pagination?: { total_results?: number } };
+  data?: { pagination?: { total_results?: number } | null };
   isLoading: boolean;
   isError: boolean;
 }): DashboardStatCount => ({
