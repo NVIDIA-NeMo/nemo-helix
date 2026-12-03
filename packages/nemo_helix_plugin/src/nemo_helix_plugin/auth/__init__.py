@@ -88,6 +88,11 @@ class RuntimeAuthPrincipal(Protocol):
     @property
     def is_delegated(self) -> bool: ...
 
+    @property
+    def effective_caller_kind(self) -> str:
+        """``caller_kind`` of the principal the request acts for: the delegated principal, else the caller."""
+        ...
+
 
 class RuntimeAuthClient(Protocol):
     @property
@@ -95,6 +100,16 @@ class RuntimeAuthClient(Protocol):
 
     @property
     def principal(self) -> RuntimeAuthPrincipal: ...
+
+    @property
+    def trusted_header_identity(self) -> bool:
+        """Whether auth is on, token exchange is off, and trusted headers, not a bearer token, set the caller."""
+        ...
+
+    @property
+    def acting_service(self) -> str | None:
+        """The platform service making this request, whether or not it acts for a principal; ``None`` with auth off."""
+        ...
 
     def workload_service_attributes(self, service: str) -> dict[str, JsonValue] | None:
         """The attributes ``service`` set on the Job a verified delegated workload access token was issued to.
