@@ -12,6 +12,7 @@ import { ADAPTERS_INFIX } from '@nemo/common/src/utils/models';
 import { getGatewayProxyGetQueryKey } from '@nemo/sdk/generated/platform/inference-gateway';
 import { selectOidcBearerToken } from '@nemo/sdk/src/utils/oidcBearerToken';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
+import { readEnv } from '@nemo/sdk/src/utils/runtimeConfig';
 import { useMutation, type UseMutationOptions } from '@tanstack/react-query';
 import OpenAI from 'openai';
 import type { ChatCompletion, ChatCompletionCreateParams } from 'openai/resources/index.mjs';
@@ -141,10 +142,7 @@ export const createChatCompletion = async (
  */
 export const useChatCompletion = (mutationOptions?: UseChatCompletionOptions) => {
   const auth = useAuth();
-  const bearerToken = selectOidcBearerToken(
-    auth?.user,
-    import.meta.env.VITE_AUTH_BEARER_TOKEN_SOURCE
-  );
+  const bearerToken = selectOidcBearerToken(auth?.user, readEnv('VITE_AUTH_BEARER_TOKEN_SOURCE'));
   return useMutation({
     ...mutationOptions,
     mutationFn: (params: UseChatCompletionParams) =>
