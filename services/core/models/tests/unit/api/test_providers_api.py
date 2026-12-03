@@ -15,6 +15,7 @@ from nhx.common.auth.dependencies import auth_client_context
 from nhx.common.entities.client import EntityConflictError, EntityValidationError
 from nhx.core.models.api.service.model_provider_service import ModelProviderService, ModelProviderValidationError
 from nhx.core.models.api.v2.providers import router
+from nhx.core.models.entities import ModelProvider as ModelProviderEntity
 from nhx.core.models.schemas import ModelProvider, ModelProviderStatus
 from starlette.middleware.base import RequestResponseEndpoint
 
@@ -366,6 +367,78 @@ def test_create_provider_with_default_and_required_extra_fields(client, mock_mod
     assert response_data["default_extra_headers"] == default_extra_headers
     assert response_data["required_extra_body"] == required_extra_body
     assert response_data["required_extra_headers"] == required_extra_headers
+
+
+@pytest.mark.parametrize("method", ["post", "put"])
+def test_nested_provider_checks_secret_access(client, mock_model_provider_service, monkeypatch, method):
+    check = AsyncMock(side_effect=PermissionError("nested secret denied"))
+    monkeypatch.setattr("nhx.core.models.api.v2.providers.check_secret_access", check)
+
+    async def upsert_with_authorization(workspace, name, request, *, authorize_connection, **kwargs):
+        await authorize_connection(request.http_config)
+
+    mock_model_provider_service.upsert_model_provider.side_effect = upsert_with_authorization
+    payload = {"backend_config": {"host_url": "https://example.com", "api_key_secret_name": "nested-key"}}
+    path = "/apis/models/v2/workspaces/default/providers"
+    if method == "post":
+        payload["name"] = "provider"
+    else:
+        path += "/provider"
+    response = getattr(client, method)(path, json=payload)
+    assert response.status_code == 403
+    assert "nested secret denied" in response.json()["detail"]
+    assert check.await_args.args[1:] == ("nested-key", "default")
+    mock_model_provider_service.create_model_provider.assert_not_awaited()
+    if method == "post":
+        mock_model_provider_service.upsert_model_provider.assert_not_awaited()
+
+
+def test_mixed_provider_configuration_returns_422(client):
+    payload = {
+        "name": "provider",
+        "host_url": "https://legacy.example",
+        "backend_config": {"host_url": "https://nested.example"},
+    }
+    response = client.post("/apis/models/v2/workspaces/default/providers", json=payload)
+    assert response.status_code == 422
+    assert "cannot be combined" in response.text
+
+
+@pytest.mark.parametrize("old_nested", [False, True])
+def test_update_resolved_secret_authorized_before_entity_write(test_app, monkeypatch, old_nested):
+    from nhx.core.models.api.dependencies import get_model_provider_service
+
+    fields = {"host_url": "https://old.example", "api_key_secret_name": "old-key"}
+    entity = ModelProviderEntity(
+        name="provider", workspace="default", **({"backend_config": fields} if old_nested else fields)
+    )
+    store = AsyncMock()
+    store.get.return_value = entity
+    test_app.dependency_overrides[get_model_provider_service] = lambda: ModelProviderService(store)
+    check = AsyncMock(side_effect=PermissionError("new key denied"))
+    monkeypatch.setattr("nhx.core.models.api.v2.providers.check_secret_access", check)
+    response = TestClient(test_app).put(
+        "/apis/models/v2/workspaces/default/providers/provider",
+        json={"host_url": "https://new.example", "api_key_secret_name": "new-key", "backend_config": fields},
+    )
+    assert response.status_code == 403
+    assert check.await_args.args[1:] == ("new-key", "default")
+    store.update.assert_not_awaited()
+    assert entity.http_config.host_url == "https://old.example"
+
+
+def test_update_ambiguous_mirrors_returns_422(test_app):
+    from nhx.core.models.api.dependencies import get_model_provider_service
+
+    store = AsyncMock()
+    store.get.return_value = ModelProviderEntity(name="provider", workspace="default", host_url="https://A.example")
+    test_app.dependency_overrides[get_model_provider_service] = lambda: ModelProviderService(store)
+    response = TestClient(test_app).put(
+        "/apis/models/v2/workspaces/default/providers/provider",
+        json={"host_url": "https://B.example", "backend_config": {"host_url": "https://C.example"}},
+    )
+    assert response.status_code == 422
+    store.update.assert_not_awaited()
 
 
 def test_create_provider_without_extra_fields(client, mock_model_provider_service):

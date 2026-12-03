@@ -948,7 +948,7 @@ class ModelProviderReconciler:
         """
         provider_id = f"{provider.workspace}/{provider.name}"
 
-        if not provider.host_url:
+        if not provider.http_config.host_url:
             logger.warning(f"Provider {provider_id} has no host_url, skipping autodiscovery")
             return DiscoveryNonCompliant()
 
@@ -1567,11 +1567,11 @@ class ModelProviderReconciler:
 
             if weights_type == ModelWeightsType.EXTERNAL_PROVIDER:
                 details.api_endpoint = {
-                    "url": provider.host_url,
+                    "url": provider.http_config.host_url,
                     "model_id": model_name,
                     "format": "openai",
                 }
-                logger.debug(f"Built api_endpoint for external provider: {provider.host_url}")
+                logger.debug(f"Built api_endpoint for external provider: {provider.http_config.host_url}")
 
             elif weights_type == ModelWeightsType.HUGGINGFACE and config:
                 model_spec = config.model_spec

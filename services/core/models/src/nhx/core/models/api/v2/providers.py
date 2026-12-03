@@ -9,6 +9,7 @@ from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.response_policy import PolicyRoutes
 from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
 from nemo_helix_plugin.entities import CLIENT_ERRORS
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
@@ -18,7 +19,11 @@ from nhx.common.entities.client import EntityConflictError, EntityValidationErro
 from nhx.common.entities.constants import MAX_LENGTH_255, REGEX_WORD_CHARACTER_DOT_DASH
 from nhx.core.models.api.dependencies import get_model_provider_service, get_secrets_client
 from nhx.core.models.api.permissions import check_deployment_access, check_secret_access
-from nhx.core.models.api.service.model_provider_service import ModelProviderService, ModelProviderValidationError
+from nhx.core.models.api.service.model_provider_service import (
+    ModelProviderConnectionError,
+    ModelProviderService,
+    ModelProviderValidationError,
+)
 from nhx.core.models.constants import RESOURCE_LOOKUP_NAME_PATTERN
 from nhx.core.models.schemas import (
     CreateModelProviderRequest,
@@ -120,8 +125,9 @@ async def create_provider(
     auth_context = AuthContext.from_principal(auth_client.principal)
 
     try:
-        if request.api_key_secret_name:
-            await check_secret_access(secrets, request.api_key_secret_name, workspace)
+        secret_name = request.http_config.api_key_secret_name
+        if secret_name:
+            await check_secret_access(secrets, secret_name, workspace)
         if request.model_deployment_id:
             await check_deployment_access(auth_client, request.model_deployment_id, workspace)
         provider = await service.create_model_provider(request, workspace, auth_context=auth_context)
@@ -197,13 +203,19 @@ async def upsert_provider(
     logger.debug(f"Upserting model provider: {workspace}/{name}")
     auth_context = AuthContext.from_principal(auth_client.principal)
 
+    async def authorize_connection(connection: GenericHTTPBackendConfig) -> None:
+        if connection.api_key_secret_name:
+            await check_secret_access(secrets, connection.api_key_secret_name, workspace)
+
     try:
-        if request.api_key_secret_name:
-            await check_secret_access(secrets, request.api_key_secret_name, workspace)
         if request.model_deployment_id:
             await check_deployment_access(auth_client, request.model_deployment_id, workspace)
-        provider = await service.upsert_model_provider(workspace, name, request, auth_context=auth_context)
+        provider = await service.upsert_model_provider(
+            workspace, name, request, auth_context=auth_context, authorize_connection=authorize_connection
+        )
         return provider
+    except ModelProviderConnectionError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except EntityValidationError as e:
         logger.warning(f"Entity store validation error during model provider upsert: {e}")
         raise HTTPException(

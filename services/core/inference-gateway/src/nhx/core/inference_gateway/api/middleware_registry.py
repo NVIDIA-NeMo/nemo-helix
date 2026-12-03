@@ -78,7 +78,7 @@ class InferenceMiddlewareCacheAccessorImpl:
         entity_info = self._model_cache.get_from_model_entity(ref.workspace, ref.name)
         if entity_info is None:
             return []
-        return [info.model_provider for _, info in entity_info.model_providers]
+        return entity_info.providers
 
     def get_model_entity(self, model_entity_id: str) -> Any | None:
         """Return the :class:`~nhx.core.inference_gateway.api.model_cache.ModelEntityInfo`
@@ -155,7 +155,8 @@ class InferenceMiddlewareCacheAccessorImpl:
 
         served_name, provider_info = entity_info.model_providers[0]
         provider = provider_info.model_provider
-        base_url = provider.host_url.rstrip("/")
+        http_config = provider.http_config
+        base_url = http_config.host_url.rstrip("/")
         if append_v1_suffix and not base_url.endswith("/v1"):
             base_url = f"{base_url}/v1"
 
@@ -163,7 +164,7 @@ class InferenceMiddlewareCacheAccessorImpl:
         for key, value in (provider.required_extra_headers or {}).items():
             outbound_headers[key] = value
         if provider_info.secret_value and not provider.calls_back_as_caller:
-            header_name, header_value = render_auth_header(provider_info.secret_value, provider.auth_header_format)
+            header_name, header_value = render_auth_header(provider_info.secret_value, http_config.auth_header_format)
             outbound_headers[header_name] = header_value
 
         return ModelProviderInferenceTarget(
@@ -172,8 +173,8 @@ class InferenceMiddlewareCacheAccessorImpl:
             default_extra_body=dict(provider.default_extra_body or {}),
             required_extra_body=dict(provider.required_extra_body or {}),
             outbound_headers=dict(outbound_headers.items()),
-            missing_secret_name=provider.api_key_secret_name
-            if provider.api_key_secret_name and not provider_info.secret_value
+            missing_secret_name=http_config.api_key_secret_name
+            if http_config.api_key_secret_name and not provider_info.secret_value
             else None,
             calls_back_as_caller=provider.calls_back_as_caller,
         )
