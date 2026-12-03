@@ -7013,12 +7013,15 @@ components:
           - failed
           title: Status
         error:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Error
-          type: string
       type: object
       required:
       - id
       - status
+      - error
       title: ImageBuildSummary
       description: Where one build stands, without its images.
     ImageBuildsPage:
@@ -9645,23 +9648,28 @@ components:
           title: Revision
           description: Content digest of the member's task revision.
         build:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/ImageBuildSummary'
+          - type: 'null'
           description: The member's newest build, the one a run submit takes. None
             when the member has none, or when `unavailable` says why it can't be read.
         unavailable:
+          oneOf:
+          - type: string
+            enum:
+            - forbidden
+            - missing
+          - type: 'null'
           title: Unavailable
           description: 'Why the member''s builds can''t be read: `forbidden`, the
             caller may not read image builds in the member''s workspace; `missing`,
             the member''s task or task revision no longer exists.'
-          type: string
-          enum:
-          - forbidden
-          - missing
       type: object
       required:
       - task
       - revision
+      - build
+      - unavailable
       title: TasksetMemberImageBuild
       description: The newest image build of one taskset member, for the deployment's
         default platform.

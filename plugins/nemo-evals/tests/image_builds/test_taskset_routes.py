@@ -6,12 +6,15 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
 from nemo_evals.api.dependencies import get_image_build_service, get_taskset_service
 from nemo_evals.api.schemas import TaskRef, TasksetInput
 from nemo_evals.api.service.task_service import TaskService
@@ -30,6 +33,8 @@ from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.dependencies import get_request_authorizer
 from nemo_helix_plugin.evals.types import TasksetMemberImageBuild as ClientTasksetMemberImageBuild
 from pydantic import ValidationError
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
 
 _BUILDS = "/v2/workspaces/default/tasksets/suite/revisions/{revision}/image-builds"
 
@@ -291,3 +296,33 @@ def test_a_row_names_a_qualified_task_a_digest_and_an_attempt(row: dict) -> None
         TasksetMemberImageBuild.model_validate(row)
     with pytest.raises(ValidationError):
         ClientTasksetMemberImageBuild.model_validate(row)
+
+
+def test_every_kind_of_row_matches_the_published_schema(client, store_task, entity_store, authorizer) -> None:
+    """Clients validating against the spec must accept the rows the route sends, nulls included."""
+    ready = _store(store_task, "a-ready")
+    _build(entity_store, "default/a-ready", ready, 1, "ready")
+    _store(store_task, "b-new")
+    _store(store_task, "gone-task")
+    _store(store_task, "hidden-task", workspace="team-b")
+    revision = _taskset(entity_store, ["a-ready", "b-new", "gone-task", "team-b/hidden-task"])
+    asyncio.run(entity_store.delete(TaskEntity, name="gone-task", workspace="default"))
+    authorizer.refused.add("team-b")
+    spec = yaml.safe_load((Path(__file__).resolve().parents[2] / "openapi/openapi.yaml").read_text())
+    registry = Registry().with_resource(
+        "urn:evals-openapi", Resource.from_contents(spec, default_specification=DRAFT202012)
+    )
+    validator = Draft202012Validator(
+        {"$ref": "urn:evals-openapi#/components/schemas/TasksetMemberImageBuild"}, registry=registry
+    )
+
+    rows = client.get(_BUILDS.format(revision=revision)).json()["data"]
+
+    assert [(row["build"] is None, row["unavailable"]) for row in rows] == [
+        (False, None),
+        (True, None),
+        (True, "missing"),
+        (True, "forbidden"),
+    ]
+    for row in rows:
+        validator.validate(row)
