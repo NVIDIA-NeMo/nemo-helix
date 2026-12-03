@@ -99,7 +99,7 @@ nothing fails until it breaks at runtime. See
 
 CI automatically discovers and runs specific scripts from each package's `package.json`. To opt a package into CI checks, add these scripts:
 
-- **`test:ci`** — Runs tests in CI. Use this for CI-specific config like coverage, reporters, and non-watch mode (e.g., `vitest run --coverage`).
+- **`test:ci`** — Runs tests in CI, in non-watch mode (e.g., `vitest run`). Don't add coverage or report files here: no CI job reads them, and coverage slows the tests. Put coverage in a `test:coverage` script for local use.
 - **`typecheck`** — Runs type checking (`tsc --noEmit`). The same script runs locally and in CI — no separate `typecheck:ci` needed.
 
 If a package defines these scripts, CI will pick them up automatically. No additional CI yaml configuration is required.
