@@ -10,12 +10,6 @@ import {
 } from '@studio/components/NewDataDesignerJobForm/previewApi';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const PREVIEW_PATH_TEMPLATE = '/apis/data-designer/v2/workspaces/:workspace/preview';
-
-function buildPreviewPath(workspace: string): string {
-  return PREVIEW_PATH_TEMPLATE.replace(':workspace', encodeURIComponent(workspace));
-}
-
 export interface UsePreviewOptions {
   workspace: string;
   accessToken: string | undefined;
@@ -108,37 +102,31 @@ export function usePreview({
     setIsPreviewing(true);
 
     try {
-      await streamPreview(
-        buildPreviewPath(workspace),
-        { config, num_records: 10 },
-        accessToken,
-        signal,
-        {
-          onLog: (line) => {
-            if (isCurrent()) {
-              appendLogLine(line);
-            }
-          },
-          onStatus: (message) => {
-            if (!isCurrent()) {
-              return;
-            }
-            setPreviewStatus((prev) =>
-              prev && isIndentedContinuation(message) ? `${prev}\n${message}` : message
-            );
-          },
-          onRecords: (records) => {
-            if (isCurrent()) {
-              setPreviewRecords(records);
-            }
-          },
-          onError: (message) => {
-            if (isCurrent()) {
-              setPreviewError(message);
-            }
-          },
-        }
-      );
+      await streamPreview(workspace, { config, num_records: 10 }, accessToken, signal, {
+        onLog: (line) => {
+          if (isCurrent()) {
+            appendLogLine(line);
+          }
+        },
+        onStatus: (message) => {
+          if (!isCurrent()) {
+            return;
+          }
+          setPreviewStatus((prev) =>
+            prev && isIndentedContinuation(message) ? `${prev}\n${message}` : message
+          );
+        },
+        onRecords: (records) => {
+          if (isCurrent()) {
+            setPreviewRecords(records);
+          }
+        },
+        onError: (message) => {
+          if (isCurrent()) {
+            setPreviewError(message);
+          }
+        },
+      });
     } catch (err) {
       if (isAbortError(err)) {
         if (isCurrent()) appendLogLine('Preview stopped.');
