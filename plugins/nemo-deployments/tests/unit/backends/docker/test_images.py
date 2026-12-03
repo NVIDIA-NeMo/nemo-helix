@@ -20,7 +20,7 @@ _CREATED = datetime(2026, 11, 1, tzinfo=UTC)
 
 @pytest.fixture(autouse=True)
 def _tags_resolve_to_listed_image(mock_docker_client: MagicMock) -> None:
-    mock_docker_client.images.get.return_value = MagicMock(id="sha256:a")
+    mock_docker_client.images.get.return_value = MagicMock(id="sha256:a", tags=[])
 
 
 def _image(image_id: str, tags: list[str], labels: dict[str, str] | None) -> MagicMock:
@@ -74,6 +74,16 @@ async def test_delete_image_without_tags_removes_by_id(
     await docker_backend.delete_image(_managed([]))
 
     mock_docker_client.images.remove.assert_called_once_with("sha256:a", force=False)
+
+
+async def test_delete_image_skips_untagged_image_tagged_since_listing(
+    docker_backend: DockerDeploymentBackend, mock_docker_client: MagicMock
+) -> None:
+    mock_docker_client.images.get.return_value = MagicMock(id="sha256:a", tags=["user/keep:1"])
+
+    await docker_backend.delete_image(_managed([]))
+
+    mock_docker_client.images.remove.assert_not_called()
 
 
 async def test_delete_image_skips_missing_tags(
