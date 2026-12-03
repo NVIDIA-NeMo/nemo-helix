@@ -38,7 +38,7 @@ spec:
     spec:
       serviceAccountName: {{ include "nhx-envoy.serviceAccountName" . }}
       securityContext:
-        {{- include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.envoyProxy.podSecurityContext) | nindent 8 }}
+        {{- include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.envoyProxy.podSecurityContext "globalIds" true) | nindent 8 }}
 {{- if $imagePullSecrets }}
       imagePullSecrets:
 {{- $imagePullSecrets | nindent 8 }}

@@ -92,6 +92,6 @@ ENV VIRTUAL_ENV=/app/.venv \
 COPY --chown=1000:1000 --from=nhx-jobs-launcher /artifacts/jobs-launcher /tools/jobs-launcher
 ENTRYPOINT ["nemo", "services", "run"]
 EXPOSE 8080
-USER 0
+USER 1000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health/ready')"]
