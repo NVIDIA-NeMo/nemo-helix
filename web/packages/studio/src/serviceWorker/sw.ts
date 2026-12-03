@@ -51,10 +51,19 @@ const PRECACHE_CONCURRENCY = 4;
 
 const isCacheable = (response: Response): boolean => response.ok && response.type === 'basic';
 
+// Look up entries by URL alone. Servers and proxies often add `Vary` (Vite's
+// preview server sends `Vary: Origin`, nginx commonly `Vary: Accept-Encoding`),
+// and the Cache API honors it: an entry stored from the worker's own fetch has
+// no Origin header, while the page's module-script requests do, so every
+// lookup would miss and offline navigation would fail. Everything cached here
+// is same-origin and fixed per URL within a cache version, so Vary can't
+// select different bytes.
+const BY_URL: CacheQueryOptions = { ignoreVary: true };
+
 /** A copy of *url* from an earlier build's cache, when its bytes can't have changed. */
 async function reusedResponse(url: string, earlierCaches: Cache[]): Promise<Response | undefined> {
   for (const earlier of earlierCaches) {
-    const match = await earlier.match(url);
+    const match = await earlier.match(url, BY_URL);
     if (match) return match;
   }
   return undefined;
@@ -77,7 +86,7 @@ async function precache(): Promise<void> {
 
   await forEachLimited(__STUDIO_SW_PRECACHE__, PRECACHE_CONCURRENCY, async (path) => {
     const url = new URL(path, SCOPE).href;
-    if (await cache.match(url)) return;
+    if (await cache.match(url, BY_URL)) return;
     const reused = isHashedAsset(path) ? await reusedResponse(url, earlierCaches) : undefined;
     if (reused) {
       await cache.put(url, reused);
@@ -99,7 +108,7 @@ async function handleNavigation(event: FetchEvent): Promise<Response> {
     }
     return response;
   } catch (error) {
-    const shell = await cache.match(SHELL_CACHE_KEY);
+    const shell = await cache.match(SHELL_CACHE_KEY, BY_URL);
     if (shell) return shell;
     throw error;
   }
@@ -107,7 +116,7 @@ async function handleNavigation(event: FetchEvent): Promise<Response> {
 
 async function handleStatic(event: FetchEvent): Promise<Response> {
   const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(event.request);
+  const cached = await cache.match(event.request, BY_URL);
   if (cached) return cached;
   const response = await fetch(event.request);
   if (isCacheable(response)) {
