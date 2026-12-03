@@ -565,9 +565,17 @@ async def _update_entity_target(
             or claims.get("nhx_workload_workspace") != workspace
         ):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")
+        if entity_data.expected_db_version is not None and entity_data.expected_db_version != target.db_version:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"Entity {target.id!r} was modified by another request.")
         progress = {key: value for key, value in entity_data.data.items() if key in {"status", "images", "error"}}
         entity_data = entity_data.model_copy(
-            update={"data": {**target.data, **progress}, "new_name": None, "project": target.project}
+            update={
+                "data": {**target.data, **progress},
+                "new_name": None,
+                "project": target.project,
+                # The ownership check and preserved fields came from this snapshot.
+                "expected_db_version": target.db_version,
+            }
         )
     await _invalidate_target_bindings(target)
 

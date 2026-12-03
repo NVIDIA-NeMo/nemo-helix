@@ -73,6 +73,7 @@ async def test_workload_can_only_report_progress_on_its_own_task_image_build(job
     assert repository.update_entity.await_args.kwargs["data"] == {**target.data, "status": "running"}
     assert repository.update_entity.await_args.kwargs["name"] is None
     assert repository.update_entity.await_args.kwargs["project"] == target.project
+    assert repository.update_entity.await_args.kwargs["expected_db_version"] == target.db_version
 
 
 @pytest.fixture
