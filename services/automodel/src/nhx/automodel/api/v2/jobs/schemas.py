@@ -641,6 +641,11 @@ class _TrainingBase(BaseModel):
                 "freeze_modules and unfreeze_modules need training type partial_sft or partial_distillation, "
                 f"not {training_type.value}"
             )
+        if self.unfreeze_modules and self.finetuning_type == FinetuningType.LORA:
+            raise ValueError(
+                "unfreeze_modules with LoRA needs a merged adapter (peft.merge): an unmerged adapter has nowhere "
+                "to keep the other trained weights"
+            )
         return self
 
     @property

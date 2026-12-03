@@ -5857,6 +5857,7 @@ nhx-common = [
 nhx-customization-common = [
     { name = "filesets" },
     { name = "httpx" },
+    { name = "jinja2" },
     { name = "nemo-helix-plugin" },
     { name = "nhx-common" },
     { name = "pyarrow" },
@@ -6378,6 +6379,7 @@ requires-dist = [
     { name = "jinja2", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=3.1" },
     { name = "jinja2", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=3.1" },
     { name = "jinja2", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=3.1" },
+    { name = "jinja2", marker = "extra == 'nhx-customization-common'", specifier = ">=3.1" },
     { name = "jinja2", marker = "extra == 'nhx-evals-sdk'", specifier = ">=3.1.6" },
     { name = "jinja2", marker = "extra == 'plugins'", specifier = ">=3.1" },
     { name = "jinja2", marker = "extra == 'services'", specifier = ">=3.1" },
@@ -8649,6 +8651,7 @@ source = { editable = "packages/nhx_customization_common" }
 dependencies = [
     { name = "filesets" },
     { name = "httpx" },
+    { name = "jinja2" },
     { name = "nemo-helix-plugin" },
     { name = "nhx-common" },
     { name = "pyarrow" },
@@ -8668,6 +8671,7 @@ dev = [
 requires-dist = [
     { name = "filesets", editable = "packages/filesets" },
     { name = "httpx", specifier = ">=0.27.0" },
+    { name = "jinja2", specifier = ">=3.1" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nhx-common", editable = "packages/nhx_common" },
     { name = "pyarrow", specifier = ">=19.0.1" },
