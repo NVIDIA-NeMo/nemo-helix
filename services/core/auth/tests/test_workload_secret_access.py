@@ -107,6 +107,7 @@ def launcher_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "alias-grant",
         "scope-denied",
         "tampered",
+        "raw-secret-access-withheld",
     ],
 )
 def test_signed_workload_reads_persisted_secret(
@@ -272,6 +273,7 @@ def test_signed_workload_reads_persisted_secret(
             opaque_subject_token_hash=proof_hash,
             bound_reference_name=bound_reference_name,
             bound_reference_value=bound_reference_value,
+            raw_secret_access=outcome != "raw-secret-access-withheld",
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
         )
         portal.call(partial(auth_entities.create, delegation))
@@ -341,6 +343,14 @@ def test_signed_workload_reads_persisted_secret(
         assert response.status_code == (200 if allowed else 401 if outcome == "tampered" else 403), response.text
         if allowed:
             assert response.json()["value"] == secret_values[target]
+        if outcome == "raw-secret-access-withheld":
+            # The token still acts for the creator; only the Secret value is out of reach.
+            metadata = ctx.test_client.get(
+                f"/apis/secrets/v2/workspaces/{workspace}/secrets/credential",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert metadata.status_code == 200, metadata.text
+            assert "persisted-value" not in metadata.text
         if outcome == "allowed":
             assert launcher_binary is not None
             _run_launcher_against_service(ctx, launcher_binary, proof, workspace, tmp_path, creator)

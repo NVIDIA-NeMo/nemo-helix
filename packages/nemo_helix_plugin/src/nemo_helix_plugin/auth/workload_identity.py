@@ -135,6 +135,7 @@ def build_docker_opaque_workload_delegation(
     job_id: str | None = None,
     attempt_id: str | None = None,
     step_id: str | None = None,
+    raw_secret_access: bool = True,
 ) -> tuple[WorkloadDelegationEntity, str]:
     """Build a Docker opaque-proof delegation row and the corresponding proof token."""
     _validate_optional_job_fields(job_id=job_id, attempt_id=attempt_id, step_id=step_id)
@@ -162,6 +163,7 @@ def build_docker_opaque_workload_delegation(
             step_id=step_id,
             auth_context=_copy_auth_context(auth_context),
             opaque_subject_token_hash=proof_token_hash,
+            raw_secret_access=raw_secret_access,
             expires_at=workload_delegation_expires_at(ttl_seconds_active=ttl_seconds_active, now=now),
         ),
         proof_token,

@@ -25,6 +25,7 @@ from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
 from nhx.common.auth.token_claims import (
+    RAW_SECRET_ACCESS_CLAIM,
     SUBJECT_ALIASES_CLAIM,
     groups_from_claim,
     is_unverified_email_subject,
@@ -784,6 +785,8 @@ def _build_delegated_claims(
         actor_claims["groups"] = ",".join(verified_subject.groups)
     claims["act"] = actor_claims
     claims["nhx_service_attributes"] = {"auth": {"delegation_id": delegation.id}}
+    if not delegation.raw_secret_access:
+        claims[RAW_SECRET_ACCESS_CLAIM] = False
     return claims
 
 

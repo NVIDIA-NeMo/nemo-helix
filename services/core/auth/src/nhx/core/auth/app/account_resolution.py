@@ -46,6 +46,7 @@ _BUILT_IN_SERVICE_NAMES = {
     "intake",
     "jobs",
     "jobs-controller",
+    "model-metadata",
     "models",
     "models-controller",
     "platform",

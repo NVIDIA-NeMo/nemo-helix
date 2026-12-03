@@ -9,7 +9,7 @@ from nemo_helix_plugin.auth import AuthContext
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import AuthContext as CapturedAuthContext
 from nhx.common.auth.models import Principal
-from nhx.common.auth.token_claims import SUBJECT_ALIASES_CLAIM, ActorClaims, TokenClaims
+from nhx.common.auth.token_claims import RAW_SECRET_ACCESS_CLAIM, SUBJECT_ALIASES_CLAIM, ActorClaims, TokenClaims
 from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig
 
@@ -101,3 +101,40 @@ def test_verified_fact_does_not_cross_identity_serialization() -> None:
     assert not restored.verified_workload_delegation
     assert not CapturedAuthContext.from_principal(principal).to_principal().verified_workload_delegation
     assert "verified_workload_delegation" not in AuthContext.from_principal(principal).model_dump_json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("marker", "verified"), [("absent", True), (False, False), ("false", False), (True, False)])
+async def test_raw_secret_access_marker_withholds_the_delegation_fact(marker: object, verified: bool) -> None:
+    """A delegation marked without raw Secret access (OpenShell) never reaches the PDP as verified."""
+    raw_claims: dict[str, object] = {} if marker == "absent" else {RAW_SECRET_ACCESS_CLAIM: marker}
+    claims = TokenClaims(
+        subject="creator",
+        email="creator@example.test",
+        groups=["readers"],
+        scopes=[],
+        raw_claims=raw_claims,
+        actor=ActorClaims(subject="docker-runtime", groups=[]),
+    )
+    workload = ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+    principal = workload.principal
+    assert principal.verified_workload_delegation is verified
+    # The delegation still acts for its creator on every other route.
+    assert (principal.id, principal.on_behalf_of) == ("docker-runtime", "creator")
+
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"result": {"allowed": False}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        auth = AuthClient(
+            principal=principal,
+            resolved_bearer_token=workload,
+            http_client=http,
+            service_name="secrets",
+            config=AuthConfig(enabled=True, policy_decision_point_base_url="http://localhost"),
+        )
+        await auth.authorize_request("GET", "/apis/secrets/v2/workspaces/ws/secrets/key/access")
+    assert json.loads(requests[0].content)["input"].get("verified_workload_delegation", False) is verified
