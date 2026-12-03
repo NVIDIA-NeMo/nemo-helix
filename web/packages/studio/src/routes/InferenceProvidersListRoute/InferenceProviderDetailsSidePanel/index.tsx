@@ -16,6 +16,7 @@ import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import type { ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 import { Banner, SidePanel, Stack, Text } from '@nvidia/foundations-react-core';
+import { modelProviderConnection } from '@studio/utils/modelProviderConnection';
 import { type FC, useMemo } from 'react';
 
 function servedModelLabels(provider: ModelProvider): string[] {
@@ -47,6 +48,7 @@ export const InferenceProviderDetailsSidePanel: FC<InferenceProviderDetailsSideP
   const models = useMemo(() => (provider ? servedModelLabels(provider) : []), [provider]);
   const sortedModels = useMemo(() => [...models].sort(), [models]);
   const statusMessage = provider?.status_message?.trim();
+  const connection = modelProviderConnection(provider);
 
   const statusMessageContent = isStatusMessageError(provider.status) ? (
     <Banner
@@ -98,15 +100,15 @@ export const InferenceProviderDetailsSidePanel: FC<InferenceProviderDetailsSideP
             orientation="horizontal"
             size="medium"
             truncate={false}
-            value={provider.host_url || '—'}
+            value={connection.host_url || '—'}
           />
-          {provider.api_key_secret_name ? (
+          {connection.api_key_secret_name ? (
             <KVPair
               label="API key secret"
               orientation="horizontal"
               size="medium"
               truncate={false}
-              value={provider.api_key_secret_name}
+              value={connection.api_key_secret_name}
             />
           ) : null}
           {provider.description?.trim() ? (
