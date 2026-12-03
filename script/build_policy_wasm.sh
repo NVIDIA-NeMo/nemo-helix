@@ -21,9 +21,11 @@
 #   OPA_DOWNLOAD_BASE_URL
 #                  - Legacy single download root override.
 #   OPA_DOWNLOAD_MAX_TIME, OPA_DOWNLOAD_RETRY_MAX_TIME
-#                  - Seconds for one OPA download attempt, and for its retries in all, per download root.
-#                    Default: 30 and 45. Raise them for a slow link; keep the defaults wherever a caller
-#                    bounds the whole script, as embedded_pdp/policy_wasm.py does.
+#                  - Seconds for one OPA download attempt, and after which curl starts no new retry, per
+#                    download root. An attempt already started still runs up to OPA_DOWNLOAD_MAX_TIME, so one
+#                    root can take about twice OPA_DOWNLOAD_MAX_TIME plus the retry delay (~62 s by default).
+#                    Default: 30 and 45. Raise them for a slow link; embedded_pdp/policy_wasm.py ignores
+#                    inherited values so its 120 s build isn't stretched.
 set -eu
 
 # --- Configuration ---
@@ -129,11 +131,12 @@ download_opa() {
   }
   trap cleanup_download EXIT
 
-  # Bound both a single attempt (--max-time) and the whole retry window (--retry-max-time).
-  # --max-time RESETS on each retry, so without --retry-max-time the aggregate is unbounded. That
-  # matters because callers impose their own ceiling — embedded_pdp/policy_wasm.py runs this script
-  # with DEFAULT_BUILD_TIMEOUT_SECONDS=120 — and would kill the build mid-retry. Keep each download
-  # root bounded so the default official+GitHub fallback still leaves headroom for `opa build`.
+  # Bound a single attempt (--max-time) and when curl may start another (--retry-max-time).
+  # --max-time RESETS on each retry, so without --retry-max-time the aggregate is unbounded. curl checks
+  # --retry-max-time only before starting a retry, so an attempt already started still runs its full
+  # --max-time: with the defaults one root can take ~62 s (30 + 2 + 30). Callers impose their own
+  # ceiling (embedded_pdp/policy_wasm.py runs this script with DEFAULT_BUILD_TIMEOUT_SECONDS=120), so
+  # if both roots stall to their limits that caller can stop the script before it reports its error.
   downloaded=0
   for base_url in ${RESOLVED_OPA_DOWNLOAD_BASE_URLS}; do
     url="${base_url%/}/${OPA_VERSION}/${asset}"

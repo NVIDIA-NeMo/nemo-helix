@@ -47,9 +47,11 @@ The platform images must match your node's architecture:
       DOCKER_PLATFORMS=linux/arm64 IMAGE_REGISTRY=local BAKE_TAG="${tag}"
   ```
 
-  If the build stops at `Unable to prepare OPA v1.8.0`, the policy WASM step's OPA download ran out of time (30 s
-  per attempt). Give it longer by prefixing the `make` command with
-  `OPA_DOWNLOAD_MAX_TIME=180 OPA_DOWNLOAD_RETRY_MAX_TIME=240`.
+  If the build stops at `Unable to prepare OPA v1.8.0` right after
+  `curl: (28) Operation timed out after 30… milliseconds with … bytes received`, the OPA download was too slow.
+  Give it longer by prefixing the `make` command with `OPA_DOWNLOAD_MAX_TIME=180 OPA_DOWNLOAD_RETRY_MAX_TIME=240`.
+  Any other error before that message, such as an HTTP status or a checksum mismatch, isn't a timeout: a longer
+  limit won't help.
 
   Then export the variables; `NHX_E2E_LOAD_IMAGES=1` makes the setup load the images into kind:
 

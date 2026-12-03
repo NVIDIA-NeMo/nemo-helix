@@ -95,8 +95,9 @@ def _build_policy_wasm(
             f"but the build script was not found at {build_script}." + _offline_build_hint(repo_root, wasm_path)
         )
 
-    # The script's download limits (30 s per attempt, 45 s with retries, per source) fit both sources and `opa build`
-    # in this build's deadline. A raised limit exported for an image build mustn't stretch it: only env_overrides may.
+    # Keep the script's default download limits: a raised limit exported for an image build mustn't make this build,
+    # bounded by timeout_seconds, slower. Only env_overrides may change them. Even the defaults don't guarantee both
+    # sources fit: a stalled source can take ~62 s (30 s attempt, 2 s delay, 30 s retry).
     build_env = {key: value for key, value in os.environ.items() if key not in _DOWNLOAD_LIMIT_VARIABLES}
     build_env.update(
         {
