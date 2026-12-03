@@ -15,7 +15,8 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.client import BaseClient
 from botocore.config import Config
-from botocore.exceptions import ClientError, NoCredentialsError
+from botocore.exceptions import ClientError, NoCredentialsError, NoRegionError
+from botocore.utils import validate_region_name
 from multidict import CIMultiDict
 from nemo_helix_plugin.models.backends import ModelProviderBackendType
 from nhx.core.inference_gateway.backends.request import NextRequestInfo
@@ -70,8 +71,14 @@ def sanitize_error_response(status: int, headers: Mapping[str, str], body: str) 
     return detail, safe_headers
 
 
+class MantleDefaultEndpointUnavailable(Exception):
+    """No documented default hostname for the resolved AWS partition."""
+
+
 def sanitize_exception(exc: Exception) -> str:
     """Never expose SDK/transport messages, which can contain signed request headers."""
+    if isinstance(exc, MantleDefaultEndpointUnavailable):
+        return "Mantle default endpoint resolution is unavailable for this partition; configure backend_config.endpoint_url"
     if isinstance(exc, ClientError):
         error = exc.response.get("Error", {})
         metadata = exc.response.get("ResponseMetadata", {})
@@ -126,6 +133,27 @@ class AWSBackendSession:
         client = await asyncio.to_thread(self.client, "bedrock-runtime", region)
         return client.meta.endpoint_url, client.meta.region_name
 
+    async def mantle_endpoint(self, region: str | None, endpoint_url: str | None = None) -> tuple[str, str]:
+        return await asyncio.to_thread(self._mantle_endpoint, region, endpoint_url)
+
+    def _mantle_endpoint(self, region: str | None, endpoint_url: str | None) -> tuple[str, str]:
+        # Mantle has no botocore service model. Resolve region/partition through the SDK,
+        # but never consult ambient endpoint overrides or invent partition DNS suffixes.
+        with self._lock:
+            session = self._get_session()
+            region = region or session.region_name
+            if not region:
+                raise NoRegionError()
+            validate_region_name(region)
+            if endpoint_url:
+                return endpoint_url, region
+            # AWS documents this origin for commercial and GovCloud regions:
+            # https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html
+            # https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints-region-availability.html
+            if session.get_partition_for_region(region) not in ("aws", "aws-us-gov"):
+                raise MantleDefaultEndpointUnavailable()
+            return f"https://bedrock-mantle.{region}.api.aws", region
+
     async def sign(self, request: NextRequestInfo, region: str, service: str = "bedrock") -> NextRequestInfo:
         return await asyncio.to_thread(self._sign, request, region, service)
 
@@ -175,7 +203,11 @@ class AWSBackendSession:
             body=request.body,
             query_params={},
             signed=True,
-            backend_type=ModelProviderBackendType.AWS_BEDROCK_RUNTIME,
+            backend_type=(
+                ModelProviderBackendType.AWS_BEDROCK_MANTLE
+                if service == "bedrock-mantle"
+                else ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+            ),
         )
 
     async def close(self) -> None:
