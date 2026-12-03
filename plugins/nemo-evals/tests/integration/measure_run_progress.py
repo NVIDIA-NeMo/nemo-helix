@@ -165,6 +165,8 @@ def new_run(workspace: str) -> TasksetRunEntity:
         name=name,
         workspace=workspace,
         plan_ref=f"{workspace}/{name}-plan#plan.json",
+        # As an accepted run has: without it every run write would first look the plan's fileset up in Files.
+        plan_fileset_id=f"fileset-{uuid.uuid4().hex}",
         plan_digest="0" * 64,
         taskset_ref=f"{workspace}/suite#1",
         request_digest="digest",
@@ -598,14 +600,18 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
         pacer = Pacer(config.interval_seconds)
         lags: list[float] = []
         early: list[float] = []  # the steady run's, in cycles where the other run was being granted slots
-        observed: list[tuple[str, float]] = []
+        observed: list[tuple[str, float, float]] = []  # what changed, seconds from the change, from the next cycle
         changed: tuple[str, float] | None = None
+        next_cycle: float | None = None  # when the first cycle after the change began
+        controller = f"{base_url}/apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller"
         script = iter(["fail", "active", "cancel"])
         number = 0
         try:
             while True:
                 await pacer.wait()
                 number += 1
+                if changed is not None and next_cycle is None:
+                    next_cycle = time.monotonic()
                 jobs.first_create = None
                 recorder.cycle = cycle = CycleLog(started=time.monotonic())
                 await reconciler.reconcile()
@@ -619,7 +625,10 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                     f"cycle {number}: {cycle.ended - cycle.started:5.1f} s, {len(cycle.member_writes):3d} member writes"
                 )
                 if cycle.failed:
-                    line += f", {cycle.failed} snapshot write FAILED (injected)"
+                    behind = (await http.get(controller)).raise_for_status().json()["runs_behind"]
+                    line += (
+                        f", {cycle.failed} snapshot write FAILED (injected; run-controller says runs_behind={behind})"
+                    )
                 if waits:
                     line += f"; the starting run's snapshot stored {min(waits):.1f} to {max(waits):.1f} s after them"
                 steady_waits = cycle.lags({steady.id})
@@ -634,11 +643,16 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                     f"  {line}; progress {stored.progress and {p.value: n for p, n in stored.progress.members.items()}}"
                 )
                 if changed is not None and any(name == run.id for name, _ in cycle.snapshots):
-                    await asyncio.sleep(1.5)  # let the poller see it
+                    key = str(stored.model_dump(mode="json", exclude_none=True)["progress"])
+                    deadline = time.monotonic() + 10
+                    while key not in seen and not poll.done() and time.monotonic() < deadline:
+                        await asyncio.sleep(0.1)  # until the one-second poller has read it
                     label, at = changed
-                    visible = seen[str(stored.model_dump(mode="json", exclude_none=True)["progress"])]
-                    observed.append((label, visible - at))
-                    changed = None
+                    if key in seen and next_cycle is not None:
+                        observed.append((label, seen[key] - at, seen[key] - next_cycle))
+                    else:
+                        print(f"  !! the poller never saw the snapshot for: {label}")
+                    changed = next_cycle = None
                 if stored.phase in TERMINAL_RUN_PHASES and other.phase in TERMINAL_RUN_PHASES:
                     break
                 if number == 1:  # the running run's Jobs change while the other run is still being given slots
@@ -661,24 +675,26 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
         finally:
             polling = False
             await poll
-        last_cycle = time.monotonic()
+        last_cycle = cycle.ended  # the record's cycle_finished_at was written just before the cycle returned
         final = (await http.get(f"{runs_url(base_url, workspace)}/{run.name}")).raise_for_status().json()
         print(f"  ended {final['phase']} with progress {final['progress']['members']}")
         print(f"  the starting run: member write -> snapshot stored, same cycle: {_span(lags)}")
         print(
             f"  the running run, while the other was being given slots: member write -> snapshot stored: {_span(early)}"
         )
-        for label, lag in observed:
-            print(f"  {label} -> visible to a 1 s poller of the evals route: {lag:.1f} s")
+        for label, lag, from_cycle in observed:
+            print(
+                f"  {label} -> visible to a 1 s poller of the evals route: {lag:.1f} s after the change, "
+                f"{from_cycle:.1f} s after the next cycle began"
+            )
 
         # The controller has stopped cycling: its record, not the runs' progress, is what says so.
-        controller = f"{base_url}/apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller"
         status = (await http.get(controller)).raise_for_status().json()
         print(
             f"  run-controller right after the last cycle: stale={status['stale']}, after {status['stale_after_seconds']:.0f} s"
         )
         while not status["stale"]:
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5)
             status = (await http.get(controller)).raise_for_status().json()
         print(f"  run-controller turned stale {time.monotonic() - last_cycle:.0f} s after the controller's last cycle")
 
@@ -708,11 +724,13 @@ async def measure_freshness_under_load(
         durations: list[float] = []
         for number in range(1, cycles + 1):
             await pacer.wait()
-            if number > 1:  # a cycle's worth of work in the cluster: the oldest Jobs finish, the others move on
-                running = jobs.running()
-                jobs.complete(running[: config.max_creates_per_cycle])
-                rest = running[config.max_creates_per_cycle :]
-                jobs.set_status(HelixJobStatus.ACTIVE if number % 2 else HelixJobStatus.PENDING, rest)
+            # Until the cluster is full the Jobs only move on. Once it is, a cycle's worth of work happens before
+            # each cycle: the oldest Jobs finish and free their slots, and every other Job changes status.
+            running = jobs.running()
+            full = len(running) >= config.max_cluster_concurrent_jobs
+            done = running[: config.max_creates_per_cycle] if full else []
+            jobs.complete(done)
+            jobs.set_status(HelixJobStatus.ACTIVE if number % 2 else HelixJobStatus.PENDING, running[len(done) :])
             jobs.first_create = None
             meter.reset()
             recorder.cycle = cycle = CycleLog(started=time.monotonic())
@@ -722,18 +740,19 @@ async def measure_freshness_under_load(
             not_granted = set(by_id) - granted
             now_early, now_late = cycle.lags(not_granted), cycle.lags(granted)
             settle = (cycle.first_create or cycle.ended) - cycle.started
-            if number > 1:  # the first cycle creates every member; it is not a steady cycle
+            if full:  # a steady cycle: the cluster's slots are all held, some are freed and refilled
                 early += now_early
                 late += now_late
                 durations.append(cycle.ended - cycle.started)
             changed = {run_id for run_id, _ in cycle.member_writes}
             print(
-                f"  cycle {number}: {cycle.ended - cycle.started:5.1f} s ({settle:4.1f} s before its first create), "
+                f"  cycle {number}{'' if full else ' (filling)'}: {cycle.ended - cycle.started:5.1f} s "
+                f"({settle:4.1f} s before its first create), "
                 f"{meter.member_lists} member lists, {report.created} creates, {len(cycle.member_writes)} member writes "
                 f"over {len(changed)} runs, {report.progress_writes} snapshot writes; snapshot stored after its run's "
                 f"member writes: not granted {_span(now_early)}; granted {_span(now_late)}"
             )
-        print(f"  steady cycles: {_span(durations)}")
+        print(f"  steady cycles, with every slot held: {_span(durations)}")
         print(f"  runs not being given slots: member write -> snapshot stored: {_span(early)}")
         print(f"  runs being given slots:     member write -> snapshot stored: {_span(late)}")
 
@@ -753,9 +772,14 @@ async def main() -> None:
         "--tasks", type=int, default=20, help="tasks of the starting run; more than a run may hold never all start"
     )
     parser.add_argument("--load-runs", type=int, default=20, help="open runs in the load measurement")
-    parser.add_argument("--load-cycles", type=int, default=8, help="cycles of the load measurement")
+    parser.add_argument(
+        "--load-cycles", type=int, default=12, help="cycles of the load measurement; the first 5 fill the cluster"
+    )
     parser.add_argument("--create-seconds", type=float, default=3.0, help="how long each task Job create takes")
     args = parser.parse_args()
+    run_cap = RunControllerConfig().default_max_concurrent_task_jobs
+    if run_cap is not None and args.tasks > run_cap:
+        parser.error(f"--tasks {args.tasks} is more than a run may hold at once ({run_cap}): its tasks never all start")
     base_url = args.base_url.rstrip("/")
     await check_platform(base_url)
     if args.poll_route:
