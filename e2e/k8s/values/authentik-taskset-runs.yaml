@@ -30,6 +30,69 @@ nemo-helix:
       registry_username_secret: system/builder-registry-username
       registry_password_secret: system/builder-registry-password
       signing_key_secret: system/builder-signing-key
+    jobs:
+      # Explicit profiles don't inherit executor_defaults. Give the build namespace its own public CA bundle.
+      executors:
+        - provider: cpu
+          profile: build-fetch
+          backend: kubernetes_job
+          config: &builderConfig
+            namespace: '{{ include "nemo-helix.builder.namespace" . }}'
+            service_account_name: nhx-build-fetch
+            launcher_image: '{{ include "nhx-core.image" . }}'
+            cleanup_completed_jobs_immediately: true
+            ttl_seconds_before_active: 3600
+            max_active_jobs: 3
+            env: &gatewayTrustEnv
+              NHX_CLIENT_SSL_CERT_FILE: /etc/nhx/workload-token-ca/ca.crt
+              SSL_CERT_FILE: /etc/nhx/workload-token-ca/ca-bundle.crt
+              REQUESTS_CA_BUNDLE: /etc/nhx/workload-token-ca/ca-bundle.crt
+            storage:
+              pvc_name: nhx-build-work
+              volume_permissions_image: '{{ .Values.core.storage.volumePermissionsImage }}'
+              additional_volumes:
+                - name: workload-token-tls-ca
+                  config_map:
+                    name: nhx-builder-gateway-ca
+              additional_volume_mounts: &gatewayTrustMounts
+                - name: workload-token-tls-ca
+                  mount_path: /etc/nhx/workload-token-ca
+                  read_only: true
+        - provider: cpu
+          profile: build-control
+          backend: kubernetes_job
+          config:
+            <<: *builderConfig
+            service_account_name: nhx-build-control
+        - provider: cpu
+          profile: build-push
+          backend: kubernetes_job
+          config:
+            <<: *builderConfig
+            service_account_name: nhx-build-push
+        # Helm replaces lists, so retain the demo's workload profile.
+        - provider: cpu
+          profile: workload
+          backend: kubernetes_job
+          config:
+            launcher_image: '{{ include "nhx-core.image" . }}'
+            env: *gatewayTrustEnv
+            storage:
+              pvc_name: '{{ include "nhx-core.persistentVolumeClaim" . }}'
+              volume_permissions_image: '{{ .Values.core.storage.volumePermissionsImage }}'
+              additional_volumes:
+                - name: workload-token-tls-ca
+                  secret:
+                    secret_name: nemo-helix-envoy-tls
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
+                      - key: ca-bundle.crt
+                        path: ca-bundle.crt
+              additional_volume_mounts: *gatewayTrustMounts
+            workload_identity:
+              token_audience: nemo-helix-workload
+              token_expiration_seconds: 600
     evals:
       runs:
         controller:

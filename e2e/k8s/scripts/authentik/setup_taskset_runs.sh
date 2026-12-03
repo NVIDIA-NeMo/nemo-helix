@@ -85,6 +85,11 @@ log "helm upgrade with e2e/k8s/values/authentik-taskset-runs.yaml"
 helm -n "${NAMESPACE}" upgrade "${RELEASE}" contrib/auth/authentik/helm --reuse-values \
     -f e2e/k8s/values/authentik-taskset-runs.yaml \
     --set-file nemo-helix.builder.devRegistry.password="${password_file}" >/dev/null
+# Builder pods run in a separate namespace. Publish the CA bundle without the gateway's private key.
+kubectl -n "${NAMESPACE}-builds" create configmap nhx-builder-gateway-ca \
+    --from-file=ca.crt="${CLUSTER_DIR}/gateway-tls/ca.crt" \
+    --from-file=ca-bundle.crt="${CLUSTER_DIR}/gateway-tls/ca-bundle.crt" \
+    --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-api --timeout=10m
 kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-core-controller --timeout=5m
 

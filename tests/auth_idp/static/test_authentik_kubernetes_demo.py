@@ -2119,6 +2119,20 @@ def test_authentik_taskset_runs_overlay_extends_the_demo_and_the_kind_values() -
     for kind_values in ("e2e/k8s/values/builder.yaml", "e2e/k8s/values/taskset-runs.yaml"):
         assert _deep_contains(overlay, yaml.safe_load(Path(kind_values).read_text())), kind_values
 
+    profiles = {profile["profile"]: profile["config"] for profile in overlay["platformConfig"]["jobs"]["executors"]}
+    auth_profiles = demo["platformConfig"]["jobs"]["executors"]
+    assert profiles["workload"] == next(
+        profile["config"] for profile in auth_profiles if profile["profile"] == "workload"
+    )
+    for step in ("fetch", "control", "push"):
+        profile = profiles[f"build-{step}"]
+        assert profile["service_account_name"] == f"nhx-build-{step}"
+        assert profile["env"]["NHX_CLIENT_SSL_CERT_FILE"] == "/etc/nhx/workload-token-ca/ca.crt"
+        assert profile["storage"]["additional_volumes"] == [
+            {"name": "workload-token-tls-ca", "config_map": {"name": "nhx-builder-gateway-ca"}}
+        ]
+        assert profile["storage"]["additional_volume_mounts"][0]["read_only"] is True
+
 
 def test_nightly_taskset_run_matrix_covers_only_supported_auth_modes() -> None:
     workflow = _load_yaml(Path(".github/workflows/nightly-taskset-runs-e2e.yaml"))
