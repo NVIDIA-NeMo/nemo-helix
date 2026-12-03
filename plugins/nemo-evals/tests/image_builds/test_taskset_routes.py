@@ -199,29 +199,29 @@ def test_a_member_the_caller_may_not_read_is_forbidden_without_failing_the_rest(
     assert response.json()["data"][1]["revision"] == hidden
 
 
-def test_a_member_whose_task_is_gone_is_missing(client, store_task, entity_store) -> None:
-    gone = _store(store_task, "gone-task")
+def test_a_member_whose_task_was_deleted_is_missing(client, store_task, entity_store) -> None:
+    deleted = _store(store_task, "deleted-task")
     _store(store_task, "sort-task")
-    revision = _taskset(entity_store, ["gone-task", "sort-task"])
-    asyncio.run(entity_store.delete(TaskEntity, name="gone-task", workspace="default"))
+    revision = _taskset(entity_store, ["deleted-task", "sort-task"])
+    asyncio.run(entity_store.delete(TaskEntity, name="deleted-task", workspace="default"))
 
     response = client.get(_BUILDS.format(revision=revision))
 
     assert response.status_code == 200
     assert [(row["task"], row["unavailable"]) for row in response.json()["data"]] == [
-        ("default/gone-task", "missing"),
+        ("default/deleted-task", "missing"),
         ("default/sort-task", None),
     ]
-    assert response.json()["data"][0]["revision"] == gone
+    assert response.json()["data"][0]["revision"] == deleted
 
 
-def test_a_gone_member_the_caller_may_not_read_is_forbidden_not_missing(
+def test_a_deleted_member_the_caller_may_not_read_is_forbidden_not_missing(
     client, store_task, entity_store, authorizer
 ) -> None:
     """Reporting it missing would tell a caller who can't read the workspace what exists there."""
-    _store(store_task, "gone-task", workspace="team-b")
-    revision = _taskset(entity_store, ["team-b/gone-task"])
-    asyncio.run(entity_store.delete(TaskEntity, name="gone-task", workspace="team-b"))
+    _store(store_task, "deleted-task", workspace="team-b")
+    revision = _taskset(entity_store, ["team-b/deleted-task"])
+    asyncio.run(entity_store.delete(TaskEntity, name="deleted-task", workspace="team-b"))
     authorizer.refused.add("team-b")
 
     [row] = client.get(_BUILDS.format(revision=revision)).json()["data"]
@@ -303,10 +303,10 @@ def test_every_kind_of_row_matches_the_published_schema(client, store_task, enti
     ready = _store(store_task, "a-ready")
     _build(entity_store, "default/a-ready", ready, 1, "ready")
     _store(store_task, "b-new")
-    _store(store_task, "gone-task")
+    _store(store_task, "deleted-task")
     _store(store_task, "hidden-task", workspace="team-b")
-    revision = _taskset(entity_store, ["a-ready", "b-new", "gone-task", "team-b/hidden-task"])
-    asyncio.run(entity_store.delete(TaskEntity, name="gone-task", workspace="default"))
+    revision = _taskset(entity_store, ["a-ready", "b-new", "deleted-task", "team-b/hidden-task"])
+    asyncio.run(entity_store.delete(TaskEntity, name="deleted-task", workspace="default"))
     authorizer.refused.add("team-b")
     spec = yaml.safe_load((Path(__file__).resolve().parents[2] / "openapi/openapi.yaml").read_text())
     registry = Registry().with_resource(
