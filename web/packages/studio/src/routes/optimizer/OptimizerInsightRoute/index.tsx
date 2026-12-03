@@ -14,7 +14,7 @@ import {
   useCompassGetInsight,
   useCompassUpdateInsight,
 } from '@nemo/sdk/generated/compass/compass-insights';
-import type { InsightStatus } from '@nemo/sdk/generated/compass/schema';
+import type { InsightStatus, UpdateInsightRequest } from '@nemo/sdk/generated/compass/schema';
 import {
   Anchor,
   Button,
@@ -53,7 +53,22 @@ export const OptimizerInsightRoute: FC = () => {
 
   const { mutate: updateInsight, isPending: isUpdating } = useCompassUpdateInsight({
     mutation: {
-      onSuccess: () => {
+      onSuccess: (updated, { data }) => {
+        const sentEvidence =
+          data.resolved_by_evaluation !== undefined || data.resolution_note !== undefined;
+        if (
+          (sentEvidence && !('resolved_by_evaluation_id' in updated)) ||
+          (data.resolved_by_evaluation !== undefined &&
+            ((updated.resolved_by_evaluation ?? null) !== data.resolved_by_evaluation ||
+              Boolean(updated.resolved_by_evaluation_id) !==
+                Boolean(data.resolved_by_evaluation))) ||
+          (data.resolution_note !== undefined &&
+            (updated.resolution_note ?? null) !== data.resolution_note)
+        ) {
+          toast.error('The server did not save the resolution evidence. Your input is still here.');
+          return;
+        }
+        setResolving((current) => (current === insightKey ? undefined : current));
         queryClient.invalidateQueries({
           queryKey: getCompassGetInsightQueryKey(workspace, insightId),
         });
@@ -63,7 +78,9 @@ export const OptimizerInsightRoute: FC = () => {
       },
       onError: (error, { data }) =>
         toast.error(
-          data.resolved_by_evaluation ? getErrorMessage(error) : 'Failed to update insight.'
+          data.resolved_by_evaluation !== undefined || data.resolution_note !== undefined
+            ? getErrorMessage(error)
+            : 'Failed to update insight.'
         ),
     },
   });
@@ -109,6 +126,24 @@ export const OptimizerInsightRoute: FC = () => {
 
   const traceRefs = (insight.evidence ?? []).map((item) => item.trace_id);
   const status = insight.status ?? 'open';
+  const editingResolution = status === 'resolved';
+
+  const saveResolution = (name?: string, note?: string) => {
+    const data: UpdateInsightRequest = {};
+    if (!editingResolution) data.status = 'resolved';
+    // Omit the unchanged name so a note edit cannot rebind a recreated evaluation.
+    if (name !== (insight.resolved_by_evaluation ?? undefined)) {
+      data.resolved_by_evaluation = name ?? null;
+    }
+    if (note !== (insight.resolution_note ?? undefined)) {
+      data.resolution_note = note ?? null;
+    }
+    if (Object.keys(data).length === 0) {
+      setResolving(undefined);
+      return;
+    }
+    updateInsight({ workspace, insightId, data });
+  };
 
   return (
     <AccessibleTitle title={`Insight - ${insight.title}`}>
@@ -131,6 +166,15 @@ export const OptimizerInsightRoute: FC = () => {
           }
           slotActions={
             <Flex gap="density-sm">
+              {editingResolution && (
+                <Button
+                  kind="secondary"
+                  disabled={isUpdating}
+                  onClick={() => setResolving(insightKey)}
+                >
+                  Edit resolution
+                </Button>
+              )}
               {insightActions(status).map((action) => (
                 <Button
                   key={action.target}
@@ -172,24 +216,14 @@ export const OptimizerInsightRoute: FC = () => {
           />
         </div>
 
-        {resolving === insightKey && status === 'open' && (
+        {resolving === insightKey && status !== 'deleted' && (
           <ResolveInsightModal
             pending={isUpdating}
+            editing={editingResolution}
+            initialName={insight.resolved_by_evaluation}
+            initialNote={insight.resolution_note}
             onClose={() => setResolving(undefined)}
-            onResolve={(name, note) =>
-              updateInsight(
-                {
-                  workspace,
-                  insightId,
-                  data: {
-                    status: 'resolved',
-                    resolved_by_evaluation: name,
-                    resolution_note: note,
-                  },
-                },
-                { onSuccess: () => setResolving(undefined) }
-              )
-            }
+            onResolve={saveResolution}
           />
         )}
 

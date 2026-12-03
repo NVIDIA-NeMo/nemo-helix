@@ -32,15 +32,14 @@ export const ResolutionEvaluation: FC<ResolutionEvaluationProps> = ({ workspace,
     queryKey: ['experiments-by-id', workspace, ids],
     queryFn: ({ signal }) => fetchExperimentsByIds(workspace, ids, signal),
     enabled: ids.length > 0,
-    staleTime: 0,
-    refetchOnMount: 'always',
+    staleTime: 60_000,
   });
   const group =
-    groups.isFetchedAfterMount &&
+    !groups.isFetching &&
     !groups.isError &&
     ids.map((key) => groups.data?.get(key)).find((item) => item?.workspace === workspace);
-  return group ? (
-    <Link to={getEvaluationDetailRoute(workspace, group.name, name)}>{name}</Link>
+  return group && id ? (
+    <Link to={getEvaluationDetailRoute(workspace, group.name, name, id)}>{name}</Link>
   ) : (
     <span>
       {name}

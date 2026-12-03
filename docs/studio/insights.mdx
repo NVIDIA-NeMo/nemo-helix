@@ -32,7 +32,8 @@ Available actions depend on the insight's status:
 | Status | Available actions |
 | ------ | ------------------ |
 | Open | **Delete**, or **Resolve**. |
-| Resolved or Deleted | **Reopen** — changes the insight status back to Open. |
+| Resolved | **Edit resolution** or **Reopen**. |
+| Deleted | **Reopen**. |
 
 If the insight originated an experiment, that experiment's detail page links back here. See [NeMo Studio Experiments](/documentation/studio/experiments).
 
@@ -42,7 +43,9 @@ Choose **Resolve** and optionally enter the name of an Intake evaluation you can
 
 Under **Resolution**, select the evaluation to open its test cases. Studio shows the recorded name without a link if it cannot find the original evaluation and an accessible experiment it belongs to. Deleting an evaluation and creating another with the same name does not transfer the reference.
 
-The Compass API and Python SDK accept `resolved_by_evaluation` (the evaluation name) and `resolution_note` when creating or updating a resolved insight. Compass records `resolved_by_evaluation_id` itself; callers cannot set it. On update, omit a field to keep it, or pass `null` (`None` in Python) to clear it. Setting the evaluation name again records the current evaluation's ID. Reopening the insight clears both the reference and the note.
+Use **Edit resolution** to change the evaluation or note while the insight is resolved. Clear either field in the dialog to remove it. Editing the note keeps the original evaluation reference.
+
+The Compass API and Python SDK accept `resolved_by_evaluation` (the evaluation name) and `resolution_note` when creating or updating a resolved insight. Compass assigns `resolved_by_evaluation_id`. The API accepts `null` for that ID without changing it and rejects any other value. To change the evidence, omit a field to keep it or pass `null` (`None` in Python) to clear it. Setting the evaluation name again records the current evaluation's ID. Reopening an insight or changing its status to `deleted` through the API clears both the reference and the note.
 
 ## Related Topics
 

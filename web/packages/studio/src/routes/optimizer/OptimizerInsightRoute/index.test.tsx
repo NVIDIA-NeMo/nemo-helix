@@ -202,8 +202,13 @@ describe('OptimizerInsightRoute experiments', () => {
     const update = vi.fn();
     server.use(
       http.patch(INSIGHT_URL, async ({ request }) => {
-        update(await request.json());
-        return HttpResponse.json(insight);
+        const data = (await request.json()) as Partial<Insight>;
+        update(data);
+        return HttpResponse.json({
+          ...insight,
+          ...data,
+          resolved_by_evaluation_id: data.resolved_by_evaluation ? 'recorded-id' : null,
+        });
       })
     );
     renderInsight();
@@ -226,6 +231,59 @@ describe('OptimizerInsightRoute experiments', () => {
           : { status: 'resolved' }
       )
     );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('keeps the resolution input visible if an older Compass server drops it', async () => {
+    server.use(
+      http.patch(INSIGHT_URL, () => HttpResponse.json({ ...insight, status: 'resolved' }))
+    );
+    renderInsight();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Resolve' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const note = dialog.getByRole('textbox', { name: /resolution note/i });
+    await user.type(note, 'Passed val');
+    await user.click(dialog.getByRole('button', { name: 'Resolve' }));
+    expect(
+      await screen.findByText(/server did not save the resolution evidence/i)
+    ).toBeInTheDocument();
+    expect(note).toHaveValue('Passed val');
+  });
+
+  it('edits a resolved note without reopening or rebinding its evaluation', async () => {
+    const resolved = {
+      ...insight,
+      status: 'resolved',
+      resolved_by_evaluation: 'candidate',
+      resolved_by_evaluation_id: 'recorded-id',
+      resolution_note: 'Old note',
+    };
+    const update = vi.fn();
+    server.use(
+      http.get(INSIGHT_URL, () => HttpResponse.json(resolved)),
+      http.get(
+        mockApiUrl(getGetEvaluationQueryKey, WORKSPACE, 'candidate'),
+        () => new HttpResponse(null, { status: 404 })
+      ),
+      http.patch(INSIGHT_URL, async ({ request }) => {
+        const data = (await request.json()) as Partial<Insight>;
+        update(data);
+        return HttpResponse.json({ ...resolved, ...data });
+      })
+    );
+    renderInsight();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit resolution' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const evaluation = dialog.getByRole('textbox', { name: /intake evaluation name/i });
+    const note = dialog.getByRole('textbox', { name: /resolution note/i });
+    expect(evaluation).toHaveValue('candidate');
+    expect(note).toHaveValue('Old note');
+    await user.clear(note);
+    await user.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ resolution_note: null }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   it.each(['original', 'recreated', 'no visible group', 'denied'])(
@@ -233,6 +291,7 @@ describe('OptimizerInsightRoute experiments', () => {
     async (scenario) => {
       const group = makeGroup('membership-id', { name: 'experiment-route-name' });
       const name = 'candidate';
+      const membershipRequests = vi.fn();
       server.use(
         http.get(INSIGHT_URL, () =>
           HttpResponse.json({
@@ -253,19 +312,16 @@ describe('OptimizerInsightRoute experiments', () => {
                 experiment_ids: [group.id],
               })
         ),
-        http.get(GROUPS_URL, ({ request }) =>
-          HttpResponse.json({
-            data:
-              new URL(request.url).searchParams.has('filter[insight_id]') ||
-              scenario === 'no visible group'
-                ? []
-                : [group],
+        http.get(GROUPS_URL, ({ request }) => {
+          const isInsightList = new URL(request.url).searchParams.has('filter[insight_id]');
+          if (!isInsightList) membershipRequests();
+          return HttpResponse.json({
+            data: isInsightList || scenario === 'no visible group' ? [] : [group],
             pagination: pagination(),
-          })
-        )
+          });
+        })
       );
-      // Studio normally caches reads for a minute. Neither a fresh cached identity nor
-      // a fresh cached membership should stand in for verifying this reference.
+      // Always recheck the evaluation identity. Membership can reuse a recent cache entry.
       const client = new QueryClient();
       client.setQueryData(getGetEvaluationQueryKey(WORKSPACE, name), {
         workspace: WORKSPACE,
@@ -275,7 +331,8 @@ describe('OptimizerInsightRoute experiments', () => {
       });
       client.setQueryData(
         ['experiments-by-id', WORKSPACE, [group.id]],
-        new Map([[group.id, { ...group, name: 'cached-group' }]])
+        new Map([[group.id, group]]),
+        { updatedAt: scenario === 'no visible group' ? Date.now() - 120_000 : Date.now() }
       );
       renderInsight(undefined, {
         queryCache: client.getQueryCache(),
@@ -285,11 +342,13 @@ describe('OptimizerInsightRoute experiments', () => {
       if (scenario === 'original') {
         expect(await screen.findByRole('link', { name })).toHaveAttribute(
           'href',
-          getEvaluationDetailRoute(WORKSPACE, group.name, name)
+          getEvaluationDetailRoute(WORKSPACE, group.name, name, 'recorded-id')
         );
+        expect(membershipRequests).not.toHaveBeenCalled();
       } else {
         expect(await screen.findByText('candidate (evidence unavailable)')).toBeInTheDocument();
         expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
+        if (scenario === 'no visible group') expect(membershipRequests).toHaveBeenCalledOnce();
       }
     }
   );

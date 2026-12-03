@@ -12,19 +12,27 @@ interface ResolveInsightModalProps {
   onClose: () => void;
   onResolve: (name?: string, note?: string) => void;
   pending: boolean;
+  editing: boolean;
+  initialName?: string | null;
+  initialNote?: string | null;
 }
 
 export const ResolveInsightModal: FC<ResolveInsightModalProps> = ({
   onClose,
   onResolve,
   pending,
+  editing,
+  initialName,
+  initialNote,
 }) => {
-  const { control, handleSubmit } = useForm({ defaultValues: { name: '', note: '' } });
+  const { control, handleSubmit } = useForm({
+    defaultValues: { name: initialName ?? '', note: initialNote ?? '' },
+  });
   return (
     <FormModal
       open
-      title="Resolve insight"
-      submitButtonText="Resolve"
+      title={editing ? 'Edit resolution' : 'Resolve insight'}
+      submitButtonText={editing ? 'Save' : 'Resolve'}
       onClose={onClose}
       loading={pending}
       disabled={pending}

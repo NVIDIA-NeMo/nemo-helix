@@ -37,7 +37,12 @@ from nemo_helix_plugin.agents.types import PluginManagedAgentSpec, RegisterAgent
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import ConflictError, NemoHTTPError, NemoTransportError
+from nemo_helix_plugin.client.errors import (
+    ConflictError,
+    NemoHTTPError,
+    NemoResponseValidationError,
+    NemoTransportError,
+)
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import (
     EntityValidationError as NemoEntityValidationError,
@@ -130,11 +135,30 @@ async def _apply_resolution(
                     await AsyncIntakeClient.from_client(client).get_evaluation(workspace=insight.workspace, name=name)
                 ).data()
             except NemoHTTPError as exc:
-                raise HTTPException(
-                    status_code=exc.status_code, detail="Could not read the resolving evaluation."
-                ) from exc
+                if exc.status_code == 403:
+                    raise HTTPException(status_code=403, detail="You cannot read the resolving evaluation.") from exc
+                if exc.status_code == 404:
+                    raise HTTPException(
+                        status_code=404, detail="Resolving evaluation not found in this workspace."
+                    ) from exc
+                logger.warning(
+                    "Intake returned HTTP %s reading resolution evidence in workspace '%s'",
+                    exc.status_code,
+                    sanitize_for_log(insight.workspace),
+                )
+                raise HTTPException(status_code=502, detail="Intake could not read the resolving evaluation.") from exc
             except NemoTransportError as exc:
+                logger.warning(
+                    "Intake request for resolution evidence failed in workspace '%s'",
+                    sanitize_for_log(insight.workspace),
+                )
                 raise HTTPException(status_code=503, detail="Intake is unavailable.") from exc
+            except NemoResponseValidationError as exc:
+                logger.warning(
+                    "Intake returned invalid resolution evidence in workspace '%s'",
+                    sanitize_for_log(insight.workspace),
+                )
+                raise HTTPException(status_code=502, detail="Intake returned an invalid evaluation response.") from exc
             if evaluation.workspace != insight.workspace or evaluation.name != name:
                 raise HTTPException(status_code=404, detail="Resolving evaluation not found in this workspace.")
             evaluation_id = evaluation.id

@@ -29,7 +29,7 @@ class _InsightWriteRequest(InsightFields):
     @model_validator(mode="before")
     @classmethod
     def reject_resolution_id(cls, value: object) -> object:
-        if isinstance(value, dict) and "resolved_by_evaluation_id" in value:
+        if isinstance(value, dict) and value.get("resolved_by_evaluation_id") is not None:
             raise ValueError("resolved_by_evaluation_id is server-assigned; supply resolved_by_evaluation instead")
         return value
 
@@ -69,7 +69,8 @@ class CreateInsightRequest(_InsightWriteRequest):
 class UpdateInsightRequest(_InsightWriteRequest):
     """Partial Insight update. While resolved, omit resolution fields to preserve them or send null to clear.
 
-    Leaving resolved status clears the evaluation reference and note. Non-null resolution fields require resolved status.
+    Changing status to open or deleted clears the evidence. Non-null evidence requires resolved status.
+    A null server-assigned evaluation ID is ignored on input.
     """
 
     title: str | None = None

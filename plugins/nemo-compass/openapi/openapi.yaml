@@ -1455,8 +1455,10 @@ components:
         to preserve them or send null to clear.
 
 
-        Leaving resolved status clears the evaluation reference and note. Non-null
-        resolution fields require resolved status.'
+        Changing status to open or deleted clears the evidence. Non-null evidence
+        requires resolved status.
+
+        A null server-assigned evaluation ID is ignored on input.'
     ValidationError:
       properties:
         loc:

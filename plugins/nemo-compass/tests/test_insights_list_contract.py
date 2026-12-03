@@ -121,8 +121,19 @@ def test_api_preserves_optional_ratings_through_create_and_evidence_update(sever
     assert response.json()["severity"] is None
 
 
-@pytest.mark.parametrize("status", [403, 404])
-def test_unreadable_or_missing_evaluation_does_not_resolve(status):
+@pytest.mark.parametrize(
+    "upstream_status, status, detail",
+    [
+        (403, 403, "You cannot read the resolving evaluation."),
+        (404, 404, "Resolving evaluation not found in this workspace."),
+        (401, 502, "Intake could not read the resolving evaluation."),
+        (429, 502, "Intake could not read the resolving evaluation."),
+        (500, 502, "Intake could not read the resolving evaluation."),
+        (200, 502, "Intake returned an invalid evaluation response."),
+        (None, 503, "Intake is unavailable."),
+    ],
+)
+def test_unreadable_or_missing_evaluation_does_not_resolve(upstream_status, status, detail, caplog):
     entities = AsyncMock()
     entities.find_one.return_value = _insight("problem", "insight-a")
     app = _app(entities, AsyncMock())
@@ -130,7 +141,9 @@ def test_unreadable_or_missing_evaluation_does_not_resolve(status):
     def intake(request: httpx.Request):
         assert request.url.path == "/apis/intake/v2/workspaces/default/evaluations/other"
         assert request.headers["Authorization"] == "Bearer caller"
-        return httpx.Response(status)
+        if upstream_status is None:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(upstream_status, json={})
 
     app.dependency_overrides[get_nemo_client] = lambda: AsyncNemoClient(
         base_url="https://test",
@@ -142,7 +155,10 @@ def test_unreadable_or_missing_evaluation_does_not_resolve(status):
         "/v2/workspaces/default/insights/insight-a", json={"status": "resolved", "resolved_by_evaluation": "other"}
     )
     assert response.status_code == status
+    assert response.json()["detail"] == detail
     entities.update.assert_not_awaited()
+    if status >= 500:
+        assert any("resolution evidence" in record.message for record in caplog.records)
 
 
 def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
