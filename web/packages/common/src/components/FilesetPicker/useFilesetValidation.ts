@@ -131,7 +131,10 @@ export const useFilesetValidation = ({
       files: runFiles,
       file: runFile,
       rows: runRows ?? [],
-      resolveColumn: (column) => latest.current.mapping?.[column],
+      resolveColumn: (column) => {
+        const mapping = latest.current.mapping;
+        return mapping && Object.hasOwn(mapping, column) ? mapping[column] : undefined;
+      },
       signal: controller.signal,
       readSample: (path) => {
         let sample = samples.get(path);

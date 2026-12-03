@@ -154,7 +154,9 @@ export const FilesetFieldMapping: FC<FilesetFieldMappingProps> = ({
         <MappingField
           key={requiredColumn}
           requiredColumn={requiredColumn}
-          sourceColumn={mapping[requiredColumn]}
+          sourceColumn={
+            Object.hasOwn(mapping, requiredColumn) ? mapping[requiredColumn] : undefined
+          }
           {...fieldProps}
         />
       ))}

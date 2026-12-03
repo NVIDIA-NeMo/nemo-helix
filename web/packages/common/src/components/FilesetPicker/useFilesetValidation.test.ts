@@ -356,6 +356,19 @@ describe('useFilesetValidation', () => {
       expect(result.current.isValid).toBe(false);
     });
 
+    it('treats a column named like an Object.prototype member as unmapped', async () => {
+      const run = vi.fn<FilesetValidationCheck['run']>(() => true);
+      const { result } = setup({
+        ...base,
+        checks: [check('ctor-col', run, { column: 'constructor' })],
+        rows,
+        mapping: {},
+      });
+
+      await waitFor(() => expect(states(result)).toEqual({ 'ctor-col': 'needs-mapping' }));
+      expect(run).not.toHaveBeenCalled();
+    });
+
     it('runs a column check once the mapping resolves it, handing the check the rows and resolver', async () => {
       const run = vi.fn<FilesetValidationCheck['run']>(() => true);
       const { result } = setup({
