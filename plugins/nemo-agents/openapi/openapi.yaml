@@ -757,10 +757,9 @@ paths:
           title: Name
       responses:
         '200':
-          description: Successful Response
+          description: Server-sent events, one per log line.
           content:
-            application/json:
-              schema: {}
+            text/event-stream: {}
         '422':
           description: Validation Error
           content:
