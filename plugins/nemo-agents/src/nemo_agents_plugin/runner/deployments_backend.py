@@ -52,6 +52,7 @@ from nemo_agents_plugin.telemetry.intake_export import (
 from nemo_agents_plugin.utils import get_base_url, get_internal_base_url
 from nemo_deployments_plugin.backends.base import LogResult
 from nemo_deployments_plugin.backends.docker.config import DockerExecutorConfig
+from nemo_deployments_plugin.backends.labels import DEFAULT_RESOURCE_SCOPE
 from nemo_deployments_plugin.backends.openshell.config import OpenShellExecutorConfig
 from nemo_deployments_plugin.backends.registry import ExecutorRegistry, ExecutorSpec
 from nemo_deployments_plugin.config import DeploymentsConfig, ExecutorConfigEntry
@@ -493,6 +494,17 @@ def require_deployment_mode_available(agents_config: AgentsConfig, mode: Deploym
                 f"The Docker daemon for executor {entry.name!r} was unreachable when last checked. "
                 "Start Docker, then restart the platform."
             ) from exc
+
+
+def docker_resource_scope(agents_config: AgentsConfig) -> str:
+    """The docker executor's resource scope, so images built for it are swept only by this platform."""
+    entry = _executor_entry(_resolve_executor_name(executor_for_mode(agents_config.deployments, "docker")))
+    if entry is None or entry.backend != "docker":
+        return DEFAULT_RESOURCE_SCOPE
+    try:
+        return DockerExecutorConfig.model_validate(entry.config).resource_scope
+    except ValidationError:
+        return DEFAULT_RESOURCE_SCOPE
 
 
 _HTTP_PROTOCOLS = frozenset({"http", "https"})

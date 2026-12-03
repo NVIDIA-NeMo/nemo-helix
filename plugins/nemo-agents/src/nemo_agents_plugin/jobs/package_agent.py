@@ -35,6 +35,8 @@ from nemo_agents_plugin.entities import (
     Agent,
     ethos_fileset_name,
 )
+from nemo_agents_plugin.images import TAG_NAMESPACE, build_labels
+from nemo_deployments_plugin.backends.labels import DEFAULT_RESOURCE_SCOPE
 from nemo_helix_plugin.agents.validation import require_agent_config, resolve_agent_fileset
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoResponseValidationError
@@ -74,10 +76,6 @@ IMAGE_TAG_PATTERN = r"^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$"
 VERSION_PATTERN = r"^[0-9]+(\.[0-9]+){0,2}$"
 #: The repository grammar with an optional ``:tag``, so the trailing ``$`` is dropped first.
 IMAGE_REFERENCE_PATTERN = IMAGE_REPOSITORY_PATTERN[:-1] + r"(:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})?$"
-
-#: Docker tags are daemon-global but the auth boundary is the workspace, so every
-#: image is nested under ``{TAG_NAMESPACE}/{workspace}/``.
-TAG_NAMESPACE = "nemo-agents"
 
 #: One name component plus optional tag — no ``/``, so a submitted value cannot
 #: climb out of that namespace.
@@ -178,6 +176,10 @@ class PackageAgentSpec(PackageAgentInput):
     workspace: str = Field(default="", description="Workspace owning the agent.")
     agent_config: dict[str, Any] = Field(default_factory=dict, description="Resolved agent config.")
     source_fileset: FilesetRef | None = Field(default=None, description="Source fileset referenced by the agent.")
+    resource_scope: str = Field(
+        default=DEFAULT_RESOURCE_SCOPE,
+        description="Resource scope of the Docker executor, labeled on the image. Set at compile time.",
+    )
 
     @model_validator(mode="after")
     def _push_tag_stays_in_the_workspace_namespace(self) -> PackageAgentSpec:
@@ -300,6 +302,7 @@ class PackageAgentJob(NemoJob):
         spec_dict = spec.model_dump(mode="json")
         # URL workspace is the auth boundary; overwrite whatever to_spec set.
         spec_dict["workspace"] = workspace
+        spec_dict["resource_scope"] = cls._docker_resource_scope()
 
         # Sandbox images (the OpenShell jobs-launcher) come from this platform's registry and tag.
         platform_config = get_platform_config()
@@ -322,6 +325,13 @@ class PackageAgentJob(NemoJob):
                 ),
             ],
         )
+
+    @staticmethod
+    def _docker_resource_scope() -> str:
+        from nemo_agents_plugin.config import AgentsConfig
+        from nemo_agents_plugin.runner.deployments_backend import docker_resource_scope
+
+        return docker_resource_scope(AgentsConfig.get())
 
     @staticmethod
     def _require_namespaceable_workspace(workspace: str) -> None:
@@ -381,7 +391,7 @@ class PackageAgentJob(NemoJob):
         cfg = PackageAgentSpec.model_validate(config)
         with tempfile.TemporaryDirectory(prefix="nemo-agent-package-") as tmp:
             build_dir = Path(tmp)
-            asyncio.run(self._stage(cfg, build_dir, async_sdk))
+            spec_revision = asyncio.run(self._stage(cfg, build_dir, async_sdk))
             self._drop_staged_dockerignore(build_dir)
             agent_config_path = build_dir / AGENT_CONFIG_FILENAME
             agent_config_path.write_text(
@@ -400,6 +410,12 @@ class PackageAgentJob(NemoJob):
                 agent_version=cfg.agent_version,
                 agent_author=cfg.agent_author,
                 tag_namespace=f"{TAG_NAMESPACE}/{cfg.workspace}",
+                labels=build_labels(
+                    workspace=cfg.workspace,
+                    agent=cfg.agent,
+                    resource_scope=cfg.resource_scope,
+                    spec_revision=spec_revision,
+                ),
                 skip_validation=cfg.skip_validation,
                 on_progress=logger.info,
             )
@@ -450,12 +466,14 @@ class PackageAgentJob(NemoJob):
         return ctx.results.save(PACKAGE_RESULT_NAME, path)
 
     @staticmethod
-    async def _stage(cfg: PackageAgentSpec, build_dir: Path, async_sdk: AsyncNemoClient | None) -> None:
+    async def _stage(cfg: PackageAgentSpec, build_dir: Path, async_sdk: AsyncNemoClient | None) -> str:
         """Stage the referenced source fileset, or ``{agent}-ethos``, into *build_dir*.
 
         Must run before ``agent.yaml`` is written — staging clears the tree first.
+        Returns the revision the staged files came from, empty when unknown.
         """
         from nemo_agents_plugin.runner.fabric_artifact_staging import stage_fabric_ethos_dir
+        from nemo_agents_plugin.spec_revision import stage_with_spec_revision
 
         if async_sdk is None and cfg.source_fileset is None:
             logger.warning(
@@ -465,11 +483,19 @@ class PackageAgentJob(NemoJob):
                 ethos_fileset_name(cfg.agent),
             )
 
-        await stage_fabric_ethos_dir(
+        files_client = AsyncFilesClient.from_client(async_sdk) if async_sdk is not None else None
+        _, spec = await stage_with_spec_revision(
+            files_client,
             workspace=cfg.workspace,
             agent_name=cfg.agent,
-            agent_config=cfg.agent_config,
-            base_dir=build_dir,
-            files_client=AsyncFilesClient.from_client(async_sdk) if async_sdk is not None else None,
             source_fileset=cfg.source_fileset,
+            stage=lambda: stage_fabric_ethos_dir(
+                workspace=cfg.workspace,
+                agent_name=cfg.agent,
+                agent_config=cfg.agent_config,
+                base_dir=build_dir,
+                files_client=files_client,
+                source_fileset=cfg.source_fileset,
+            ),
         )
+        return spec.revision

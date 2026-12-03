@@ -6059,6 +6059,12 @@ components:
           title: Source Fileset
           description: Source fileset referenced by the agent.
           type: string
+        resource_scope:
+          type: string
+          title: Resource Scope
+          description: Resource scope of the Docker executor, labeled on the image.
+            Set at compile time.
+          default: default
       additionalProperties: false
       type: object
       required:

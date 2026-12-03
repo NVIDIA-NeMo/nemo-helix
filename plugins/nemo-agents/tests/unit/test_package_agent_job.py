@@ -250,6 +250,16 @@ class TestCompile:
         step = next(iter(platform_spec["steps"]))
         assert step["config"]["workspace"] == "default"
 
+    async def test_stamps_the_docker_executor_resource_scope(self) -> None:
+        with (
+            _patch_profiles([_subprocess_profile()]),
+            patch.object(PackageAgentJob, "_docker_resource_scope", return_value="team-a"),
+        ):
+            platform_spec = await self._compile()
+
+        step = next(iter(platform_spec["steps"]))
+        assert step["config"]["resource_scope"] == "team-a"
+
     async def test_non_subprocess_backend_is_rejected(self) -> None:
         with _patch_profiles([_docker_profile()]):
             with pytest.raises(HelixJobCompilationError, match="does not resolve to a subprocess backend"):
@@ -330,6 +340,12 @@ class TestRun:
             )
 
         assert result == {"image": "my-agent-abc123:26.08.21", "agent": "my-agent", "published": ""}
+        assert captured["kwargs"]["labels"] == {
+            "managed-by": "nemo-deployments",
+            "nemo.nvidia.com/agent-workspace": "default",
+            "nemo.nvidia.com/agent-name": "my-agent",
+            "nemo.nvidia.com/resource-scope": "default",
+        }
         assert captured["workspace"] == "default"
         assert captured["source_fileset"] == source_fileset
         assert captured["rendered"] == FABRIC_CONFIG
@@ -867,3 +883,24 @@ class TestPushTagWorkspaceScoping:
         )
 
         assert spec.push_tag == "nvcr.io/my-org/renamed:2.0"
+
+
+def test_labels_carry_the_staged_spec_revision() -> None:
+    captured: dict[str, Any] = {}
+
+    def _build(agent_config_path: Path, **kwargs: Any) -> str:
+        captured.update(kwargs)
+        return "my-agent:1.0"
+
+    with (
+        patch.object(PackageAgentJob, "_stage", AsyncMock(return_value="rev-7")),
+        patch("nemo_agents_plugin.container.builder.build_fabric_agent_image", _build),
+    ):
+        PackageAgentJob().run(
+            PackageAgentSpec(
+                agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG, resource_scope="team-a"
+            ).model_dump(mode="json"),
+        )
+
+    assert captured["labels"]["nemo.nvidia.com/agent-spec-revision"] == "rev-7"
+    assert captured["labels"]["nemo.nvidia.com/resource-scope"] == "team-a"
