@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import jwt
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM, ServiceAttributes
 from nemo_helix_plugin.client.auth import ServicePrincipalTokenProvider
 from nhx.common.auth.jwks import AsyncJWKSClient
 from nhx.common.config import AuthConfig, get_platform_config
@@ -22,6 +23,7 @@ from .token_claims import (
     groups_from_claim,
     is_unverified_email_subject,
     scopes_from_claim,
+    service_attributes_claim,
     trusted_email_from_claims,
 )
 from .token_resolver import ResolvedBearerToken
@@ -265,10 +267,21 @@ def _encode_access_token(
     )
 
 
-def issue_subprocess_job_access_token(config: AuthConfig, *, task_id: str, submitter: Principal) -> str:
-    """Issue a delegated workload credential for a controller-assigned task ID."""
+def issue_subprocess_job_access_token(
+    config: AuthConfig,
+    *,
+    task_id: str,
+    submitter: Principal,
+    service_attributes: ServiceAttributes | None = None,
+) -> str:
+    """Issue a delegated workload credential for a controller-assigned task ID.
+
+    *service_attributes* is the Job's grant; the token carries it without the reserved namespaces.
+    """
     subject_claims = _principal_claims(submitter.effective_principal)
     subject_claims["act"] = {"sub": f"nhx:subprocess:jobs:{task_id}"}
+    if service_attributes and (claim := service_attributes_claim(service_attributes)):
+        subject_claims[SERVICE_ATTRIBUTES_CLAIM] = claim
     return _encode_access_token(
         config,
         workload_signing_key(config),

@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 
 import httpx
 import requests
+from nemo_helix_plugin.auth import ServiceAttributes
 from nemo_helix_plugin.client.constants import (
     ACCESS_TOKEN_ENVVAR,
     ACCESS_TOKEN_FILE_ENVVAR,
@@ -195,14 +196,17 @@ def _mint_secret_fetch_access_token(principal: Principal | None) -> str | None:
     return ServiceWorkloadAccessTokenProvider(auth_config, "jobs", on_behalf_of).get_access_token()
 
 
-def _mint_task_access_token(env: dict[str, str], task_id: str) -> str | None:
+def _mint_task_access_token(env: dict[str, str], task_id: str, service_attributes: ServiceAttributes) -> str | None:
+    """The child's own credential: its task as the actor, its submitter as the subject, and the Job's grant."""
     auth_config = get_auth_config()
     if not (auth_config.enabled and auth_config.oidc.workload is not None):
         return None
     principal = _principal_from_env(env)
     if principal is None or not principal.id:
         return None
-    return issue_subprocess_job_access_token(auth_config, task_id=task_id, submitter=principal)
+    return issue_subprocess_job_access_token(
+        auth_config, task_id=task_id, submitter=principal, service_attributes=service_attributes
+    )
 
 
 def write_task_access_token(token_file: Path, token: str) -> None:
@@ -217,15 +221,18 @@ def write_task_access_token(token_file: Path, token: str) -> None:
     os.replace(tmp, token_file)
 
 
-def inject_subprocess_task_auth(env: dict[str, str], token_file: Path, *, task_id: str) -> dict[str, str]:
+def inject_subprocess_task_auth(
+    env: dict[str, str], token_file: Path, service_attributes: ServiceAttributes, *, task_id: str
+) -> dict[str, str]:
     """Give the child a short-lived bearer token delegated from its job principal, via a rotatable file.
 
-    The token identifies the task as the caller and the submitter as the delegated subject.
+    The token identifies the task as the caller and the submitter as the delegated subject. It carries
+    *service_attributes*, the step's grant, when it has one.
     Without workload token exchange or a submitter, the child gets no token.
     """
     env.pop(ACCESS_TOKEN_ENVVAR, None)
     env.pop(ACCESS_TOKEN_FILE_ENVVAR, None)
-    if not (token := _mint_task_access_token(env, task_id)):
+    if not (token := _mint_task_access_token(env, task_id, service_attributes)):
         return env
     write_task_access_token(token_file, token)
     env[ACCESS_TOKEN_FILE_ENVVAR] = str(token_file)
@@ -238,12 +245,16 @@ def task_access_token_refresh_interval() -> float:
     return (workload.token_ttl_seconds if workload is not None else 300) / 2
 
 
-def refresh_subprocess_task_auth(env: dict[str, str], token_file: Path, *, task_id: str) -> bool:
+def refresh_subprocess_task_auth(
+    env: dict[str, str], token_file: Path, service_attributes: ServiceAttributes, *, task_id: str
+) -> bool:
     """Re-mint the child's delegated token into *token_file*; the child re-reads it on each request.
+
+    *service_attributes* is the controller's snapshot from step start, so a refresh signs the same grant.
 
     ``False`` when there was nothing to mint, so the caller keeps retrying instead of treating it as rotated.
     """
-    if not (token := _mint_task_access_token(env, task_id)):
+    if not (token := _mint_task_access_token(env, task_id, service_attributes)):
         return False
     write_task_access_token(token_file, token)
     return True
