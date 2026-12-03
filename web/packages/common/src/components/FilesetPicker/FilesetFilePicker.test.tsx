@@ -25,7 +25,7 @@ import type {
   FilesetOutput,
   FilesetOutputsPage,
 } from '@nemo/sdk/generated/platform/schema';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { type ReactNode, useState } from 'react';
@@ -253,6 +253,33 @@ describe('FilesetFilePickerCore uploads', () => {
       expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('new.csv')
     );
     expect(screen.queryByText('OR')).not.toBeInTheDocument();
+  });
+
+  it('finishes an upload without waiting for its preview to reload', async () => {
+    const queryClient = testQueryClient();
+    const previewKey = [
+      ...getFilesetFileContentQueryKey('default', 'eval-a', 'new.csv'),
+      'preview',
+    ];
+    queryClient.setQueryData(previewKey, 'old rows');
+    const unsubscribe = new QueryObserver(queryClient, {
+      queryKey: previewKey,
+      queryFn: () => new Promise<string>(() => {}),
+      staleTime: Infinity,
+    }).subscribe(() => {});
+    uploadFile.mockResolvedValue(file('new.csv'));
+    const onValue = vi.fn();
+    render(
+      withQueryClient(
+        <Harness initial={picked} onValue={onValue} uploadFile={uploadFile} />,
+        queryClient
+      )
+    );
+
+    await userEvent.upload(await uploadInput(), new File(['q,a'], 'new.csv'));
+
+    await waitFor(() => expect(onValue).toHaveBeenCalled());
+    unsubscribe();
   });
 
   it('refreshes a cached preview of the path it uploads to', async () => {

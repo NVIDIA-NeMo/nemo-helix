@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getFilesetFileContentQueryKey } from '@nemo/common/src/api/filesets/filesetPages';
 import { FileContentPreview } from '@nemo/common/src/components/FileContentPreview';
+import { filePreviewQueryOptions } from '@nemo/common/src/components/FilesetPicker/filePreviewQuery';
 import type { LoadFilePreview } from '@nemo/common/src/components/FilesetPicker/types';
 import { isBinaryExtension } from '@nemo/common/src/utils/binaryFile';
 import { Flex, Text } from '@nvidia/foundations-react-core';
@@ -23,12 +23,7 @@ export const FilesetFilePreviewBody: FC<FilesetFilePreviewBodyProps> = ({
   loadContent,
 }) => {
   const binary = isBinaryExtension(filePath);
-  const preview = useQuery({
-    queryKey: [...getFilesetFileContentQueryKey(workspace, filesetName, filePath), 'preview'],
-    queryFn: ({ signal }) => loadContent(workspace, filesetName, filePath, signal),
-    enabled: !binary,
-    staleTime: Infinity,
-  });
+  const preview = useQuery(filePreviewQueryOptions(workspace, filesetName, filePath, loadContent));
 
   if (binary || preview.data === null) {
     return (
@@ -42,8 +37,9 @@ export const FilesetFilePreviewBody: FC<FilesetFilePreviewBodyProps> = ({
 
   return (
     <FileContentPreview
-      file={{ path: filePath }}
-      content={preview.data}
+      // Parquet previews are JSONL; the path only picks the highlighting.
+      file={{ path: filePath.replace(/\.parquet$/i, '.jsonl') }}
+      content={preview.data?.text}
       isLoading={preview.isPending}
       error={preview.error}
     />

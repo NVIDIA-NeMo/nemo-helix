@@ -64,19 +64,20 @@ export {
   FilesetFilePickerCore as FilesetFilePicker,
   type FilesetFilePickerCoreProps as FilesetFilePickerProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePickerCore';
+// Pass `host.sdk.platform.filesListFilesetFiles` and `filesDownloadFile`.
 export {
-  FilesetFileSummary,
-  type FilesetFileSummaryProps,
-} from '@nemo/common/src/components/FilesetPicker/FilesetFileSummary';
+  FilesetFileSummaryCore as FilesetFileSummary,
+  type FilesetFileSummaryCoreProps as FilesetFileSummaryProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetFileSummaryCore';
 // Pass `host.sdk.platform.filesDownloadFile`.
 export {
   FilesetFilePreviewCore as FilesetFilePreview,
   type FilesetFilePreviewCoreProps as FilesetFilePreviewProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewCore';
 export type {
+  AssignFilesetFiles,
+  FilesetFileSection,
   FilesetFileSelection,
-  FilesetFileSummaryFile,
-  FilesetFileSummarySection,
   FilesetFileValue,
   FilesetPickerNoun,
   FilesetPickerPurpose,

@@ -1,69 +1,172 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { FilesetFileSummary } from '@nemo/common/src/components/FilesetPicker/FilesetFileSummary';
-import type { FilesetFileSummarySection } from '@nemo/common/src/components/FilesetPicker/types';
+import type {
+  DownloadFilesetFile,
+  ListFilesetFiles,
+} from '@nemo/common/src/api/filesets/filesetPages';
+import { FilesetFileSummaryCore } from '@nemo/common/src/components/FilesetPicker/FilesetFileSummaryCore';
+import type {
+  AssignFilesetFiles,
+  FilesetFileSection,
+} from '@nemo/common/src/components/FilesetPicker/types';
+import { partitionDatasetFiles } from '@nemo/common/src/utils/customizerDatasetFiles';
+import { parquetRowCount, readParquetObjects } from '@nemo/common/src/utils/parseRecords';
+import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-const sections: FilesetFileSummarySection[] = [
-  {
-    label: 'Training data',
-    required: true,
-    showSampleCount: true,
-    files: [
-      { path: 'train/b.jsonl', sampleCount: 1 },
-      { path: 'train/a.jsonl', sampleCount: 12_345 },
-    ],
-  },
-  {
-    label: 'Validation data',
-    required: false,
-    showSampleCount: true,
-    files: [{ path: 'validation.jsonl' }],
-  },
-  { label: 'Prompts', required: false, files: [{ path: 'prompts.txt', sampleCount: 3 }] },
+vi.mock('@nemo/common/src/utils/parseRecords', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/common/src/utils/parseRecords')>()),
+  readParquetObjects: vi.fn(),
+  parquetRowCount: vi.fn(),
+}));
+
+const SECTIONS: FilesetFileSection[] = [
+  { id: 'training', label: 'Training data', required: true, showSampleCount: true },
+  { id: 'validation', label: 'Validation data', required: false, showSampleCount: true },
 ];
 
-describe('FilesetFileSummary', () => {
-  it('lists each section in order with files sorted by path and their sample counts', () => {
-    render(<FilesetFileSummary filesetName="chat" sections={sections} />);
+const CONTENT: Record<string, string> = {
+  'train.jsonl': '{"a":1}\n{"a":2}\n{"a":3}\n',
+  'validation.jsonl': '{"a":1}\n',
+};
 
-    const training = screen.getByRole('list', { name: 'Training data files in chat' });
-    const rows = within(training).getAllByRole('listitem');
-    expect(rows.map((row) => row.textContent)).toEqual([
-      'train/a.jsonl12,345 samples',
-      'train/b.jsonl1 sample',
-    ]);
-    expect(screen.getByText('Validation data (optional)')).toBeInTheDocument();
-    expect(screen.getByText('— samples')).toHaveAttribute('title', 'Unknown sample count');
-    expect(screen.queryByText('3 samples')).not.toBeInTheDocument();
+const listed = (path: string, size = new Blob([CONTENT[path] ?? '']).size): FilesetFileOutput => ({
+  path,
+  size,
+  file_ref: path,
+  file_url: path,
+});
+
+const renderSummary = ({
+  files,
+  assignFiles = partitionDatasetFiles,
+  sections = SECTIONS,
+  listFilesetFiles = vi.fn<ListFilesetFiles>().mockResolvedValue({ data: files }),
+  downloadFile = vi
+    .fn<DownloadFilesetFile>()
+    .mockImplementation(async (_workspace, _name, path) => new Blob([CONTENT[path] ?? ''])),
+}: {
+  files: FilesetFileOutput[];
+  assignFiles?: AssignFilesetFiles;
+  sections?: FilesetFileSection[];
+  listFilesetFiles?: ListFilesetFiles;
+  downloadFile?: DownloadFilesetFile;
+}) => {
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <FilesetFileSummaryCore
+        workspace="default"
+        filesetName="chat"
+        sections={sections}
+        assignFiles={assignFiles}
+        listFilesetFiles={listFilesetFiles}
+        downloadFile={downloadFile}
+      />
+    </QueryClientProvider>
+  );
+  return { downloadFile };
+};
+
+describe('FilesetFileSummaryCore', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
   });
 
-  it('flags missing required files and leaves missing optional ones as a heading', () => {
-    render(
-      <FilesetFileSummary
-        filesetName="empty"
-        sections={sections.map((section) => ({ ...section, files: [] }))}
-      />
-    );
+  it('lists the files assigned to each section with their sample counts', async () => {
+    renderSummary({
+      files: [listed('validation.jsonl'), listed('train.jsonl'), listed('README.md', 10)],
+    });
 
-    expect(screen.getByText('No training data found')).toBeInTheDocument();
+    const training = await screen.findByRole('list', { name: 'Training data files in chat' });
+    expect(await within(training).findByText('3 samples')).toBeInTheDocument();
+    const validation = screen.getByRole('list', { name: 'Validation data files in chat' });
+    expect(await within(validation).findByText('1 sample')).toBeInTheDocument();
     expect(screen.getByText('Validation data (optional)')).toBeInTheDocument();
-    expect(screen.queryByText(/No validation data/)).not.toBeInTheDocument();
+    expect(screen.queryByText('README.md')).not.toBeInTheDocument();
+  });
+
+  it('keeps the order assignFiles returns', async () => {
+    renderSummary({
+      files: [listed('a.jsonl', 1), listed('b.jsonl', 1)],
+      sections: [{ id: 'data', label: 'Data', required: true }],
+      assignFiles: (files) => ({ data: [...files].reverse() }),
+    });
+
+    const rows = within(await screen.findByRole('list')).getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual(['b.jsonl', 'a.jsonl']);
+  });
+
+  it('estimates the count when the preview is shorter than the file', async () => {
+    const preview = CONTENT['train.jsonl'];
+    renderSummary({ files: [listed('train.jsonl', new Blob([preview]).size * 10)] });
+
+    const count = await screen.findByText('~30 samples');
+    expect(count).toHaveAttribute('title', 'Estimated from the start of the file');
+  });
+
+  it('reads the parquet row count from the file', async () => {
+    vi.mocked(readParquetObjects).mockResolvedValue([{ a: 1 }]);
+    vi.mocked(parquetRowCount).mockResolvedValue(5_000);
+    renderSummary({
+      files: [listed('train.parquet', 4_096)],
+      assignFiles: (files) => ({ training: files }),
+    });
+
+    expect(await screen.findByText('5,000 samples')).toBeInTheDocument();
+  });
+
+  it('shows an unknown count for binary files without downloading them', async () => {
+    const { downloadFile } = renderSummary({
+      files: [listed('train.bin', 4_096)],
+      assignFiles: (files) => ({ training: files }),
+    });
+
+    expect(await screen.findByText('— samples')).toHaveAttribute('title', 'Unknown sample count');
+    expect(downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('flags a missing required section and shows the optional empty message', async () => {
+    renderSummary({
+      files: [],
+      sections: [
+        SECTIONS[0],
+        { ...SECTIONS[1], emptyMessage: 'None found. Customizer holds out 10%.' },
+      ],
+    });
+
+    expect(await screen.findByText('No training data found')).toBeInTheDocument();
+    expect(screen.getByText('None found. Customizer holds out 10%.')).toBeInTheDocument();
     expect(screen.queryByRole('list')).not.toBeInTheDocument();
   });
 
-  it('offers a preview only when the consumer handles it', async () => {
-    const onPreviewFile = vi.fn();
-    const { rerender } = render(<FilesetFileSummary filesetName="chat" sections={sections} />);
-    expect(screen.queryByRole('button', { name: /Preview/ })).not.toBeInTheDocument();
+  it('shows only the heading of an empty optional section by default', async () => {
+    renderSummary({ files: [listed('train.jsonl')] });
 
-    rerender(
-      <FilesetFileSummary filesetName="chat" sections={sections} onPreviewFile={onPreviewFile} />
-    );
-    await userEvent.click(screen.getByRole('button', { name: 'Preview validation.jsonl' }));
+    expect(await screen.findByText('Validation data (optional)')).toBeInTheDocument();
+    expect(screen.queryByText(/No validation data/)).not.toBeInTheDocument();
+  });
 
-    expect(onPreviewFile).toHaveBeenCalledWith('validation.jsonl');
+  it('reports a listing failure', async () => {
+    renderSummary({
+      files: [],
+      listFilesetFiles: vi.fn<ListFilesetFiles>().mockRejectedValue(new Error('Forbidden')),
+    });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't list the files in chat.");
+  });
+
+  it('opens the preview of a file and closes it', async () => {
+    renderSummary({ files: [listed('train.jsonl')] });
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Preview train.jsonl' }));
+    expect(screen.getByText('default/chat/train.jsonl')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /close/i }));
+    expect(screen.queryByText('default/chat/train.jsonl')).not.toBeInTheDocument();
   });
 });

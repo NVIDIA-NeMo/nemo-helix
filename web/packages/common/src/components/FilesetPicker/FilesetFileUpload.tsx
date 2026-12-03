@@ -96,14 +96,12 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
         item.file.slice(0, item.file.size, 'application/octet-stream'),
         controller.signal
       );
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: getFilesetFilesQueryKey(workspace, filesetName),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: getFilesetFileContentQueryKey(workspace, filesetName, uploaded.path),
-        }),
-      ]);
+      void queryClient.invalidateQueries({
+        queryKey: getFilesetFileContentQueryKey(workspace, filesetName, uploaded.path),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: getFilesetFilesQueryKey(workspace, filesetName),
+      });
       if (controller.signal.aborted) {
         setUpload(null);
         return;

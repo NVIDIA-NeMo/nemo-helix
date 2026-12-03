@@ -2,41 +2,31 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FilesetPicker } from '@nemo/common/src/components/FilesetPicker';
-import { FilesetFilePreview } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreview';
 import { FilesetFileSummary } from '@nemo/common/src/components/FilesetPicker/FilesetFileSummary';
 import {
   downloadFileHandlers,
+  listFilesetFilesHandler,
   listFilesetsHandler,
   retrieveFilesetHandler,
   STORY_FILE_CONTENT,
   STORY_FILES,
   STORY_FILESETS,
 } from '@nemo/common/src/components/FilesetPicker/storyData';
-import type { FilesetFileSummarySection } from '@nemo/common/src/components/FilesetPicker/types';
+import type { FilesetFileSection } from '@nemo/common/src/components/FilesetPicker/types';
 import { ToastProvider } from '@nemo/common/src/providers/toast/ToastProvider';
+import { partitionDatasetFiles } from '@nemo/common/src/utils/customizerDatasetFiles';
 import { Panel, Stack } from '@nvidia/foundations-react-core';
 import type { Meta, StoryObj } from '@storybook/react';
 import { type ReactElement, useState } from 'react';
 
-const SAMPLE_COUNTS: Record<string, number> = { 'train.jsonl': 1_240 };
-
-const filesMatching = (filesetName: string, prefix: string) =>
-  (STORY_FILES[filesetName] ?? [])
-    .filter((file) => file.path.startsWith(prefix))
-    .map((file) => ({ path: file.path, sampleCount: SAMPLE_COUNTS[file.path] }));
-
-const fineTuningSections = (filesetName: string): FilesetFileSummarySection[] => [
+const FINE_TUNING_SECTIONS: FilesetFileSection[] = [
+  { id: 'training', label: 'Training data', required: true, showSampleCount: true },
   {
-    label: 'Training data',
-    required: true,
-    showSampleCount: true,
-    files: filesMatching(filesetName, 'train'),
-  },
-  {
+    id: 'validation',
     label: 'Validation data',
     required: false,
     showSampleCount: true,
-    files: filesMatching(filesetName, 'validation'),
+    emptyMessage: 'None found. Customizer holds out 10% of the training rows.',
   },
 ];
 
@@ -46,7 +36,6 @@ interface HarnessProps {
 
 function Harness({ initialFilesetRef }: HarnessProps): ReactElement {
   const [filesetRef, setFilesetRef] = useState(initialFilesetRef);
-  const [previewPath, setPreviewPath] = useState<string | null>(null);
   const filesetName = filesetRef?.split('/')[1];
   return (
     <Panel elevation="high" className="max-w-[720px]">
@@ -61,20 +50,13 @@ function Harness({ initialFilesetRef }: HarnessProps): ReactElement {
         />
         {filesetName ? (
           <FilesetFileSummary
+            workspace="default"
             filesetName={filesetName}
-            sections={fineTuningSections(filesetName)}
-            onPreviewFile={setPreviewPath}
+            sections={FINE_TUNING_SECTIONS}
+            assignFiles={partitionDatasetFiles}
           />
         ) : null}
       </Stack>
-      {filesetName ? (
-        <FilesetFilePreview
-          workspace="default"
-          filesetName={filesetName}
-          filePath={previewPath}
-          onClose={() => setPreviewPath(null)}
-        />
-      ) : null}
     </Panel>
   );
 }
@@ -94,6 +76,7 @@ const meta = {
     msw: {
       handlers: [
         listFilesetsHandler(STORY_FILESETS),
+        listFilesetFilesHandler(STORY_FILES),
         retrieveFilesetHandler(STORY_FILESETS),
         ...downloadFileHandlers(STORY_FILE_CONTENT),
       ],
@@ -104,8 +87,24 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** Root files named for each split. */
 export const FileSummary: Story = {
   args: { initialFilesetRef: 'default/sft-chat-v2' },
+};
+
+/** A `train/` folder; files outside the splits are left out. */
+export const FileSummaryFromFolders: Story = {
+  args: { initialFilesetRef: 'default/sft-chat-v3' },
+};
+
+/** No file named for a split, so every root `.jsonl` is training data, with an estimated count. */
+export const FileSummaryFromUnnamedFiles: Story = {
+  args: { initialFilesetRef: 'default/sft-unnamed-files' },
+};
+
+/** `train.json` beside `training.jsonl` is dropped; `dev/` holds validation data. */
+export const FileSummaryPreferringJsonl: Story = {
+  args: { initialFilesetRef: 'default/sft-retrieval-export' },
 };
 
 export const FileSummaryWithMissingFiles: Story = {

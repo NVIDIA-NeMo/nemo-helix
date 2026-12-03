@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { DownloadFilesetFile } from '@nemo/common/src/api/filesets/filesetPages';
+import type { FilePreview, LoadFilePreview } from '@nemo/common/src/components/FilesetPicker/types';
 import { toJsonl } from '@nemo/common/src/utils/download';
 import { FILE_PREVIEW_MAX_BYTES } from '@nemo/common/src/utils/fileContent';
-import { readParquetObjects } from '@nemo/common/src/utils/parseRecords';
+import { parquetRowCount, readParquetObjects } from '@nemo/common/src/utils/parseRecords';
 
 export const PARQUET_PREVIEW_MAX_ROWS = 1000;
 
@@ -23,13 +25,16 @@ export function capPreviewText(text: string): string {
   return trimToLastLine(new TextDecoder().decode(bytes.subarray(0, FILE_PREVIEW_MAX_BYTES)));
 }
 
-export async function readFilePreview(blob: Blob, path: string): Promise<string | null> {
+export async function readFilePreview(blob: Blob, path: string): Promise<FilePreview | null> {
   if (path.toLowerCase().endsWith('.parquet')) {
-    const rows = await readParquetObjects(blob, { rowEnd: PARQUET_PREVIEW_MAX_ROWS });
+    const [rows, totalRows] = await Promise.all([
+      readParquetObjects(blob, { rowEnd: PARQUET_PREVIEW_MAX_ROWS }),
+      parquetRowCount(blob),
+    ]);
     if (rows.length === 0) {
-      return '';
+      return { text: '', totalRows };
     }
-    return capPreviewText(`${toJsonl(rows)}\n`);
+    return { text: capPreviewText(`${toJsonl(rows)}\n`), totalRows };
   }
   const truncated = blob.size > FILE_PREVIEW_MAX_BYTES;
   const text = await blob.slice(0, FILE_PREVIEW_MAX_BYTES).text();
@@ -37,7 +42,12 @@ export async function readFilePreview(blob: Blob, path: string): Promise<string 
     return null;
   }
   if (truncated) {
-    return trimToLastLine(text);
+    return { text: trimToLastLine(text) };
   }
-  return text;
+  return { text };
 }
+
+export const loadPreviewFromDownload =
+  (downloadFile: DownloadFilesetFile): LoadFilePreview =>
+  async (workspace, filesetName, filePath, signal) =>
+    readFilePreview(await downloadFile(workspace, filesetName, filePath, signal), filePath);

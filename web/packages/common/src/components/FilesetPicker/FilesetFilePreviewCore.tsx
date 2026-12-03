@@ -6,7 +6,7 @@ import {
   FilesetFilePreviewPanel,
   type FilesetFilePreviewPanelProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewPanel';
-import { readFilePreview } from '@nemo/common/src/components/FilesetPicker/readFilePreview';
+import { loadPreviewFromDownload } from '@nemo/common/src/components/FilesetPicker/readFilePreview';
 import type { FC } from 'react';
 
 export interface FilesetFilePreviewCoreProps extends Omit<
@@ -19,11 +19,4 @@ export interface FilesetFilePreviewCoreProps extends Omit<
 export const FilesetFilePreviewCore: FC<FilesetFilePreviewCoreProps> = ({
   downloadFile,
   ...props
-}) => (
-  <FilesetFilePreviewPanel
-    {...props}
-    loadContent={async (workspace, filesetName, filePath, signal) =>
-      readFilePreview(await downloadFile(workspace, filesetName, filePath, signal), filePath)
-    }
-  />
-);
+}) => <FilesetFilePreviewPanel {...props} loadContent={loadPreviewFromDownload(downloadFile)} />;

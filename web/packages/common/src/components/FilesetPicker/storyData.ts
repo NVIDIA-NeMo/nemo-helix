@@ -43,6 +43,8 @@ export const STORY_FILESETS: FilesetOutput[] = [
   storyFileset('sft-chat-v3', 'dataset', 'local'),
   storyFileset('sft-chat-v2', 'dataset', 'local'),
   storyFileset('support-transcripts-raw', 'dataset', 's3'),
+  storyFileset('sft-unnamed-files', 'dataset', 'local'),
+  storyFileset('sft-retrieval-export', 'dataset', 'local'),
   storyFileset('nemotron-personas', 'dataset', 'huggingface'),
   storyFileset('ngc-eval-suite', 'dataset', 'ngc'),
   storyFileset('grpo-reward-env', 'environment', 'local'),
@@ -56,15 +58,66 @@ const file = (path: string, size: number): FilesetFileOutput => ({
   file_url: path,
 });
 
+const chatLine = (question: string, answer: string) =>
+  JSON.stringify({
+    messages: [
+      { role: 'user', content: question },
+      { role: 'assistant', content: answer },
+    ],
+  });
+
+const chatLines = (...lines: string[]) => `${lines.join('\n')}\n`;
+
+export const STORY_FILE_CONTENT: Record<string, string> = {
+  'train.jsonl': chatLines(
+    chatLine('How do I reset my password?', 'Open Settings, then Security, then Reset password.'),
+    chatLine('Can I export my data?', 'Yes. Use Export under Account to download a ZIP.'),
+    chatLine('Where are invoices?', 'Invoices are under Billing, grouped by month.')
+  ),
+  'validation.jsonl': chatLines(
+    chatLine('How do I change my email?', 'Go to Account and edit the email field.')
+  ),
+  'train/chat-00001.jsonl': chatLines(
+    chatLine('Can I pause my subscription?', 'Yes. Open Billing and choose Pause.'),
+    chatLine('How do I add a teammate?', 'Go to Team and select Invite.')
+  ),
+  // Larger than the preview, so its sample count is estimated from the start of the file.
+  'conversations.jsonl': chatLines(
+    ...Array.from({ length: 5_000 }, (_, index) =>
+      chatLine(`Ticket ${index}: where is my order?`, 'It ships within two business days.')
+    )
+  ),
+  'notes.jsonl': chatLines(chatLine('Is there a mobile app?', 'Yes, for iOS and Android.')),
+  'training.jsonl': chatLines(
+    chatLine('What is the refund window?', 'Thirty days from delivery.'),
+    chatLine('Do you ship abroad?', 'Yes, to most countries.')
+  ),
+  'train.json': JSON.stringify([chatLine('Legacy row', 'Kept beside training.jsonl.')]),
+  'dev/qa.jsonl': chatLines(chatLine('Can I change my plan?', 'Yes, under Billing.')),
+};
+
+const contentFile = (path: string): FilesetFileOutput =>
+  file(path, new Blob([STORY_FILE_CONTENT[path] ?? '']).size);
+
 export const STORY_FILES: Record<string, FilesetFileOutput[]> = {
   'sft-chat-v3': [
     file('eval/questions.csv', 48_213),
     file('eval/questions.parquet', 21_904),
-    file('train/chat-00001.jsonl', 4_812_334),
+    contentFile('train/chat-00001.jsonl'),
     file('README.md', 1_204),
   ],
-  'sft-chat-v2': [file('train.jsonl', 2_381_002), file('validation.jsonl', 240_118)],
+  'sft-chat-v2': [contentFile('train.jsonl'), contentFile('validation.jsonl')],
   'support-transcripts-raw': [],
+  'sft-unnamed-files': [
+    contentFile('conversations.jsonl'),
+    contentFile('notes.jsonl'),
+    file('README.md', 812),
+  ],
+  'sft-retrieval-export': [
+    contentFile('training.jsonl'),
+    contentFile('train.json'),
+    contentFile('dev/qa.jsonl'),
+  ],
 };
 
 export const listFilesetsHandler = (filesets: FilesetOutput[]) =>
@@ -121,27 +174,6 @@ export const uploadFileHandler = (filesByFileset: Record<string, FilesetFileOutp
       return HttpResponse.json(uploaded);
     }
   );
-
-const chatLine = (question: string, answer: string) =>
-  JSON.stringify({
-    messages: [
-      { role: 'user', content: question },
-      { role: 'assistant', content: answer },
-    ],
-  });
-
-export const STORY_FILE_CONTENT: Record<string, string> = {
-  'train.jsonl': `${[
-    chatLine('How do I reset my password?', 'Open Settings, then Security, then Reset password.'),
-    chatLine('Can I export my data?', 'Yes. Use Export under Account to download a ZIP.'),
-    chatLine('Where are invoices?', 'Invoices are under Billing, grouped by month.'),
-  ].join('\n')}\n`,
-  'validation.jsonl': `${chatLine('How do I change my email?', 'Go to Account and edit the email field.')}\n`,
-  'train/chat-00001.jsonl': `${[
-    chatLine('Can I pause my subscription?', 'Yes. Open Billing and choose Pause.'),
-    chatLine('How do I add a teammate?', 'Go to Team and select Invite.'),
-  ].join('\n')}\n`,
-};
 
 const filePathOf = (request: Request) =>
   decodeURIComponent(new URL(request.url).pathname.split('/-/')[1] ?? '');

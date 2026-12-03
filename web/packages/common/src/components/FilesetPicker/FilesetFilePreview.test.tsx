@@ -10,16 +10,24 @@ import {
   readFilePreview,
 } from '@nemo/common/src/components/FilesetPicker/readFilePreview';
 import { FILE_PREVIEW_MAX_BYTES, fetchFileContent } from '@nemo/common/src/utils/fileContent';
-import { readParquetObjects } from '@nemo/common/src/utils/parseRecords';
+import { parquetRowCount, readParquetObjects } from '@nemo/common/src/utils/parseRecords';
+import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 
-vi.mock('@nemo/common/src/utils/parseRecords', () => ({ readParquetObjects: vi.fn() }));
+vi.mock('@nemo/common/src/utils/parseRecords', () => ({
+  readParquetObjects: vi.fn(),
+  parquetRowCount: vi.fn(),
+}));
 vi.mock('@nemo/common/src/utils/fileContent', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nemo/common/src/utils/fileContent')>()),
   fetchFileContent: vi.fn(),
+}));
+vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/sdk/generated/platform/files')>()),
+  filesDownloadFile: vi.fn(),
 }));
 
 const renderWithQueryClient = (ui: ReactNode) => {
@@ -103,35 +111,39 @@ describe('readFilePreview', () => {
     const line = `${'x'.repeat(99)}\n`;
     const blob = new Blob([line.repeat(FILE_PREVIEW_MAX_BYTES / 100 + 10)]);
 
-    const text = await readFilePreview(blob, 'train.jsonl');
+    const preview = await readFilePreview(blob, 'train.jsonl');
 
-    expect(text).toBe(line.repeat(Math.floor(FILE_PREVIEW_MAX_BYTES / 100)));
+    expect(preview).toEqual({ text: line.repeat(Math.floor(FILE_PREVIEW_MAX_BYTES / 100)) });
   });
 
   it('keeps a file of exactly the cap whole, last line included', async () => {
     const content = `${'x'.repeat(FILE_PREVIEW_MAX_BYTES - 2)}\ny`;
 
-    expect(await readFilePreview(new Blob([content]), 'train.jsonl')).toBe(content);
+    expect(await readFilePreview(new Blob([content]), 'train.jsonl')).toEqual({ text: content });
   });
 
   it('drops a character split by the cap when there is no line to cut at', async () => {
     const blob = new Blob([`${'x'.repeat(FILE_PREVIEW_MAX_BYTES - 1)}é`]);
 
-    const text = await readFilePreview(blob, 'one-line.json');
+    const preview = await readFilePreview(blob, 'one-line.json');
 
-    expect(text).toBe('x'.repeat(FILE_PREVIEW_MAX_BYTES - 1));
+    expect(preview).toEqual({ text: 'x'.repeat(FILE_PREVIEW_MAX_BYTES - 1) });
   });
 
-  it('reads only the first parquet rows and caps their JSONL at the last full line', async () => {
+  it('reads the first parquet rows, caps their JSONL, and counts every row', async () => {
     const row = { text: 'x'.repeat(1000) };
     vi.mocked(readParquetObjects).mockResolvedValue(Array.from({ length: 600 }, () => row));
+    vi.mocked(parquetRowCount).mockResolvedValue(25_000);
     const blob = new Blob(['PAR1']);
 
-    const text = await readFilePreview(blob, 'train.parquet');
+    const preview = await readFilePreview(blob, 'train.parquet');
 
     expect(readParquetObjects).toHaveBeenCalledWith(blob, { rowEnd: PARQUET_PREVIEW_MAX_ROWS });
     const line = `${JSON.stringify(row)}\n`;
-    expect(text).toBe(line.repeat(Math.floor(FILE_PREVIEW_MAX_BYTES / line.length)));
+    expect(preview).toEqual({
+      text: line.repeat(Math.floor(FILE_PREVIEW_MAX_BYTES / line.length)),
+      totalRows: 25_000,
+    });
   });
 
   it('caps text with capPreviewText the same way', () => {
@@ -189,20 +201,24 @@ describe('FilesetFilePreview', () => {
         workspace: 'default',
         name: 'chat',
         path: 'notes.txt',
-        range: undefined,
       })
     );
+    expect(filesDownloadFile).not.toHaveBeenCalled();
   });
 
-  it('loads only the first parquet rows', async () => {
-    vi.mocked(fetchFileContent).mockReturnValue(new Promise(() => {}));
+  it('downloads parquet whole for its row count', async () => {
+    vi.mocked(filesDownloadFile).mockReturnValue(new Promise(() => {}));
     renderStudioPreview('train.parquet');
 
     await waitFor(() =>
-      expect(fetchFileContent).toHaveBeenCalledWith(
-        expect.objectContaining({ range: [0, PARQUET_PREVIEW_MAX_ROWS] })
+      expect(filesDownloadFile).toHaveBeenCalledWith(
+        'default',
+        'chat',
+        'train.parquet',
+        expect.any(AbortSignal)
       )
     );
+    expect(fetchFileContent).not.toHaveBeenCalled();
   });
 
   it('shows the binary message when the content is binary', async () => {
