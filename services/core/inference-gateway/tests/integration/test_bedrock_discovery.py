@@ -123,3 +123,85 @@ async def test_direct_success_profile_failure_preserves_database_catalog(
     entities = [model async for model in (await models_client.list_models(workspace="default")).items()]
     assert {model.name for model in entities} == {"custom-binding", "disabled"}
     assert all(model.model_providers == ["default/bedrock"] for model in entities)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["success", "malformed", "auth", "missing", "transient"])
+async def test_mantle_discovery_gateway_reconciler_database_contract(test_clients, monkeypatch, outcome):
+    import json
+    from unittest.mock import AsyncMock, Mock
+
+    from multidict import CIMultiDict
+    from nemo_helix_plugin.models.backends import BedrockMantleBackendConfig
+
+    session = boto3.Session(
+        aws_access_key_id="SYNTHETICKEY", aws_secret_access_key="synthetic-secret", region_name="us-west-2"
+    )
+    monkeypatch.setattr("nhx.core.inference_gateway.backends.aws.Session", lambda: session)
+    aws = AWSBackendSession()
+    monkeypatch.setattr("nhx.core.inference_gateway.api.v2.providers.aws_session", aws)
+    response = Mock(
+        status={"auth": 403, "missing": 404, "transient": 500}.get(outcome, 200),
+        headers=CIMultiDict({"content-type": "application/json"}),
+        closed=False,
+    )
+    catalog = {"object": "list", "data": [{"id": "vendor.new"}, {"id": "vendor.excluded"}]}
+    if outcome == "malformed":
+        catalog["data"].append({"id": ""})
+    response.read = AsyncMock(return_value=json.dumps(catalog).encode())
+    transport = Mock(request=AsyncMock(return_value=response))
+    monkeypatch.setattr("nhx.core.inference_gateway.api.dependencies._HTTP_CLIENT", transport)
+    models_client = AsyncModelsClient.from_client(test_clients.async_client)
+    await models_client.create_provider(
+        workspace="default",
+        body=CreateModelProviderRequest(
+            name="mantle",
+            backend_type=ModelProviderBackendType.AWS_BEDROCK_MANTLE,
+            backend_config=BedrockMantleBackendConfig(endpoint_url="https://private.example/openai/v1"),
+            enabled_models=["vendor.new"],
+        ),
+    )
+    previous = [ServedModelMapping(served_model_name="vendor.old", model_entity_id="default/custom-binding")]
+    await models_client.create_model(
+        workspace="default", body=CreateModelEntityRequest(name="custom-binding", model_providers=["default/mantle"])
+    )
+    provider = (
+        await models_client.update_provider_status(
+            workspace="default",
+            name="mantle",
+            body=UpdateModelProviderStatusRequest(served_models=previous, status=ModelProviderStatus.READY),
+        )
+    ).data()
+    global_model_cache().update_model_info(ModelProviderInfo(model_provider=provider))
+    entity_cache = ModelEntityCache(test_clients.async_client, emit_heartbeat=lambda: None)
+    await entity_cache.refresh()
+    reconciler = ModelProviderReconciler(
+        test_clients.async_client,
+        ControllerConfig(provider_discovery_max_retries=0),
+        entity_cache,
+        emit_heartbeat=lambda: None,
+    )
+    ctx = ModelContext(model_provider=provider, model_deployment=None, model_deployment_config=None, model_entity=None)
+    try:
+        await reconciler.reconcile_model_providers([ctx])
+        await entity_cache.flush()
+    finally:
+        await aws.close()
+    transport.request.assert_awaited_once()
+    sent = transport.request.call_args.kwargs
+    assert str(sent["url"]) == "https://private.example/v1/models"
+    assert "/us-west-2/bedrock-mantle/aws4_request" in sent["headers"]["Authorization"]
+    stored = (await models_client.get_provider(workspace="default", name="mantle")).data()
+    entities = [model async for model in (await models_client.list_models(workspace="default")).items()]
+    if outcome == "success":
+        assert stored.served_models is not None
+        assert [mapping.served_model_name for mapping in stored.served_models] == ["vendor.new"]
+        assert stored.status == ModelProviderStatus.READY
+        assert any(model.name == "vendor-new" for model in entities)
+        assert all(model.name != "vendor-excluded" for model in entities)
+    else:
+        assert stored.served_models == previous and ctx.served_models is None
+        assert {model.name for model in entities} == {"custom-binding"}
+        assert stored.status == (ModelProviderStatus.ERROR if outcome == "auth" else ModelProviderStatus.READY)
+        if outcome == "auth":
+            assert "[nemo_upstream_status=403]" in stored.status_message
