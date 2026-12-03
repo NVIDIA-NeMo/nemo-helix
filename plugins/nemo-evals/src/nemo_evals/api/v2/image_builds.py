@@ -177,10 +177,11 @@ async def list_taskset_image_builds(
     """List the newest container image build of every member of a taskset revision, one row per member.
 
     Each row holds the member's newest build for the deployment's default platform, the build a run submit
-    takes: when every row is `ready`, submit finds every task's images built. Submit still applies its other
-    checks, such as the sandbox profile's resource limits. Any newer attempt, such as a rebuild someone else
-    requested, replaces the row's build, so a `ready` member can go back to `pending`. A row whose `unavailable`
-    is null and that showed a build but now shows none, or an older attempt, means that build was deleted.
+    takes, re-read at submit time. When every row is `ready`, a submit that follows finds every task's images
+    built unless a newer attempt, such as a rebuild someone else requested, has replaced a build since, sending
+    that member back to `pending`. Submit still applies its other checks, such as the sandbox profile's resource
+    limits. A row whose `unavailable` is null and that showed a build but now shows none, or an older attempt,
+    means that build was deleted.
 
     A member whose builds the caller may not read is marked `forbidden`, and one whose task or task revision
     no longer exists is marked `missing`; neither fails the request.

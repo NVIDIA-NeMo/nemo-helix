@@ -215,9 +215,10 @@ Each row is one member, in the taskset's order:
 }
 ```
 
-- `build` is the member's newest build for the deployment's default platform, the one submit takes. When
-  every row's build is `ready`, submit finds every task's images built; its other checks, such as the
-  sandbox profile's resource limits, still apply. With `unavailable` null, `build: null` means the member
+- `build` is the member's newest build for the deployment's default platform, the one submit takes; submit
+  reads it again when it runs. When every row's build is `ready`, a submit that follows finds every task's
+  images built, unless a newer attempt has replaced a build since. Submit's other checks, such as the sandbox
+  profile's resource limits, still apply. With `unavailable` null, `build: null` means the member
   has no build.
 - A newer attempt, such as a rebuild someone else requested, replaces the row's build, so a `ready`
   member can go back to `pending`. A row with `unavailable` null that showed a build and now shows `null`
