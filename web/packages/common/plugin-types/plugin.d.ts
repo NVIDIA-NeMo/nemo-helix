@@ -10129,7 +10129,11 @@ interface FilesetFileSummaryViewProps {
 //#endregion
 //#region src/components/FilesetPicker/FilesetFileSummaryCore.d.ts
 interface FilesetFileSummaryCoreProps extends Omit<FilesetFileSummaryViewProps, 'loadContent'> {
-  downloadFile: DownloadFilesetFile;
+  /**
+   * Downloads a file for its preview and sample count. Pass `createFilePreviewDownload(host)`,
+   * which fetches only the start of large files; `filesDownloadFile` downloads them whole.
+   */
+  downloadFilePreview: DownloadFilesetFile;
 }
 declare const FilesetFileSummaryCore: FC<FilesetFileSummaryCoreProps>;
 //#endregion

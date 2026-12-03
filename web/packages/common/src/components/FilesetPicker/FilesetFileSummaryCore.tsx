@@ -13,10 +13,16 @@ export interface FilesetFileSummaryCoreProps extends Omit<
   FilesetFileSummaryViewProps,
   'loadContent'
 > {
-  downloadFile: DownloadFilesetFile;
+  /**
+   * Downloads a file for its preview and sample count. Pass `createFilePreviewDownload(host)`,
+   * which fetches only the start of large files; `filesDownloadFile` downloads them whole.
+   */
+  downloadFilePreview: DownloadFilesetFile;
 }
 
 export const FilesetFileSummaryCore: FC<FilesetFileSummaryCoreProps> = ({
-  downloadFile,
+  downloadFilePreview,
   ...props
-}) => <FilesetFileSummaryView {...props} loadContent={loadPreviewFromDownload(downloadFile)} />;
+}) => (
+  <FilesetFileSummaryView {...props} loadContent={loadPreviewFromDownload(downloadFilePreview)} />
+);

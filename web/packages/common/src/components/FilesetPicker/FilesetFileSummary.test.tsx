@@ -70,7 +70,7 @@ const renderSummary = ({
         sections={sections}
         assignFiles={assignFiles}
         listFilesetFiles={listFilesetFiles}
-        downloadFile={downloadFile}
+        downloadFilePreview={downloadFile}
       />
     </QueryClientProvider>,
     { wrapper: ToastProvider }
@@ -95,7 +95,7 @@ describe('FilesetFileSummaryCore', () => {
           listFilesetFiles={vi
             .fn<ListFilesetFiles>()
             .mockResolvedValue({ data: [listed('train.jsonl')] })}
-          downloadFile={vi.fn<DownloadFilesetFile>().mockResolvedValue(new Blob(['{}\n']))}
+          downloadFilePreview={vi.fn<DownloadFilesetFile>().mockResolvedValue(new Blob(['{}\n']))}
         />
       </QueryClientProvider>
     );
