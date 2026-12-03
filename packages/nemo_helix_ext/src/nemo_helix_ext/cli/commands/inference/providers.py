@@ -76,6 +76,13 @@ def create_providers(
             "--backend-config", help="Backend connection settings as JSON; replaces legacy connection fields."
         ),
     ] = None,
+    request_path_rewrite_rules: Annotated[
+        str | None,
+        typer.Option(
+            "--request-path-rewrite-rules",
+            help="Inference prefix rules as JSON (default_prefix, ordered model_prefix_overrides); replaces backend defaults.",
+        ),
+    ] = None,
     host_url: Annotated[
         str | None, typer.Option("--host-url", help="Legacy endpoint URL; required unless --backend-config is provided")
     ] = None,
@@ -190,6 +197,10 @@ def create_providers(
         input_payload["backend_type"] = backend_type
     if backend_config is not None:
         input_payload["backend_config"] = read_payload("backend_config", backend_config)
+    if request_path_rewrite_rules is not None:
+        input_payload["request_path_rewrite_rules"] = read_payload(
+            "request_path_rewrite_rules", request_path_rewrite_rules
+        )
     if api_key_secret_name is not None:
         input_payload["api_key_secret_name"] = api_key_secret_name
     if auth_header_format is not None:
@@ -408,6 +419,13 @@ def update_providers(
             "--backend-config", help="Backend connection settings as JSON; replaces legacy connection fields."
         ),
     ] = None,
+    request_path_rewrite_rules: Annotated[
+        str | None,
+        typer.Option(
+            "--request-path-rewrite-rules",
+            help="Inference prefix rules as JSON (default_prefix, ordered model_prefix_overrides); replaces backend defaults.",
+        ),
+    ] = None,
     host_url: Annotated[
         str | None, typer.Option("--host-url", help="Legacy endpoint URL; required unless --backend-config is provided")
     ] = None,
@@ -514,6 +532,10 @@ def update_providers(
         input_payload["backend_type"] = backend_type
     if backend_config is not None:
         input_payload["backend_config"] = read_payload("backend_config", backend_config)
+    if request_path_rewrite_rules is not None:
+        input_payload["request_path_rewrite_rules"] = read_payload(
+            "request_path_rewrite_rules", request_path_rewrite_rules
+        )
     if api_key_secret_name is not None:
         input_payload["api_key_secret_name"] = api_key_secret_name
     if auth_header_format is not None:

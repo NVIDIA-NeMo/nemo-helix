@@ -1540,3 +1540,32 @@ def test_bedrock_provider_cli_does_not_require_http_host(command: str, method: s
     assert recorder.last.method == method
     assert _body(recorder.last)["backend_type"] == backend_type
     assert "host_url" not in _body(recorder.last)
+
+
+@pytest.mark.parametrize("command", ["create", "update"])
+@pytest.mark.parametrize("source", ["flag", "input", "file", "code"])
+def test_provider_request_path_rules_wire_and_codegen(command, source, tmp_path):
+    rules = {"default_prefix": "/v1", "model_prefix_overrides": [{"model_pattern": "family-*", "prefix": "/custom/v1"}]}
+    recorder = Recorder([httpx.Response(200, json={**PROVIDER, "request_path_rewrite_rules": rules})])
+    runner, state = make_runner(recorder)
+    args = ["inference", "providers", command, "nvidia", "--host-url", "https://example.com"]
+    if source in ("flag", "code"):
+        args += ["--request-path-rewrite-rules", json.dumps(rules)]
+    elif source == "input":
+        args += ["--input-data", json.dumps({"request_path_rewrite_rules": rules})]
+    else:
+        path = tmp_path / "provider.json"
+        path.write_text(json.dumps({"request_path_rewrite_rules": rules}))
+        args += ["--input-file", str(path)]
+    if source == "code":
+        args += ["-f", "code"]
+    result = runner.invoke(app, args, obj=state)
+    assert result.exit_code == 0, result.output
+    if source == "code":
+        assert "RequestPathRewriteRules" in result.stdout
+        assert "ModelPrefixOverride" in result.stdout
+        assert "family-*" in result.stdout
+        compile(result.stdout, "generated_provider.py", "exec")
+    else:
+        assert _body(recorder.last)["request_path_rewrite_rules"] == rules
+        assert json.loads(result.stdout)["request_path_rewrite_rules"] == rules
