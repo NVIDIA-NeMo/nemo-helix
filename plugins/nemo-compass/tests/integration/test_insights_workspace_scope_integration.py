@@ -13,12 +13,19 @@ under test.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nemo_compass_plugin.client import CompassClient
+from nemo_compass_plugin.insights_import import import_insights, load_import_records
 from nemo_compass_plugin.service import CompassService
 from nhx.core.entities.service import EntitiesService
+from nhx.intake.spans.api.dependencies import get_spans_service
 from nhx.platform_runner.plugin_adapter import NemoServiceAdapter
 from nhx.testing import ClientContext, create_test_client
 
@@ -47,6 +54,10 @@ def http() -> Iterator[TestClient]:
         workspaces=[OWNER, OTHER],
         workspace=OWNER,
     ) as ctx:
+        spans = AsyncMock()
+        spans.latest_trace_started_at_by_group.return_value = {}
+        assert isinstance(ctx.test_client.app, FastAPI)
+        ctx.test_client.app.dependency_overrides[get_spans_service] = lambda: spans
         yield ctx.test_client
 
 
@@ -58,6 +69,53 @@ def insight(http: TestClient) -> dict[str, Any]:
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def test_compass_id_is_persisted_and_immutable(http: TestClient) -> None:
+    response = http.post(
+        _insights_url(OWNER),
+        json={"compass_id": "standalone/123", "title": "Finding", "agent": "research-agent", "description": "d"},
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["compass_id"] == "standalone/123"
+    assert created["id"] != created["compass_id"]
+    url = _insights_url(OWNER, created["id"])
+    assert http.get(url).json()["compass_id"] == "standalone/123"
+    updated = http.patch(url, json={"title": "Renamed", "compass_id": "replacement"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["compass_id"] == "standalone/123"
+    assert updated.json()["title"] == "Renamed"
+    assert (
+        http.get(_insights_url(OWNER), params={"agent": "research-agent"}).json()["data"][0]["compass_id"]
+        == "standalone/123"
+    )
+
+
+def test_import_reimports_against_real_entity_store(http: TestClient, tmp_path: Path) -> None:
+    def dispatch(request: httpx.Request) -> httpx.Response:
+        response = http.request(
+            request.method, str(request.url), content=request.content, headers=dict(request.headers)
+        )
+        return httpx.Response(response.status_code, content=response.content, headers=dict(response.headers))
+
+    path = tmp_path / "insights.yaml"
+    with CompassClient(
+        base_url="http://testserver", http_client=httpx.Client(transport=httpx.MockTransport(dispatch))
+    ) as client:
+        for title, trace in (("Original", "one"), ("Renamed", "two")):
+            path.write_text(
+                f"- id: external-1\n  name: {title}\n  description: Details\n  evidence:\n    - trace_id: {trace}\n",
+                encoding="utf-8",
+            )
+            result = import_insights(
+                client, workspace=OWNER, agent="demo-agent", records=load_import_records(path, agent="demo-agent")
+            )
+            assert result[0].compass_id == "external-1"
+        page = http.get(_insights_url(OWNER), params={"agent": "demo-agent"}).json()
+        assert len(page["data"]) == 1
+        assert page["data"][0]["title"] == "Renamed"
+        assert [e["trace_id"] for e in page["data"][0]["evidence"]] == ["one", "two"]
 
 
 def test_an_insight_is_readable_in_its_own_workspace(http: TestClient, insight: dict[str, Any]) -> None:

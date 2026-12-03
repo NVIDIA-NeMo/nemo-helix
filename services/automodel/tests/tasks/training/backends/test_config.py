@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from nhx.automodel.entities.values import FusedAdamOptions
 from nhx.automodel.tasks.training.backends.config import (
     _build_base_model,
     _build_integrations,
@@ -887,6 +888,26 @@ def test_full_weight_kd_student_keeps_fp32_weights(
     assert cfg["model"]["torch_dtype"] == expected
 
 
+def test_fused_adam_options_reach_the_optimizer(tmp_path: Path) -> None:
+    config = _lora_step_config()
+    config.optimizer.optimizer_name = "FusedAdam"
+    config.optimizer.fused_adam = FusedAdamOptions(master_weights=True, store_param_remainders=True, adam_w_mode=False)
+
+    optimizer = _compile_causal_lm(config, tmp_path)["optimizer"]
+
+    assert optimizer["_target_"].endswith("FusedAdam")
+    assert optimizer["master_weights"] is True
+    assert optimizer["store_param_remainders"] is True
+    assert optimizer["adam_w_mode"] is False
+    assert optimizer["lr"] == config.optimizer.learning_rate
+
+
+def test_optimizer_without_fused_adam_options_adds_no_extra_arguments(tmp_path: Path) -> None:
+    optimizer = _compile_causal_lm(_lora_step_config(), tmp_path)["optimizer"]
+
+    assert set(optimizer) == {"_target_", "lr", "weight_decay", "betas", "eps"}
+
+
 def test_compile_prepares_training_for_pause_and_resume(tmp_path: Path) -> None:
     """Resume restores the newest checkpoint, and the pause poller's signal makes Automodel checkpoint and stop."""
     fixture = Path(__file__).parents[3] / "contract" / "input_configs" / "llama-3.2-1b" / "llama_3_2_1b_lora.json"
@@ -1453,9 +1474,7 @@ def test_a_vision_checkpoint_compiles_the_vlm_recipe(tmp_path: Path) -> None:
     assert compiled["distributed"]["ep_size"] == 1
     assert "num_nextn_predict_layers" not in compiled["model"]
     assert compiled["peft"]["exclude_modules"] == [
-        "*vision_tower*",
-        "*vision_model*",
-        "*vision_projector*",
+        "*vision*",
         "*visual*",
         "*image_encoder*",
         "*multi_modal_projector*",
@@ -1483,32 +1502,32 @@ def test_a_vision_checkpoint_compiles_the_vlm_recipe(tmp_path: Path) -> None:
     assert loaded[1]["conversation"][0]["content"] == [{"type": "text", "text": "hello"}]
 
 
-def test_max_pixels_reaches_the_vision_processor_as_size(tmp_path: Path) -> None:
+def test_processor_kwargs_reach_the_vision_processor(tmp_path: Path) -> None:
     rows = [{"prompt": "say hi", "completion": "hi"}]
     config = _vision_training_config(tmp_path, rows)
-    config.model.max_pixels = 2_621_440
+    config.model.processor_kwargs = {"min_num_patches": 256, "max_num_patches": 2304}
 
     compiled = _compile_vision(config, tmp_path)
 
-    assert compiled["processor"]["_target_"] == "transformers.AutoProcessor.from_pretrained"
-    assert compiled["processor"]["size"] == {"longest_edge": 2_621_440, "shortest_edge": 65_536}
-    assert "max_pixels" not in compiled["processor"]
-    config.model.max_seq_length = 4096
-    compiled = _compile_vision(config, tmp_path)
-    assert compiled["dataset"]["max_length"] == 4096
-    assert compiled["validation_dataset"]["max_length"] == 4096
-    assert compiled["processor"]["size"] == {"longest_edge": 2_621_440, "shortest_edge": 65_536}
-
-
-def test_max_pixels_is_absent_from_the_processor_when_unset(tmp_path: Path) -> None:
-    rows = [{"prompt": "say hi", "completion": "hi"}]
-    config = _vision_training_config(tmp_path, rows)
-
-    compiled = _compile_vision(config, tmp_path)
-
-    assert compiled["processor"]["_target_"] == "transformers.AutoProcessor.from_pretrained"
-    assert "max_pixels" not in compiled["processor"]
+    assert compiled["processor"]["max_num_patches"] == 2304
+    assert compiled["processor"]["min_num_patches"] == 256
     assert "size" not in compiled["processor"]
+
+
+def test_processor_arguments_cannot_change_what_is_loaded(tmp_path: Path) -> None:
+    rows = [{"prompt": "say hi", "completion": "hi"}]
+    config = _vision_training_config(tmp_path, rows)
+    config.model.processor_kwargs = {
+        "trust_remote_code": True,
+        "pretrained_model_name_or_path": "/elsewhere",
+        "_target_": "x.y",
+    }
+
+    processor = _compile_vision(config, tmp_path)["processor"]
+
+    assert processor["trust_remote_code"] is False
+    assert processor["pretrained_model_name_or_path"] != "/elsewhere"
+    assert processor["_target_"] == "transformers.AutoProcessor.from_pretrained"
 
 
 def test_a_caller_exclude_keeps_the_vision_patterns(tmp_path: Path) -> None:
@@ -1521,9 +1540,7 @@ def test_a_caller_exclude_keeps_the_vision_patterns(tmp_path: Path) -> None:
     compiled = _compile_vision(config, tmp_path)
 
     assert compiled["peft"]["exclude_modules"] == [
-        "*vision_tower*",
-        "*vision_model*",
-        "*vision_projector*",
+        "*vision*",
         "*visual*",
         "*image_encoder*",
         "*multi_modal_projector*",

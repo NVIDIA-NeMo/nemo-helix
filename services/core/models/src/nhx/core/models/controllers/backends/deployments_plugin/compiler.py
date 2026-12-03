@@ -7,8 +7,11 @@ Parity ports from ``k8s_nim_operator/nimservice_compiler.py`` — please review
 mapping of ``k8s_nim_operator_config`` → plugin ``K8sDeploymentConfig``.
 """
 
+import logging
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
+from nemo_deployments_plugin.deployment_auth import plan_deployment_auth
 from nemo_deployments_plugin.entities import (
     Container,
     ContainerPort,
@@ -25,6 +28,7 @@ from nemo_deployments_plugin.entities import (
     WorkloadIdentitySpec,
 )
 from nemo_deployments_plugin.secrets import platform_ngc_secret_ref
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.config import get_platform_config
 from nemo_helix_plugin.jobs.image import get_qualified_image
 from nhx.common.auth import get_workload_identity_token_audience, is_workload_identity_token_exchange_enabled
@@ -71,6 +75,10 @@ from nhx.core.models.controllers.backends.vllm_compiler import (
 _WEIGHTS_MOUNT = "/model-store"
 _SCRATCH_MOUNT = "/scratch"
 _LORA_MOUNT = "/scratch/loras"
+# The adapters sidecar stages each download in ``.lora-staging`` next to NIM_PEFT_SOURCE, so a startup
+# scan of the serving directory never sees a partial one. Create it with the serving directory: a volume
+# that is writable below /scratch but not at its root would otherwise fail every adapter refresh.
+_LORA_STAGING = f"{_SCRATCH_MOUNT}/.lora-staging"
 # The adapters sidecar writes under the XDG base dirs: $XDG_STATE_HOME (default
 # ~/.local/state), $XDG_DATA_HOME (default ~/.local/share, via nhx_user_data_dir()),
 # and $XDG_CONFIG_HOME (default ~/.config). The pod runs it as the vLLM uid (2000),
@@ -83,6 +91,8 @@ _SCRATCH_VOLUME_SIZE = "1Gi"
 # never sees the SGLang model-free NIM become ready.
 _READINESS_PROBE_TIMEOUT_SECONDS = 5
 _SHM_GIB_PER_GPU = 8
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -274,6 +284,19 @@ def compile_model_deployment(
     scratch_volume = None
     puller_config = None
     if weighted:
+        source_auth_context = resolved.deployment.auth_context
+        auth_context = AuthContext.model_validate(source_auth_context.model_dump()) if source_auth_context else None
+        auth_plan = plan_deployment_auth(
+            service_identity="models",
+            on_behalf_of=(auth_context.principal_on_behalf_of or auth_context.principal_id) if auth_context else None,
+            auth_context=auth_context,
+            workload_name=resolved.deployment.name,
+            workload_label="Model weight puller",
+        )
+        if auth_plan.error is not None:
+            raise ValueError(auth_plan.error)
+        if auth_plan.warning is not None:
+            logger.warning("%s", auth_plan.warning)
         # On docker, a freshly created named volume is root-owned (0755) and there
         # is no fs_group equivalent, so the puller image's default non-root user
         # (e.g. `nvs`/uid 1000) cannot create its HF cache under --local-dir
@@ -302,16 +325,23 @@ def compile_model_deployment(
         # how other HF consumers scope the cache (unsloth/rl training tasks).
         puller_env = {
             "HF_ENDPOINT": resolved.files_hf_url,
-            "HF_TOKEN": "service:models",
             "HF_HOME": _WEIGHTS_MOUNT,
         }
-        puller_args = ["download", f"{resolved.model_namespace}/{resolved.model_name}", "--local-dir", _WEIGHTS_MOUNT]
+        if auth_plan.auth_proxy_base_url is not None:
+            # hf does not use Helix's projected workload token file. The proxy
+            # exchanges it and supplies refreshed access tokens when needed.
+            puller_env["HF_ENDPOINT"] = auth_plan.auth_proxy_base_url + urlsplit(resolved.files_hf_url).path
+        else:
+            puller_env["HF_TOKEN"] = "service:models"
+        puller_args = ["--repo-id", f"{resolved.model_namespace}/{resolved.model_name}", "--local-dir", _WEIGHTS_MOUNT]
         if resolved.model_revision:
             puller_args.extend(["--revision", resolved.model_revision])
+        if auth_plan.auth_proxy_base_url and resolved.runtime == Runtime.DOCKER:
+            puller_args.extend(["--proxy-health-url", f"{auth_plan.auth_proxy_base_url}/healthz"])
         puller = Container(
             name="weight-puller",
             image=resolved.huggingface_model_puller,
-            command=["hf"],
+            command=["python3", "-m", "nhx.core.models.tasks.weight_puller"],
             args=puller_args,
             env=_env(puller_env),
             volumeMounts=[VolumeMount(name=names.volume, mountPath=_WEIGHTS_MOUNT)],
@@ -325,6 +355,9 @@ def compile_model_deployment(
             backoffLimit=config.max_restart_count,
             backendConfig=backend_config or DeploymentBackendConfig(),
             workloadIdentity=workload_identity,
+            auth_proxy_sidecar=auth_plan.auth_proxy_base_url is not None,
+            auth_proxy_sidecar_identity=auth_plan.auth_proxy_identity,
+            auth_proxy_sidecar_on_behalf_of=auth_plan.auth_proxy_on_behalf_of,
         )
 
     tool_call_inits = tool_call_plugin_init_containers(
@@ -398,12 +431,16 @@ def compile_model_deployment(
         )
         mounts.append(VolumeMount(name=names.scratch, mountPath=_SCRATCH_MOUNT))
     if lora_enabled:
-        # Ensure the LoRA cache dir exists before the server/sidecar start.
+        # Ensure the LoRA cache and staging dirs exist before the server/sidecar start.
         init_containers.append(
             Container(
                 name="lora-cache-init",
                 image=_busybox_image(config),
-                command=["sh", "-c", f"mkdir -p {_LORA_MOUNT} && chmod -R 777 {_LORA_MOUNT}"],
+                command=[
+                    "sh",
+                    "-c",
+                    f"mkdir -p {_LORA_MOUNT} {_LORA_STAGING} && chmod -R 777 {_LORA_MOUNT} {_LORA_STAGING}",
+                ],
                 volumeMounts=[VolumeMount(name=names.scratch, mountPath=_SCRATCH_MOUNT)],
             )
         )
@@ -447,12 +484,15 @@ def compile_model_deployment(
             apply_k8s_nim_operator_container_overrides(server, readiness_probe, resolved.view)
         server_config_containers = [server]
 
+    server_labels = _labels(resolved, engine, "server")
+    if lora_enabled:
+        server_labels["nhx.nvidia.com/lora-adapters"] = "true"
     server_config = DeploymentConfig(
         name=names.server,
         workspace=resolved.deployment.workspace,
         containers=server_config_containers,
         initContainers=init_containers,
-        labels=_labels(resolved, engine, "server"),
+        labels=server_labels,
         restartPolicy="Always",
         backendConfig=backend_config or DeploymentBackendConfig(),
         workloadIdentity=workload_identity,

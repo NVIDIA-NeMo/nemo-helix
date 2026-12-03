@@ -35,11 +35,12 @@ image the build steps run in; and `nhx-kaniko`, the sandbox's. On an x86 machine
 instead of `linux/arm64`.
 
 ```bash
-# The Studio UI is stubbed out; the builder doesn't use it
-mkdir -p /tmp/empty-studio/artifacts && touch /tmp/empty-studio/artifacts/.keep
+# The Studio and plugin UIs are stubbed out; the builder doesn't use them
+mkdir -p /tmp/empty-studio/artifacts /tmp/empty-plugin-ui && touch /tmp/empty-studio/artifacts/.keep
 docker buildx bake -f docker-bake.hcl nhx-api-docker nhx-builder-tasks-docker nhx-kaniko-docker --load \
-  --allow=fs.read=/tmp/empty-studio --set '*.platform=linux/arm64' \
-  --set nhx-api-docker.contexts.nhx-studio-ui=/tmp/empty-studio
+  --allow=fs.read=/tmp/empty-studio --allow=fs.read=/tmp/empty-plugin-ui --set '*.platform=linux/arm64' \
+  --set nhx-api-docker.contexts.nhx-studio-ui=/tmp/empty-studio \
+  --set nhx-api-docker.contexts.nhx-plugin-ui=/tmp/empty-plugin-ui
 
 minikube image load my-registry/nhx-api:local
 minikube image load my-registry/nhx-builder-tasks:local
@@ -324,6 +325,7 @@ job, and each spec becomes one `ContainerImage` row.
 | `dockerfile` | Path relative to the context, or an absolute path to a file inside one of the spec's `mounts`. `..` is rejected. Defaults to `Dockerfile`. A copy takes none. |
 | `mounts` | Optional. Files the build's `RUN` instructions read that the context mustn't hold: see [Mounting files into a build](#mounting-files-into-a-build). A copy takes none. |
 | `platform` | Passed to kaniko. Defaults to `linux/amd64`. |
+| `labels` | Optional string map, passed as it is to the build service's client with `backend: remote`; the in-cluster build ignores it. `role` is `main`, the default, or `helper`, for an image that isn't a workload's main container, such as a sidecar. |
 | `output.repository`, `output.tag` | Optional. Where the image is published, within your workspace's part of the registry. Tags containing `--` or starting with `sha256-` are reserved for system tags and signatures. |
 
 A misspelt field is a `422`, never silently ignored.
@@ -418,6 +420,7 @@ service on its own permissions, so the service checks its user may read images h
 | `image_ref` | `<registry>/<repository>@<digest>`, the reference to pin. Null until the row is `ready`. |
 | `runtime_config` | How the image starts by default: its `entrypoint`, `cmd` and `working_dir`, read from the image's config when the row becomes `ready`, including what it inherits from its base image. A runtime that replaces the container's entrypoint, such as OpenSandbox, uses it to start the image's own. Null for a row completed before the builder recorded it, or whose config couldn't be read. |
 | `provenance` | The build set, revision, spec and job that produced the image, and `request_digest`, the digest of the request. `spec` is null for the unnamed spec. |
+| `labels` | The spec's `labels`, written at submit, so a reader can tell what the image was built as: `role: helper` for one built as a helper. Empty when the spec set none (`role: main` is the default and is never recorded), and on a row written before the builder recorded them. |
 
 Names come from the request:
 
@@ -808,7 +811,8 @@ def main() -> int:
 `RetryableError` for failures worth retrying and `PermanentError` for the rest. `upload_context`
 and `start` must be safe to repeat with the same `key`. The context arrives as a `.tar.gz` of plain
 files and directories with `Dockerfile` at the root. If the service takes its own timeout, pass it
-`timeout_seconds`.
+`timeout_seconds`. `labels` are the spec's: `role: helper` marks an image such as a sidecar.
+Ignore labels you don't know.
 
 **What the driver does.** For each image still `queued` or `pending`, it uploads the context,
 starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels

@@ -64,6 +64,7 @@ class MockCLIState:
     """Minimal ``nemo`` CLI state for plugin commands driven directly by Typer tests."""
 
     client: NemoClient
+    handler: Callable[[httpx.Request], httpx.Response] = _reject_request
     output_format: ListOutputFormat | None = None
     timestamp_format: TimestampFormat = "relative"
     no_truncate: bool = False
@@ -72,7 +73,11 @@ class MockCLIState:
         return self.client
 
     def get_async_client(self, timeout: float | httpx.Timeout | None = None) -> AsyncNemoClient:
-        return self.client.to_async()
+        return AsyncNemoClient(
+            base_url=self.client.base_url,
+            workspace=self.client.workspace,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(self.handler)),
+        )
 
     def typed_client(
         self,
@@ -126,7 +131,9 @@ def make_cli_state(make_platform_client: HelixClientFactory) -> CLIStateFactory:
         workspace: str | None = "default",
         output_format: ListOutputFormat | None = None,
     ) -> MockCLIState:
-        return MockCLIState(make_platform_client(handler, workspace=workspace), output_format=output_format)
+        return MockCLIState(
+            make_platform_client(handler, workspace=workspace), handler=handler, output_format=output_format
+        )
 
     return factory
 

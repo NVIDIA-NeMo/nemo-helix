@@ -55,7 +55,8 @@ def test_adapter_plumbs_previously_dropped_fields() -> None:
     assert spec.training.retrieval is None
 
 
-def test_adapter_plumbs_image_size_to_vlm_training() -> None:
+def test_adapter_plumbs_processor_arguments_to_vlm_training() -> None:
+    """Dropping them here sends full-size images to the model."""
     spec = automodel_spec_to_compiler_output(
         {
             "model": "nvidia/Qwen3-VL",
@@ -63,35 +64,13 @@ def test_adapter_plumbs_image_size_to_vlm_training() -> None:
             "training": {
                 "training_type": "sft",
                 "finetuning_type": "lora",
-                "image_size": {"shortest_edge": 65536, "longest_edge": 2621440},
+                "processor_arguments": {"size": {"longest_edge": 2621440, "shortest_edge": 65536}},
             },
             "output": {"name": "out", "type": "adapter", "fileset": "out-fs"},
         },
     )
     assert isinstance(spec.training, SFTTraining)
-    assert spec.training.image_size is not None
-    assert spec.training.image_size.longest_edge == 2621440
-    assert spec.training.image_size.shortest_edge == 65536
-
-
-def test_adapter_plumbs_max_pixels_to_vlm_training() -> None:
-    """max_pixels is the only bound on image tokens for a VLM; dropping it here sends full-size images to the model."""
-    spec = automodel_spec_to_compiler_output(
-        {
-            "model": "nvidia/Qwen3-VL",
-            "dataset": {"training": "default/cord"},
-            "training": {
-                "training_type": "sft",
-                "finetuning_type": "lora",
-                "max_seq_length": 4096,
-                "max_pixels": 2621440,
-            },
-            "output": {"name": "out", "type": "adapter", "fileset": "out-fs"},
-        },
-    )
-    assert isinstance(spec.training, SFTTraining)
-    assert spec.training.max_pixels == 2621440
-    assert spec.training.max_seq_length == 4096
+    assert spec.training.processor_arguments == {"size": {"longest_edge": 2621440, "shortest_edge": 65536}}
 
 
 def test_adapter_plumbs_retrieval_spec() -> None:
@@ -186,7 +165,12 @@ def test_adapter_plumbs_pass2_hyperparameters() -> None:
                 "mask_generation_prompt": True,
                 "freeze_modules": [{"glob": "*.layers.0.*"}],
             },
-            "optimizer": {"adam_eps": 1e-6, "optimizer": "AdamW", "lr_decay_style": "linear"},
+            "optimizer": {
+                "adam_eps": 1e-6,
+                "optimizer": "FusedAdam",
+                "fused_adam": {"master_weights": True, "store_param_remainders": True},
+                "lr_decay_style": "linear",
+            },
             "batch": {"sequence_packing": True, "sequence_packing_max_samples": 256},
             "output": {"name": "out", "type": "adapter", "fileset": "out-fs"},
         },
@@ -196,7 +180,10 @@ def test_adapter_plumbs_pass2_hyperparameters() -> None:
     assert spec.training.freeze_modules is not None
     assert spec.training.freeze_modules[0].glob == "*.layers.0.*"
     assert spec.training.adam_eps == 1e-6
-    assert spec.training.optimizer == "AdamW"
+    assert spec.training.optimizer == "FusedAdam"
+    assert spec.training.fused_adam is not None
+    assert spec.training.fused_adam.master_weights is True
+    assert spec.training.fused_adam.store_param_remainders is True
     assert spec.training.lr_decay_style == "linear"
     assert spec.training.attn_implementation == "flash_attention_2"
     assert spec.training.sequence_packing_max_samples == 256
@@ -218,6 +205,7 @@ def test_adapter_pass2_defaults_when_omitted() -> None:
     assert isinstance(spec.training, SFTTraining)
     assert spec.training.adam_eps == 1e-8
     assert spec.training.optimizer == "auto"
+    assert spec.training.fused_adam is None
     assert spec.training.lr_decay_style == "cosine"
     assert spec.training.attn_implementation == "sdpa"
     assert spec.training.tokenizer_backend is None

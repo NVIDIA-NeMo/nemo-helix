@@ -73,6 +73,12 @@ def test_crud_binding_agent_writes_stay_principal_only() -> None:
         assert binding.callers == ["principal"], (path, method)
 
 
+def test_redeploy_lock_requires_deployment_delete_to_acquire_or_renew() -> None:
+    bindings = _contribution().endpoints[f"{_BASE}/agents/{{name}}/redeploy-locks/{{lock_id}}"]
+    for method in ("put", "patch"):
+        assert "agents.deployments.delete" in bindings[method].permissions
+
+
 def test_crud_binding_deployment_read_covers_logs() -> None:
     contrib = _contribution()
     # The two log routes are read-only and share the deployments.read permission.

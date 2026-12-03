@@ -127,6 +127,21 @@ class CreateDeploymentConfigRequest(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_auth_proxy_identity(cls, data: Any) -> Any:
+        if isinstance(data, dict) and any(
+            key in data
+            for key in (
+                "authProxySidecarIdentity",
+                "auth_proxy_sidecar_identity",
+                "authProxySidecarOnBehalfOf",
+                "auth_proxy_sidecar_on_behalf_of",
+            )
+        ):
+            raise ValueError("auth-proxy identity and delegation are managed by the server")
+        return data
+
     @field_validator("shm_size")
     @classmethod
     def validate_shm_size(cls, value: str | None) -> str | None:

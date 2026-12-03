@@ -15,6 +15,7 @@ from nemo_compass_plugin.entities import (
     AnalysisRunStatus,
     Insight,
     InsightStatus,
+    NullableCompassId,
     NullableInsightDate,
     NullableInsightRating,
 )
@@ -30,6 +31,11 @@ class CreateInsightRequest(EvidenceCompatibility):
     mint an insight already in another lifecycle state set it explicitly.
     """
 
+    compass_id: NullableCompassId = Field(
+        default=None,
+        min_length=1,
+        description="Original standalone Compass insight ID, scoped to this workspace and agent; immutable after creation.",
+    )
     title: str = Field(
         description=(
             "A short, human-readable sentence naming the core issue. The full "

@@ -361,6 +361,22 @@ describe('NewAgentModal upload tab', () => {
     expect(uploaded).toEqual(['agent.yaml']);
   });
 
+  it('uploads a config file with any name under that name', async () => {
+    const user = userEvent.setup();
+    const { uploaded, created } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickFiles(dialog, [looseFile('agent-mini-swe-agent.yaml', FABRIC_YAML)]);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('calc')).toBeInTheDocument());
+
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(uploaded).toEqual(['agent-mini-swe-agent.yaml']);
+  });
+
   it('shows why an owned name is refused instead of a generic failure', async () => {
     const user = userEvent.setup();
     const { created } = mockHelix({ filesetExists: true, agentExists: true });
@@ -397,7 +413,7 @@ describe('NewAgentModal upload tab', () => {
     await waitFor(() => expect(created).toHaveLength(1));
   });
 
-  it('rejects a directory with no agent.yaml at the top level', async () => {
+  it('rejects a directory with no agent config at the top level', async () => {
     mockHelix();
 
     renderModal();
@@ -405,7 +421,7 @@ describe('NewAgentModal upload tab', () => {
     await openUploadTab(dialog);
     pickDirectory(dialog, [makeFile('calc-agent/mcps/calculator.py', 'print(1)\n')]);
 
-    expect(await within(dialog).findByText(/No agent\.yaml/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/has no agent config/)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 

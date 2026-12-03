@@ -38,6 +38,7 @@ from nhx.core.auth.oidc_broker.web_session import (
     WEB_SESSION_COOKIE,
     WEB_SESSION_CSRF_HEADER,
     WEB_SESSION_CSRF_VALUE,
+    WEB_SESSION_VERSION,
     resolve_web_session,
 )
 from nhx.core.entities.app.repository import (
@@ -246,6 +247,8 @@ async def _resolve_identity(
     return identity, {
         "principal_id": claims.subject,
         "email": claims.email,
+        # Sessions without this version predate the verified-email check and are not accepted.
+        "session_version": WEB_SESSION_VERSION,
         "groups": list(claims.groups),
         "authz_aliases": aliases,
     }

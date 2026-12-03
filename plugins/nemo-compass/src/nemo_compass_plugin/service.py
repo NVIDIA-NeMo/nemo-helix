@@ -124,6 +124,7 @@ def _build_insights_router() -> APIRouter:
         """Create a new Insight. The store auto-generates the slug name."""
         insight = Insight(
             workspace=workspace,
+            compass_id=body.compass_id,
             title=body.title,
             agent=body.agent,
             description=body.description,

@@ -10,6 +10,7 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceMiddlewareError,
     NemoInferenceMiddleware,
 )
+from nemo_helix_plugin.inference_middleware_models import MiddlewareCall
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
 
 CHAT = {"model": "e2e-test/meta_llama-3.2-1b-instruct", "messages": [{"role": "user", "content": "hi"}]}
@@ -125,6 +126,19 @@ def test_a_check_that_crashes_refuses_the_call(client: TestClient, gatekeeper: _
 
     assert response.status_code == 500
     mock_proxy_client.request.assert_not_called()
+
+
+def test_model_access_check_sees_middleware_enabled_during_upload(client: TestClient, virtual_model_cache, gatekeeper):
+    vm = virtual_model_cache.get("e2e-test", "meta_llama-3.2-1b-instruct")
+    call = MiddlewareCall(name="gatekeeper", config_type="test", config={})
+
+    def upload():
+        virtual_model_cache.rebuild([vm.model_copy(update={"response_middleware": [call]})])
+        yield b'{"input":"hi"}'
+
+    client.post("/v2/workspaces/e2e-test/model/meta_llama-3.2-1b-instruct/-/v1/responses", content=upload())
+    [seen] = gatekeeper.seen
+    assert seen.middleware_names == {"gatekeeper"}
 
 
 def test_a_call_naming_a_lora_adapter_shows_the_adapter_to_the_check(

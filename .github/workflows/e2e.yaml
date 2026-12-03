@@ -8,7 +8,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main, "release/*"]
-    types: [labeled]
+    types: [labeled, synchronize]
   workflow_dispatch:
     inputs:
       image_tag:

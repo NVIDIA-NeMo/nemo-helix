@@ -63,6 +63,7 @@ class IdentityStore(AccountIdentityStore):
         claims_snapshot: dict[str, Any] | None = None,
         linked_via: str = "resolver_materialization",
         linked_by: str | None = None,
+        use_cache: bool = True,
     ) -> AccountIdentityRecord:
         if self.fault == "inactive":
             raise AccountIdentityUnavailableError("private inactive identity")

@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
 from nemo_builder_plugin.entities import ImageRuntimeConfig
 from nemo_builder_plugin.identity import PLATFORM_PATTERN, ImageIdentityError, normalize_registry, platform_name
 from nemo_evals.content_hash import DIGEST_LENGTH, DIGEST_PATTERN
+from nemo_evals.entities import NAME_PATTERN
 from nemo_helix_plugin.entities import EntityBase
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, GetJsonSchemaHandler, field_validator
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
 
 BuildStatus = Literal["pending", "running", "ready", "failed"]
 ImageStatus = Literal["pending", "building", "ready", "failed"]
@@ -21,6 +24,10 @@ BuildImageSource = Literal["dockerfile", "prebuilt"]
 
 TERMINAL_BUILD_STATUSES: frozenset[BuildStatus] = frozenset({"ready", "failed"})
 TERMINAL_IMAGE_STATUSES: frozenset[ImageStatus] = frozenset({"ready", "failed"})
+
+_NAME = NAME_PATTERN.removeprefix("^").removesuffix("$")
+QUALIFIED_TASK_PATTERN = rf"^{_NAME}/{_NAME}$"
+ATTEMPT_PATTERN = r"^[1-9][0-9]*$"
 
 TASK_IMAGE_BUILD_JOB_SOURCE = "nemo-evals.task-image-build"
 _BUILD_NAME_PREFIX = "build."
@@ -185,6 +192,55 @@ class ImageBuild(BaseModel):
             created_at=entity.created_at,
             updated_at=entity.updated_at,
         )
+
+
+class _NullInSpec:
+    """Publish an optional field's ``null`` as a ``oneOf`` member, which the OpenAPI normalizer keeps."""
+
+    def __get_pydantic_json_schema__(self, core_schema: CoreSchema, handler: GetJsonSchemaHandler) -> JsonSchemaValue:
+        schema = handler(core_schema)
+        return {"oneOf": schema.pop("anyOf"), **schema}
+
+
+class ImageBuildSummary(BaseModel):
+    """The attempt number, status and error of one container image build, without its per-image details."""
+
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+    id: str = Field(pattern=ATTEMPT_PATTERN, description="The build's attempt number for its task revision.")
+    status: BuildStatus
+    error: Annotated[str | None, _NullInSpec()] = None
+
+
+MemberUnavailable = Literal["forbidden", "missing"]
+
+
+class TasksetMemberImageBuild(BaseModel):
+    """The newest image build of one taskset member, for the deployment's default platform."""
+
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+    task: str = Field(pattern=QUALIFIED_TASK_PATTERN, description="`<workspace>/<name>` of the member task.")
+    revision: str = Field(
+        min_length=DIGEST_LENGTH,
+        max_length=DIGEST_LENGTH,
+        pattern=DIGEST_PATTERN,
+        description="Content digest of the member's task revision.",
+    )
+    build: Annotated[ImageBuildSummary | None, _NullInSpec()] = Field(
+        default=None,
+        description=(
+            "The member's newest build, the one a run submit takes. None when the member has none, or when "
+            "`unavailable` says why it can't be read."
+        ),
+    )
+    unavailable: Annotated[MemberUnavailable | None, _NullInSpec()] = Field(
+        default=None,
+        description=(
+            "Why the member's builds can't be read: `forbidden`, the caller may not read image builds in the "
+            "member's workspace; `missing`, the member's task or task revision no longer exists."
+        ),
+    )
 
 
 def build_entity_name(revision_digest: str, attempt: int) -> str:

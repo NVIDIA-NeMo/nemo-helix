@@ -82,7 +82,10 @@ agents.register(name="calculator-agent", config=config, config_format=config["co
 
 Open **Agents**, select **Register Agent**, and choose one of:
 
-- **Register with code upload**: drop the folder that contains `agent.yaml`.
+- **Register with code upload**: drop the folder that contains the agent config, or select the
+  config file alone with **Choose files instead**. The config can have any name: Studio uses
+  `agent.yaml` when present, and otherwise the top-level YAML file that sets
+  `config_format: nemo-agents-spec-v1`. Files upload under their own names.
 - **Register from GitHub**: enter `github.com/owner/repo`, optionally with `@branch` and
   `#sub/directory`. Studio reads the files from GitHub on demand. Select an access-token secret
   for a private repository.
@@ -92,7 +95,7 @@ Open **Agents**, select **Register Agent**, and choose one of:
 </Tabs>
 
 The CLI validates the config, replaces `${NEMO_DEFAULT_MODEL}` with the default model from
-`nemo setup`, creates the agent, and uploads the text files in the config's directory (skills,
+`nemo setup` (change it with `nemo config set --default-model <workspace/name>`), creates the agent, and uploads the text files in the config's directory (skills,
 prompts, MCP server scripts) to the `<name>-ethos` fileset, up to 500 files and 900 KB.
 Deployments and evaluations stage that fileset beside `agent.yaml`, so relative paths keep
 working. The Python SDK registers the config only; use the CLI or Studio when the agent has other

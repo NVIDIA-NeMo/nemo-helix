@@ -78,7 +78,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   if (!INTAKE_ENABLED) {
     return (
       <div className="w-full pb-6">
-        <AgentSummaryPanel agent={agent} modelNames={modelNames} />
+        <AgentSummaryPanel workspace={workspace} agent={agent} modelNames={modelNames} />
       </div>
     );
   }
@@ -116,7 +116,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
         />
       </Stack>
       <Stack gap="density-2xl" className="w-full shrink-0 lg:w-90">
-        <AgentSummaryPanel agent={agent} modelNames={modelNames} />
+        <AgentSummaryPanel workspace={workspace} agent={agent} modelNames={modelNames} />
         {OPTIMIZER_ENABLED && (
           <OpenInsightsPanel
             insights={insights}
