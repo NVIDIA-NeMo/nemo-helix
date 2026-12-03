@@ -776,6 +776,8 @@ def _build_delegated_claims(
     if delegation.job_id and verified_subject.bound_reference is not None:
         claims["nhx_workload_job"] = delegation.job_id
         claims["nhx_workload_workspace"] = delegation.workload_workspace
+        if delegation.job_uid:
+            claims["nhx_workload_job_uid"] = delegation.job_uid
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:

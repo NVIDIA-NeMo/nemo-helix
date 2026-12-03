@@ -34,18 +34,21 @@ class _Jobs:
         self.statuses: dict[str, str] = {}
         self.refuse: Exception | None = None
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         if self.refuse is not None:
             raise self.refuse
         assert request.name is not None
         if request.name in self.created:
             raise ConflictError(httpx.Response(409, json={"detail": "job exists"}))
         self.created[request.name] = request
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         if name not in self.created:
             return None
-        return BuildJob(status=self.statuses.get(name, "active"), custom_fields=self.created[name].custom_fields)
+        return BuildJob(
+            id=f"id-{name}", status=self.statuses.get(name, "active"), custom_fields=self.created[name].custom_fields
+        )
 
 
 @pytest.fixture
@@ -232,6 +235,29 @@ def test_a_job_name_held_by_another_job_is_a_conflict(client, store_task, jobs) 
     response = client.post(f"{_BASE}/{digest}/image-builds")
 
     assert response.status_code == 409
+
+
+def test_precreated_job_with_matching_metadata_is_not_adopted(client, store_task, jobs) -> None:
+    digest = _store(store_task)
+    name = build_job_name("default/sort-task", digest, 1)
+    spec = TaskImageBuildSpec(workspace="default", task="sort-task", revision_digest=digest, attempt=1)
+    jobs.created[name] = task_image_build_job_request(spec, name=name)
+
+    assert client.post(f"{_BASE}/{digest}/image-builds").status_code == 409
+
+
+def test_replacement_job_with_same_name_and_metadata_is_rejected(client, store_task, jobs, monkeypatch) -> None:
+    digest = _store(store_task)
+    first = client.post(f"{_BASE}/{digest}/image-builds")
+    assert first.status_code == 202
+    name = first.json()["job"]
+
+    async def replacement(job_name: str) -> BuildJob:
+        assert job_name == name
+        return BuildJob(id="replacement-id", status="active", custom_fields=jobs.created[name].custom_fields)
+
+    monkeypatch.setattr(jobs, "get", replacement)
+    assert client.post(f"{_BASE}/{digest}/image-builds").status_code == 409
 
 
 @pytest.mark.parametrize(

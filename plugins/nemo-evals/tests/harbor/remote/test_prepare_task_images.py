@@ -51,16 +51,17 @@ class _Jobs:
     def __init__(self) -> None:
         self.created: dict[str, CreateHelixJobRequest] = {}
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         assert request.name is not None
         if request.name in self.created:
             raise ConflictError(httpx.Response(409, json={"detail": "job exists"}))
         self.created[request.name] = request
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         if name not in self.created:
             return None
-        return BuildJob(status="active", custom_fields=self.created[name].custom_fields)
+        return BuildJob(id=f"id-{name}", status="active", custom_fields=self.created[name].custom_fields)
 
 
 class _Authorizer:

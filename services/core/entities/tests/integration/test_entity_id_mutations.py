@@ -27,7 +27,7 @@ async def test_workload_progress_update_is_bound_to_its_snapshot(
             "/apis/entities/v2/workspaces/default/entities/project", json={"name": project, "data": {}}
         )
         assert response.status_code == 201, response.text
-    original_data = {"job": "build-own", "revision_digest": "original", "status": "pending"}
+    original_data = {"job": "build-own", "job_id": "own-id", "revision_digest": "original", "status": "pending"}
     response = await client.post(
         "/apis/entities/v2/workspaces/default/entities/task_image_build",
         json={"name": "build", "project": "original-project", "data": original_data},
@@ -55,7 +55,11 @@ async def test_workload_progress_update_is_bound_to_its_snapshot(
                 email=None,
                 groups=[],
                 scopes=["platform:write"],
-                raw_claims={"nhx_workload_job": "build-own", "nhx_workload_workspace": "default"},
+                raw_claims={
+                    "nhx_workload_job": "build-own",
+                    "nhx_workload_job_uid": "own-id",
+                    "nhx_workload_workspace": "default",
+                },
             ),
         ),
     )

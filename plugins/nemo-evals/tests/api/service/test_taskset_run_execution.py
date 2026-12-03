@@ -138,8 +138,9 @@ class _BuildJobs:
     def __init__(self) -> None:
         self.created: list[str] = []
 
-    async def create(self, request) -> None:
+    async def create(self, request) -> str:
         self.created.append(request.name)
+        return f"id-{request.name}"
 
     async def get(self, name: str):
         return None

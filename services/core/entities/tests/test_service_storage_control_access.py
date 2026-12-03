@@ -33,11 +33,20 @@ from nhx.core.entities.utils.relationships import Relationship
 
 @pytest.mark.parametrize("job", ["task-image-build-own", "task-image-build-other"])
 @pytest.mark.parametrize("workspace", ["private", "other"])
-async def test_workload_can_only_report_progress_on_its_own_task_image_build(job: str, workspace: str) -> None:
+@pytest.mark.parametrize("job_uid", ["own-id", "replacement-id", None, ""])
+@pytest.mark.parametrize("bound_id", ["own-id", None])
+async def test_workload_can_only_report_progress_on_its_own_task_image_build(
+    job: str, workspace: str, job_uid: str | None, bound_id: str | None
+) -> None:
     target = control_entity().model_copy(
         update={
             "entity_type": "task_image_build",
-            "data": {"job": "task-image-build-own", "revision_digest": "original", "status": "pending"},
+            "data": {
+                "job": "task-image-build-own",
+                "job_id": bound_id,
+                "revision_digest": "original",
+                "status": "pending",
+            },
         }
     )
     auth_client = AuthClient(
@@ -50,19 +59,23 @@ async def test_workload_can_only_report_progress_on_its_own_task_image_build(job
                 email=None,
                 groups=[],
                 scopes=["platform:write"],
-                raw_claims={"nhx_workload_job": job, "nhx_workload_workspace": workspace},
+                raw_claims={
+                    "nhx_workload_job": job,
+                    "nhx_workload_workspace": workspace,
+                    "nhx_workload_job_uid": job_uid,
+                },
             ),
         ),
     )
     repository = AsyncMock(spec=EntityRepositoryInterface)
     workspace_repository = AsyncMock(spec=WorkspaceRepositoryInterface)
     update = EntityUpdate(
-        data={"status": "running", "revision_digest": "changed", "job": "another-job"},
+        data={"status": "running", "revision_digest": "changed", "job": "another-job", "job_id": "another-id"},
         new_name="renamed-build",
         project="another-project",
     )
 
-    if job != target.data["job"] or workspace != target.workspace:
+    if job != target.data["job"] or workspace != target.workspace or not job_uid or job_uid != bound_id:
         with pytest.raises(HTTPException, match="Workload does not own") as exc:
             await endpoints._update_entity_target(target, update, repository, workspace_repository, auth_client)
         assert exc.value.status_code == 403

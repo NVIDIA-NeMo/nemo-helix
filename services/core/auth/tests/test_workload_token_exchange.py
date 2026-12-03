@@ -154,6 +154,7 @@ def _delegation_entity(**overrides: Any) -> WorkloadDelegationEntity:
         workload_audience="nemo-helix",
         workload_workspace="default",
         job_id="job-123",
+        job_uid="immutable-job-id",
         attempt_id="attempt-1",
         step_id="step-a",
         auth_context=PluginAuthContext.from_principal(
@@ -1144,6 +1145,7 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["nhx_workload_job"] == delegation.job_id
+    assert claims["nhx_workload_job_uid"] == delegation.job_uid
     assert claims["nhx_workload_workspace"] == delegation.workload_workspace
     assert claims["nhx_subject_account_id"] == creator.account_id
     resolved = asyncio.run(resolve_workload_access_token(exchange_config, response.json()["access_token"]))

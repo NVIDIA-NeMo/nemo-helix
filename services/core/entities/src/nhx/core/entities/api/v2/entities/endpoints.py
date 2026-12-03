@@ -559,9 +559,13 @@ async def _update_entity_target(
         # the task, revision, project, or job that owns the build record.
         claims = resolved.claims.raw_claims
         job = claims.get("nhx_workload_job")
+        job_uid = claims.get("nhx_workload_job_uid")
         if (
             not isinstance(job, str)
             or job != target.data.get("job")
+            or not isinstance(job_uid, str)
+            or not job_uid
+            or job_uid != target.data.get("job_id")
             or claims.get("nhx_workload_workspace") != workspace
         ):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")

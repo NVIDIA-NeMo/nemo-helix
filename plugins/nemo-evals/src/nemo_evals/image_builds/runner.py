@@ -74,6 +74,7 @@ async def run_task_image_build(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
+    job_uid: str | None = None,
 ) -> TaskImageBuildEntity:
     """Plan, submit and follow every image of one build, recording progress on its record."""
     head = await entities.get(TaskEntity, name=spec.task, workspace=spec.workspace)
@@ -85,6 +86,15 @@ async def run_task_image_build(
         workspace=spec.workspace,
         parent=head.id,
     )
+    if job_uid is not None:
+        deadline = clock() + 60
+        while build.job_id is None:
+            if clock() >= deadline:
+                raise TimeoutError("Task image build has no trusted Job binding")
+            await sleep(1)
+            build = await entities.get(TaskImageBuildEntity, name=build.name, workspace=spec.workspace, parent=head.id)
+        if build.job_id != job_uid:
+            raise PermissionError("Job does not own this task image build")
     if build.status in TERMINAL_BUILD_STATUSES:
         return build
     try:

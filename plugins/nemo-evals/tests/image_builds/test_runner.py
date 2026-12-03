@@ -67,8 +67,8 @@ def _submitted(name: str, revision: int) -> SubmitBuildResponse:
 
 
 class _Jobs:
-    async def create(self, request: CreateHelixJobRequest) -> None:
-        pass
+    async def create(self, request: CreateHelixJobRequest) -> str:
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         return None
@@ -185,6 +185,47 @@ async def _run(entity_store, spec: TaskImageBuildSpec, builder: _Builder, **kwar
     return await run_task_image_build(
         spec, entities=entity_store, files=Mock(), builder=builder, sleep=_no_sleep, **kwargs
     )
+
+
+@pytest.mark.parametrize("binding", ["ready", "delayed", "missing", "replacement"])
+async def test_worker_requires_its_trusted_job_binding(entity_store, store_task, binding: str) -> None:
+    spec = await _start(entity_store, store_task, config={})
+    build = await _stored_build(entity_store, spec)
+    job_uid = build.job_id
+    assert job_uid
+    if binding in {"delayed", "missing"}:
+        build.job_id = None
+        await entity_store.update(build)
+    builder = _Builder({})
+    elapsed = 0
+
+    async def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+        if binding == "delayed":
+            current = await _stored_build(entity_store, spec)
+            current.job_id = job_uid
+            await entity_store.update(current)
+
+    async def run() -> TaskImageBuildEntity:
+        return await run_task_image_build(
+            spec,
+            entities=entity_store,
+            files=Mock(),
+            builder=builder,
+            job_uid="replacement-id" if binding == "replacement" else job_uid,
+            sleep=sleep,
+            clock=lambda: elapsed,
+        )
+
+    if binding in {"missing", "replacement"}:
+        with pytest.raises(TimeoutError if binding == "missing" else PermissionError):
+            await run()
+        assert builder.submits == []
+        assert (await _stored_build(entity_store, spec)).status == "pending"
+    else:
+        await run()
+        assert elapsed == (1 if binding == "delayed" else 0)
 
 
 async def test_main_and_verifier_built_makes_the_build_ready(entity_store, store_task, archive) -> None:
@@ -317,12 +358,17 @@ class _RecordingJobs(_Jobs):
     def __init__(self) -> None:
         self.created: list[CreateHelixJobRequest] = []
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         self.created.append(request)
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         return next(
-            (BuildJob(status="active", custom_fields=job.custom_fields) for job in self.created if job.name == name),
+            (
+                BuildJob(id=f"id-{name}", status="active", custom_fields=job.custom_fields)
+                for job in self.created
+                if job.name == name
+            ),
             None,
         )
 
