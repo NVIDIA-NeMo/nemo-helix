@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 
+	"github.com/NVIDIA-NeMo/nemo-helix/services/core/jobs/jobs-launcher/nhxclient"
 	"github.com/spf13/cobra"
 )
 
@@ -19,6 +20,10 @@ var rootCmd = &cobra.Command{
 
 // Execute runs the root command
 func Execute() {
+	if err := nhxclient.TrustPlatformCAFromEnv(); err != nil {
+		logger.Printf("Platform CA configuration failed: %v", err)
+		os.Exit(1)
+	}
 	if err := rootCmd.Execute(); err != nil {
 		logger.Printf("Command execution failed: %v", err)
 		os.Exit(1)
