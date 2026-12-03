@@ -1000,6 +1000,7 @@ def job_route_factory(
     jobs_list_filter: type[BaseJobsListFilter] | None = None,
     job_discriminator: str | None = None,
     legacy_job_filter: FilterOperation | None = None,
+    excluded_job_discriminator: str | None = None,
     dry_run_checks: DryRunChecks | None = None,
     *,
     store_spec: SpecStorer | None = None,
@@ -1029,6 +1030,10 @@ def job_route_factory(
             InMemoryFilterRepository; use predicates with matching SQL/in-memory semantics.
             Unknown non-null markers never fall back to this predicate. Without it,
             unmarked records remain accessible only through core Jobs.
+        excluded_job_discriminator: Marker of another router's jobs that this router must not act on, for a
+            router that shares its source with a discriminated one but carries no marker itself. Name-scoped
+            routes treat a job with this marker as not found. Stamps nothing, so existing jobs are unaffected.
+            Lists are not filtered; scope them with a ``jobs_list_filter`` field such as ``backend``.
         job_output: The job output schema (what gets stored and returned).
             If not provided, defaults to job_input (same type for input/output).
         input_to_output: Transforms job input to job output.
@@ -1101,6 +1106,9 @@ def job_route_factory(
 
     if job_discriminator is not None and (not isinstance(job_discriminator, str) or not job_discriminator.strip()):
         raise ValueError("job_discriminator must be a non-empty string when provided")
+
+    # Name-scoped routes check collection ownership for a router that has a marker or excludes one.
+    scopes_collection = job_discriminator is not None or excluded_job_discriminator is not None
 
     # Handle job_output defaulting and validation
     job_output, input_to_output = _validate_and_resolve_job_output(job_output, job_input, input_to_output)
@@ -1208,7 +1216,9 @@ def job_route_factory(
     def _matches_job_collection(job_resp: HelixJob) -> bool:
         """Return whether a core Jobs record belongs to this generated router."""
         if job_discriminator is None:
-            return True
+            if excluded_job_discriminator is None or not isinstance(job_resp.spec, Mapping):
+                return True
+            return job_resp.spec.get(_JOB_ROUTE_DISCRIMINATOR_SPEC_KEY) != excluded_job_discriminator
         if job_resp.source != service_name or not isinstance(job_resp.spec, Mapping):
             return False
         marker = job_resp.spec.get(_JOB_ROUTE_DISCRIMINATOR_SPEC_KEY)
@@ -1252,7 +1262,7 @@ def job_route_factory(
         name: str,
     ) -> HelixJob | None:
         """Fail closed before a name-scoped route reads or mutates another job kind."""
-        if job_discriminator is None:
+        if not scopes_collection:
             return None
         job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
         if not _matches_job_collection(job_resp):
@@ -1287,7 +1297,7 @@ def job_route_factory(
         holding only the plugin permission could distinguish a matching job (later 403)
         from another collection (404), turning the guard into an inventory oracle.
         """
-        if job_discriminator is None:
+        if not scopes_collection:
             return
         workspace_path = quote(workspace, safe="")
         name_path = quote(name, safe="")
@@ -1313,9 +1323,7 @@ def job_route_factory(
     # Preserve the standalone/non-authenticated behavior of every existing,
     # non-discriminated factory route. Only collections that need a privileged
     # ownership lookup require the platform's request-scoped authorizer.
-    mutation_authorizer_dependency = (
-        get_request_authorizer if job_discriminator is not None else _noop_mutation_authorizer
-    )
+    mutation_authorizer_dependency = get_request_authorizer if scopes_collection else _noop_mutation_authorizer
 
     def from_response(job_resp: HelixJob) -> TypedJobResponse:
         if not _matches_job_collection(job_resp):

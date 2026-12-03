@@ -38,6 +38,15 @@ env:
   UV_VERSION: "0.13.4"
   # Jobs here provision their own toolchain, so Make bypasses Flox activation.
   TOOLCHAIN: system
+  # Every setup-uv step that enables the cache also sets `prune-cache: false`. Pruning drops
+  # downloaded wheels before the cache is saved, so each job would re-download them all, including
+  # the wheels hosted as GitHub Release assets (openshell, data-designer-retrieval-sdg). With many
+  # parallel jobs, those downloads intermittently come back as an XML error page and uv fails with
+  # "Invalid zip file structure".
+  # Those steps also save only on main (`save-cache`). An unpruned cache is 170-950 MB, and a cache
+  # saved under a PR ref is visible only to that PR, so per-PR saves filled the repo's cache storage
+  # and evicted other caches. PRs and merge groups restore main's cache instead. The key changes
+  # only with uv.lock, and a uv.lock change runs these jobs on the main push that saves it.
 
 jobs:
   changes:
@@ -54,11 +63,14 @@ jobs:
       harbor-integration: ${{ steps.changes.outputs.harbor-integration }}
       evaluator-sdk-closure: ${{ steps.changes.outputs.evaluator-sdk-closure }}
       evaluator-integration: ${{ steps.changes.outputs.evaluator-integration }}
-      scaled-evals: ${{ steps.changes.outputs.scaled-evals }}
+      nhx-sandbox-ext: ${{ steps.changes.outputs.nhx-sandbox-ext }}
       automodel: ${{ steps.changes.outputs.automodel }}
       docs: ${{ steps.changes.outputs.docs }}
       web-studio: ${{ steps.changes.outputs.web-studio }}
       customizer-skill-references: ${{ steps.changes.outputs.customizer-skill-references }}
+      web-plugins: ${{ steps.changes.outputs.web-plugins }}
+      web-plugins-shared: ${{ steps.changes.outputs.web-plugins-shared }}
+      web-plugins-files: ${{ steps.changes.outputs.web-plugins-files }}
       github-scripts: ${{ steps.changes.outputs.github-scripts }}
       tools: ${{ steps.changes.outputs.tools }}
       docker: ${{ steps.changes.outputs.docker }}
@@ -735,6 +747,8 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           python-version: "3.13"
           cache-dependency-glob: uv.lock
       - name: Set up web dependencies
@@ -823,6 +837,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run tools unit tests
         run: uv run pytest tools -v --junit-xml=report.xml
@@ -847,8 +863,8 @@ jobs:
         # covered elsewhere; running them is not the same as running the tests.
         python-version: ["3.12", "3.13", "3.14"]
         # Path-based groups balanced by JUnit durations (tests/unit_groups.py); each group
-        # also skips importing the others' test files.
-        group: [core, plugins, misc]
+        # loads only its own test directories and their conftests.
+        group: [core, core-services, plugins, misc]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -880,6 +896,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run unit tests
         run: make test-unit-ci
@@ -973,21 +991,20 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run automodel tests
         run: uv run --frozen --group automodel-tests pytest services/automodel/tests -v
 
-  # The scaled-evals plugin stays out of `enabled-plugins`, so `python-unit-test` cannot
-  # import it and skips its tests. Installing it into that shared run is not an option:
-  # the platform then discovers the service and waits on a Postgres that is not there,
-  # which slowed the suite roughly sixfold and broke timing-sensitive daemon tests. Give
-  # it its own environment instead.
-  python-unit-test-scaled-evals:
-    name: Python unit tests (scaled-evals plugin)
+  # nhx-sandbox tests that need environments the shared `python-unit-test` run does not have: the
+  # opt-in OpenSandbox server, and one venv per supported Harbor runner.
+  python-unit-test-nhx-sandbox-ext:
+    name: Python unit tests (nhx-sandbox OpenSandbox extension and Harbor runners)
     needs: [changes]
     if: >
       !cancelled() &&
-      (needs.changes.outputs.deps == 'true' || needs.changes.outputs.scaled-evals == 'true')
+      (needs.changes.outputs.deps == 'true' || needs.changes.outputs.nhx-sandbox-ext == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1002,11 +1019,9 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
-      - name: Run scaled-evals plugin tests
-        run: uv run --frozen --group scaled-evals pytest plugins/_temporary-scaled-evals/tests -v
-        env:
-          _TYPER_FORCE_DISABLE_TERMINAL: "1"
       # The OpenSandbox server extension is tested against the real opensandbox-server package, which only
       # the opt-in `opensandbox-ext` group installs; without it these tests skip themselves.
       - name: Run OpenSandbox server extension tests
@@ -1076,6 +1091,10 @@ jobs:
           # `uv sync` refuses the interpreter outright.
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          # Partial sync: keep its cache apart so it cannot win the shared full-workspace key.
+          cache-suffix: fabric-wheel-smoke
           cache-dependency-glob: uv.lock
       # Installs the published nemo-fabric wheels (+ codex/claude/deepagents adapters) from the lock.
       # Linux is where jobs actually execute the runtime, and it validates that the manylinux
@@ -1148,6 +1167,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          # Partial sync: keep its cache apart so it cannot win the shared full-workspace key.
+          cache-suffix: evals-sdk-closure
           cache-dependency-glob: uv.lock
       - name: Install nhx-evals-sdk with no extras and no dev group
         run: uv sync --frozen --package nhx-evals-sdk --no-dev
@@ -1167,13 +1190,13 @@ jobs:
 
   python-integration-test:
     name: Python integration tests (${{ matrix.group }})
-    needs: [policy-wasm]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # Whole-package allocation based on JUnit durations; see tests/integration_groups.py.
-        group: [services, platform]
+        # Path-prefix allocation balanced on JUnit durations; see tests/integration_groups.py. The
+        # coverage-comment job lists the same groups.
+        group: [shard-1, shard-2, shard-3, shard-4]
     steps:
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -1184,17 +1207,26 @@ jobs:
         with:
           # Peak disk use is about 6 GiB (measured in PR #4352) plus 20 GiB; a runner starts with about 86 free.
           min_free_gb: "26"
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      # Restore the WASM like the unit-test legs instead of waiting for the policy-wasm job: same
+      # key and no restore-keys, so a hit is always a WASM built from this commit's policies. The
+      # unit legs save it; a miss here builds it.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Log in to Docker Hub
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
@@ -1205,6 +1237,19 @@ jobs:
         run: |
           docker pull nginx:1.29.4-alpine-slim
           docker pull alpine:3.23
+        shell: bash
+      # Intake's ClickHouse tests pull the ~1 GB image when it is missing and then create the container
+      # while other workers keep the daemon busy; that create has timed out. Pull it before the tests.
+      # The reference comes from Intake's config, so a version bump needs no edit here. `uv run` syncs
+      # the same environment the tests use, so this moves the sync instead of adding one.
+      # Best effort and bounded: if the lookup or pull fails or stalls, the tests still run, and the ones
+      # that need ClickHouse pull the image themselves.
+      - name: Pull Intake ClickHouse image
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
+          docker pull "${image}"
         shell: bash
       - name: Run integration tests
         run: make test-integration-ci
@@ -1239,13 +1284,15 @@ jobs:
           if-no-files-found: ignore
           path: crash-dumps/
 
+  # The evaluator integration lane runs as three jobs, one per suite, so it takes as long as the
+  # longest suite, not all three in a row. Each suite starts its own platforms, so the jobs share
+  # nothing. All three are required (see ci-status). The repo-wide `python-integration-test` job
+  # stays advisory, so this does not make every team's integration suite blocking. They are
+  # path-filtered and skip on PRs that do not touch the evaluator. Skips count as pass. Keep each
+  # job's `if:` in step with the filters it names.
   evaluator-integration-test:
     name: Evaluator integration tests
-    # Required (see ci-status), unlike the repo-wide `python-integration-test` job, which stays
-    # advisory so this does not make every team's integration suite blocking. Path-filtered, so it
-    # skips -- and skips count as pass -- on PRs that do not touch the evaluator. Also hosts the
-    # opt-in Harbor taskset integration step so its failures gate merges too.
-    needs: [changes, policy-wasm]
+    needs: [changes]
     if: >-
       !cancelled() && (
         github.event_name == 'workflow_dispatch' ||
@@ -1262,32 +1309,104 @@ jobs:
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
         with:
-          # Peak disk use is about 6 GiB (measured in PR #4352) plus 20 GiB; a runner starts with about 86 free.
+          # All three suites together peak at about 6 GiB (measured in PR #4352) plus
+          # 20 GiB. A runner starts with about 86 free.
           min_free_gb: "26"
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      # The platforms' auth service loads the policy WASM. Each job restores or builds its own,
+      # as the unit-test legs do, instead of waiting for the policy-wasm job's artifact. The key covers
+      # every input of build_policy_wasm.sh and there are no restore-keys, so a hit is always a WASM
+      # built from this commit's policies.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
+      - name: Save policy WASM
+        # Only this job saves; the other two evaluator jobs would only race it for the same key.
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: ${{ steps.policy-wasm-cache.outputs.cache-primary-key }}
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
+      # test_publish_to_intake starts ClickHouse; pull its image first, as python-integration-test does.
+      # Best effort and bounded: if the lookup or pull fails or stalls, the tests still run, and the ones
+      # that need ClickHouse pull the image themselves.
+      - name: Pull Intake ClickHouse image
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
+          docker pull "${image}"
+        shell: bash
       - name: Run evaluator integration tests
         run: >-
           uv run --frozen pytest plugins/nemo-evals/tests/integration
           -m integration -n 4 --dist loadgroup -v
         env:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
-      # test_taskset_run_controller.py tests platforms it does not start, so it skips in the step above.
-      # The script hosts one per auth mode at the URLs below and runs only that file against them; every
-      # test has to run here, and a skip fails the step.
+
+  # test_taskset_run_controller.py tests platforms it does not start, so it skips in
+  # evaluator-integration-test. The script hosts one per auth mode at the URLs below and runs only
+  # that file against them. Every test has to run here, and a skip fails the step.
+  taskset-run-controller-integration-test:
+    name: Taskset-run controller integration tests
+    needs: [changes]
+    # Same condition as evaluator-integration-test, which ran this suite as a step before the split.
+    if: >-
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.evaluator-integration == 'true' ||
+        needs.changes.outputs.harbor-integration == 'true' ||
+        needs.changes.outputs.deps == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+        with:
+          # Same bound as evaluator-integration-test, whose peak covered all three suites.
+          min_free_gb: "26"
+      # Restored or built as in evaluator-integration-test; keep the key in step with it.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+          enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          cache-dependency-glob: uv.lock
+      # The script starts both platforms with `uv run` at once; sync first so they don't both build the environment.
+      - name: Sync Python environment
+        run: uv sync --frozen
       - name: Run taskset-run controller integration
         id: controller-integration
-        if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: bash .github/scripts/run-taskset-run-controller-integration.sh
         env:
@@ -1306,18 +1425,53 @@ jobs:
           path: |
             ${{ runner.temp }}/controller-platforms/*.log
             ${{ runner.temp }}/controller-platforms/junit.xml
-      # Run separately from xdist: the shared platform fixture binds one port.
-      # Keep opt-in and plugin isolation scoped to this step, not the general suite.
+
+  # Run separately from xdist: the shared platform fixture binds one port.
+  # Keep opt-in and plugin isolation scoped to this job, not the general suite.
+  harbor-taskset-integration-test:
+    name: Harbor taskset integration tests
+    needs: [changes]
+    # Directory/file patterns live in .github/actions/changes/action.yaml.
+    # Dependency changes can also affect Harbor; manual runs always exercise it.
+    # Narrower than evaluator-integration-test's condition. It is the condition this suite had as a step there.
+    if: >-
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.deps == 'true' ||
+        needs.changes.outputs.harbor-integration == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+        with:
+          # Same bound as evaluator-integration-test, whose peak covered all three suites.
+          min_free_gb: "26"
+      # Restored or built as in evaluator-integration-test; keep the key in step with it.
+      - name: Restore policy WASM
+        id: policy-wasm-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+      - name: Build policy WASM
+        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/build-policy-wasm
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+          enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          cache-dependency-glob: uv.lock
       - name: Run Harbor taskset integration
         id: harbor-integration
-        # Directory/file patterns live in .github/actions/changes/action.yaml.
-        # Dependency changes can also affect Harbor; manual runs always exercise it.
-        if: >
-          !cancelled() && (
-            github.event_name == 'workflow_dispatch' ||
-            needs.changes.outputs.deps == 'true' ||
-            needs.changes.outputs.harbor-integration == 'true'
-          )
         timeout-minutes: 10
         run: |
           uv sync --frozen --package nemohelix --package nemo-evals-plugin --extra harbor
@@ -1368,15 +1522,30 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run auth-idp static tests
         run: |
           set -euo pipefail
+          # The authentik and zitadel charts download from GitHub Releases, which intermittently
+          # fails to serve an asset, so retry those builds instead of failing the job.
+          retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              if [ "${attempt}" -lt 3 ]; then
+                echo "::warning::'$*' failed on attempt ${attempt} of 3; retrying"
+                sleep $((attempt * 15))
+              fi
+            done
+            return 1
+          }
           docker pull docker.io/envoyproxy/envoy:v1.37.0
           docker pull envoyproxy/envoy:v1.36.2
           helm dependency build k8s/helm
-          helm dependency build contrib/auth/authentik/helm
-          helm dependency build contrib/auth/zitadel/helm
+          retry helm dependency build contrib/auth/authentik/helm
+          retry helm dependency build contrib/auth/zitadel/helm
           uv run --frozen --group auth-idp-e2e pytest tests/auth_idp/static -v
         env:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
@@ -1636,6 +1805,45 @@ jobs:
           # Out-of-tree plugins vendor this artifact; it must stay current.
           git diff --exit-code -- packages/common/plugin-types
 
+  web-plugins:
+    name: Plugin web UIs
+    needs: [changes]
+    if: >
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.web-plugins == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      # Plugin tsconfigs resolve @nemo/common and @nemo/sdk from web/, so it needs installing too.
+      - name: Set up web dependencies
+        uses: ./.github/actions/setup-web
+      - name: Check and build plugin web UIs
+        shell: bash
+        env:
+          CHECK_ALL: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.web-plugins-shared == 'true' }}
+          CHANGED_FILES: ${{ needs.changes.outputs.web-plugins-files }}
+        run: |
+          plugins=()
+          if [ "${CHECK_ALL}" != "true" ]; then
+            mapfile -t plugins < <(jq -r '.[]' <<< "${CHANGED_FILES:-[]}" | sed -nE 's#^(plugins/[^/]+)/web/.*#\1#p' | sort -u)
+            existing=()
+            for plugin in "${plugins[@]}"; do
+              if [ -f "${plugin}/web/package.json" ]; then
+                existing+=("${plugin}")
+              fi
+            done
+            if [ "${#existing[@]}" -eq 0 ]; then
+              echo "No remaining plugin web UIs changed"
+              exit 0
+            fi
+            plugins=("${existing[@]}")
+          fi
+          bash script/build-plugin-web.sh --check "${plugins[@]}"
+
   agents-mini-swe-agent-tests:
     name: Mini-SWE-Agent adapter integration tests
     needs: [changes]
@@ -1660,6 +1868,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Mini-SWE-Agent integration tests
         run: make test-agents-mini-swe-agent
@@ -1690,6 +1900,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run NOOA integration tests
         run: make test-agents-nooa
@@ -1720,6 +1932,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Claude Code integration tests
         run: make test-agents-claude
@@ -1750,6 +1964,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Codex integration tests
         run: make test-agents-codex
@@ -1780,6 +1996,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run Hermes integration tests
         run: make test-agents-hermes
@@ -1848,6 +2066,8 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Run OpenShell deployment backend tests
         if: >-
@@ -1872,10 +2092,12 @@ jobs:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
 
   guardrails-benchmark:
-    # Parallel matrix jobs (one NHX per variant) so the two sweeps don't
-    # share mocks or contend on :8080. `guardrails-benchmark-analyze` merges
-    # the artifacts and prints the comparison.
-    name: nemo-guardrails plugin benchmark (${{ matrix.variant }})
+    # Parallel matrix jobs (one NHX each) so sweeps don't share mocks or
+    # contend on :8080. Each shard runs one variant at two concurrency levels;
+    # both variants run the same level groups so every with/without pair stays
+    # comparable. `guardrails-benchmark-analyze` merges the artifacts, prints
+    # the comparison and fails if any checked level is missing.
+    name: nemo-guardrails plugin benchmark (${{ matrix.variant }}, c=${{ matrix.levels.concurrency }})
     needs: [changes]
     if: >
       !cancelled() && (
@@ -1890,6 +2112,12 @@ jobs:
       fail-fast: false
       matrix:
         variant: [with-guardrails, without-guardrails]
+        # Must cover `CONCURRENCIES_TO_VALIDATE` in analyze.py; the analyzer
+        # fails on any level missing from either variant.
+        levels:
+          - { name: c1-2, concurrency: "1,2" }
+          - { name: c4-8, concurrency: "4,8" }
+          - { name: c16-32, concurrency: "16,32" }
     steps:
       - name: Checkout nemo-helix
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -1909,6 +2137,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
           enable-cache: true
+          prune-cache: false
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
       - name: Bootstrap Python environment
         working-directory: nemo-helix
@@ -1917,12 +2147,13 @@ jobs:
           PYTORCH_DEPS: cpu
       - name: Run benchmark sweep
         working-directory: nemo-helix
-        # Pin both variants to the same `--run-id` so when the analyze job
-        # downloads both artifacts into one `runs/` parent, they merge into
+        # Pin every shard to the same `--run-id` so when the analyze job
+        # downloads all artifacts into one `runs/` parent, they merge into
         # a single run directory the analyzer can read normally.
         run: |
           make benchmark-guardrails BENCHMARK_ARGS="\
             --variant ${{ matrix.variant }} \
+            --concurrency ${{ matrix.levels.concurrency }} \
             --run-id ci-${{ github.run_id }}-${{ github.run_attempt }}"
         env:
           NEMO_GUARDRAILS_REPO_ROOT: ${{ github.workspace }}/NeMo-Guardrails
@@ -1931,14 +2162,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          # Ensure we use a unique artifact name per benchmark variant.
-          name: guardrails-benchmark-results-${{ matrix.variant }}
+          # Unique per shard; the analyze job downloads them by this prefix.
+          name: guardrails-benchmark-shard-${{ matrix.variant }}-${{ matrix.levels.name }}
           retention-days: 30
           path: |
             nemo-helix/plugins/nemo-guardrails/benchmarks/artifacts/runs/
 
   guardrails-benchmark-analyze:
-    # Merge both variant artifacts and print the comparison table.
+    # Merge every shard's artifact and print the comparison table.
     name: nemo-guardrails plugin benchmark analysis
     needs: [changes, guardrails-benchmark]
     if: >
@@ -1955,19 +2186,15 @@ jobs:
         with:
           path: nemo-helix
           persist-credentials: false
-      - name: Download with-guardrails artifact
-        # If a variant failed entirely it may have uploaded no artifact;
-        # the analyzer handles the single-variant case so don't fail here.
+      - name: Download benchmark shard artifacts
+        # A failed shard may have uploaded no artifact. Don't fail here: the
+        # analyzer's `--strict` check fails on, and names, every checked
+        # level missing from either variant.
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: guardrails-benchmark-results-with-guardrails
-          path: nemo-helix/plugins/nemo-guardrails/benchmarks/artifacts/runs/
-      - name: Download without-guardrails artifact
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: guardrails-benchmark-results-without-guardrails
+          pattern: guardrails-benchmark-shard-*
+          merge-multiple: true
           path: nemo-helix/plugins/nemo-guardrails/benchmarks/artifacts/runs/
       - name: Print benchmark comparison
         working-directory: nemo-helix
@@ -2035,17 +2262,18 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          for group in core plugins misc; do
+          for group in core core-services plugins misc; do
             test -s "unit-coverage/groups/python-unit-test-results-py3.14-${group}/.coverage"
           done
           uvx --python 3.14 --from coverage==7.15.3 coverage combine --keep unit-coverage/groups/*/.coverage
           uvx --python 3.14 --from coverage==7.15.3 coverage xml -o unit-coverage/coverage.xml
       - name: Combine integration coverage
+        id: combine-integration
         # Never report one group's coverage as coverage of the whole suite.
         continue-on-error: true
         shell: bash
         run: |
-          for group in services platform; do
+          for group in shard-1 shard-2 shard-3 shard-4; do
             test -s "integration-coverage/groups/python-integration-test-results-${group}/.coverage"
           done
           uvx --from coverage==7.15.3 coverage combine --keep integration-coverage/groups/*/.coverage
@@ -2081,6 +2309,12 @@ jobs:
         with:
           header: coverage-report
           path: summary.md
+      - name: Fail when an integration group's coverage is missing
+        # The comment above shows N/A rather than a partial number; this makes the job red too.
+        if: steps.combine-integration.outcome == 'failure'
+        run: |
+          echo "::error::Integration coverage is missing for at least one group; see 'Combine integration coverage'."
+          exit 1
 
   # Required-check pin: branch protection should require this final aggregate.
   # Skipped jobs count as pass so conditional jobs can remain optional.
@@ -2100,13 +2334,15 @@ jobs:
       - helm-chart-verifier
       - lint
       - evaluator-integration-test
+      - taskset-run-controller-integration-test
+      - harbor-taskset-integration-test
       - ngc-metadata-test
       - nightly-taskset-runs-report-test
       - test-gates
       - policy-wasm
       - python-unit-test-tools
       - python-unit-test
-      - python-unit-test-scaled-evals
+      - python-unit-test-nhx-sandbox-ext
       - python-unit-test-automodel
       - agents-mini-swe-agent-tests
       - agents-nooa-tests
@@ -2123,6 +2359,7 @@ jobs:
       - web-typecheck
       - web-test
       - web-static
+      - web-plugins
       - go-test
       - openshell-tests
       - guardrails-benchmark

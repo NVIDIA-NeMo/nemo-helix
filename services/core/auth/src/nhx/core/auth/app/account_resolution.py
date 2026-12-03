@@ -34,6 +34,7 @@ CallerKind = Literal["principal", "service_principal"]
 AccountType = Literal["user", "service"]
 
 _TRUSTED_IDENTIFIER_RE = re.compile(r"^[a-zA-Z0-9@._\-:+/]+$")
+_ACCESS_KEYS_PATH = "/apis/auth/v2/access-keys"
 _BUILT_IN_SERVICE_NAMES = {
     "auth",
     "customizer",
@@ -124,6 +125,23 @@ def _caller_kind_from_principal_id(auth_input: Mapping[str, Any]) -> CallerKind:
         return parse_principal_identifier(principal_id, validate=False).caller_kind
     except InvalidPrincipalIdentifier as exc:
         raise ServicePrincipalNotAllowedError(str(exc)) from exc
+
+
+def _issues_access_key(auth_input: Mapping[str, Any]) -> bool:
+    """Whether the request being authorized mints a Scoped Access Key.
+
+    Two POST routes do: create (``/access-keys``) and rotate (``/access-keys/{jti}/rotate``, which issues
+    the replacement). A key outlives the cached identity that authorized it, so issuing one must see the
+    identity's current status rather than a cached copy.
+    """
+    method = _string_value(auth_input, "method")
+    path = _string_value(auth_input, "path")
+    if method is None or path is None or method.upper() != "POST":
+        return False
+    path = path.rstrip("/")
+    is_create = path == _ACCESS_KEYS_PATH
+    is_rotate = path.startswith(f"{_ACCESS_KEYS_PATH}/") and path.endswith("/rotate")
+    return is_create or is_rotate
 
 
 def _account_type_from_descriptor(descriptor: Mapping[str, Any]) -> AccountType:
@@ -244,6 +262,7 @@ class AccountResolver:
 
     async def resolve_authz_input(self, auth_input: Mapping[str, Any]) -> ResolvedAccountContext:
         """Resolve account context for a PDP input document."""
+        use_cache = not _issues_access_key(auth_input)
         context = ResolvedAccountContext(
             actor_account_id=_string_value(auth_input, "actor_account_id"),
             actor_aliases=_list_of_strings(auth_input, "actor_aliases"),
@@ -259,7 +278,9 @@ class AccountResolver:
         if not isinstance(principal_descriptor, Mapping):
             principal_descriptor = _descriptor_from_input(auth_input)
         if context.actor_account_id is None and principal_descriptor is not None:
-            account_id, aliases, resolved_caller_kind = await self._resolve_descriptor(principal_descriptor)
+            account_id, aliases, resolved_caller_kind = await self._resolve_descriptor(
+                principal_descriptor, use_cache=use_cache
+            )
             context = ResolvedAccountContext(
                 actor_account_id=account_id,
                 actor_aliases=aliases,
@@ -272,7 +293,7 @@ class AccountResolver:
         if not isinstance(on_behalf_descriptor, Mapping):
             on_behalf_descriptor = _on_behalf_descriptor_from_input(auth_input)
         if context.subject_account_id is None and on_behalf_descriptor is not None:
-            account_id, aliases, _ = await self._resolve_descriptor(on_behalf_descriptor)
+            account_id, aliases, _ = await self._resolve_descriptor(on_behalf_descriptor, use_cache=use_cache)
             context = ResolvedAccountContext(
                 actor_account_id=context.actor_account_id,
                 actor_aliases=context.actor_aliases,
@@ -283,7 +304,9 @@ class AccountResolver:
 
         return context
 
-    async def _resolve_descriptor(self, descriptor: Mapping[str, Any]) -> tuple[str, list[str], CallerKind]:
+    async def _resolve_descriptor(
+        self, descriptor: Mapping[str, Any], *, use_cache: bool = True
+    ) -> tuple[str, list[str], CallerKind]:
         issuer = _string_value(descriptor, "issuer")
         subject = _string_value(descriptor, "subject")
         subject_claim = _string_value(descriptor, "subject_claim") or "sub"
@@ -313,6 +336,7 @@ class AccountResolver:
                 claims_snapshot=claims_snapshot,
                 linked_via=_string_value(descriptor, "linked_via") or "resolver_materialization",
                 linked_by=_string_value(descriptor, "linked_by"),
+                use_cache=use_cache,
             )
         except (AccountIdentityConflictError, AccountIdentityUnavailableError) as exc:
             raise AccountResolutionError(str(exc)) from exc

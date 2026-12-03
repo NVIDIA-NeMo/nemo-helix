@@ -95,6 +95,8 @@ Successfully installed {{ .Chart.Name }}-{{ .Chart.Version }}, named {{ .Release
 {{- end }}
 {{- end }}
 
+{{- if include "nhx-api.intakeEnabled" . }}
+
   Intake is enabled.
 {{- if .Values.clickhouse.enabled }}
   The embedded single-node ClickHouse is intended for non-critical workloads.
@@ -106,6 +108,7 @@ Successfully installed {{ .Chart.Name }}-{{ .Chart.Version }}, named {{ .Release
 {{- else }}
   Intake is configured to use external ClickHouse at
   {{ include "nemo-common.clickhouse.url" . }}.
+{{- end }}
 {{- end }}
 
 {{- if or .Values.multinodeNetworking.aws.enabled .Values.multinodeNetworking.azure.enabled .Values.multinodeNetworking.gcp.enabled .Values.multinodeNetworking.oci.enabled }}

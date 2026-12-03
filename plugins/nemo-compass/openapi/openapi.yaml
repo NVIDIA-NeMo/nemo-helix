@@ -779,6 +779,14 @@ components:
       description: Machine-written run state for periodic analysis of one agent.
     CreateInsightRequest:
       properties:
+        compass_id:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          title: Compass Id
+          description: Original standalone Compass insight ID, scoped to this workspace
+            and agent; immutable after creation.
         title:
           type: string
           title: Title
@@ -882,6 +890,14 @@ components:
           title: Project
           description: The name of the project associated with this entity.
           type: string
+        compass_id:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          title: Compass Id
+          description: Original standalone Compass insight ID, scoped to this workspace
+            and agent; not the platform ID.
         title:
           type: string
           title: Title
@@ -1015,6 +1031,14 @@ components:
           title: Project
           description: The name of the project associated with this entity.
           type: string
+        compass_id:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          title: Compass Id
+          description: Original standalone Compass insight ID, scoped to this workspace
+            and agent; not the platform ID.
         title:
           type: string
           title: Title

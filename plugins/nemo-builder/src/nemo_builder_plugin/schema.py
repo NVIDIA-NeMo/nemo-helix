@@ -232,7 +232,26 @@ class BuildSpec(BaseModel):
         ),
     )
 
+    # Left out of dumps when empty, so a spec without labels keeps its request digest.
+    labels: dict[str, str] = Field(
+        default_factory=dict,
+        exclude_if=lambda value: not value,
+        description=(
+            "Labels passed as they are to the build service's client with `backend: remote`; the in-cluster build "
+            "ignores them. `role` is `main` (the default) or `helper`, for an image that isn't a workload's main "
+            "container, such as a sidecar."
+        ),
+    )
+
     _platform_name = field_validator("platform", mode="before")(platform_name)
+
+    @field_validator("labels")
+    @classmethod
+    def _role_is_main_or_helper(cls, labels: dict[str, str]) -> dict[str, str]:
+        if labels.get("role", "main") not in ("main", "helper"):
+            raise ValueError("labels.role must be `main` or `helper`")
+        # `main` is the default: dropped, so naming it is the same request as leaving it out.
+        return {key: value for key, value in labels.items() if (key, value) != ("role", "main")}
 
     @model_validator(mode="after")
     def _dockerfile_stays_within_the_context(self) -> Self:

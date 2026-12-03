@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import {
   type QuickActionItem,
   QuickActionsMenuRoot,
@@ -11,9 +12,10 @@ import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCance
 import {
   getAnonymizerListRunJobsQueryKey,
   useAnonymizerCancelRunJob,
+  useAnonymizerDeleteRunJob,
 } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import type { RunJob as AnonymizerJob } from '@nemo/sdk/generated/anonymizer/schema';
-import { DeleteJobModal } from '@studio/components/dataViews/AnonymizerJobsDataView/DeleteJobModal';
+import { getDeleteJobsDescription } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getAnonymizerJobRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
@@ -56,6 +58,30 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
     await cancelJob({ workspace: job.workspace, name: job.name });
   }, [job.workspace, job.name, cancelJob]);
 
+  const deleteJobMutation = useAnonymizerDeleteRunJob({
+    mutation: {
+      onSuccess: () =>
+        queryClient.resetQueries({
+          queryKey: getAnonymizerListRunJobsQueryKey(workspace),
+        }),
+    },
+  });
+
+  const handleDelete = async () => {
+    if (!job.workspace || !job.name) {
+      throw new Error('Cannot delete job: missing workspace or name.');
+    }
+    try {
+      await deleteJobMutation.mutateAsync({ workspace: job.workspace, name: job.name });
+    } catch (error) {
+      throw new Error(
+        `Failed to delete job "${job.name}": ${error instanceof Error ? error.message : 'Unknown error'}`
+      );
+    }
+    onDeleted?.();
+    return true;
+  };
+
   const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
 
   const actions: QuickActionItem[] = [
@@ -96,10 +122,13 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
         />
       )}
       {showDeleteModal && (
-        <DeleteJobModal
-          jobs={[job]}
+        <DeleteConfirmationModal
+          open
+          entity="Anonymizer job"
+          ids={[job.name]}
+          description={getDeleteJobsDescription(1)}
+          onDelete={handleDelete}
           onClose={() => setShowDeleteModal(false)}
-          onDeleted={onDeleted}
         />
       )}
     </>

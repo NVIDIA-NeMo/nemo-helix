@@ -15,6 +15,7 @@ from nemo_automodel_plugin.schema import (
     DeploymentParams,
     ExportSpec,
     ModuleSelector,
+    OptimizerSpec,
 )
 from nhx.customization_common.schema import LEARNING_RATE_DEFAULTS_KEY
 from pydantic import ValidationError
@@ -32,43 +33,15 @@ def test_reject_output_model() -> None:
         )
 
 
-def test_max_pixels_and_image_size_are_exclusive() -> None:
-    with pytest.raises(ValueError, match="not both"):
+def test_the_removed_pixel_fields_are_rejected_not_ignored() -> None:
+    with pytest.raises(ValueError, match="max_pixels"):
         AutomodelJobInput.model_validate(
             {
                 "model": "llama",
                 "dataset": {"training": "default/train"},
-                "training": {
-                    "training_type": "sft",
-                    "max_pixels": 2_621_440,
-                    "image_size": {"longest_edge": 2_621_440, "shortest_edge": 65536},
-                },
+                "training": {"training_type": "sft", "max_pixels": 2_621_440},
             },
         )
-
-
-def test_image_size_shortest_edge_must_be_below_longest_edge() -> None:
-    for image_size in ({"longest_edge": 65536, "shortest_edge": 65536}, {"longest_edge": 100, "shortest_edge": 200}):
-        with pytest.raises(ValueError, match="must be less than longest_edge"):
-            AutomodelJobInput.model_validate(
-                {
-                    "model": "llama",
-                    "dataset": {"training": "default/train"},
-                    "training": {"training_type": "sft", "image_size": image_size},
-                },
-            )
-
-
-def test_image_size_needs_both_edges() -> None:
-    for image_size in ({}, {"longest_edge": 200}, {"shortest_edge": 65536}):
-        with pytest.raises(ValueError, match="both longest_edge and shortest_edge"):
-            AutomodelJobInput.model_validate(
-                {
-                    "model": "llama",
-                    "dataset": {"training": "default/train"},
-                    "training": {"training_type": "sft", "image_size": image_size},
-                },
-            )
 
 
 def test_distillation_requires_teacher() -> None:
@@ -684,3 +657,16 @@ def test_a_stored_job_with_a_removed_field_still_renders(dataset: dict[str, Any]
     if export is not None:
         assert job.training.retrieval is not None and job.training.retrieval.export is not None
         assert job.training.retrieval.export.primary == "hf"
+
+
+def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> None:
+    options = {"master_weights": True, "store_param_remainders": True}
+    spec = OptimizerSpec(optimizer="FusedAdam", fused_adam=options)
+    assert spec.fused_adam is not None and spec.fused_adam.store_param_remainders is True
+    assert OptimizerSpec().fused_adam is None
+    with pytest.raises(ValidationError, match="require optimizer 'FusedAdam'"):
+        OptimizerSpec(optimizer="AdamW", fused_adam=options)
+    with pytest.raises(ValidationError, match="store_param_remainders requires master_weights"):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"store_param_remainders": True})
+    with pytest.raises(ValidationError):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"_target_": "os.system"})

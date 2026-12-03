@@ -27,7 +27,8 @@ BASE_URL = "http://nhx.test"
 CONFIGURED_DEFAULT = "default/configured-big"
 CONFIGURED_FAST = "default/configured-small"
 
-_PATH = re.compile(r"^/apis/compass/v2/workspaces/(?P<workspace>[^/]+)(?P<rest>/.*)$")
+# The Compass routes, plus the Agents routes ``nemo compass analyze`` uses to find and run the analyst.
+_PATH = re.compile(r"^/apis/(?:compass|agents)/v2/workspaces/(?P<workspace>[^/]+)(?P<rest>/.*)$")
 
 ClientT = TypeVar("ClientT", bound=NemoClient)
 AsyncClientT = TypeVar("AsyncClientT", bound=AsyncNemoClient)

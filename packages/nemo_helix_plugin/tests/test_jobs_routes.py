@@ -599,3 +599,20 @@ class TestAddJobRoutes:
         assert "/flat-jobs" in paths
         assert "/flat-jobs/{name}" in paths
         assert "/flat-jobs/jobs" not in paths
+
+    def test_forwards_the_job_discriminator_to_the_factory(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from nemo_helix_plugin.jobs import routes
+
+        seen: list[object] = []
+        real = routes.job_route_factory
+
+        def spy(**kwargs):
+            seen.append(kwargs["job_discriminator"])
+            return real(**kwargs)
+
+        monkeypatch.setattr(routes, "job_route_factory", spy)
+
+        add_job_routes(_WidgetJob, job_discriminator="widget-kind")
+        add_job_routes(_WidgetJob)
+
+        assert seen == ["widget-kind", None]

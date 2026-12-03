@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
+from typing import NoReturn
 
 from tests.xdist_cache import xdist_worker_xdg_cache_home
 
@@ -26,11 +27,12 @@ if _xdist_cache_home is not None:
     os.environ["NHX_PYTEST_XDIST_CACHE_HOME_ISOLATED"] = "1"
 
 import pytest  # noqa: E402
-from nhx.testing.pytest_outcomes import pytest_skip as skip_test  # noqa: E402
 
 from tests.auth_idp.xdist import append_xdist_group_suffix  # noqa: E402
 
-pytest_plugins = ["tests.integration_groups", "tests.shared_patch_guard", "tests.unit_groups"]
+# tests.unit_groups is loaded earlier, by `-p` in pytest.ini addopts: it narrows the run before
+# pytest imports the initial conftests.
+pytest_plugins = ["tests.integration_groups", "tests.shared_patch_guard"]
 
 # Set test environment variables BEFORE any imports
 # This must happen at module level, before pytest even starts processing
@@ -250,7 +252,7 @@ def pytest_runtest_logstart(nodeid, location):
     del location
     _TEST_START_TIMES[nodeid] = time.monotonic()
     if _CRASH_DUMP_FILE is not None:
-        _CRASH_DUMP_FILE.write(f"--- entering {nodeid}\n")
+        _CRASH_DUMP_FILE.write(f"--- entering {nodeid} unix={time.time():.9f} monotonic={time.monotonic():.9f}\n")
 
 
 def pytest_runtest_logfinish(nodeid, location):
@@ -258,6 +260,7 @@ def pytest_runtest_logfinish(nodeid, location):
     del location
     _TEST_START_TIMES.pop(nodeid, None)
     if _CRASH_DUMP_FILE is not None:
+        _CRASH_DUMP_FILE.write(f"--- finished {nodeid} unix={time.time():.9f} monotonic={time.monotonic():.9f}\n")
         import faulthandler
 
         faulthandler.cancel_dump_traceback_later()
@@ -446,6 +449,18 @@ def _e2e_features_enabled(config: pytest.Config) -> set[str]:
     if os.environ.get("RUN_NSS_K8S_E2E") == "1":
         features.add("gpu")
     return features
+
+
+def skip_test(reason: str) -> NoReturn:
+    """Skip the running test.
+
+    Imported here rather than at module level: importing any ``nhx.testing`` module runs the package's
+    ``__init__``, which imports every test helper. The xdist controller loads this conftest before it
+    starts the workers and never runs a test, so that import would only delay every worker's start.
+    """
+    from nhx.testing.pytest_outcomes import pytest_skip
+
+    pytest_skip(reason)
 
 
 def pytest_runtest_setup(item):

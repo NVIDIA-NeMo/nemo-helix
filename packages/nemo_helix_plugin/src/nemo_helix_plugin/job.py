@@ -169,6 +169,7 @@ class NemoJob(_NamedPlugin):
 
     name: ClassVar[str]
     description: ClassVar[str] = ""
+    profile_help: ClassVar[str | None] = None  # replaces the generic ``--profile`` help in the submit CLI
     container: ClassVar[str] = "cpu-tasks"
     execution_provider: ClassVar[str] = "cpu"
 

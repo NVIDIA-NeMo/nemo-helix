@@ -15,7 +15,15 @@ from nhx.common.config import AuthConfig, get_platform_config
 
 from .models import Principal
 from .signing_keys import RSASigningKey, RSASigningKeyCache
-from .token_claims import ActorClaims, TokenClaims, groups_from_claim, scopes_from_claim
+from .token_claims import (
+    SUBJECT_ALIASES_CLAIM,
+    ActorClaims,
+    TokenClaims,
+    groups_from_claim,
+    is_unverified_email_subject,
+    scopes_from_claim,
+    trusted_email_from_claims,
+)
 from .token_resolver import ResolvedBearerToken
 
 WORKLOAD_TOKEN_PATH = "/apis/auth/token"
@@ -208,6 +216,8 @@ def _principal_claims(principal: Principal) -> dict[str, Any]:
         claims["email"] = principal.email
     if principal.groups:
         claims["groups"] = ",".join(principal.groups)
+    if principal.authz_aliases:
+        claims[SUBJECT_ALIASES_CLAIM] = list(principal.authz_aliases)
     return claims
 
 
@@ -379,10 +389,13 @@ async def validate_workload_subject_token(
         subject = claims.get(config.oidc.subject_claim, claims.get("sub"))
         if not isinstance(subject, str) or not subject:
             return None
-        email = claims.get(config.oidc.email_claim)
+        email = trusted_email_from_claims(config, claims)
+        subject_claim = config.oidc.subject_claim if config.oidc.subject_claim in claims else "sub"
+        if is_unverified_email_subject(config, subject_claim, claims):
+            return None
         return TokenClaims(
             subject=subject,
-            email=email if isinstance(email, str) else None,
+            email=email,
             groups=groups_from_claim(claims.get(config.oidc.groups_claim, claims.get("groups", []))),
             scopes=scopes_from_claim(claims.get("scope") or claims.get("scp")),
             raw_claims=claims,
