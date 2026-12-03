@@ -130,6 +130,30 @@ Create the name of the configmap to use
 {{- end }}
 
 {{/*
+Whether the chart's default Envoy config authenticates API requests through the platform's
+ext-authz callout. Returns "true" when it does, empty string otherwise. Use with:
+{{- if include "nhx-envoy.authCalloutEnabled" . }}
+
+Browser sessions (the confidential OIDC client, or a public client with server_side_sessions) keep
+the login in an HttpOnly cookie. Only the callout can turn that cookie into the bearer token the
+API understands, so "auto" (the default) turns it on exactly when the platform config enables web
+sessions. Set envoyProxy.authCallout.enabled to true or false to force it either way.
+*/}}
+{{- define "nhx-envoy.authCalloutEnabled" -}}
+{{- $mode := .Values.envoyProxy.authCallout.enabled | toString | lower -}}
+{{- if eq $mode "true" -}}
+true
+{{- else if eq $mode "auto" -}}
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- $oidc := dig "auth" "oidc" (dict) $config | default dict -}}
+{{- $public := $oidc.public_client | default dict -}}
+{{- if or $oidc.confidential_client $public.server_side_sessions -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Default backend service name for ingress/HTTPRoute/OpenShift Route.
 When auth and Envoy proxy are enabled, returns the Envoy service name; otherwise the API service name.
 Use in values (e.g. ingress.hosts[].paths[].service) with tpl so routing points to the correct backend.

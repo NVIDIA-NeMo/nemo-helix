@@ -47,6 +47,45 @@ data:
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                     http_filters:
+                    {{- if include "nhx-envoy.authCalloutEnabled" . }}
+                      # Authenticate /apis/ requests through the platform's ext-authz callout. It turns a
+                      # browser session cookie into a short-lived bearer token and validates bearer tokens
+                      # and access keys; the API only reads bearer tokens, so without this a session
+                      # cookie never becomes an identity. See envoyProxy.authCallout.
+                      - name: envoy.filters.http.ext_authz
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                          transport_api_version: V3
+                          # Fail closed: if the callout is unavailable, reject the request.
+                          failure_mode_allow: false
+                          status_on_error:
+                            code: ServiceUnavailable
+                          # Only these reach the callout. Keep Sec-Fetch-* out of this list: the
+                          # callout refuses cookie requests that carry them (it rejects browsers).
+                          allowed_headers:
+                            patterns:
+                              - exact: cookie
+                              - exact: x-source
+                              - exact: x-api-key
+                              - exact: authorization
+                          http_service:
+                            server_uri:
+                              uri: "http://{{ include "nhx-api.api-servicename" . }}:{{ .Values.api.service.port }}"
+                              cluster: backend_cluster
+                              timeout: {{ .Values.envoyProxy.authCallout.timeout | quote }}
+                            path_prefix: "/apis/auth/ext-authz"
+                            authorization_response:
+                              allowed_upstream_headers:
+                                patterns:
+                                  - exact: authorization
+                                {{- range .Values.envoyProxy.trustedHeaders }}
+                                  - exact: {{ . }}
+                                {{- end }}
+                              allowed_client_headers:
+                                patterns:
+                                  - exact: content-type
+                                  - exact: www-authenticate
+                    {{- end }}
                       - name: envoy.filters.http.router
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -67,11 +106,56 @@ data:
                                 prefix: "/apis/auth/ext-authz"
                               direct_response:
                                 status: 404
+                            {{- if include "nhx-envoy.authCalloutEnabled" . }}
+                              typed_per_filter_config:
+                                envoy.filters.http.ext_authz:
+                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                                  disabled: true
+                            # Endpoints that must work without a session, or that manage the session
+                            # themselves, skip the callout: discovery, signing keys, workload token
+                            # exchange, and direct token inspection.
+                            {{- range $path := list "/apis/auth/discovery" "/apis/auth/jwks" "/apis/auth/token" "/apis/auth/authenticate" }}
+                            - match:
+                                path: {{ $path | quote }}
+                              route:
+                                cluster: backend_cluster
+                                timeout: {{ $.Values.envoyProxy.timeouts.route | quote }}
+                              typed_per_filter_config:
+                                envoy.filters.http.ext_authz:
+                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                                  disabled: true
+                            {{- end }}
+                            # The browser login broker runs before (or instead of) a session: login,
+                            # callback, authorize, token, logout and the session lookup.
+                            - match:
+                                safe_regex:
+                                  regex: "^/apis/auth/v2/(login(/callback)?|authorize(/[^/]+)?|token|logout|session)$"
+                              route:
+                                cluster: backend_cluster
+                                timeout: {{ .Values.envoyProxy.timeouts.route | quote }}
+                              typed_per_filter_config:
+                                envoy.filters.http.ext_authz:
+                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                                  disabled: true
+                            # Every other API request is authenticated by the callout.
+                            - match:
+                                prefix: "/apis/"
+                              route:
+                                cluster: backend_cluster
+                                timeout: {{ .Values.envoyProxy.timeouts.route | quote }}
+                            {{- end }}
                             - match:
                                 prefix: "/"
                               route:
                                 cluster: backend_cluster
                                 timeout: {{ .Values.envoyProxy.timeouts.route | quote }}
+                            {{- if include "nhx-envoy.authCalloutEnabled" . }}
+                              # Everything else (Studio assets, health, status, cluster-info) is passthrough.
+                              typed_per_filter_config:
+                                envoy.filters.http.ext_authz:
+                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                                  disabled: true
+                            {{- end }}
       clusters:
         - name: backend_cluster
           type: STRICT_DNS

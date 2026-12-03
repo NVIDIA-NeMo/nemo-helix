@@ -57,6 +57,14 @@ When the gateway has authenticated the bearer token, it must forward:
 
 Header names are case-insensitive; services normalize them.
 
+## Browser sessions through the chart's Envoy
+
+Browser sessions (a `confidential_client`, or a `public_client` with `server_side_sessions`) authenticate with an HttpOnly `nhx_session` cookie. The API services only read bearer tokens, so something at the edge has to turn the cookie into one. The `/apis/auth/ext-authz` callout does that: it resolves the session and returns a short-lived bearer token (or the trusted principal headers) for Envoy to forward.
+
+The chart's default Envoy makes that call for you. `envoyProxy.authCallout.enabled` defaults to `auto`, which adds the `ext_authz` filter whenever web sessions are configured. Set it to `true` or `false` to force the behavior. With the callout on, `/apis/` requests are authenticated by the callout, so bearer-token clients (the CLI, SDKs, access keys) pass through it as well. The Studio assets, health checks, `/apis/auth/discovery`, `/apis/auth/jwks`, `/apis/auth/authenticate` and the browser login endpoints under `/apis/auth/v2/` skip it, because they must work before a session exists.
+
+If you replace the config with `envoyProxy.configOverride`, the chart no longer adds the callout. Without it, a confidential-client login succeeds but every API call returns `401 {"detail":"Unauthorized"}`. Add the filter and the same skip routes to your override.
+
 ## Bypass Paths
 
 The following are **not** sent through the gateway bearer-auth callout:
