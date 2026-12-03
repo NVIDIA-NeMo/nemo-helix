@@ -316,8 +316,14 @@ class TasksetRunStatus(BaseModel):
     progress: TasksetRunProgress | None = Field(
         default=None,
         description=(
-            "Counted from the run's members on each GET of this run, and in run lists that ask for it; None before "
-            "the controller creates them, and in other run lists and submit responses."
+            "The run controller's stored count of the run's tasks, returned by a GET of this run and by run lists "
+            "that ask for it; reading it counts nothing. The controller replaces it at the end of each cycle that "
+            "changed a task (a create intent, a registration, a Job status, trial counts, a settle), so while the "
+            "run is open it is at most one controller cycle behind its tasks, and it writes the final counts "
+            "together with the run's terminal phase. Its changed_at says when the counts last changed, not whether "
+            "the controller is running. None means no snapshot, not zero progress: a run the "
+            "controller hasn't picked up yet, or one that ended before snapshots were stored. Also None in other "
+            "run lists and in submit and cancel responses."
         ),
     )
 
@@ -428,11 +434,13 @@ class TasksetRunDryRunResponse(BaseModel):
     )
 
 
-def to_status(run: TasksetRunEntity) -> TasksetRunStatus:
+def to_status(run: TasksetRunEntity, *, progress: bool = False) -> TasksetRunStatus:
     """Project stored domain fields into the public run status.
 
     Args:
         run: Stored run, including Entity Store creator metadata when available.
+        progress: Include the run's stored progress snapshot. Only a GET of the run and a run list that asks
+            for progress do; every other response leaves it out.
 
     Returns:
         Public status with name mapped to run_id and persistence details excluded.
@@ -440,7 +448,8 @@ def to_status(run: TasksetRunEntity) -> TasksetRunStatus:
     Raises:
         ValidationError: A domain field has no corresponding public status field or its value is invalid.
     """
-    data = run.model_dump(exclude=run.__base_fields__ | _INTERNAL_FIELDS, exclude_computed_fields=True)
+    hidden = _INTERNAL_FIELDS if progress else _INTERNAL_FIELDS | {"progress"}
+    data = run.model_dump(exclude=run.__base_fields__ | hidden, exclude_computed_fields=True)
     return TasksetRunStatus.model_validate(
         {**data, "run_id": run.name, "workspace": run.workspace, "created_by": run.created_by}
     )

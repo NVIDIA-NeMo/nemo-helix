@@ -915,11 +915,13 @@ paths:
         schema:
           type: boolean
           description: Include each run's progress (task and trial counts), the same
-            as getting a single run does.
+            as getting a single run does. It is the snapshot stored on each run, so
+            it adds no reads to the request.
           default: false
           title: Progress
         description: Include each run's progress (task and trial counts), the same
-          as getting a single run does.
+          as getting a single run does. It is the snapshot stored on each run, so
+          it adds no reads to the request.
       - name: page
         in: query
         required: false
@@ -961,11 +963,11 @@ paths:
       tags:
       - Evals Plugin Taskset Run Routes
       summary: Get Taskset Run
-      description: "Read one stored run and its progress, counted from its members,\
-        \ without loading its plan or reading Jobs.\n\nArgs:\n    workspace: Workspace\
+      description: "Read one stored run and its stored progress snapshot, without\
+        \ reading its members, its plan or Jobs.\n\nArgs:\n    workspace: Workspace\
         \ that scopes the record lookup.\n    run_id: Public run name in that workspace.\n\
         \    service: Shared request-scoped run service.\n\nReturns:\n    Current\
-        \ stored status with ``progress`` (omitted while the run has no members),\
+        \ stored status with ``progress`` (omitted while the run has no snapshot),\
         \ excluding null\n    optionals and internal metadata.\n\nRaises:\n    HTTPException:\
         \ Permission denied (403), the record is absent (404), or an unexpected\n\
         \        storage or projection failure occurs (sanitized 500)."
@@ -9886,6 +9888,14 @@ components:
             of how many trials it ran. None when any task has no counts, as in a run
             that was already going when trial counts were added: a total over only
             some of its tasks would read as the whole run''s.'
+        changed_at:
+          title: Changed At
+          description: 'When the controller last saw these counts change: the time
+            of the cycle that stored them. It moves only when a count changes, so
+            an old value means no task changed since, not that the controller stopped.
+            None on a count that was never stored.'
+          type: string
+          format: date-time
       type: object
       required:
       - tasks
@@ -9893,8 +9903,8 @@ components:
       - queued
       - task_jobs
       title: TasksetRunProgress
-      description: How far a run's tasks got, as of the controller's last writes to
-        its members.
+      description: 'How far a run''s tasks got: the controller''s snapshot of its
+        members, stored on the run.'
     TasksetRunPublicationInput:
       properties:
         intake:
@@ -9984,9 +9994,16 @@ components:
         progress:
           allOf:
           - $ref: '#/components/schemas/TasksetRunProgress'
-          description: Counted from the run's members on each GET of this run, and
-            in run lists that ask for it; None before the controller creates them,
-            and in other run lists and submit responses.
+          description: 'The run controller''s stored count of the run''s tasks, returned
+            by a GET of this run and by run lists that ask for it; reading it counts
+            nothing. The controller replaces it at the end of each cycle that changed
+            a task (a create intent, a registration, a Job status, trial counts, a
+            settle), so while the run is open it is at most one controller cycle behind
+            its tasks, and it writes the final counts together with the run''s terminal
+            phase. Its changed_at says when the counts last changed, not whether the
+            controller is running. None means no snapshot, not zero progress: a run
+            the controller hasn''t picked up yet, or one that ended before snapshots
+            were stored. Also None in other run lists and in submit and cancel responses.'
       additionalProperties: false
       type: object
       required:
@@ -10106,9 +10123,16 @@ components:
         progress:
           allOf:
           - $ref: '#/components/schemas/TasksetRunProgress'
-          description: Counted from the run's members on each GET of this run, and
-            in run lists that ask for it; None before the controller creates them,
-            and in other run lists and submit responses.
+          description: 'The run controller''s stored count of the run''s tasks, returned
+            by a GET of this run and by run lists that ask for it; reading it counts
+            nothing. The controller replaces it at the end of each cycle that changed
+            a task (a create intent, a registration, a Job status, trial counts, a
+            settle), so while the run is open it is at most one controller cycle behind
+            its tasks, and it writes the final counts together with the run''s terminal
+            phase. Its changed_at says when the counts last changed, not whether the
+            controller is running. None means no snapshot, not zero progress: a run
+            the controller hasn''t picked up yet, or one that ended before snapshots
+            were stored. Also None in other run lists and in submit and cancel responses.'
         warnings:
           items:
             type: string

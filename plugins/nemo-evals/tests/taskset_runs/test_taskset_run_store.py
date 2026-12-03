@@ -14,7 +14,14 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from nemo_evals._fileset_receipt import FilesetReceipt
-from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity, TasksetRunMemberEntity, TasksetRunPhase
+from nemo_evals.taskset_runs.entities import (
+    MemberPhase,
+    ResultState,
+    TasksetRunEntity,
+    TasksetRunMemberEntity,
+    TasksetRunPhase,
+    TasksetRunProgress,
+)
 from nemo_evals.taskset_runs.identifiers import derive_run_id
 from nemo_evals.taskset_runs.plan_storage import PlanStoragePermissionDeniedError
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
@@ -1161,3 +1168,54 @@ async def test_run_mutations_pin_the_legacy_plan(
     updated = await store.set_state(updated, error="next progress")
     assert updated.plan_fileset_id == allocation.id
     assert files_service.calls == []
+
+
+def _progress(**members: int) -> TasksetRunProgress:
+    counted = {MemberPhase(phase): count for phase, count in members.items()}
+    return TasksetRunProgress(tasks=sum(counted.values()), members=counted, queued=0, task_jobs={})
+
+
+async def test_write_progress_is_one_versioned_write_and_none_when_unchanged(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance))
+    progress = _progress(registered=2)
+
+    written = await store.write_progress(run, progress)
+
+    assert written.progress == progress and written.db_version == run.db_version + 1
+    assert (await store.find(run.workspace, run.name)).progress == progress
+    assert await store.write_progress(written, progress.model_copy()) is written  # same counts: no write
+    assert (await store.find(run.workspace, run.name)).db_version == written.db_version
+
+
+async def test_write_progress_loses_to_a_cancel_request_instead_of_erasing_it(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance))
+    await store.request_cancel(run.workspace, run.name, now=acceptance.accepted_at)
+
+    with pytest.raises(NemoEntityConflictError):
+        await store.write_progress(run, _progress(registered=2))  # the copy read before the cancel
+
+    stored = await store.find(run.workspace, run.name)
+    assert stored.cancel_requested_at == acceptance.accepted_at and stored.progress is None
+    assert (await store.write_progress(stored, _progress(registered=2))).cancel_requested_at == acceptance.accepted_at
+
+
+async def test_write_progress_never_rewrites_an_ended_run(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance, phase=TasksetRunPhase.COMPLETED))
+    assert await store.write_progress(run, _progress(succeeded=2)) is run
+    assert (await store.find(run.workspace, run.name)).progress is None
+
+
+async def test_set_state_writes_the_final_snapshot_with_the_terminal_phase(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance, phase=TasksetRunPhase.RUNNING))
+    final = _progress(succeeded=1, failed=1)
+
+    ended = await store.set_state(run, phase=TasksetRunPhase.COMPLETED, result_state=ResultState.READY, progress=final)
+
+    assert ended.db_version == run.db_version + 1  # one write for the phase, the result state and the snapshot
+    stored = await store.find(run.workspace, run.name)
+    assert (stored.phase, stored.result_state, stored.progress) == (TasksetRunPhase.COMPLETED, ResultState.READY, final)
+
+
+async def test_set_state_with_only_an_unchanged_snapshot_writes_nothing(store, entity_store, acceptance) -> None:
+    run = await store.write_progress(await entity_store.create(make_run(acceptance)), _progress(registered=1))
+    assert await store.set_state(run, progress=_progress(registered=1)) is run

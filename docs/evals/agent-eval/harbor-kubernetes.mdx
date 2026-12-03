@@ -281,6 +281,17 @@ for recent in evaluator.taskset_runs.list(page_size=10).data:
     print(recent.run_id, recent.phase)
 ```
 
+`run.progress` is a snapshot of the run's task and trial counts that the run
+controller stores on the run, so reading it, for one run or with `progress=true`
+on the run list, never counts the run's tasks. The controller replaces the snapshot
+at the end of each cycle in which a task changed (a cycle starts every
+`evals.runs.controller.interval_seconds`, 20 seconds by default) and writes the final
+counts together with the run's terminal phase. `progress` is absent when the run has
+no snapshot: the controller hasn't picked the run up yet, or the run ended before
+snapshots were stored. Absent means unavailable, not zero progress. `progress.changed_at`
+is when the counts last changed. Counts that stay the same, or an old `changed_at`,
+mean no task changed; they don't show whether the controller is running.
+
 Execution and result finalization are separate: a terminal `phase` does not imply
 that the merged result is ready. `results.result` is available once `result_state`
 is `ready`; failed runs can have no result, and cancelled or expired runs can have

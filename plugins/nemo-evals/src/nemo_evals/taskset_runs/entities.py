@@ -13,7 +13,7 @@ from nemo_evals.taskset_runs.trials import TrialCounts
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entities import EntityBase
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
-from pydantic import Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 class TasksetRunPhase(StrEnum):
@@ -55,6 +55,65 @@ class ResultState(StrEnum):
     READY = "ready"  # Combined results are saved and readable; for an expired or cancelled run, the finished tasks'.
     FAILED = "failed"  # The finalization deadline passed before the result was saved.
     NONE = "none"  # Nothing to combine, e.g. no task succeeded.
+
+
+class MemberPhase(StrEnum):
+    """Encode preparation and execution progress for an individual run member.
+
+    String values persist image preparation, Job registration, and settled task
+    outcomes so controllers can track each task without changing the run's plan.
+    """
+
+    IMAGE_PREPARING = "image_preparing"  # Waiting for the task's agent layer; holds no slot.
+    IMAGE_READY = "image_ready"  # The image exists; the task Job is not registered yet.
+    REGISTERED = "registered"  # The task Job is registered with the Jobs Service (see task_job).
+    SUCCEEDED = "succeeded"  # The task Job finished and its outputs were collected.
+    FAILED = "failed"  # The task could not run or its Job failed; see error.
+    CANCELLED = "cancelled"  # The task was cancelled with its run.
+    EXPIRED = "expired"  # The run's execution deadline passed before this task settled.
+
+
+SETTLED_MEMBER_PHASES = frozenset(
+    {
+        MemberPhase.SUCCEEDED,
+        MemberPhase.FAILED,
+        MemberPhase.CANCELLED,
+        MemberPhase.EXPIRED,
+    }
+)
+
+
+class TasksetRunProgress(BaseModel):
+    """How far a run's tasks got: the controller's snapshot of its members, stored on the run."""
+
+    tasks: int = Field(description="Members created; the plan's task count from the controller's first cycle on.")
+    members: dict[MemberPhase, int] = Field(
+        description="Members by phase, settled phases included; a phase with no members is left out."
+    )
+    queued: int = Field(description="Members waiting for a task-Job slot: image_ready without a create intent.")
+    task_jobs: dict[HelixJobStatus, int] = Field(
+        description=(
+            "Registered members by their task Job's status as the controller last read it, "
+            'for example {"active": 18, "pending": 2}.'
+        )
+    )
+    trial_counts: TrialCounts | None = Field(
+        default=None,
+        description=(
+            "Trial counts summed across the run's tasks. The reward is the mean of each task's mean reward, so "
+            "every task counts equally regardless of how many trials it ran. None when any task has no counts, "
+            "as in a run that was already going when trial counts were added: a total over only some of its "
+            "tasks would read as the whole run's."
+        ),
+    )
+    changed_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the controller last saw these counts change: the time of the cycle that stored them. It moves "
+            "only when a count changes, so an old value means no task changed since, not that the controller "
+            "stopped. None on a count that was never stored."
+        ),
+    )
 
 
 class TasksetRunEntity(EntityBase):
@@ -137,6 +196,14 @@ class TasksetRunEntity(EntityBase):
         description="When a caller requested cancellation; None if never requested.",
     )
     error: str | None = Field(default=None, description="Why the run failed or expired; None otherwise.")
+    progress: TasksetRunProgress | None = Field(
+        default=None,
+        description=(
+            "The controller's snapshot of the run's members, replaced at the end of a cycle that changed it and "
+            "written with the run's terminal phase. None until the controller's first cycle creates the members, "
+            "and on runs that ended before snapshots were stored."
+        ),
+    )
 
     # The submitter's full principal (id, email, account id, groups, aliases), for the run controller to create
     # task Jobs on the creator's behalf: the platform can't look a user's groups up later. Stored with the
@@ -152,32 +219,6 @@ class TasksetRunEntity(EntityBase):
         """Set the creator's principal snapshot (in place); submit calls it once, before the run's create."""
         self._auth_context = auth_context
         return self
-
-
-class MemberPhase(StrEnum):
-    """Encode preparation and execution progress for an individual run member.
-
-    String values persist image preparation, Job registration, and settled task
-    outcomes so controllers can track each task without changing the run's plan.
-    """
-
-    IMAGE_PREPARING = "image_preparing"  # Waiting for the task's agent layer; holds no slot.
-    IMAGE_READY = "image_ready"  # The image exists; the task Job is not registered yet.
-    REGISTERED = "registered"  # The task Job is registered with the Jobs Service (see task_job).
-    SUCCEEDED = "succeeded"  # The task Job finished and its outputs were collected.
-    FAILED = "failed"  # The task could not run or its Job failed; see error.
-    CANCELLED = "cancelled"  # The task was cancelled with its run.
-    EXPIRED = "expired"  # The run's execution deadline passed before this task settled.
-
-
-SETTLED_MEMBER_PHASES = frozenset(
-    {
-        MemberPhase.SUCCEEDED,
-        MemberPhase.FAILED,
-        MemberPhase.CANCELLED,
-        MemberPhase.EXPIRED,
-    }
-)
 
 
 class TasksetRunMemberEntity(EntityBase):

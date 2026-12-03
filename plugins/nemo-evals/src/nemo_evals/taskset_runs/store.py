@@ -16,6 +16,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
     assert_member_transition,
     assert_run_transition,
 )
@@ -507,10 +508,13 @@ class TasksetRunStore:
         phase: TasksetRunPhase | None = None,
         result_state: ResultState | None = None,
         error: str | None = None,
+        progress: TasksetRunProgress | None = None,
     ) -> TasksetRunEntity:
-        """Write the run's phase, result state and error; a versioned update of only those fields.
+        """Write the run's phase, result state, error and progress snapshot; a versioned update of only those fields.
 
-        A terminal phase is never changed, and a phase change must pass ``assert_run_transition``.
+        ``progress`` rides in the same write, so a terminal phase and the run's final snapshot commit together:
+        no pass runs after a terminal phase to write it later. A terminal phase is never changed, and a phase
+        change must pass ``assert_run_transition``.
         Raises ``NemoEntityConflictError`` when another writer updated the run first; the controller
         re-reads it on its next pass.
         """
@@ -524,9 +528,26 @@ class TasksetRunStore:
             update["result_state"] = result_state
         if error is not None:
             update["error"] = error
+        if progress is not None and progress != run.progress:
+            update["progress"] = progress
         if not update:
             return run
         return await self._update_run(run.model_copy(update=update))
+
+    async def write_progress(self, run: TasksetRunEntity, progress: TasksetRunProgress) -> TasksetRunEntity:
+        """Replace an open run's progress snapshot: one versioned write of that field, none when it is unchanged.
+
+        Never a blind write: it carries the version of ``run`` as the controller read it, so a cancel request that
+        landed since is refused here instead of erased. Returns the run at its new version, for later writes in
+        the same cycle. A terminal run is returned as is: its final snapshot was written with its phase.
+
+        Raises:
+            NemoEntityConflictError: Another writer updated the run first; the next cycle re-reads the run and
+                its members and writes the snapshot then.
+        """
+        if run.phase in TERMINAL_RUN_PHASES or progress == run.progress:
+            return run
+        return await self._update_run(run.model_copy(update={"progress": progress}))
 
     async def start(self, run: TasksetRunEntity, *, now: datetime) -> TasksetRunEntity:
         """The run's first slot: start its execution clock; one versioned write, before its first create intent.

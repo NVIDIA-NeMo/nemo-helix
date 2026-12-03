@@ -443,8 +443,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
 def test_status_schema_covers_every_run_domain_field():
     domain_fields = set(TasksetRunEntity.model_fields) - TasksetRunEntity.__base_fields__
     assert (
-        domain_fields
-        == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by", "progress"}) | _INTERNAL_FIELDS
+        domain_fields == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by"}) | _INTERNAL_FIELDS
     )
     assert _INTERNAL_FIELDS == {"plan_ref", "plan_fileset_id", "plan_digest", "request_digest"}
 

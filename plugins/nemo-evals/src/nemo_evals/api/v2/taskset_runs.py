@@ -245,7 +245,10 @@ async def list_taskset_runs(
     page_params: PageParams = Depends(make_page_dep()),
     progress: bool = Query(
         default=False,
-        description="Include each run's progress (task and trial counts), the same as getting a single run does.",
+        description=(
+            "Include each run's progress (task and trial counts), the same as getting a single run does. "
+            "It is the snapshot stored on each run, so it adds no reads to the request."
+        ),
     ),
     caller: str = Depends(get_effective_principal_id),
     service: TasksetRunService = Depends(get_taskset_run_service),
@@ -309,7 +312,7 @@ async def get_taskset_run(
     run_id: str,
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> TasksetRunStatus:
-    """Read one stored run and its progress, counted from its members, without loading its plan or reading Jobs.
+    """Read one stored run and its stored progress snapshot, without reading its members, its plan or Jobs.
 
     Args:
         workspace: Workspace that scopes the record lookup.
@@ -317,7 +320,7 @@ async def get_taskset_run(
         service: Shared request-scoped run service.
 
     Returns:
-        Current stored status with ``progress`` (omitted while the run has no members), excluding null
+        Current stored status with ``progress`` (omitted while the run has no snapshot), excluding null
         optionals and internal metadata.
 
     Raises:

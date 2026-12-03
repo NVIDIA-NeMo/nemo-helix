@@ -3,6 +3,8 @@
 
 """Stored run/status/task HTTP contracts, query validation and real authorization."""
 
+import time
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -12,11 +14,19 @@ from fastapi import FastAPI
 from nemo_evals.api.dependencies import get_service_run_store, get_taskset_run_service
 from nemo_evals.api.v2.taskset_runs import router
 from nemo_evals.service import EvaluatorPluginService
-from nemo_evals.taskset_runs.entities import MemberPhase, ResultState, TasksetRunMemberEntity, TasksetRunPhase
+from nemo_evals.taskset_runs.entities import (
+    MemberPhase,
+    ResultState,
+    TasksetRunEntity,
+    TasksetRunMemberEntity,
+    TasksetRunPhase,
+)
+from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.client.errors import AuthenticationError, InternalServerError, PermissionDeniedError
 from nemo_helix_plugin.dependencies import get_effective_principal_id
+from nemo_helix_plugin.entities import ListResponse, PaginationInfo
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
@@ -45,6 +55,17 @@ async def read_client(read_app):
     """Yield a network-free HTTP client for the mounted run routes."""
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=read_app), base_url="http://test") as client:
         yield client
+
+
+async def add_members(entity_store, run: TasksetRunEntity, members: list[TasksetRunMemberEntity]) -> None:
+    for member in members:
+        member._parent = run.id
+        await entity_store.create(member)
+
+
+async def store_snapshot(run_store, run: TasksetRunEntity) -> TasksetRunEntity:
+    """Store the run's progress snapshot, counted from its members as the run controller does each cycle."""
+    return await run_store.write_progress(run, build_progress(await run_store.list_all_members(run)))
 
 
 async def test_get_run_returns_all_stored_status_fields(read_client, seed_run, files_service, authorizer):
@@ -263,28 +284,30 @@ async def test_read_routes_sanitize_unexpected_storage_errors(
     assert response.status_code == 500 and response.json() == {"detail": "Internal server error"}
 
 
-async def test_status_cost_is_one_run_read_and_one_member_page_with_twenty_thousand_members(
-    read_client, seed_run, entity_store, run_store, files_service, monkeypatch
+async def test_a_populated_get_is_one_run_read_and_no_member_or_jobs_read(
+    read_client, seed_run, entity_store, run_store, files_service, fake_task_jobs, monkeypatch
 ):
-    """Status work stays constant with 20 runs of 1,000 tasks; this is a query budget, not a latency benchmark."""
-    for run_index in range(20):
-        run = await seed_run(f"run-{run_index}")
-        for task_index in range(1000):
-            member = TasksetRunMemberEntity(
-                name=f"task-{task_index}",
-                workspace="default",
-                task_index=task_index,
-                phase=MemberPhase.REGISTERED,
-            )
-            member._parent = run.id
-            await entity_store.create(member)
+    """Single-run GET costs one record read however many members the run has: its progress is the stored snapshot."""
+    run = await seed_run()
+    await add_members(
+        entity_store,
+        run,
+        [
+            TasksetRunMemberEntity(name=f"task-{i}", workspace="default", task_index=i, phase=MemberPhase.REGISTERED)
+            for i in range(1000)
+        ],
+    )
+    await store_snapshot(run_store, run)
+    files_service.calls.clear()
     get = AsyncMock(wraps=entity_store.get)
     list_ = AsyncMock(wraps=entity_store.list)
     monkeypatch.setattr(entity_store, "get", get)
     monkeypatch.setattr(entity_store, "list", list_)
+    monkeypatch.setattr(entity_store, "update", AsyncMock(side_effect=AssertionError("a read wrote the run")))
     monkeypatch.setattr(run_store, "load_plan", AsyncMock(side_effect=AssertionError("status loaded plan")))
-    response = await read_client.get(f"{PATH}/run-19")
-    assert response.status_code == 200 and response.json()["run_id"] == "run-19"
+    monkeypatch.setattr(fake_task_jobs, "is_subprocess_profile", AsyncMock(side_effect=AssertionError("Jobs call")))
+    response = await read_client.get(f"{PATH}/run-selected")
+    assert response.status_code == 200 and response.json()["run_id"] == "run-selected"
     assert response.json()["progress"] == {
         "tasks": 1000,
         "members": {"registered": 1000},
@@ -292,13 +315,38 @@ async def test_status_cost_is_one_run_read_and_one_member_page_with_twenty_thous
         "task_jobs": {},
     }
     assert get.await_count == 1 and not files_service.calls
-    assert list_.await_count == 1 and list_.await_args is not None and list_.await_args.kwargs["page_size"] == 1000
+    list_.assert_not_awaited()
 
 
-async def test_run_state_comes_from_members_without_jobs(
-    read_client, seed_run, entity_store, fake_task_jobs, monkeypatch
+async def test_a_run_without_a_snapshot_reports_no_progress_instead_of_counting_its_members(
+    read_client, seed_run, entity_store, monkeypatch
 ):
-    """GET /runs/{id} counts progress and /tasks adds job_status, from Evals records only; GET /runs leaves progress out."""
+    """A run that ended before snapshots were stored, or one the controller hasn't picked up: ``progress`` is
+    left out (None), never zero counts, and its members are not read to fill it in."""
+    ended = await seed_run("ended-before", phase=TasksetRunPhase.COMPLETED, result_state=ResultState.READY)
+    await add_members(
+        entity_store,
+        ended,
+        [TasksetRunMemberEntity(name="task-0", workspace="default", task_index=0, phase=MemberPhase.SUCCEEDED)],
+    )
+    await seed_run("just-accepted")
+    list_ = AsyncMock(wraps=entity_store.list)
+    monkeypatch.setattr(entity_store, "list", list_)
+
+    for run_id in ["ended-before", "just-accepted"]:
+        response = await read_client.get(f"{PATH}/{run_id}")
+        assert response.status_code == 200 and "progress" not in response.json()
+    list_.assert_not_awaited()
+    listed = await read_client.get(PATH, params={"progress": "true"})
+    assert [("progress" in run) for run in listed.json()["data"]] == [False, False]
+    assert list_.await_count == 1  # the run page; no member page
+
+
+async def test_run_state_comes_from_stored_records_without_jobs(
+    read_client, seed_run, entity_store, run_store, fake_task_jobs, monkeypatch
+):
+    """GET /runs/{id} returns the stored progress and /tasks adds job_status, from Evals records only; GET /runs
+    leaves progress out."""
     run = await seed_run(phase=TasksetRunPhase.RUNNING)
     for index, phase, job_status in [
         (0, MemberPhase.REGISTERED, HelixJobStatus.ACTIVE),
@@ -318,6 +366,7 @@ async def test_run_state_comes_from_members_without_jobs(
         )
         member._parent = run.id
         await entity_store.create(member)
+    await store_snapshot(run_store, run)
     monkeypatch.setattr(fake_task_jobs, "is_subprocess_profile", AsyncMock(side_effect=AssertionError("Jobs call")))
     response = await read_client.get(f"{PATH}/run-selected")
     assert response.status_code == 200
@@ -441,7 +490,7 @@ async def test_get_task_of_an_unknown_run_or_task_returns_404(read_client, seed_
     assert (await read_client.get(PATH + suffix)).status_code == 404
 
 
-async def test_run_lists_include_progress_only_when_asked(read_client, seed_run, entity_store):
+async def test_run_lists_include_progress_only_when_asked(read_client, seed_run, entity_store, run_store):
     run = await seed_run()
     member = TasksetRunMemberEntity(
         name="task-0",
@@ -452,6 +501,7 @@ async def test_run_lists_include_progress_only_when_asked(read_client, seed_run,
     )
     member._parent = run.id
     await entity_store.create(member)
+    await store_snapshot(run_store, run)
 
     plain = (await read_client.get(PATH)).json()["data"]
     counted = (await read_client.get(PATH, params={"progress": "true"})).json()["data"]
@@ -508,6 +558,22 @@ async def test_cancel_records_the_intent_and_the_run_stays_active(read_client, s
     assert (await read_client.get(f"{PATH}/run-selected")).json()["cancel_requested_at"] == "2026-10-14T12:30:00Z"
     active = await read_client.get(PATH, params={"active": True})
     assert [run["run_id"] for run in active.json()["data"]] == ["run-selected"]
+
+
+async def test_cancel_and_submit_replay_responses_leave_the_stored_progress_out(
+    read_client, seed_run, entity_store, run_store, cancel_clock
+):
+    """Only a GET of the run and a run list that asks for it return the snapshot."""
+    run = await seed_run()
+    await add_members(
+        entity_store,
+        run,
+        [TasksetRunMemberEntity(name="task-0", workspace="default", task_index=0, phase=MemberPhase.REGISTERED)],
+    )
+    await store_snapshot(run_store, run)
+    cancelled = await read_client.post(f"{PATH}/run-selected/cancel")
+    assert cancelled.status_code == 200 and "progress" not in cancelled.json()
+    assert (await read_client.get(f"{PATH}/run-selected")).json()["progress"]["tasks"] == 1
 
 
 async def test_cancel_again_returns_the_first_request_time(read_client, seed_run, cancel_clock):
@@ -657,3 +723,146 @@ async def test_cancel_with_recorded_plan_id_does_not_require_files_lookup(
     assert current is not None and current.plan_fileset_id == "recorded-plan-id"
     assert current.cancel_requested_at == CANCEL_AT
     assert files_service.calls == []
+
+
+# ---- what a dashboard poll costs the Entity Store ---------------------------------------------------------
+
+
+@dataclass
+class StoreCost:
+    """What a batch of polls asked of the Entity Store."""
+
+    run_lists: int = 0
+    member_lists: int = 0
+    member_records: int = 0
+    member_bytes: int = 0
+    run_bytes: int = 0
+    writes: int = 0
+    seconds: float = 0.0
+
+    @property
+    def requests(self) -> int:
+        return self.run_lists + self.member_lists
+
+
+@pytest.fixture
+def metered_store(entity_store, monkeypatch):
+    """Count the Entity Store requests, records and JSON bytes behind the run API.
+
+    Members are served from a per-run index and counted, not scanned: the fake store filters every stored
+    record on each list, which at 100,000 members would time the fake instead of the read path.
+    """
+    members_by_run: dict[str, list[TasksetRunMemberEntity]] = {}
+    cost = StoreCost()
+    real_list = entity_store.list
+
+    async def list_(entity_type, **kwargs):
+        if entity_type is not TasksetRunMemberEntity:
+            result = await real_list(entity_type, **kwargs)
+            cost.run_lists += 1
+            cost.run_bytes += sum(len(run.model_dump_json()) for run in result.data)
+            return result
+        parent = next(op.value for op in kwargs["filter_operation"].operations if op.field == "parent")
+        page, page_size = kwargs["page"], kwargs["page_size"]
+        every = members_by_run.get(parent, [])
+        data = every[(page - 1) * page_size : page * page_size]
+        cost.member_lists += 1
+        cost.member_records += len(data)
+        cost.member_bytes += sum(len(member.model_dump_json()) for member in data)
+        return ListResponse(
+            data=data,
+            pagination=PaginationInfo(
+                page=page,
+                page_size=page_size,
+                current_page_size=len(data),
+                total_pages=-(-len(every) // page_size),
+                total_results=len(every),
+            ),
+        )
+
+    async def write(*args, **kwargs):
+        cost.writes += 1
+        raise AssertionError("a poll wrote to the Entity Store")
+
+    def measure() -> StoreCost:
+        """Start counting: seeding is over."""
+        monkeypatch.setattr(entity_store, "update", write)
+        monkeypatch.setattr(entity_store, "create", write)
+        cost.__dict__.update(StoreCost().__dict__)
+        return cost
+
+    monkeypatch.setattr(entity_store, "list", list_)
+    return members_by_run, measure
+
+
+async def read_progress_page_as_before(run_store) -> list[dict]:
+    """The run list's progress read before snapshots were stored: every member page of every listed run.
+
+    Kept as the baseline for the comparison below; it is what ``list_runs(progress=True)`` did on every request.
+    """
+    page = await run_store.list_runs("default", page=1, page_size=100)
+    return [
+        build_progress(await run_store.list_all_members(run)).model_dump(mode="json", exclude_none=True)
+        for run in page.data
+    ]
+
+
+@pytest.mark.parametrize("viewers", [1, 5])
+@pytest.mark.parametrize("runs", [20, 100])
+async def test_polling_a_run_page_reads_one_run_list_however_many_members_or_viewers(
+    read_client, seed_run, run_store, metered_store, runs, viewers
+):
+    """A dashboard page of ``runs`` runs with 1,000 members each, polled by ``viewers`` viewers.
+
+    Before: each poll listed the runs, then every run's members (1 + ``runs`` requests, ``runs`` x 1,000 member
+    records). After: one run-list request, no member read and no write, for any number of members or viewers.
+    Run with ``-s`` to print the measured counts. The seconds are in-process time over an in-memory store with no
+    network or database, so they are not a latency measurement of a deployment.
+    """
+    members_per_run, polls = 1000, 2
+    members_by_run, measure = metered_store
+    phases = [MemberPhase.SUCCEEDED] * 400 + [MemberPhase.REGISTERED] * 350 + [MemberPhase.IMAGE_READY] * 250
+    for index in range(runs):
+        run = await seed_run(f"run-{index}", phase=TasksetRunPhase.RUNNING)
+        members = [
+            TasksetRunMemberEntity(
+                name=f"task-{i}",
+                workspace="default",
+                task_index=i,
+                phase=phase,
+                task_job=f"{run.name}-task-{i}" if phase is not MemberPhase.IMAGE_READY else None,
+                job_status=HelixJobStatus.ACTIVE if phase is MemberPhase.REGISTERED else None,
+                trial_counts=TrialCounts(total=1, phases={TrialPhase.PENDING: 1}),
+            )
+            for i, phase in enumerate(phases)
+        ]
+        members_by_run[run.id] = members
+        await run_store.write_progress(run, build_progress(members))  # what the controller stores each cycle
+
+    before = measure()
+    started = time.perf_counter()
+    counted = [await read_progress_page_as_before(run_store) for _ in range(viewers * polls)]
+    before = replace(before, seconds=time.perf_counter() - started)  # a copy: the meter is reset below
+
+    after = measure()
+    started = time.perf_counter()
+    responses = [
+        await read_client.get(PATH, params={"progress": "true", "page_size": 100}) for _ in range(viewers * polls)
+    ]
+    after.seconds = time.perf_counter() - started
+
+    requests = viewers * polls
+    assert (before.run_lists, before.member_lists) == (requests, requests * runs)
+    assert before.member_records == requests * runs * members_per_run
+    assert (after.run_lists, after.member_lists, after.member_records, after.writes) == (requests, 0, 0, 0)
+    # The stored snapshots say what counting the members said.
+    assert all(response.status_code == 200 for response in responses)
+    assert [[run["progress"] for run in response.json()["data"]] for response in responses] == counted
+    print(
+        f"\nPOLLING COST runs={runs} members/run={members_per_run} viewers={viewers} polls/viewer={polls}: "
+        f"before requests={before.requests} member_records={before.member_records} "
+        f"member_bytes={before.member_bytes} run_bytes={before.run_bytes} seconds={before.seconds:.2f}; "
+        f"after requests={after.requests} member_records={after.member_records} "
+        f"member_bytes={after.member_bytes} run_bytes={after.run_bytes} writes={after.writes} "
+        f"seconds={after.seconds:.3f}"
+    )
