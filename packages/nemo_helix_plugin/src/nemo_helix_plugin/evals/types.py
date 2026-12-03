@@ -355,6 +355,30 @@ class TaskImageBuild(BaseModel):
 TaskImageBuildPage = Page[TaskImageBuild]
 
 
+class TaskImageBuildSummary(BaseModel):
+    """Where one container image build stands, without its images."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    status: str
+    error: str | None = None
+
+
+class TasksetMemberImageBuild(BaseModel):
+    """The newest container image build of one taskset member, for the deployment's default platform."""
+
+    model_config = ConfigDict(extra="allow")
+
+    task: str
+    revision: str
+    build: TaskImageBuildSummary | None = None
+    unavailable: str | None = Field(default=None, description="`forbidden` or `missing` when `build` can't be read.")
+
+
+TasksetMemberImageBuildPage = Page[TasksetMemberImageBuild]
+
+
 class CreateTaskImageBuildRequest(BaseModel):
     """Request body for building a task revision's container images."""
 
@@ -567,6 +591,11 @@ class ListRevisionsQueryParams(TypedDict, total=False):
 
 
 class ListTaskImageBuildsQueryParams(TypedDict, total=False):
+    page: NotRequired[int]
+    page_size: NotRequired[int]
+
+
+class ListTasksetImageBuildsQueryParams(TypedDict, total=False):
     page: NotRequired[int]
     page_size: NotRequired[int]
 

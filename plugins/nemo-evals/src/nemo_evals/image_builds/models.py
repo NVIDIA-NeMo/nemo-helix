@@ -187,6 +187,38 @@ class ImageBuild(BaseModel):
         )
 
 
+class ImageBuildSummary(BaseModel):
+    """Where one build stands, without its images."""
+
+    id: str = Field(description="The build's attempt number for its task revision.")
+    status: BuildStatus
+    error: str | None = None
+
+
+MemberUnavailable = Literal["forbidden", "missing"]
+
+
+class TasksetMemberImageBuild(BaseModel):
+    """The newest image build of one taskset member, for the deployment's default platform."""
+
+    task: str = Field(description="`<workspace>/<name>` of the member task.")
+    revision: str = Field(description="Digest of the member's task revision.")
+    build: ImageBuildSummary | None = Field(
+        default=None,
+        description=(
+            "The member's newest build, the one a run submit takes. None when the member has none, or when "
+            "`unavailable` says why it can't be read."
+        ),
+    )
+    unavailable: MemberUnavailable | None = Field(
+        default=None,
+        description=(
+            "Why the member's builds can't be read: `forbidden`, the caller may not read image builds in the "
+            "member's workspace; `missing`, the member's task or task revision no longer exists."
+        ),
+    )
+
+
 def build_entity_name(revision_digest: str, attempt: int) -> str:
     """Name of one attempt's record under its task: the digest's first 32 characters keep it a valid entity name."""
     return f"{_BUILD_NAME_PREFIX}{revision_digest[:32]}.{attempt}"
