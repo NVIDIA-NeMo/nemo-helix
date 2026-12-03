@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.inference_middleware import BackendFormat
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, ModelProviderBackendType
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.types import ModelEntity, ModelProvider, ServedModelMapping
 from nhx.common.entities.utils import parse_model_entity_ref
@@ -61,6 +62,9 @@ class ModelProviderInfo:
     def middleware_provider(self) -> ModelProvider:
         """Detached legacy-shaped view for the middleware provider contract."""
         provider = self.model_provider
+        if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP:
+            # AWS has no static direct-host/auth representation. Preserve backend identity.
+            return provider.model_copy(deep=True)
         return provider.model_copy(
             deep=True,
             update={"backend_config": None, **provider.http_config.model_dump()},
@@ -344,7 +348,7 @@ async def refresh_model_cache(
     # Update or add providers from the fetched list
     for model_provider in model_providers:
         previous = model_cache.get_from_provider(model_provider.workspace, model_provider.name)
-        if previous is None or previous.model_provider.http_config != model_provider.http_config:
+        if previous is None or previous.model_provider.connection_config != model_provider.connection_config:
             model_info = ModelProviderInfo(model_provider=model_provider)
         else:
             model_info = replace(previous, model_provider=model_provider)
@@ -389,7 +393,8 @@ async def refresh_model_provider_info(
     now = datetime.now()
     model_provider = model_info.model_provider
 
-    api_key_secret_name = model_provider.http_config.api_key_secret_name
+    connection = model_provider.connection_config
+    api_key_secret_name = connection.api_key_secret_name if isinstance(connection, GenericHTTPBackendConfig) else None
     if not api_key_secret_name:
         model_info.secret_value = None
         model_info.secret_value_updated_at = datetime.min

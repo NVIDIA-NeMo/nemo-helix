@@ -166,3 +166,15 @@ async def test_bedrock_source_raises_when_catalog_unavailable(response: httpx.Re
                 MetadataTarget(upstream_model_id="anthropic.claude-sonnet-4-6", provider=_provider()),
                 MetadataSourceContext(http=http, api_key_resolver=_key_resolver()),
             )
+
+
+def test_http_metadata_source_skips_sdk_authenticated_runtime():
+    provider = _provider().model_copy(
+        update={
+            "backend_type": "aws_bedrock_runtime",
+            "backend_config": None,
+            "host_url": None,
+            "api_key_secret_name": None,
+        }
+    )
+    assert not BedrockMetadataSource().handles(provider)

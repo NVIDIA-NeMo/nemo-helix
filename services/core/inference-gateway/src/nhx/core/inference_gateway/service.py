@@ -210,6 +210,9 @@ class InferenceGatewayService(Service):
             await self._middleware_registry.shutdown()
             logger.debug("Shut down inference middleware plugins")
 
+        from nhx.core.inference_gateway.backends.provider import aws_session
+
+        await aws_session.close()
         if self._http_client is not None:
             await self._http_client.close()
             logger.debug("Closed HTTP client for inference-gateway service")

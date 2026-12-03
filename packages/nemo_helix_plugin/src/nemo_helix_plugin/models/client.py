@@ -42,7 +42,7 @@ from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError, N
 from nemo_helix_plugin.client.method import method
 from nemo_helix_plugin.inference_gateway.client import AsyncInferenceGatewayClient, InferenceGatewayClient
 from nemo_helix_plugin.models import endpoints
-from nemo_helix_plugin.models.backends import ModelProviderConnection
+from nemo_helix_plugin.models.backends import ModelProviderBackendType, ModelProviderConnection
 from nemo_helix_plugin.models.refs import (
     ResolvedModelReference,
     adapter_model_reference,
@@ -272,6 +272,11 @@ class _ModelsUrlMixin:
         route = (
             f"{self.base_url}/{_INFERENCE_GATEWAY_PREFIX.lstrip('/')}/{provider.workspace}/provider/{provider.name}/-"
         )
+        if (
+            isinstance(provider, ModelProviderConnection)
+            and provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+        ):
+            return f"{route}/openai/v1"
         host_url = provider.http_config.host_url if isinstance(provider, ModelProviderConnection) else provider.host_url
         if not host_url.rstrip("/").endswith("/v1"):
             route = f"{route}/v1"
@@ -288,7 +293,7 @@ class _ModelsUrlMixin:
                 name=model_entity.name,
                 route_workspace=model_entity.workspace,
                 route_model_name=model_entity.name,
-                host_url=provider.http_config.host_url if provider is not None else None,
+                host_url=provider.configured_endpoint_url if provider is not None else None,
                 served_model_name=served_model_name,
             )
         if provider is None:
@@ -301,7 +306,7 @@ class _ModelsUrlMixin:
         return ResolvedModelReference(
             url=self.get_provider_route_openai_url(provider),
             name=served_model_name or model_entity.name,
-            host_url=provider.http_config.host_url,
+            host_url=provider.configured_endpoint_url,
             served_model_name=served_model_name,
         )
 

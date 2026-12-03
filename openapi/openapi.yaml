@@ -13141,6 +13141,48 @@ components:
       title: BackendFormat
       description: Inference backend API wire formats understood by IGW and middleware
         plugins.
+    BedrockRuntimeBackendConfig:
+      properties:
+        region:
+          oneOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Region
+        endpoint_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Endpoint Url
+          description: Optional HTTPS inference endpoint. Discovery uses the normal
+            regional Bedrock control plane.
+        model_discovery:
+          $ref: '#/components/schemas/BedrockRuntimeModelDiscovery'
+      additionalProperties: false
+      type: object
+      title: BedrockRuntimeBackendConfig
+      description: AWS SDK configuration; credentials come from the gateway process
+        credential chain.
+    BedrockRuntimeModelDiscovery:
+      properties:
+        direct_models:
+          type: boolean
+          title: Direct Models
+          default: true
+        geographic_profiles:
+          type: boolean
+          title: Geographic Profiles
+          default: false
+        global_profiles:
+          type: boolean
+          title: Global Profiles
+          default: false
+      additionalProperties: false
+      type: object
+      title: BedrockRuntimeModelDiscovery
+      description: Catalog categories. Cross-region system profiles are opt-in.
     CPUExecutionProvider:
       properties:
         provider:
@@ -14332,24 +14374,58 @@ components:
       title: CreateModelEntityRequest
       description: Request model for creating a Model Entity.
     CreateModelProviderRequest:
-      anyOf:
-      - properties:
-          host_url:
-            type: string
-            minLength: 1
-        required:
-        - host_url
-      - properties:
-          backend_config:
-            properties:
+      allOf:
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          anyOf:
+          - properties:
               host_url:
                 type: string
                 minLength: 1
-            type: object
             required:
             - host_url
-        required:
-        - backend_config
+          - properties:
+              backend_config:
+                properties:
+                  host_url:
+                    type: string
+                    minLength: 1
+                type: object
+                required:
+                - host_url
+            required:
+            - backend_config
+        else:
+          properties:
+            host_url:
+              type: 'null'
+            api_key_secret_name:
+              type: 'null'
+            auth_header_format:
+              type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+              - type: 'null'
+        else:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
+            calls_back_as_caller:
+              enum:
+              - false
+              - null
       not:
         anyOf:
         - properties:
@@ -14382,7 +14458,9 @@ components:
         backend_config:
           oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+          - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
           - type: 'null'
+          title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy
             HTTP mirrors; creates accept only one representation.
         host_url:
@@ -21743,6 +21821,23 @@ components:
       description: Parameters for configuring how to interact with a model in a guardrails
         config.
     ModelProvider:
+      allOf:
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+              - type: 'null'
+        else:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
       properties:
         backend_type:
           allOf:
@@ -21752,7 +21847,9 @@ components:
         backend_config:
           oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+          - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
           - type: 'null'
+          title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy
             HTTP mirrors; creates accept only one representation.
         host_url:
@@ -21922,6 +22019,7 @@ components:
       type: string
       enum:
       - generic_http
+      - aws_bedrock_runtime
       title: ModelProviderBackendType
     ModelProviderFilter:
       additionalProperties: false
@@ -25678,41 +25776,75 @@ components:
     UpsertModelProviderRequest:
       allOf:
       - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          allOf:
+          - if:
+              anyOf:
+              - properties:
+                  api_key_secret_name:
+                    type: string
+                required:
+                - api_key_secret_name
+              - properties:
+                  auth_header_format:
+                    type: string
+                required:
+                - auth_header_format
+            then:
+              properties:
+                host_url:
+                  type: string
+              required:
+              - host_url
           anyOf:
           - properties:
-              api_key_secret_name:
-                type: string
-            required:
-            - api_key_secret_name
-          - properties:
-              auth_header_format:
-                type: string
-            required:
-            - auth_header_format
-        then:
-          properties:
-            host_url:
-              type: string
-          required:
-          - host_url
-      anyOf:
-      - properties:
-          host_url:
-            type: string
-            minLength: 1
-        required:
-        - host_url
-      - properties:
-          backend_config:
-            properties:
               host_url:
                 type: string
                 minLength: 1
-            type: object
             required:
             - host_url
-        required:
-        - backend_config
+          - properties:
+              backend_config:
+                properties:
+                  host_url:
+                    type: string
+                    minLength: 1
+                type: object
+                required:
+                - host_url
+            required:
+            - backend_config
+        else:
+          properties:
+            host_url:
+              type: 'null'
+            api_key_secret_name:
+              type: 'null'
+            auth_header_format:
+              type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: generic_http
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+              - type: 'null'
+        else:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
+            calls_back_as_caller:
+              enum:
+              - false
+              - null
       properties:
         backend_type:
           allOf:
@@ -25722,7 +25854,9 @@ components:
         backend_config:
           oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+          - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
           - type: 'null'
+          title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy
             HTTP mirrors; creates accept only one representation.
         host_url:

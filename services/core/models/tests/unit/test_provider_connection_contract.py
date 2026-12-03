@@ -36,3 +36,26 @@ def test_create_schema_rejects_equal_populated_mirrors():
             "backend_config": {"host_url": "https://example.com"},
         }
     )
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize(
+    "connection,valid",
+    [
+        ({"backend_type": "aws_bedrock_runtime"}, True),
+        ({"backend_type": "aws_bedrock_runtime", "backend_config": None, "host_url": None}, True),
+        (
+            {"backend_type": "aws_bedrock_runtime", "backend_config": {"model_discovery": {"global_profiles": True}}},
+            True,
+        ),
+        ({"backend_type": "aws_bedrock_runtime", "backend_config": {"host_url": "https://example.com"}}, False),
+        ({"backend_type": "aws_bedrock_runtime", "host_url": "https://example.com"}, False),
+        ({"backend_type": "aws_bedrock_runtime", "calls_back_as_caller": True}, False),
+        ({"backend_type": "generic_http", "backend_config": {"region": "us-east-1"}}, False),
+        ({"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": None, "region": None}}, True),
+    ],
+)
+def test_published_connection_schema_discriminates_aws_without_host_url(request_type, connection, valid):
+    schema = request_type.model_json_schema()
+    _walk_spec(schema, _anyof_null_visitor)
+    assert Draft202012Validator(schema).is_valid({"name": "provider", **connection}) is valid
