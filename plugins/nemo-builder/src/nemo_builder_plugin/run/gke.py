@@ -48,9 +48,10 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
 BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
 PREFIX = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
-#: An account of its own, `<name>@<project>.iam`, or one of Google's defaults: Compute Engine's or Cloud Build's.
+#: An account of its own, `<name>@<project>.iam`, or Compute Engine's default one. Not the legacy Cloud Build
+#: account: Cloud Build refuses a build that names it.
 SERVICE_ACCOUNT = re.compile(
-    r"[a-z0-9][a-z0-9-]*@(?:(?P<project>[a-z][a-z0-9-]*)\.iam|developer|cloudbuild)\.gserviceaccount\.com"
+    r"[a-z0-9][a-z0-9-]*@(?:(?P<project>[a-z][a-z0-9-]*)\.iam|developer)\.gserviceaccount\.com"
 )
 REGION = re.compile(r"[a-z]+(-[a-z]+)+[0-9]+")
 MACHINE_TYPE = re.compile(r"[A-Z0-9_]+")
@@ -111,6 +112,11 @@ class Settings:
             if not re.fullmatch(r"[0-9]+", disk) or not 0 < int(disk) <= MAX_DISK_GB:
                 raise SettingsError(f"settings.disk_size_gb must be a whole number from 1 to {MAX_DISK_GB}")
             optional["disk_size_gb"] = int(disk)
+        if values.get("service_account", "").endswith("@cloudbuild.gserviceaccount.com"):
+            raise SettingsError(
+                "settings.service_account must not be the legacy Cloud Build account, which a build can't name: "
+                "leave it unset to build as the project's default account"
+            )
         return cls(
             project=required("project", PROJECT, "a Google Cloud project ID"),
             bucket=required("bucket", BUCKET, "a Cloud Storage bucket name"),

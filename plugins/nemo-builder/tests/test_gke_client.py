@@ -257,7 +257,6 @@ def test_optional_settings_shape_the_build_and_its_endpoint(tmp_path: Path) -> N
         ("builds@my-project.iam.gserviceaccount.com", "my-project"),
         ("builds@other-project.iam.gserviceaccount.com", "other-project"),
         ("123456789-compute@developer.gserviceaccount.com", "my-project"),
-        ("123456789@cloudbuild.gserviceaccount.com", "my-project"),
     ],
 )
 def test_the_build_account_is_named_under_the_project_its_email_names(tmp_path: Path, account: str, owner: str) -> None:
@@ -540,6 +539,7 @@ def test_settings_are_read_and_checked() -> None:
         ({**base, "service_account": "builds@example.com"}, "settings.service_account must be"),
         ({**base, "service_account": "builds@x.iam.gserviceaccount.com.evil"}, "settings.service_account must be"),
         ({**base, "service_account": "builds@evil.gserviceaccount.com"}, "settings.service_account must be"),
+        ({**base, "service_account": "123456789@cloudbuild.gserviceaccount.com"}, "legacy Cloud Build account"),
         ({**base, "region": "global/x"}, "settings.region must be"),
         ({**base, "machine_type": "e2-highcpu-8"}, "settings.machine_type must be"),
         ({**base, "disk_size_gb": "0"}, "settings.disk_size_gb"),

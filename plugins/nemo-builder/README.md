@@ -855,6 +855,10 @@ Two identities:
   Set it to an account of its own: unset, builds run as the project's default build account (the
   legacy Cloud Build account or the Compute Engine default account), which usually holds broad rights
   across the project.
+  It can't be the legacy Cloud Build account, which a build can't name. An account from another
+  project also needs the `iam.disableCrossProjectServiceAccountUsage` organization policy not enforced
+  on its project (it is by default), and `roles/iam.serviceAccountTokenCreator` on it for the build
+  project's Cloud Build service agent, `service-<project number>@gcp-sa-cloudbuild.iam.gserviceaccount.com`.
 
 The build runs a plain `docker build`, without `--network=cloudbuild`, so its `RUN` steps aren't
 given the build account's token; the push of `images` is Cloud Build's own. The build account itself
@@ -867,9 +871,11 @@ bucket to delete old contexts.
 The step's Google identity belongs to the Kubernetes service account the profile's pods run as, not
 to the builder. Jobs can't yet limit a profile to one plugin, so anyone who can submit a job on
 `remote.profile` can run their own image there, get the same token from the metadata server, and use
-it: upload to the bucket and start any Cloud Build build the project allows. Give the step's account
-only the roles listed above, on its own bucket and repository, and give the build's account nothing
-more than it needs.
+it: upload to the bucket and start any Cloud Build build the project allows. Such a build need not
+name `service_account`: it can run as the project's default build account, so a narrow
+`service_account` does not limit it. Give the step's account only the roles listed above, on its own
+bucket and repository, give the build's account nothing more than it needs, and take the roles the
+default build account doesn't need away from it, or run builds in a project where it has few.
 
 `build_timeout_seconds` may be at most 86400, Cloud Build's limit. Only `linux/amd64` is built:
 Cloud Build's workers are amd64 and the build sets up no emulation, so an image for another platform
