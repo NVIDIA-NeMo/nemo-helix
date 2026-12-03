@@ -8,7 +8,7 @@ import type {
 } from '@nemo/common/src/components/FilesetPicker/validationTypes';
 import { Button } from '@nvidia/foundations-react-core';
 import type { Meta, StoryObj } from '@storybook/react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /** The Fine-tuning example from the design prototype. */
 const CHECKS = [
@@ -133,9 +133,21 @@ const RunChecksDemo = () => {
     status: 'idle' | 'checking' | 'settled';
     results: FilesetCheckResult[];
   }>({ status: 'idle', results: resultsFor() });
+  // Only the latest run may settle: a new run, Clear or unmounting cancels the pending one.
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelPending = () => clearTimeout(pending.current);
+  useEffect(() => cancelPending, []);
   const run = (...states: FilesetCheckState[]) => {
+    cancelPending();
     setArgs({ status: 'checking', results: resultsFor() });
-    setTimeout(() => setArgs({ status: 'settled', results: resultsFor(...states) }), 800);
+    pending.current = setTimeout(
+      () => setArgs({ status: 'settled', results: resultsFor(...states) }),
+      800
+    );
+  };
+  const clear = () => {
+    cancelPending();
+    setArgs({ status: 'idle', results: resultsFor() });
   };
   return (
     <div className="flex flex-col gap-4">
@@ -154,7 +166,7 @@ const RunChecksDemo = () => {
         >
           Pick a passing fileset
         </Button>
-        <Button kind="tertiary" onClick={() => setArgs({ status: 'idle', results: resultsFor() })}>
+        <Button kind="tertiary" onClick={clear}>
           Clear
         </Button>
       </div>

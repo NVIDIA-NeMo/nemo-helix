@@ -34,6 +34,26 @@ describe('FilesetValidationChecks', () => {
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
   });
 
+  it('announces the outcome in the same status region once checking settles', () => {
+    const { rerender } = render(
+      <FilesetValidationChecks
+        status="checking"
+        results={[result('a', 'not-checked'), result('b', 'not-checked')]}
+      />
+    );
+    const region = screen.getByRole('status');
+
+    rerender(
+      <FilesetValidationChecks
+        status="settled"
+        results={[result('a', 'failed'), result('b', 'passed')]}
+      />
+    );
+
+    expect(screen.getByRole('status')).toBe(region);
+    expect(region).toHaveTextContent('Checks finished: 1 check passed, 1 check failed.');
+  });
+
   it('lists every rule as not checked yet, collapsed until opened', async () => {
     render(
       <FilesetValidationChecks

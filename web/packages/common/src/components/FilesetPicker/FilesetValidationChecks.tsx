@@ -134,19 +134,32 @@ export const FilesetValidationChecks: FC<FilesetValidationChecksProps> = ({ stat
     rows: results.filter((result) => getGroupId(result.state) === group.id),
   })).filter((group) => group.rows.length > 0);
 
+  const statusMessage =
+    status === 'checking'
+      ? 'Checking…'
+      : status === 'settled'
+        ? `Checks finished: ${groups.map(({ label, rows }) => countLabel(rows.length, label)).join(', ')}.`
+        : '';
+
   return (
     <div className="flex flex-col gap-2 rounded-lg bg-surface-sunken px-4 py-3">
       <Text kind="label/semibold/md" className="text-secondary">
         Validation checks
       </Text>
-      {status === 'checking' ? (
-        <div role="status" className="flex min-h-6 items-center gap-2">
+      {/* One live region for the component's whole life, so the outcome of a run is announced
+          as well as its start. The settled summary is for screen readers only; the tree shows it. */}
+      <div
+        role="status"
+        className={status === 'checking' ? 'flex min-h-6 items-center gap-2' : 'sr-only'}
+      >
+        {status === 'checking' && (
           <Hourglass size="16px" variant="fill" className="text-secondary" aria-hidden="true" />
-          <Text kind="label/regular/md" className="text-secondary">
-            Checking…
-          </Text>
-        </div>
-      ) : (
+        )}
+        <Text kind="label/regular/md" className="text-secondary">
+          {statusMessage}
+        </Text>
+      </div>
+      {status === 'checking' ? null : (
         <TreeNavRoot aria-label="Validation checks">
           <TreeNavList>
             {groups.map(({ id, label, icon: Icon, iconClass, rows }) => (
