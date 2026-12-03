@@ -81,9 +81,13 @@ class LocalStorageImpl(StorageImpl):
             raise RuntimeError(f"Path {path} is not a file in local storage")
 
     async def list_files(self, path: str | None = None) -> list[FileInfo]:
-        return [file async for file in self.iter_files(path)]
+        return [file async for file in self._iter_file_info(path, strict=False)]
 
     async def iter_files(self, path: str | None = None) -> AsyncIterator[FileInfo]:
+        async for file in self._iter_file_info(path, strict=True):
+            yield file
+
+    async def _iter_file_info(self, path: str | None, *, strict: bool) -> AsyncIterator[FileInfo]:
         # Resolve symlinks for consistent path comparison (e.g., /var -> /private/var on macOS)
         resolved_path = await self._path.resolve()
         full_path = resolved_path
@@ -98,6 +102,11 @@ class LocalStorageImpl(StorageImpl):
 
         async def _paths_to_traverse():
             yield full_path
+            if not strict:
+                # Keep the existing listing behavior when a directory cannot be scanned.
+                async for path_object in full_path.rglob("*"):
+                    yield path_object
+                return
             directories = os.walk(str(full_path), onerror=handle_walk_error)
             while (directory := await to_thread.run_sync(next, directories, None)) is not None:
                 root, _, files = directory

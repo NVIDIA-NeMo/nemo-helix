@@ -6,8 +6,7 @@ from collections import Counter
 import httpx
 import pytest
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from nhx.common.observability import tracing
-from nhx.common.observability.otel import settings
+from nhx.common.observability.middleware import OpenTelemetryRouteMiddleware, RequestLoggingMiddleware
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import Histogram, InMemoryMetricReader
@@ -17,7 +16,7 @@ from starlette.responses import Response, StreamingResponse
 
 
 @pytest.mark.asyncio
-async def test_otel_http_duration_uses_full_matched_route_for_each_outcome(monkeypatch, request: pytest.FixtureRequest):
+async def test_otel_http_duration_uses_full_matched_route_for_each_outcome(request: pytest.FixtureRequest):
     app = FastAPI()
     router = APIRouter()
 
@@ -53,15 +52,17 @@ async def test_otel_http_duration_uses_full_matched_route_for_each_outcome(monke
     tracer_provider = TracerProvider(sampler=ALWAYS_OFF, shutdown_on_exit=False)
     request.addfinalizer(meter_provider.shutdown)
     request.addfinalizer(tracer_provider.shutdown)
-    instrument_app = FastAPIInstrumentor.instrument_app
-
-    def instrument_with_local_providers(app, **kwargs):
-        instrument_app(app, meter_provider=meter_provider, tracer_provider=tracer_provider, **kwargs)
-
-    monkeypatch.setattr(FastAPIInstrumentor, "instrument_app", staticmethod(instrument_with_local_providers))
-    monkeypatch.setattr(settings, "otel_metrics_exporter", "none")
-    tracing.setup_fastapi_instrumentations(app)
+    # Use the production middleware order with providers local to this app.
+    app.add_middleware(RequestLoggingMiddleware)
+    FastAPIInstrumentor.instrument_app(
+        app,
+        meter_provider=meter_provider,
+        tracer_provider=tracer_provider,
+        excluded_urls="/health/live,/health/ready,/metrics",
+        exclude_spans=["receive", "send"],
+    )
     request.addfinalizer(lambda: FastAPIInstrumentor.uninstrument_app(app))
+    app.add_middleware(OpenTelemetryRouteMiddleware)
 
     agents = "/apis/agents/v2/workspaces/demo/deployments"
     models = "/apis/models/v2/workspaces/demo/deployments"
