@@ -130,6 +130,7 @@ const mockHelix = ({
   const filesets: { storage?: unknown }[] = [];
   const deleted: string[] = [];
   const deployments: { agent?: string; deployment_mode?: string }[] = [];
+  const providerLookups: string[] = [];
 
   server.use(
     http.get(FILESET_URL, ({ params }) =>
@@ -174,12 +175,13 @@ const mockHelix = ({
     http.get(MODEL_URL, ({ params }) =>
       HttpResponse.json({ ...params, model_providers: [`${params['workspace']}/build`] })
     ),
-    http.get(PROVIDER_URL, ({ params }) =>
-      HttpResponse.json({ ...params, status: providerStatus, status_message: 'bad key' })
-    )
+    http.get(PROVIDER_URL, ({ params }) => {
+      providerLookups.push(`${params['workspace']}/${params['name']}`);
+      return HttpResponse.json({ ...params, status: providerStatus, status_message: 'bad key' });
+    })
   );
 
-  return { uploaded, created, filesets, deleted, deployments };
+  return { uploaded, created, filesets, deleted, deployments, providerLookups };
 };
 
 const AgentDetailStub = () => {
@@ -558,7 +560,7 @@ describe('NewAgentModal model availability', () => {
   });
 
   it('does not warn when the chosen model is served', async () => {
-    mockHelix();
+    const { providerLookups } = mockHelix();
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
@@ -568,6 +570,8 @@ describe('NewAgentModal model availability', () => {
       target: { value: `${workspace}/fine` },
     });
 
+    // Register does not wait on the lookups, so wait for the last one before checking.
+    await waitFor(() => expect(providerLookups).toContain(`${workspace}/build`));
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
     );

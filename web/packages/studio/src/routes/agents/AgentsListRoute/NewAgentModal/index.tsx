@@ -9,6 +9,7 @@ import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import type { AgentConfig } from '@nemo/common/src/utils/agents';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
+import { toSentence } from '@nemo/common/src/utils/formatters';
 import { hasModelProvider } from '@nemo/common/src/utils/models';
 import {
   getAgentsListAgentsQueryKey,
@@ -430,18 +431,21 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const awaitingModel = needsModel && !watchedDefaultModel;
 
   // A warning, never a block: the model may be created, or its provider recovered, after registering.
+  // Gated on open: a file read that settles after closing must not start lookups behind it.
   const pickedModel =
-    (onUploadTab || onGitHubTab) && needsModel ? watchedDefaultModel || undefined : undefined;
+    open && (onUploadTab || onGitHubTab) && needsModel
+      ? watchedDefaultModel || undefined
+      : undefined;
   // A GitHub agent.yaml is only read on submit, so only an upload's own models can be checked here.
   const configToCheck = useMemo((): AgentConfig | undefined => {
-    if (!onUploadTab || !uploadConfig) return undefined;
+    if (!open || !onUploadTab || !uploadConfig) return undefined;
     if (!uploadNeedsModel) return uploadConfig as AgentConfig;
     return pickedModel ? (bindDefaultModel(uploadConfig, pickedModel) as AgentConfig) : undefined;
-  }, [onUploadTab, uploadConfig, uploadNeedsModel, pickedModel]);
+  }, [open, onUploadTab, uploadConfig, uploadNeedsModel, pickedModel]);
   const modelsStatus = useAgentModelsChatStatus(configToCheck, pickedModel ? [pickedModel] : []);
   const modelWarning =
     modelsStatus.status === 'disabled'
-      ? `${sentence(modelsStatus.reason ?? 'A model this agent uses is unavailable.')} The agent will fail until it is available, but you can still register it.`
+      ? `${toSentence(modelsStatus.reason ?? 'A model this agent uses is unavailable.')} The agent will fail until it is available, but you can still register it.`
       : modelsStatus.status === 'pending'
         ? "The provider serving this agent's model is still starting. The agent will fail until it is ready, but you can still register it."
         : undefined;
@@ -716,5 +720,3 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     </>
   );
 };
-
-const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
