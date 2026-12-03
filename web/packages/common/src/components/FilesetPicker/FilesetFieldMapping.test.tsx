@@ -158,7 +158,7 @@ describe('FilesetFieldMapping', () => {
       await openField(user, 'input');
       expect(openTooltips()).toHaveLength(0);
 
-      await user.hover(within(optionFor('input', 'prompt')).getByText('dataset.prompt'));
+      await user.hover(optionFor('input', 'prompt'));
 
       await expectOpenPreview('Row 1 · prompt', 'What is 2 + 2?');
     });
@@ -183,7 +183,7 @@ describe('FilesetFieldMapping', () => {
       const { user } = renderSection({ mapping: { input: 'prompt' } });
       expect(field('input')).toHaveAttribute('aria-expanded', 'false');
 
-      await user.hover(within(field('input')).getByText('dataset.prompt'));
+      await user.hover(field('input'));
 
       await expectOpenPreview('Row 1 · prompt', 'What is 2 + 2?');
     });

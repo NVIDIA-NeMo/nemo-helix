@@ -47,6 +47,19 @@ const ColumnPreview: FC<{ rows: readonly SampleRow[] | undefined; column: string
   );
 };
 
+/** A key path such as `dataset.prompt`: the parent keys muted, the final key at full strength. */
+const KeyPath: FC<{ path: string }> = ({ path }) => {
+  const keys = path.split('.');
+  const last = keys.pop();
+  return (
+    // One name for assistive tech, so the split styling does not read as separate words.
+    <span aria-label={path}>
+      {keys.length > 0 ? <span className="text-subtle">{`${keys.join('.')}.`}</span> : null}
+      {last}
+    </span>
+  );
+};
+
 type FieldProps = Omit<
   FilesetFieldMappingProps,
   'active' | 'title' | 'helpText' | 'requiredColumns' | 'mapping'
@@ -63,6 +76,8 @@ const MappingField: FC<FieldProps> = ({
   const [open, setOpen] = useState(false);
   // The option the pointer or keyboard is on, whose preview shows.
   const [previewed, setPreviewed] = useState<string | null>(null);
+  // Whether the pointer or focus is on the closed field, whose preview shows only while closed.
+  const [fieldHovered, setFieldHovered] = useState(false);
 
   const items =
     columns.length > 0
@@ -70,11 +85,15 @@ const MappingField: FC<FieldProps> = ({
           value: column,
           children: (
             <Tooltip
-              side="right"
+              side="bottom"
+              // The preview must never catch the pointer, or it blocks moving down the menu.
+              className="pointer-events-none"
               open={previewed === column}
               slotContent={<ColumnPreview rows={rows} column={column} />}
             >
-              <span>{`dataset.${column}`}</span>
+              <span>
+                <KeyPath path={`dataset.${column}`} />
+              </span>
             </Tooltip>
           ),
           attributes: {
@@ -109,7 +128,8 @@ const MappingField: FC<FieldProps> = ({
       }
     >
       <Tooltip
-        disabled={open || !sourceColumn}
+        open={fieldHovered && !open && !!sourceColumn}
+        onOpenChange={setFieldHovered}
         slotContent={sourceColumn && <ColumnPreview rows={rows} column={sourceColumn} />}
       >
         <Select
