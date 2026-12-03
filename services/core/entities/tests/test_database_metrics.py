@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 from nhx.common.api.filter import ComparisonOperation, FilterOperator
 from nhx.common.config.base import DatabaseConfig
+from nhx.common.entities import ALL_WORKSPACES
 from nhx.core.entities.app import database
 from nhx.core.entities.app.repository.sqlalchemy.base import Base
 from nhx.core.entities.app.repository.sqlalchemy.entity import SQLAlchemyEntityRepository
+from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity, DBWorkspace
 from nhx.core.entities.app.repository.sqlalchemy.workspace import SQLAlchemyWorkspaceRepository
 from nhx.core.entities.config import EntitiesConfig
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
@@ -19,7 +21,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
-from sqlalchemy import column, literal, select, table
+from sqlalchemy import column, func, insert, literal, select, table
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext import asyncio as sqlalchemy_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -181,6 +183,114 @@ async def test_repository_queries_record_stable_summaries(tmp_path: Path, metric
 
 
 @pytest.mark.asyncio
+async def test_summarizes_unannotated_lookups(tmp_path: Path, metric_reader: InMemoryMetricReader) -> None:
+    engine = database.create_async_engine_for_entities(_config(tmp_path / "entities.db"))
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+            await connection.execute(insert(DBWorkspace).values(id="example-id", name="example-workspace"))
+
+        by_id = select(DBEntity).where(DBEntity.id == "example-id")
+        by_name = select(DBEntity).where(
+            DBEntity.workspace == "example-workspace",
+            DBEntity.entity_type == "example-type",
+            DBEntity.name == "example-name",
+        )
+        sessions = async_sessionmaker(engine)
+        async with sessions() as session:
+            await session.execute(by_id)
+            await session.execute(by_name.where(DBEntity.parent.is_(None)))
+            await session.execute(by_name.where(DBEntity.parent == "example-parent"))
+            await session.execute(by_id.limit(1))
+            await session.execute(by_name.where(DBEntity.parent.is_not(None)))
+            workspace = await session.scalar(select(DBWorkspace).where(DBWorkspace.name == "example-workspace"))
+            assert workspace is not None and workspace.id == "example-id"
+
+        points = {
+            tuple(sorted(point.attributes.items())): point.count
+            for point in _operation_duration(metric_reader).data_points
+            if point.attributes and point.attributes.get("db.operation.name") == "SELECT"
+        }
+        assert points == {
+            (
+                ("db.operation.name", "SELECT"),
+                ("db.query.summary", "SELECT entities by ID"),
+                ("db.system.name", "sqlite"),
+            ): 1,
+            (
+                ("db.operation.name", "SELECT"),
+                ("db.query.summary", "SELECT entities by name"),
+                ("db.system.name", "sqlite"),
+            ): 2,
+            (
+                ("db.operation.name", "SELECT"),
+                ("db.query.summary", "SELECT workspaces by name"),
+                ("db.system.name", "sqlite"),
+            ): 1,
+            (("db.operation.name", "SELECT"), ("db.system.name", "sqlite")): 2,
+        }
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_summarizes_filtered_and_unfiltered_grouped_counts(
+    tmp_path: Path, metric_reader: InMemoryMetricReader
+) -> None:
+    engine = database.create_async_engine_for_entities(_config(tmp_path / "entities.db"))
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        sessions = async_sessionmaker(engine)
+        entities = SQLAlchemyEntityRepository(sessions)
+        workspaces = SQLAlchemyWorkspaceRepository(sessions)
+        await workspaces.create_workspace(name="first-workspace")
+        await workspaces.create_workspace(name="second-workspace")
+        for workspace, name, state in (
+            ("first-workspace", "included", "active"),
+            ("first-workspace", "excluded", "inactive"),
+            ("second-workspace", "included-other", "active"),
+        ):
+            await entities.create_entity(
+                workspace=workspace,
+                entity_type="example",
+                name=name,
+                data={"state": state, "category": "shared"},
+            )
+
+        filtered = await entities.count_entities_by(
+            workspace="first-workspace",
+            entity_type="example",
+            group_by="data.state",
+            filter_op=ComparisonOperation(field="name", operator=FilterOperator.STARTS_WITH, value="included"),
+        )
+        unfiltered = await entities.count_entities_by(
+            workspace=ALL_WORKSPACES, entity_type="example", group_by="data.category"
+        )
+        assert filtered == {"active": 1}
+        assert unfiltered == {"shared": 3}
+
+        async with sessions() as session:
+            result = await session.execute(select(DBEntity.name, func.count()).group_by(DBEntity.name))
+            assert dict(result.tuples().all()) == {"included": 1, "excluded": 1, "included-other": 1}
+
+        (point,) = (
+            point
+            for point in _operation_duration(metric_reader).data_points
+            if point.attributes and point.attributes.get("db.query.summary") == "SELECT entities grouped count"
+        )
+        assert point.count == 2
+        assert point.attributes == {
+            "db.operation.name": "SELECT",
+            "db.query.summary": "SELECT entities grouped count",
+            "db.system.name": "sqlite",
+        }
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_filtered_pages_preserve_totals_and_label_the_count_and_page_separately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metric_reader: InMemoryMetricReader
 ) -> None:
@@ -212,17 +322,18 @@ async def test_filtered_pages_preserve_totals_and_label_the_count_and_page_separ
         assert ([entity.name for entity in entity_page], entity_total) == (["match-b"], 3)
         assert ([workspace.name for workspace in workspace_page], workspace_total) == (["match-b"], 3)
 
-        points = {
-            point.attributes["db.query.summary"]: (point.count, point.sum)
-            for point in _operation_duration(metric_reader).data_points
-            if point.attributes and "db.query.summary" in point.attributes
-        }
-        assert points == {
+        expected = {
             "SELECT entities count": (1, 0.125),
             "SELECT entities page": (1, 0.25),
             "SELECT workspaces count": (1, 0.5),
             "SELECT workspaces page": (1, 1.0),
         }
+        points = {
+            point.attributes["db.query.summary"]: (point.count, point.sum)
+            for point in _operation_duration(metric_reader).data_points
+            if point.attributes and point.attributes.get("db.query.summary") in expected
+        }
+        assert points == expected
     finally:
         await engine.dispose()
 
