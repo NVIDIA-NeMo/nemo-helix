@@ -32,6 +32,7 @@ from nemo_evals.taskset_runs.controller import (
 from nemo_evals.taskset_runs.entities import (
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -2671,25 +2672,31 @@ async def test_a_shutdown_stores_no_snapshot_and_the_next_process_does(entity_st
     assert (await stored_progress(harness, run)).members == {MemberPhase.REGISTERED: 2}
 
 
-async def test_a_cycle_adds_one_run_write_per_run_whose_members_changed(make_harness, harbor_plan, jobs, run_writes):
-    """The controller's added cost, for 20 open runs: one snapshot write per changed run per cycle, none otherwise,
-    and no member read beyond the one list per run it already makes."""
+@pytest.mark.parametrize("open_runs", [20, 100])
+async def test_a_cycle_adds_one_run_write_per_run_whose_members_changed(
+    make_harness, harbor_plan, jobs, run_writes, open_runs
+):
+    """The controller's added cost for a page of open runs: one snapshot write per changed run per cycle, none
+    otherwise, and no member read beyond the one list per run it already makes."""
     harness = make_harness(max_cluster_concurrent_jobs=1000)
-    runs = [await harness.submit(sized(harbor_plan, 5), name=f"run-{n:02d}") for n in range(20)]
+    runs = [await harness.submit(sized(harbor_plan, 5), name=f"run-{n:03d}") for n in range(open_runs)]
     member_lists = AsyncMock(wraps=harness.store.list_all_members)
     harness.store.list_all_members = member_lists
 
     first = await harness.cycle()
-    assert first.progress_writes == 20 and member_lists.await_count == 20
-    assert len(run_writes) == 40  # each run's start, then its snapshot
+    assert first.progress_writes == open_runs and member_lists.await_count == open_runs
+    # Each run's start, which it made before and now carries its queued tasks, then its one snapshot write.
+    assert len(run_writes) == 2 * open_runs
 
     idle = await harness.cycle()
-    assert idle.progress_writes == 0 and len(run_writes) == 40 and member_lists.await_count == 40
+    assert idle.progress_writes == 0 and len(run_writes) == 2 * open_runs
+    assert member_lists.await_count == 2 * open_runs
 
     for run in runs[:3]:
         jobs.finish(task(run, 0), "active")
     changed = await harness.cycle()
-    assert changed.progress_writes == 3 and len(run_writes) == 43 and member_lists.await_count == 60
+    assert changed.progress_writes == 3 and len(run_writes) == 2 * open_runs + 3
+    assert member_lists.await_count == 3 * open_runs
     for run in runs:
         await stored_progress(harness, run)
 
@@ -3121,3 +3128,114 @@ async def test_a_start_whose_reply_was_lost_keeps_its_snapshot_and_refuses_the_l
     monkeypatch.setattr(store, "start", real)
     await harness.cycle()
     assert (await stored_progress(harness, run)).members == {MemberPhase.REGISTERED: 2}
+
+
+# ---- the controller's cycle record -------------------------------------------------------------------------
+
+
+async def test_every_finished_cycle_records_itself_with_one_write(
+    harness, harbor_plan, jobs, entity_store, monkeypatch
+):
+    """One write a cycle for the whole controller, whatever the number of runs or changes, and one read ever."""
+    writes: list[TasksetRunControllerEntity] = []
+    reads = 0
+    create, update, get = entity_store.create, entity_store.update, entity_store.get
+
+    async def counted_create(entity):
+        if isinstance(entity, TasksetRunControllerEntity):
+            writes.append(entity.model_copy(deep=True))
+        return await create(entity)
+
+    async def counted_update(entity, **kwargs):
+        if isinstance(entity, TasksetRunControllerEntity):
+            writes.append(entity.model_copy(deep=True))
+        return await update(entity, **kwargs)
+
+    async def counted_get(entity_type, *args, **kwargs):
+        nonlocal reads
+        reads += entity_type is TasksetRunControllerEntity
+        return await get(entity_type, *args, **kwargs)
+
+    monkeypatch.setattr(entity_store, "create", counted_create)
+    monkeypatch.setattr(entity_store, "update", counted_update)
+    monkeypatch.setattr(entity_store, "get", counted_get)
+
+    await harness.cycle()  # no runs at all
+    assert [(w.cycle_started_at, w.cycle_finished_at, w.interval_seconds) for w in writes] == [(T0, T0, 20.0)]
+
+    for n in range(20):
+        await harness.submit(harbor_plan, name=f"run-{n:02d}")
+    await harness.cycle()  # 20 runs start
+    await harness.cycle()  # nothing changes
+    jobs.finish("run-00-task-0", "active")
+    await harness.cycle()  # one run changes
+
+    assert len(writes) == 4 and reads == 1
+    assert [w.cycle_finished_at for w in writes] == [T0 + n * CYCLE for n in range(4)]
+    stored = await harness.store.find_controller()
+    assert stored is not None and stored.cycle_finished_at == T0 + 3 * CYCLE
+
+
+async def test_a_cycle_that_cant_list_its_runs_records_nothing(harness, harbor_plan, monkeypatch):
+    """A controller that can't read its runs must look stopped: its last record stays as it was."""
+    await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    monkeypatch.setattr(harness.store, "list_open_runs", AsyncMock(side_effect=RuntimeError("Entity Store is down")))
+
+    await harness.cycle()
+    await harness.cycle()
+
+    stored = await harness.store.find_controller()
+    assert stored is not None and stored.cycle_finished_at == T0
+
+
+@pytest.mark.parametrize("stops_after", [0, 2])
+async def test_a_cycle_cut_short_by_a_shutdown_records_nothing(entity_store, store, jobs, harbor_plan, stops_after):
+    """Cut short while settling, or after it: either way the cycle didn't finish its snapshots."""
+    harness = Harness(entity_store, store, jobs, config())
+    await harness.submit(harbor_plan, name="run-a")
+    asked = 0
+
+    def stop_requested() -> bool:
+        nonlocal asked
+        asked += 1
+        return asked > stops_after
+
+    harness.reconciler._stop_requested = stop_requested
+    await harness.cycle()
+
+    assert await store.find_controller() is None
+
+
+async def test_a_failed_cycle_record_never_fails_the_cycle_and_the_next_one_writes_it(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    run = await harness.submit(harbor_plan, name="run-a")
+    real = store.record_cycle
+    monkeypatch.setattr(store, "record_cycle", AsyncMock(side_effect=RuntimeError("Entity Store is down")))
+
+    report = await harness.cycle()
+
+    assert report.created == 2 and report.progress_writes == 1  # the cycle did all its work
+    assert await store.find_controller() is None
+    await stored_progress(harness, run)
+
+    monkeypatch.setattr(store, "record_cycle", real)
+    await harness.cycle()
+    stored = await store.find_controller()
+    assert stored is not None and stored.cycle_finished_at == T0 + CYCLE
+
+
+async def test_a_cycle_record_another_controller_wrote_is_read_again(harness, store, entity_store):
+    """Two controllers overlap during a restart. This one's write is refused once; it then reads the record
+    again and carries on, instead of losing every cycle."""
+    await harness.cycle()
+    theirs = await store.find_controller()
+    assert theirs is not None
+    await entity_store.update(theirs)  # the other controller's write: this one's copy is now old
+
+    await harness.cycle()  # refused, and only logged
+    assert (await store.find_controller()).cycle_finished_at == T0
+
+    await harness.cycle()
+    assert (await store.find_controller()).cycle_finished_at == T0 + 2 * CYCLE

@@ -17,6 +17,7 @@ from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.taskset_runs.entities import (
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -1255,3 +1256,38 @@ async def test_start_with_a_snapshot_loses_to_a_cancel_request(store, entity_sto
     stored = await store.find(run.workspace, run.name)
     assert stored.cancel_requested_at == acceptance.accepted_at
     assert (stored.phase, stored.progress) == (TasksetRunPhase.ACCEPTED, None)
+
+
+CYCLE_AT = datetime(2026, 12, 3, 12, tzinfo=UTC)
+
+
+async def test_the_controllers_cycle_record_is_created_once_then_updated(store, entity_store) -> None:
+    assert await store.find_controller() is None  # a platform no controller has run on
+
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+
+    assert (first.workspace, first.name) == ("system", "evals-taskset-runs")
+    later = CYCLE_AT + timedelta(seconds=20)
+    second = await store.record_cycle(first, started_at=later, finished_at=later, interval_seconds=20.0)
+    assert second.db_version == first.db_version + 1
+    stored = await store.find_controller()
+    assert stored is not None and (stored.cycle_finished_at, stored.interval_seconds) == (later, 20.0)
+    assert len([e for e in entity_store.entities.values() if isinstance(e, TasksetRunControllerEntity)]) == 1
+
+
+async def test_a_new_controller_process_updates_the_record_it_finds(store) -> None:
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+    later = CYCLE_AT + timedelta(minutes=5)
+
+    restarted = await store.record_cycle(None, started_at=later, finished_at=later, interval_seconds=15.0)
+
+    assert restarted.db_version == first.db_version + 1 and restarted.interval_seconds == 15.0
+
+
+async def test_a_cycle_record_write_from_a_stale_copy_is_refused(store) -> None:
+    """Two controllers overlap during a restart: the one holding the older copy loses and reads it again."""
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+    await store.record_cycle(first, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+
+    with pytest.raises(NemoEntityConflictError):
+        await store.record_cycle(first, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)

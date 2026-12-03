@@ -13,6 +13,7 @@ from nemo_evals.taskset_runs.entities import (
     TERMINAL_RUN_PHASES,
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -28,6 +29,7 @@ from nemo_evals.taskset_runs.specs import TasksetRunPlan
 from nemo_evals.taskset_runs.submission import resolve_deadlines
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY, RetryPolicy
 from nemo_helix_plugin.entities import EntityBase, EntityClient, EntityClientProtocol, ListResponse
 from nemo_helix_plugin.entities.base import EntityUpdateClientProtocol
@@ -144,6 +146,9 @@ class RunRequestConflict(RuntimeError):
         self.run_id = run_id
         super().__init__(f"run {run_id!r} already exists with a different request digest")
 
+
+CONTROLLER_RECORD = "evals-taskset-runs"
+"""Name of the run controller's one cycle record (``TasksetRunControllerEntity``), in the system workspace."""
 
 CANCEL_WRITE_ATTEMPTS = 3
 """Reads and versioned writes ``request_cancel`` tries before giving up to a concurrent writer."""
@@ -548,6 +553,52 @@ class TasksetRunStore:
         if run.phase in TERMINAL_RUN_PHASES or progress == run.progress:
             return run
         return await self._update_run(run.model_copy(update={"progress": progress}))
+
+    async def find_controller(self) -> TasksetRunControllerEntity | None:
+        """The run controller's cycle record; None until a controller has finished a cycle on this platform.
+
+        One read by name in the system workspace, so the store must act as the evals service.
+        """
+        client = cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client)
+        try:
+            return await client.get(TasksetRunControllerEntity, name=CONTROLLER_RECORD, workspace=SYSTEM_WORKSPACE)
+        except NemoEntityNotFoundError:
+            return None
+
+    async def record_cycle(
+        self,
+        known: TasksetRunControllerEntity | None,
+        *,
+        started_at: datetime,
+        finished_at: datetime,
+        interval_seconds: float,
+    ) -> TasksetRunControllerEntity:
+        """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
+
+        ``known`` is the record as this controller last wrote it; with None it is read first, and created when
+        the platform has none. Returns the record at its new version, to pass back next cycle.
+
+        Raises:
+            NemoEntityConflictError: Another controller wrote the record first (two overlap during a restart);
+                pass None next cycle to read it again.
+        """
+        known = known or await self.find_controller()
+        if known is None:
+            record = TasksetRunControllerEntity(
+                name=CONTROLLER_RECORD,
+                workspace=SYSTEM_WORKSPACE,
+                cycle_started_at=started_at,
+                cycle_finished_at=finished_at,
+                interval_seconds=interval_seconds,
+            )
+            return await cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client).create(record)
+        fields = {
+            "cycle_started_at": started_at,
+            "cycle_finished_at": finished_at,
+            "interval_seconds": interval_seconds,
+        }
+        client = cast(EntityUpdateClientProtocol[TasksetRunControllerEntity], self.entity_client)
+        return await client.update(known.model_copy(update=fields))
 
     async def start(
         self, run: TasksetRunEntity, *, now: datetime, progress: TasksetRunProgress | None = None

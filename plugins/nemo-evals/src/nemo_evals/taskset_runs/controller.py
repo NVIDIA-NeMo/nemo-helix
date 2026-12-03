@@ -21,6 +21,10 @@ is granted slots, or has creates to retry, gets it after the grant phase, so it 
 run's first slot writes its queued tasks with its start, and its final snapshot is written with its terminal
 phase, each in that one write.
 
+A snapshot is rewritten only when a count changes, so by itself it can't tell a quiet run from a controller that
+stopped. Each finished cycle therefore ends with one write for the whole controller, its cycle record
+(``TasksetRunControllerEntity``), which the API serves beside the runs.
+
 A task holds a slot from its create intent (``task_job`` written before the create) until its member settles,
 so timeouts and crashes never push the cluster over ``max_cluster_concurrent_jobs``. Jobs that refused to
 cancel at the finalization deadline, and intents settled without a Job read, stay counted in an in-memory set
@@ -70,6 +74,7 @@ from nemo_evals.taskset_runs.entities import (
     TERMINAL_RUN_PHASES,
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -519,6 +524,7 @@ class TasksetRunReconciler:
         self._read_one_by_one: set[str] = set()
         self._stuck_cursor: tuple[str, str] | None = None
         self._retry_last: tuple[str, int] | None = None  # (run id, task index) of the last retried create
+        self._cycle_record: TasksetRunControllerEntity | None = None  # as last written; None: read it first
 
     @property
     def grace(self) -> timedelta:
@@ -586,6 +592,8 @@ class TasksetRunReconciler:
             await self._hand_out(ordered, plan, report)
         # After the grants, so these snapshots count this cycle's create intents and registrations.
         report.progress_writes += await self._store_progress([s for s in ordered if s.run.id in granting])
+        if not self._stop_requested():
+            await self._record_cycle(now)
         self._report(report, ordered, stuck_by_creator, breaker, now, started, runs)
         return report
 
@@ -1215,6 +1223,25 @@ class TasksetRunReconciler:
             and (state.run.progress is not None or state.plan is not None)
         ]
         return sum(await asyncio.gather(*(write(state) for state in due)))
+
+    async def _record_cycle(self, started_at: datetime) -> None:
+        """Record that this cycle finished: the one write that says the controller is watching its runs.
+
+        Written after the snapshots, so a reader who sees it knows every open run's snapshot was brought up to
+        its members by then (bar a run whose own write failed, which the next cycle catches up). Not written
+        when the open runs couldn't be listed or a shutdown cut the cycle short: a controller that can't read
+        its runs must look stopped. A failure is only logged; it never fails the cycle.
+        """
+        try:
+            self._cycle_record = await self.store.record_cycle(
+                self._cycle_record,
+                started_at=started_at,
+                finished_at=self._clock(),
+                interval_seconds=self.config.interval_seconds,
+            )
+        except Exception as exc:
+            self._cycle_record = None  # read it again next cycle: another controller may have written it
+            logger.warning("Recording the run controller's finished cycle failed (%s); the next cycle records it", exc)
 
     def _report(
         self,

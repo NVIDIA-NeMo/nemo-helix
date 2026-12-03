@@ -1365,6 +1365,23 @@ def test_an_active_run_without_rows_shows_every_task_waiting(command):
     rows = [line.split() for line in result.output.splitlines() if line[:3].strip().isdigit()]
     assert [(r[1], r[2]) for r in rows] == [("greet", "waiting"), ("sum", "waiting"), ("sort", "waiting")]
     assert ("0/3 done" if command == "status" else "0/3 tasks with results") in result.output
+    if command == "status":  # the taskset names its tasks, but the controller has created none of their records
+        assert "progress  no tasks yet; the run controller creates them on its next pass" in result.output
+
+
+def test_status_of_an_open_run_with_task_rows_but_no_snapshot_says_it_is_coming():
+    """Its tasks exist, so "no tasks yet" would be wrong: the controller just hasn't stored the snapshot."""
+    result = invoke_on(results_platform(), "status")
+    assert result.exit_code == 0, result.output
+    assert "progress  unavailable: the run controller stores it on its next pass" in result.output
+
+
+def test_status_of_an_ended_run_without_a_snapshot_says_none_was_stored():
+    """A run that ended before snapshots were stored never gets one; its task rows still show what happened."""
+    result = invoke_on(results_platform(run=RUN | {"phase": "completed", "result_state": "ready"}), "status")
+    assert result.exit_code == 0, result.output
+    assert "progress  unavailable: no progress snapshot was stored for this run" in result.output
+    assert "no tasks yet" not in result.output
 
 
 @pytest.mark.parametrize("command", ["status", "results"])

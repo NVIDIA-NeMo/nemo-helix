@@ -3,6 +3,7 @@
 
 """Stored run/status/task HTTP contracts, query validation and real authorization."""
 
+import asyncio
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -12,11 +13,13 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from nemo_evals.api.dependencies import get_service_run_store, get_taskset_run_service
+from nemo_evals.api.taskset_run_schemas import to_controller_status
 from nemo_evals.api.v2.taskset_runs import router
 from nemo_evals.service import EvaluatorPluginService
 from nemo_evals.taskset_runs.entities import (
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -442,11 +445,15 @@ def test_real_authorization_denies_missing_read_list_and_direct_service(tmp_path
         dependency_overrides={get_taskset_run_service: lambda: service},
     ) as ctx:
         for principal in ["no-run-permissions@example.com", "service:integration-test"]:
-            for suffix in ["", "/run-selected", "/run-selected/tasks", "/run-selected/tasks/0"]:
-                response = ctx.test_client.get(
-                    PATH.replace("/default/", "/private/") + suffix, headers={"X-NHX-Principal-Id": principal}
-                )
+            runs = PATH.replace("/default/", "/private/")
+            for path in [
+                runs + suffix for suffix in ["", "/run-selected", "/run-selected/tasks", "/run-selected/tasks/0"]
+            ]:
+                response = ctx.test_client.get(path, headers={"X-NHX-Principal-Id": principal})
                 assert response.status_code == 403, response.text
+            controller = runs.removesuffix("/runs") + "/run-controller"
+            response = ctx.test_client.get(controller, headers={"X-NHX-Principal-Id": principal})
+            assert response.status_code == 403, response.text
     get.assert_not_awaited()
     listing.assert_not_awaited()
 
@@ -863,16 +870,22 @@ async def test_polling_a_run_page_reads_one_run_list_however_many_members_or_vie
         members_by_run[run.id] = members
         await run_store.write_progress(run, build_progress(members))  # what the controller stores each cycle
 
+    async def polled(read):
+        """``viewers`` clients polling at once, ``polls`` times each; every answer, viewer by viewer."""
+
+        async def viewer():
+            return [await read() for _ in range(polls)]
+
+        return [answer for answers in await asyncio.gather(*(viewer() for _ in range(viewers))) for answer in answers]
+
     before = measure()
     started = time.perf_counter()
-    counted = [await read_progress_page_as_before(run_store) for _ in range(viewers * polls)]
+    counted = await polled(lambda: read_progress_page_as_before(run_store))
     before = replace(before, seconds=time.perf_counter() - started)  # a copy: the meter is reset below
 
     after = measure()
     started = time.perf_counter()
-    responses = [
-        await read_client.get(PATH, params={"progress": "true", "page_size": 100}) for _ in range(viewers * polls)
-    ]
+    responses = await polled(lambda: read_client.get(PATH, params={"progress": "true", "page_size": 100}))
     after.seconds = time.perf_counter() - started
 
     requests = viewers * polls
@@ -890,3 +903,97 @@ async def test_polling_a_run_page_reads_one_run_list_however_many_members_or_vie
         f"member_bytes={after.member_bytes} run_bytes={after.run_bytes} writes={after.writes} "
         f"seconds={after.seconds:.3f}"
     )
+
+
+# ---- the run controller's status ---------------------------------------------------------------------------
+
+CONTROLLER_PATH = "/apis/evals/v2/workspaces/default/agent-evaluate/run-controller"
+FINISHED_AT = datetime(2026, 10, 14, 12, 30, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def controller_clock(monkeypatch):
+    """Pin the route's clock; returns a setter."""
+
+    def at(when: datetime) -> None:
+        monkeypatch.setattr("nemo_evals.api.v2.taskset_runs.utc_now", lambda: when)
+
+    at(FINISHED_AT)
+    return at
+
+
+async def test_the_controller_status_is_stale_when_no_cycle_was_ever_recorded(read_client, controller_clock):
+    """A platform the controller never ran on: there is nothing to say progress is current."""
+    response = await read_client.get(CONTROLLER_PATH)
+    assert response.status_code == 200
+    assert response.json() == {"as_of": "2026-10-14T12:30:00Z", "stale": True}
+
+
+@pytest.mark.parametrize(
+    "seconds_since,stale",
+    [(0, False), (20, False), (60, False), (60.001, True), (3600, True)],
+)
+async def test_the_controller_status_turns_stale_three_intervals_after_its_last_cycle(
+    read_client, run_store, controller_clock, seconds_since, stale
+):
+    started = FINISHED_AT - timedelta(seconds=30)
+    await run_store.record_cycle(None, started_at=started, finished_at=FINISHED_AT, interval_seconds=20.0)
+    controller_clock(FINISHED_AT + timedelta(seconds=seconds_since))
+
+    response = await read_client.get(CONTROLLER_PATH)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body.pop("as_of").startswith("2026-10-14T1")
+    assert body == {
+        "cycle_started_at": "2026-10-14T12:29:30Z",
+        "cycle_finished_at": "2026-10-14T12:30:00Z",
+        "interval_seconds": 20.0,
+        "stale_after_seconds": 60.0,
+        "stale": stale,
+    }
+
+
+async def test_the_controller_status_uses_the_controllers_own_interval(read_client, run_store, controller_clock):
+    """The controller's configuration is read when it starts and may differ from the API's: its own is stored."""
+    await run_store.record_cycle(None, started_at=FINISHED_AT, finished_at=FINISHED_AT, interval_seconds=5.0)
+    controller_clock(FINISHED_AT + timedelta(seconds=16))
+    body = (await read_client.get(CONTROLLER_PATH)).json()
+    assert (body["stale_after_seconds"], body["stale"]) == (15.0, True)
+
+
+async def test_the_controller_status_is_one_record_read(
+    read_client, run_store, seed_run, entity_store, controller_clock, monkeypatch
+):
+    """It costs one get and lists nothing, so polling it beside the run list adds no run or member read."""
+    await seed_run()
+    await run_store.record_cycle(None, started_at=FINISHED_AT, finished_at=FINISHED_AT, interval_seconds=20.0)
+    get = AsyncMock(wraps=entity_store.get)
+    list_ = AsyncMock(wraps=entity_store.list)
+    monkeypatch.setattr(entity_store, "get", get)
+    monkeypatch.setattr(entity_store, "list", list_)
+    monkeypatch.setattr(entity_store, "update", AsyncMock(side_effect=AssertionError("a read wrote")))
+
+    assert (await read_client.get(CONTROLLER_PATH)).json()["stale"] is False
+
+    assert get.await_count == 1
+    list_.assert_not_awaited()
+
+
+async def test_the_controller_status_hides_a_storage_failure(read_client, entity_store, controller_clock, monkeypatch):
+    monkeypatch.setattr(entity_store, "get", AsyncMock(side_effect=RuntimeError("private database failure")))
+    response = await read_client.get(CONTROLLER_PATH)
+    assert response.status_code == 500 and response.json() == {"detail": "Internal server error"}
+
+
+def test_a_cycle_record_read_back_without_a_timezone_is_judged_as_utc():
+    """The Entity Store may return its timestamps naive; the record's are UTC."""
+    record = TasksetRunControllerEntity(
+        name="evals-taskset-runs",
+        workspace="system",
+        cycle_started_at=FINISHED_AT.replace(tzinfo=None),
+        cycle_finished_at=FINISHED_AT.replace(tzinfo=None),
+        interval_seconds=20.0,
+    )
+    assert to_controller_status(record, now=FINISHED_AT + timedelta(seconds=30)).stale is False
+    assert to_controller_status(record, now=FINISHED_AT + timedelta(seconds=90)).stale is True

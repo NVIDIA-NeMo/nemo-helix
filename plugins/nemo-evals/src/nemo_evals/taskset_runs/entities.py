@@ -86,7 +86,13 @@ SETTLED_MEMBER_PHASES = frozenset(
 class TasksetRunProgress(BaseModel):
     """How far a run's tasks got: the controller's snapshot of its members, stored on the run."""
 
-    tasks: int = Field(description="Members created; the plan's task count from the controller's first cycle on.")
+    tasks: int = Field(
+        description=(
+            "Members created. On an open run this is the plan's task count: its first snapshot is taken only in "
+            "a cycle that read the plan and created every member. A run that ended on an unreadable plan counts "
+            "the members it had."
+        )
+    )
     members: dict[MemberPhase, int] = Field(
         description="Members by phase, settled phases included; a phase with no members is left out."
     )
@@ -125,8 +131,9 @@ class TasksetRunEntity(EntityBase):
     Named creation makes these bindings authoritative for later retries.
 
     The record starts accepted with a pending result. Controllers can update
-    execution phase, result state, cancellation time, and error independently,
-    while readers retrieve the original plan through its integrity-checked ref.
+    execution phase, result state, cancellation time, error, and the progress
+    snapshot independently, while readers retrieve the original plan through its
+    integrity-checked ref.
     Entity Store supplies inherited creator, parent, and version metadata.
     """
 
@@ -199,9 +206,11 @@ class TasksetRunEntity(EntityBase):
     progress: TasksetRunProgress | None = Field(
         default=None,
         description=(
-            "The controller's snapshot of the run's members, replaced at the end of a cycle that changed it and "
-            "written with the run's terminal phase. None until the controller's first cycle creates the members, "
-            "and on runs that ended before snapshots were stored."
+            "The controller's snapshot of the run's members, rewritten in a cycle that changed it: once the run "
+            "is settled, or after the cycle's task Job creates when the run takes part in them. Also written "
+            "with the run's first slot and with its terminal phase. None until a cycle that read the run's plan "
+            "has created its members, on a run that ended before any was created, and on runs that ended before "
+            "snapshots were stored."
         ),
     )
 
@@ -219,6 +228,25 @@ class TasksetRunEntity(EntityBase):
         """Set the creator's principal snapshot (in place); submit calls it once, before the run's create."""
         self._auth_context = auth_context
         return self
+
+
+class TasksetRunControllerEntity(EntityBase):
+    """The run controller's last finished cycle: one record for the whole platform, written once a cycle.
+
+    A run's progress snapshot is rewritten only when a count changes, so it can't show whether the controller is
+    still watching the run. This record can: every open run's snapshot was brought up to its members in the
+    cycle that finished at ``cycle_finished_at``. One write a cycle, whatever the number of runs.
+    """
+
+    __entity_type__: ClassVar[str] = "taskset_run_controller"
+
+    cycle_started_at: datetime = Field(description="When the controller's last finished cycle began.")
+    cycle_finished_at: datetime = Field(
+        description="When that cycle finished, after its progress snapshots were written."
+    )
+    interval_seconds: float = Field(
+        gt=0, description="The controller's own time between cycle starts; the API's configuration may differ."
+    )
 
 
 class TasksetRunMemberEntity(EntityBase):

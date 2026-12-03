@@ -776,6 +776,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller:
+    get:
+      tags:
+      - Evals Plugin Taskset Run Routes
+      summary: Get Taskset Run Controller Status
+      description: "Say whether the run controller is finishing cycles, so a client\
+        \ can tell current run progress from stale.\n\nA run's ``progress`` is rewritten\
+        \ only when one of its counts changes, so it can't show a controller that\n\
+        stopped. Poll this beside the run list: while ``stale`` is false, every open\
+        \ run's progress was current\nwith its tasks at ``cycle_finished_at``. One\
+        \ record read; it lists no run and no task.\n\nArgs:\n    workspace: Workspace\
+        \ whose runs the caller may list; the answer is the same for every workspace.\n\
+        \    store: Run store acting as the evals service, which owns the controller's\
+        \ record.\n\nReturns:\n    The controller's last finished cycle and whether\
+        \ it is recent enough, excluding null optionals.\n\nRaises:\n    HTTPException:\
+        \ Permission denied (403), or an unexpected storage failure (sanitized 500)."
+      operationId: get_taskset_run_controller_apis_evals_v2_workspaces__workspace__agent_evaluate_run_controller_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TasksetRunControllerStatus'
+        '403':
+          description: Caller lacks permission to read run resources.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/evals/v2/workspaces/{workspace}/agent-evaluate/runs:
     post:
       tags:
@@ -9720,6 +9759,63 @@ components:
         \ resolve to, even if the\nsubmitted member names were identical. A **pinned**\
         \ ref is fixed against that too, and is what an\nevaluation needs to stay\
         \ comparable across a ``replace``."
+    TasksetRunControllerStatus:
+      properties:
+        cycle_started_at:
+          title: Cycle Started At
+          description: When the controller's last finished cycle began; None when
+            none was recorded.
+          type: string
+          format: date-time
+        cycle_finished_at:
+          title: Cycle Finished At
+          description: When the controller last finished a cycle, after writing its
+            progress snapshots; None when none was recorded. Open runs' progress was
+            current with their tasks then.
+          type: string
+          format: date-time
+        interval_seconds:
+          title: Interval Seconds
+          description: The controller's time between cycle starts, as it reported
+            it.
+          type: number
+        stale_after_seconds:
+          title: Stale After Seconds
+          description: 'How long after cycle_finished_at open runs'' progress counts
+            as possibly stale: 3 intervals.'
+          type: number
+        as_of:
+          type: string
+          format: date-time
+          title: As Of
+          description: The server's time for this answer; compare it with cycle_finished_at.
+        stale:
+          type: boolean
+          title: Stale
+          description: 'True when no cycle finished within stale_after_seconds of
+            as_of, or none was ever recorded: the controller is stopped, starting,
+            or stuck in a cycle, so open runs'' progress may be behind their tasks.
+            False: it was current at cycle_finished_at.'
+      additionalProperties: false
+      type: object
+      required:
+      - as_of
+      - stale
+      title: TasksetRunControllerStatus
+      description: 'Whether the run controller is finishing cycles, to tell an open
+        run''s current progress from stale progress.
+
+
+        A run''s ``progress`` changes only when one of its counts does, so unchanged
+        counts, or an old
+
+        ``progress.changed_at``, say nothing about the controller. This does: every
+        open run''s progress was brought
+
+        up to its tasks in the cycle that finished at ``cycle_finished_at``. A run
+        that has ended needs none of
+
+        this: its progress is final.'
     TasksetRunDryRunResponse:
       properties:
         taskset:
@@ -9855,8 +9951,10 @@ components:
         tasks:
           type: integer
           title: Tasks
-          description: Members created; the plan's task count from the controller's
-            first cycle on.
+          description: 'Members created. On an open run this is the plan''s task count:
+            its first snapshot is taken only in a cycle that read the plan and created
+            every member. A run that ended on an unreadable plan counts the members
+            it had.'
         members:
           additionalProperties:
             type: integer
@@ -9996,14 +10094,20 @@ components:
           - $ref: '#/components/schemas/TasksetRunProgress'
           description: 'The run controller''s stored count of the run''s tasks, returned
             by a GET of this run and by run lists that ask for it; reading it counts
-            nothing. The controller replaces it at the end of each cycle that changed
-            a task (a create intent, a registration, a Job status, trial counts, a
-            settle), so while the run is open it is at most one controller cycle behind
-            its tasks, and it writes the final counts together with the run''s terminal
-            phase. Its changed_at says when the counts last changed, not whether the
-            controller is running. None means no snapshot, not zero progress: a run
-            the controller hasn''t picked up yet, or one that ended before snapshots
-            were stored. Also None in other run lists and in submit and cancel responses.'
+            nothing. The controller rewrites it in each cycle that changed one of
+            the run''s tasks (a create intent, a registration, a Job status, trial
+            counts, a settle): as soon as it has settled the run when the run gets
+            no new task Job that cycle, after the cycle''s task Job creates when it
+            does. It also writes it with the run''s first slot and, as the final counts,
+            with the run''s terminal phase. A change in a task Job is seen by the
+            next cycle, so the counts are up to one controller interval behind the
+            Job, plus the time of that cycle''s creates for a run being given slots;
+            a write that fails is made again in the next cycle. Its changed_at says
+            when the counts last changed, not whether the controller is running: GET
+            .../agent-evaluate/run-controller says that. None means no snapshot, not
+            zero progress: a run the controller hasn''t picked up yet, one that ended
+            before snapshots were stored, or one that ended before any of its tasks
+            was created. Also None in other run lists and in submit and cancel responses.'
       additionalProperties: false
       type: object
       required:
@@ -10125,14 +10229,20 @@ components:
           - $ref: '#/components/schemas/TasksetRunProgress'
           description: 'The run controller''s stored count of the run''s tasks, returned
             by a GET of this run and by run lists that ask for it; reading it counts
-            nothing. The controller replaces it at the end of each cycle that changed
-            a task (a create intent, a registration, a Job status, trial counts, a
-            settle), so while the run is open it is at most one controller cycle behind
-            its tasks, and it writes the final counts together with the run''s terminal
-            phase. Its changed_at says when the counts last changed, not whether the
-            controller is running. None means no snapshot, not zero progress: a run
-            the controller hasn''t picked up yet, or one that ended before snapshots
-            were stored. Also None in other run lists and in submit and cancel responses.'
+            nothing. The controller rewrites it in each cycle that changed one of
+            the run''s tasks (a create intent, a registration, a Job status, trial
+            counts, a settle): as soon as it has settled the run when the run gets
+            no new task Job that cycle, after the cycle''s task Job creates when it
+            does. It also writes it with the run''s first slot and, as the final counts,
+            with the run''s terminal phase. A change in a task Job is seen by the
+            next cycle, so the counts are up to one controller interval behind the
+            Job, plus the time of that cycle''s creates for a run being given slots;
+            a write that fails is made again in the next cycle. Its changed_at says
+            when the counts last changed, not whether the controller is running: GET
+            .../agent-evaluate/run-controller says that. None means no snapshot, not
+            zero progress: a run the controller hasn''t picked up yet, one that ended
+            before snapshots were stored, or one that ended before any of its tasks
+            was created. Also None in other run lists and in submit and cancel responses.'
         warnings:
           items:
             type: string

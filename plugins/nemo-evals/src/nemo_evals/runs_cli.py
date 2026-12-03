@@ -1147,13 +1147,15 @@ def _status_table(
     """The status screen; ``workspace_flag`` (see ``_workspace_flag``) completes its printed commands."""
     phase, result = _text(run.phase), _text(run.result_state)
     queue = _queue_line(run, now)
+    # A task named from the pinned taskset has no row until the controller creates its record.
+    has_rows = any(t.task is not None for t in tasks)
     lines = [
         f"Run {run.run_id}",
         f"  taskset   {_short_ref(run.taskset_ref)}",
         f"  accepted  {_clock(run.accepted_at)}",
         *([queue] if queue else []),
         f"  status    {_run_state(run, bundle)} (phase {phase}, result {result})",
-        f"  progress  {_progress_line(run.progress, ended=run.phase in _RUN_TERMINAL, has_tasks=bool(tasks))}",
+        f"  progress  {_progress_line(run.progress, ended=run.phase in _RUN_TERMINAL, has_tasks=has_rows)}",
     ]
     if bundle is not None:
         lines.append(f"  bundle    {bundle.job} (attempt {bundle.attempt} of {MAX_BUNDLE_ATTEMPTS}): {bundle.status}")
@@ -1382,7 +1384,9 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
         taskset_runs = Evaluator.from_client(client).taskset_runs
         try:
             while True:
-                run = taskset_runs.retrieve(run_id, workspace=workspace)  # once per refresh: header and rows agree
+                # Once per refresh. The rows are read now; the progress line is the controller's last snapshot,
+                # so it can be up to a cycle behind them.
+                run = taskset_runs.retrieve(run_id, workspace=workspace)
                 tasks = list(taskset_runs.iter_tasks(run))
                 bundle = newest_bundle_job(client, run_id, workspace=workspace)
                 if output_json:

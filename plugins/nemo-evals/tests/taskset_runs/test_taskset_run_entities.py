@@ -14,6 +14,7 @@ from nemo_evals.taskset_runs.entities import (
     TERMINAL_RUN_PHASES,
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -126,7 +127,15 @@ def test_record_defaults_and_json_roundtrip() -> None:
         error="failure",
     )
     assert member.__entity_type__ == "taskset_run_member"
-    for entity in (run, member):
+    controller = TasksetRunControllerEntity(
+        name="evals-taskset-runs",
+        workspace="system",
+        cycle_started_at=NOW,
+        cycle_finished_at=NOW,
+        interval_seconds=20.0,
+    )
+    assert controller.__entity_type__ == "taskset_run_controller"
+    for entity in (run, member, controller):
         data = json.loads(
             json.dumps(entity.model_dump(exclude=entity.__base_fields__, exclude_computed_fields=True, mode="json"))
         )

@@ -20,12 +20,14 @@ from nemo_evals.api.service.taskset_run_service import (
     utc_now,
 )
 from nemo_evals.api.taskset_run_schemas import (
+    TasksetRunControllerStatus,
     TasksetRunDryRunResponse,
     TasksetRunInput,
     TasksetRunStatus,
     TasksetRunSubmitResponse,
     TasksetRunTask,
     TasksetRunTaskDetail,
+    to_controller_status,
     to_status,
 )
 from nemo_evals.authz import scope
@@ -344,6 +346,42 @@ async def get_taskset_run(
     if result is None:
         raise HTTPException(status_code=404, detail="Taskset run not found")
     return result
+
+
+@router.get(
+    "/agent-evaluate/run-controller",
+    summary="Get Taskset Run Controller Status",
+    response_model=TasksetRunControllerStatus,
+    response_model_exclude_none=True,
+    responses={403: {"description": "Caller lacks permission to read run resources."}},
+)
+@scope.read
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[TasksetRunPerms.LIST])
+async def get_taskset_run_controller(
+    workspace: str,
+    store: TasksetRunStore = Depends(get_service_run_store),
+) -> TasksetRunControllerStatus:
+    """Say whether the run controller is finishing cycles, so a client can tell current run progress from stale.
+
+    A run's ``progress`` is rewritten only when one of its counts changes, so it can't show a controller that
+    stopped. Poll this beside the run list: while ``stale`` is false, every open run's progress was current
+    with its tasks at ``cycle_finished_at``. One record read; it lists no run and no task.
+
+    Args:
+        workspace: Workspace whose runs the caller may list; the answer is the same for every workspace.
+        store: Run store acting as the evals service, which owns the controller's record.
+
+    Returns:
+        The controller's last finished cycle and whether it is recent enough, excluding null optionals.
+
+    Raises:
+        HTTPException: Permission denied (403), or an unexpected storage failure (sanitized 500).
+    """
+    try:
+        return to_controller_status(await store.find_controller(), now=utc_now())
+    except Exception:
+        logger.exception("Failed to read the taskset run controller's status for %s", sanitize_for_log(workspace))
+        raise HTTPException(status_code=500, detail="Internal server error") from None
 
 
 @router.post(
