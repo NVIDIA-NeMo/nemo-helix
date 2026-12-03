@@ -12,6 +12,7 @@ from typing import ClassVar, Literal
 from nemo_builder_plugin.entities import ImageRuntimeConfig
 from nemo_builder_plugin.identity import PLATFORM_PATTERN, ImageIdentityError, normalize_registry, platform_name
 from nemo_evals.content_hash import DIGEST_LENGTH, DIGEST_PATTERN
+from nemo_evals.entities import NAME_PATTERN
 from nemo_helix_plugin.entities import EntityBase
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
@@ -21,6 +22,10 @@ BuildImageSource = Literal["dockerfile", "prebuilt"]
 
 TERMINAL_BUILD_STATUSES: frozenset[BuildStatus] = frozenset({"ready", "failed"})
 TERMINAL_IMAGE_STATUSES: frozenset[ImageStatus] = frozenset({"ready", "failed"})
+
+_NAME = NAME_PATTERN.removeprefix("^").removesuffix("$")
+QUALIFIED_TASK_PATTERN = rf"^{_NAME}/{_NAME}$"
+ATTEMPT_PATTERN = r"^[1-9][0-9]*$"
 
 TASK_IMAGE_BUILD_JOB_SOURCE = "nemo-evals.task-image-build"
 _BUILD_NAME_PREFIX = "build."
@@ -190,7 +195,7 @@ class ImageBuild(BaseModel):
 class ImageBuildSummary(BaseModel):
     """Where one build stands, without its images."""
 
-    id: str = Field(description="The build's attempt number for its task revision.")
+    id: str = Field(pattern=ATTEMPT_PATTERN, description="The build's attempt number for its task revision.")
     status: BuildStatus
     error: str | None = None
 
@@ -201,8 +206,13 @@ MemberUnavailable = Literal["forbidden", "missing"]
 class TasksetMemberImageBuild(BaseModel):
     """The newest image build of one taskset member, for the deployment's default platform."""
 
-    task: str = Field(description="`<workspace>/<name>` of the member task.")
-    revision: str = Field(description="Digest of the member's task revision.")
+    task: str = Field(pattern=QUALIFIED_TASK_PATTERN, description="`<workspace>/<name>` of the member task.")
+    revision: str = Field(
+        min_length=DIGEST_LENGTH,
+        max_length=DIGEST_LENGTH,
+        pattern=DIGEST_PATTERN,
+        description="Content digest of the member's task revision.",
+    )
     build: ImageBuildSummary | None = Field(
         default=None,
         description=(

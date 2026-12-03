@@ -360,7 +360,7 @@ class TaskImageBuildSummary(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    id: str
+    id: str = Field(pattern=r"^[1-9][0-9]*$")
     status: str
     error: str | None = None
 
@@ -370,8 +370,8 @@ class TasksetMemberImageBuild(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    task: str
-    revision: str
+    task: str = Field(pattern=r"^[\w\-\.]+/[\w\-\.]+$")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     build: TaskImageBuildSummary | None = None
     unavailable: str | None = Field(default=None, description="`forbidden` or `missing` when `build` can't be read.")
 

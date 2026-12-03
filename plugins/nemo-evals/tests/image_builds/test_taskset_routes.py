@@ -18,10 +18,18 @@ from nemo_evals.api.service.task_service import TaskService
 from nemo_evals.api.service.taskset_service import TasksetService
 from nemo_evals.api.v2 import image_builds as image_builds_routes
 from nemo_evals.entities import TaskEntity
-from nemo_evals.image_builds.models import BuildStatus, TaskImageBuildEntity, build_entity_name, build_job_name
+from nemo_evals.image_builds.models import (
+    BuildStatus,
+    TaskImageBuildEntity,
+    TasksetMemberImageBuild,
+    build_entity_name,
+    build_job_name,
+)
 from nemo_evals.image_builds.service import ImageBuildService
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.dependencies import get_request_authorizer
+from nemo_helix_plugin.evals.types import TasksetMemberImageBuild as ClientTasksetMemberImageBuild
+from pydantic import ValidationError
 
 _BUILDS = "/v2/workspaces/default/tasksets/suite/revisions/{revision}/image-builds"
 
@@ -267,3 +275,19 @@ def test_unknown_taskset_or_revision_is_not_found(client, store_task, entity_sto
 
     assert client.get(_BUILDS.format(revision="c" * 64)).status_code == 404
     assert client.get("/v2/workspaces/default/tasksets/nope/revisions/latest/image-builds").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"task": "default/sort-task", "revision": "latest"},
+        {"task": "sort-task", "revision": "a" * 64},
+        {"task": "default/sort-task", "revision": "a" * 64, "build": {"id": "0", "status": "ready"}},
+    ],
+)
+def test_a_row_names_a_qualified_task_a_digest_and_an_attempt(row: dict) -> None:
+    """Clients key rows by them; a tag or bare name would break that silently."""
+    with pytest.raises(ValidationError):
+        TasksetMemberImageBuild.model_validate(row)
+    with pytest.raises(ValidationError):
+        ClientTasksetMemberImageBuild.model_validate(row)

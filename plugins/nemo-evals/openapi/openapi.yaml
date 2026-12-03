@@ -7001,6 +7001,7 @@ components:
       properties:
         id:
           type: string
+          pattern: ^[1-9][0-9]*$
           title: Id
           description: The build's attempt number for its task revision.
         status:
@@ -9633,12 +9634,16 @@ components:
       properties:
         task:
           type: string
+          pattern: ^[\w\-\.]+/[\w\-\.]+$
           title: Task
           description: '`<workspace>/<name>` of the member task.'
         revision:
           type: string
+          maxLength: 64
+          minLength: 64
+          pattern: ^[0-9a-f]{64}$
           title: Revision
-          description: Digest of the member's task revision.
+          description: Content digest of the member's task revision.
         build:
           allOf:
           - $ref: '#/components/schemas/ImageBuildSummary'
