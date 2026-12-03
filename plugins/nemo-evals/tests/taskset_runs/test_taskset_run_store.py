@@ -1267,11 +1267,16 @@ async def test_the_controllers_cycle_record_is_created_once_then_updated(store, 
     first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
 
     assert (first.workspace, first.name) == ("system", "evals-taskset-runs")
-    later = CYCLE_AT + timedelta(seconds=20)
-    second = await store.record_cycle(first, started_at=later, finished_at=later, interval_seconds=20.0)
+    assert first.runs_behind == 0
+    started, finished = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=50)
+    second = await store.record_cycle(
+        first, started_at=started, finished_at=finished, interval_seconds=7.5, runs_behind=3
+    )
     assert second.db_version == first.db_version + 1
     stored = await store.find_controller()
-    assert stored is not None and (stored.cycle_finished_at, stored.interval_seconds) == (later, 20.0)
+    assert stored is not None
+    assert (stored.cycle_started_at, stored.cycle_finished_at) == (started, finished)
+    assert (stored.interval_seconds, stored.runs_behind) == (7.5, 3)
     assert len([e for e in entity_store.entities.values() if isinstance(e, TasksetRunControllerEntity)]) == 1
 
 

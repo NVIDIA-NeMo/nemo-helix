@@ -286,28 +286,37 @@ controller stores on the run. Reading it never counts the run's tasks, for one r
 for a page of them with `evaluator.taskset_runs.list(progress=True)`.
 
 - **When it changes.** The controller rewrites the snapshot in each cycle in which one
-  of the run's tasks changed. A run that gets no new task Job in that cycle is written
-  as soon as the controller has settled it; a run that does is written after the
-  cycle's task Job creates, so the snapshot counts them. A run's first slot writes its
-  queued tasks at once, and the final counts are written together with the run's
-  terminal phase.
+  of the run's tasks changed. A run that takes no part in the cycle's task Job creates
+  (it is given no slot and has no create to retry) is written once the cycle has
+  settled every open run; the others are written after those creates, so the snapshot
+  counts them. A run's first slot writes its queued tasks at once, and the final
+  counts are written together with the run's terminal phase.
 - **How old it can be.** A cycle starts every `evals.runs.controller.interval_seconds`
   (20 seconds by default), or straight after the previous one when that one ran
-  longer. A change in a task Job is seen by the next cycle, so progress is up to one
-  interval behind the Job, plus the time of that cycle's task Job creates for a run
-  that is being given slots. A snapshot write that fails, or loses to a cancel
-  request, is made again in the next cycle.
-- **When it is absent.** `progress` is missing when the run has no snapshot: the
-  controller hasn't picked the run up yet, the run ended before snapshots were stored,
-  or it ended before any of its tasks was created. Absent means unavailable, not zero
-  progress.
+  longer; a cycle's task Job creates run one after another, so a cycle that starts
+  many can outlast the interval. A change in a task Job shows when the next cycle
+  reads that Job: up to one interval later, or the length of the previous cycle when
+  that ran longer, plus that cycle's settling, and its creates for a run that takes
+  part in them. A Job read, task write or snapshot write that fails, or a snapshot
+  write that loses to a cancel request, is made again in the next cycle.
+- **When it is absent.** `progress` is missing when the run has no snapshot: an open
+  run whose first snapshot the controller has not stored yet (it stores one in the
+  first cycle that reads the run's plan with all of its tasks created, which includes
+  a run that was already going when snapshots were introduced), a run that ended
+  before snapshots were stored, or one that ended before any of its tasks was
+  created. Absent means unavailable, not zero progress.
 - **Whether it is current.** `progress.changed_at` is when the counts last changed.
   Counts that stay the same, or an old `changed_at`, mean no task changed; they don't
   show whether the controller is running. `evaluator.taskset_runs.controller()`
-  (`GET .../agent-evaluate/run-controller`) does: while its `stale` is false, every
-  open run's progress was current with its tasks at `cycle_finished_at`. `stale`
-  turns true when no cycle has finished for three intervals. A run that has ended
-  needs no such check: its progress is final.
+  (`GET .../agent-evaluate/run-controller`) does. While its `stale` is false, the
+  controller finished a cycle at `cycle_finished_at` in which it read every open
+  run's tasks and stored each snapshot that had changed. `runs_behind` counts the
+  open runs, in any workspace, that cycle could not bring up to date (a write
+  failed); the next cycle tries them again. `stale` turns true when no cycle has
+  finished for three intervals: the controller is stopped, stuck, or cannot list its
+  runs. It speaks for the controller's reading, not for the Jobs service: a task Job
+  the controller could not read keeps its last status. A run that has ended needs no
+  such check: its progress is final.
 
 Execution and result finalization are separate: a terminal `phase` does not imply
 that the merged result is ready. `results.result` is available once `result_state`

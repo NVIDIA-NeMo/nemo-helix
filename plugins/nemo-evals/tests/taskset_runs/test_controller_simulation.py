@@ -627,6 +627,7 @@ class Sim:
         self.cycle_grants: list[str] = []  # run ids, in the order the grant phase wrote create intents
         self.grant_order: list[str] | None = None  # allocate()'s output this cycle
         self.disrupted: set[str] = set()  # run ids whose settle phase a fault disrupted this cycle
+        self.plan_unread: set[str] = set()  # run ids whose plan load failed this cycle
         self.crashed = False
         self.task_jobs: dict[tuple[str, str], str] = {}  # (run id, member) -> task_job ever written
         self._settled: dict[tuple[str, str], tuple[MemberPhase, int]] = {}
@@ -776,6 +777,7 @@ class Sim:
         self.cycle += 1
         self.cycle_start = self.clock.now
         self.cycle_grants, self.grant_order, self.disrupted, self.crashed = [], None, set(), False
+        self.plan_unread = set()
         self.settle_timed_out, self.drains_ended, self.retrying = False, set(), False
         if before is not None:
             await before(self)
@@ -898,8 +900,10 @@ class Sim:
     async def _load_plan(self, run: TasksetRunEntity) -> TasksetRunPlan:
         sim_run = self.by_id[run.id]
         if self.files_down or sim_run.files_5xx:
+            self.plan_unread.add(run.id)
             raise _http_error(InternalServerError, 503, "files service unavailable", "GET")
         if sim_run.unreadable:
+            self.plan_unread.add(run.id)
             raise PlanDigestMismatchError(run.plan_ref, run.plan_digest, "0" * 64)
         sim_run.ever_loaded = True
         return sim_run.plan
@@ -1247,9 +1251,13 @@ class Sim:
                 and sim_run.id not in self.disrupted
             ):
                 # An undisturbed cycle leaves every open run's snapshot equal to its members: counted from the
-                # members the cycle wrote, with no second listing.
+                # members the cycle wrote, with no second listing. One exception is the controller's own rule: a
+                # run with no snapshot yet gets its first only in a cycle that read its plan.
                 progress = stored.progress
-                if progress is None or progress.model_copy(update={"changed_at": None}) != build_progress(members):
+                waiting_for_its_plan = progress is None and sim_run.id in self.plan_unread
+                if not waiting_for_its_plan and (
+                    progress is None or progress.model_copy(update={"changed_at": None}) != build_progress(members)
+                ):
                     self.violate(6, f"open run {sim_run.label}'s stored progress is behind its members: {progress}")
             for member in members:
                 key = (sim_run.id, member.name)

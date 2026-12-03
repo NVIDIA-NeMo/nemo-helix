@@ -1191,7 +1191,7 @@ def _progress_line(progress: TasksetRunProgress | None, *, ended: bool = False, 
         if ended:
             return "unavailable: no progress snapshot was stored for this run"
         if has_tasks:
-            return "unavailable: the run controller stores it on its next pass"
+            return "unavailable: the run controller has not stored it yet"
         return "no tasks yet; the run controller creates them on its next pass"
     members, queued = progress.members, progress.queued
     parts = [f"{queued} queued"] if queued else []

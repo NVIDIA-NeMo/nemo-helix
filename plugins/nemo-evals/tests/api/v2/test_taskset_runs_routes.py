@@ -950,6 +950,7 @@ async def test_the_controller_status_turns_stale_three_intervals_after_its_last_
         "cycle_finished_at": "2026-10-14T12:30:00Z",
         "interval_seconds": 20.0,
         "stale_after_seconds": 60.0,
+        "runs_behind": 0,
         "stale": stale,
     }
 
@@ -995,5 +996,19 @@ def test_a_cycle_record_read_back_without_a_timezone_is_judged_as_utc():
         cycle_finished_at=FINISHED_AT.replace(tzinfo=None),
         interval_seconds=20.0,
     )
-    assert to_controller_status(record, now=FINISHED_AT + timedelta(seconds=30)).stale is False
+    current = to_controller_status(record, now=FINISHED_AT + timedelta(seconds=30))
+    assert current.stale is False
+    # Returned beside an aware as_of that clients compare them with, so they carry the offset too.
+    assert current.cycle_finished_at == FINISHED_AT and current.cycle_started_at == FINISHED_AT
     assert to_controller_status(record, now=FINISHED_AT + timedelta(seconds=90)).stale is True
+
+
+async def test_the_controller_status_reports_the_runs_its_last_cycle_left_behind(
+    read_client, run_store, controller_clock
+):
+    """A failed snapshot write leaves one run's counts a cycle old; the controller says so, and the status passes it on."""
+    await run_store.record_cycle(
+        None, started_at=FINISHED_AT, finished_at=FINISHED_AT, interval_seconds=20.0, runs_behind=2
+    )
+    body = (await read_client.get(CONTROLLER_PATH)).json()
+    assert (body["stale"], body["runs_behind"]) == (False, 2)

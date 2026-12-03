@@ -572,6 +572,7 @@ class TasksetRunStore:
         started_at: datetime,
         finished_at: datetime,
         interval_seconds: float,
+        runs_behind: int = 0,
     ) -> TasksetRunControllerEntity:
         """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
 
@@ -590,12 +591,14 @@ class TasksetRunStore:
                 cycle_started_at=started_at,
                 cycle_finished_at=finished_at,
                 interval_seconds=interval_seconds,
+                runs_behind=runs_behind,
             )
             return await cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client).create(record)
         fields = {
             "cycle_started_at": started_at,
             "cycle_finished_at": finished_at,
             "interval_seconds": interval_seconds,
+            "runs_behind": runs_behind,
         }
         client = cast(EntityUpdateClientProtocol[TasksetRunControllerEntity], self.entity_client)
         return await client.update(known.model_copy(update=fields))

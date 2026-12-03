@@ -346,6 +346,9 @@ class CycleReport:
     # Runs whose changed snapshot was stored by a write of its own; one carried by a start or terminal write
     # isn't counted.
     progress_writes: int = 0
+    # Open runs whose stored snapshot may be behind their members after this cycle: its write failed or lost a
+    # race, or a member write raised so no snapshot was taken.
+    progress_behind: int = 0
     grant_skipped: str | None = None
     grants: list[str] = field(default_factory=list)  # run names in grant order, as allocate() returned them
 
@@ -581,7 +584,7 @@ class TasksetRunReconciler:
         plan = None if listing_failed else self._plan_grants(ordered, tallies, free, stuck_by_creator)
         granting = plan.run_ids() if plan is not None else set()
         # Every other run's members are final for this cycle: its snapshot doesn't wait for the creates.
-        report.progress_writes = await self._store_progress([s for s in ordered if s.run.id not in granting])
+        await self._store_progress([s for s in ordered if s.run.id not in granting], report)
         if plan is None:
             report.grant_skipped = f"members of {', '.join(listing_failed)} couldn't be listed"
         # A tripped breaker doesn't skip granting: it bounds itself (each drain ends at its first ambiguous create),
@@ -591,9 +594,9 @@ class TasksetRunReconciler:
         else:
             await self._hand_out(ordered, plan, report)
         # After the grants, so these snapshots count this cycle's create intents and registrations.
-        report.progress_writes += await self._store_progress([s for s in ordered if s.run.id in granting])
-        if not self._stop_requested():
-            await self._record_cycle(now)
+        await self._store_progress([s for s in ordered if s.run.id in granting], report)
+        if not listing_failed and not self._stop_requested():
+            await self._record_cycle(now, report)
         self._report(report, ordered, stuck_by_creator, breaker, now, started, runs)
         return report
 
@@ -1167,8 +1170,8 @@ class TasksetRunReconciler:
             return True
         return outcome is not Registration.AMBIGUOUS
 
-    async def _store_progress(self, states: list[_RunState]) -> int:
-        """Store each of ``states``' progress snapshots when it changed this cycle; the number of runs written.
+    async def _store_progress(self, states: list[_RunState], report: CycleReport) -> None:
+        """Store each of ``states``' progress snapshots when it changed this cycle, counting the writes in ``report``.
 
         Called twice a cycle over disjoint runs: before the grant phase for the runs it can't touch, and after it
         for the rest, so no run gets more than one snapshot write a cycle.
@@ -1186,25 +1189,29 @@ class TasksetRunReconciler:
           (a creation that failed partway), and a first snapshot of them would read as a smaller run.
 
         A write that fails or loses to a cancel request is only logged. In each of these cases the next cycle
-        re-reads the run and its members and stores the snapshot then. A stored snapshot's ``changed_at`` is this
+        re-reads the run and its members and stores the snapshot then. A run left showing a snapshot that may be
+        behind its members (a failed write, or a member write that raised) is counted in
+        ``report.progress_behind``, which the cycle record carries. A stored snapshot's ``changed_at`` is this
         cycle's time, and stays until its counts change again. A shutdown requested meanwhile sends no further
         write: the next process stores the rest in its first cycle.
         """
         now = self._clock()
         limit = asyncio.Semaphore(self.config.settle_concurrency)
 
-        async def write(state: _RunState) -> bool:
+        async def write(state: _RunState) -> None:
             async with limit:
                 if self._stop_requested():
-                    return False
+                    return
                 progress = progress_snapshot(state.members, stored=state.run.progress, now=now)
                 if progress is None or progress == state.run.progress:
-                    return False
+                    return
+                shown = state.run.progress is not None  # a reader sees counts, which this write would correct
                 try:
                     state.run = await self.store.write_progress(state.run, progress)
                 except NemoEntityConflictError:
                     logger.debug("Run %s changed before its progress was stored; next cycle stores it", state.run.name)
-                    return False
+                    report.progress_behind += shown
+                    return
                 except Exception as exc:
                     logger.warning(
                         "Run %s/%s: storing its progress failed (%s); next cycle stores it",
@@ -1212,25 +1219,27 @@ class TasksetRunReconciler:
                         state.run.name,
                         exc,
                     )
-                    return False
-            return True
+                    report.progress_behind += shown
+                    return
+            report.progress_writes += 1
 
+        open_runs = [state for state in states if state.run.phase not in TERMINAL_RUN_PHASES]
+        report.progress_behind += sum(s.members_unconfirmed and s.run.progress is not None for s in open_runs)
         due = [
             state
-            for state in states
-            if state.run.phase not in TERMINAL_RUN_PHASES
-            and not state.members_unconfirmed
-            and (state.run.progress is not None or state.plan is not None)
+            for state in open_runs
+            if not state.members_unconfirmed and (state.run.progress is not None or state.plan is not None)
         ]
-        return sum(await asyncio.gather(*(write(state) for state in due)))
+        await asyncio.gather(*(write(state) for state in due))
 
-    async def _record_cycle(self, started_at: datetime) -> None:
+    async def _record_cycle(self, started_at: datetime, report: CycleReport) -> None:
         """Record that this cycle finished: the one write that says the controller is watching its runs.
 
-        Written after the snapshots, so a reader who sees it knows every open run's snapshot was brought up to
-        its members by then (bar a run whose own write failed, which the next cycle catches up). Not written
-        when the open runs couldn't be listed or a shutdown cut the cycle short: a controller that can't read
-        its runs must look stopped. A failure is only logged; it never fails the cycle.
+        Written after the snapshots, so a reader who sees it knows the cycle read every open run's members and
+        stored each snapshot that had changed, bar the ``report.progress_behind`` runs it names, which the next
+        cycle catches up. Not written when the open runs, or any run's members, couldn't be listed, or a
+        shutdown cut the cycle short: a controller that can't read its runs must look stopped. A failure is only
+        logged; it never fails the cycle.
         """
         try:
             self._cycle_record = await self.store.record_cycle(
@@ -1238,6 +1247,7 @@ class TasksetRunReconciler:
                 started_at=started_at,
                 finished_at=self._clock(),
                 interval_seconds=self.config.interval_seconds,
+                runs_behind=report.progress_behind,
             )
         except Exception as exc:
             self._cycle_record = None  # read it again next cycle: another controller may have written it
@@ -1273,8 +1283,8 @@ class TasksetRunReconciler:
         report.jobs_reads += breaker.reads
         logger.info(
             "Taskset runs: task slots %d/%d, queued tasks %d, open runs %d, oldest queued run waited %s, "
-            "held per creator %s, stuck Jobs %d, created %d, progress writes %d, cycle %.1fs, Jobs timeouts %d, "
-            "Jobs reads %d%s",
+            "held per creator %s, stuck Jobs %d, created %d, progress writes %d, progress behind %d, cycle %.1fs, "
+            "Jobs timeouts %d, Jobs reads %d%s",
             report.used,
             report.cap,
             report.queued,
@@ -1284,6 +1294,7 @@ class TasksetRunReconciler:
             len(self.stuck),
             report.created,
             report.progress_writes,
+            report.progress_behind,
             time.monotonic() - started,
             report.jobs_timeouts,
             report.jobs_reads,

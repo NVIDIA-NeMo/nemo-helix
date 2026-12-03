@@ -649,6 +649,7 @@ def test_controller_reads_the_run_controllers_status(make_runs):
         "cycle_finished_at": "2026-10-14T12:30:00Z",
         "interval_seconds": 20.0,
         "stale_after_seconds": 60.0,
+        "runs_behind": 1,
         "as_of": "2026-10-14T12:30:10Z",
         "stale": False,
     }
@@ -661,5 +662,5 @@ def test_controller_reads_the_run_controllers_status(make_runs):
     never_ran = runs.controller()
 
     assert handler.requests[0].url.path.endswith("/agent-evaluate/run-controller")
-    assert current.stale is False and current.stale_after_seconds == 60.0
+    assert current.stale is False and (current.stale_after_seconds, current.runs_behind) == (60.0, 1)
     assert never_ran.stale is True and never_ran.cycle_finished_at is None

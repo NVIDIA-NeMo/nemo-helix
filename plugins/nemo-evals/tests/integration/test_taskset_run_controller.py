@@ -326,7 +326,9 @@ async def _check_cycle_record(base_url: str, workspace: str, headers: dict[str, 
         store = _store(service)
         finished = datetime.now(UTC)
         record = await store.record_cycle(None, started_at=finished, finished_at=finished, interval_seconds=20.0)
-        again = await store.record_cycle(record, started_at=finished, finished_at=finished, interval_seconds=20.0)
+        again = await store.record_cycle(
+            record, started_at=finished, finished_at=finished, interval_seconds=20.0, runs_behind=2
+        )
         assert again.db_version == record.db_version + 1
         with pytest.raises(NemoEntityConflictError):  # a second controller's stale copy
             await store.record_cycle(record, started_at=finished, finished_at=finished, interval_seconds=20.0)
@@ -339,6 +341,7 @@ async def _check_cycle_record(base_url: str, workspace: str, headers: dict[str, 
         assert answer.status_code == 200, answer.text
         body = answer.json()
         assert (body["stale"], body["interval_seconds"], body["stale_after_seconds"]) == (False, 20.0, 60.0)
+        assert body["runs_behind"] == 2
         assert datetime.fromisoformat(body["cycle_finished_at"]) == found.cycle_finished_at
 
 

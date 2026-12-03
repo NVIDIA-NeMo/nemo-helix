@@ -234,8 +234,9 @@ class TasksetRunControllerEntity(EntityBase):
     """The run controller's last finished cycle: one record for the whole platform, written once a cycle.
 
     A run's progress snapshot is rewritten only when a count changes, so it can't show whether the controller is
-    still watching the run. This record can: every open run's snapshot was brought up to its members in the
-    cycle that finished at ``cycle_finished_at``. One write a cycle, whatever the number of runs.
+    still watching the run. This record can: the cycle that finished at ``cycle_finished_at`` read every open
+    run's members and stored each snapshot that had changed, bar the ``runs_behind`` it counts. One write a
+    cycle, whatever the number of runs.
     """
 
     __entity_type__: ClassVar[str] = "taskset_run_controller"
@@ -246,6 +247,14 @@ class TasksetRunControllerEntity(EntityBase):
     )
     interval_seconds: float = Field(
         gt=0, description="The controller's own time between cycle starts; the API's configuration may differ."
+    )
+    runs_behind: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Open runs, in any workspace, left showing a snapshot that may be behind their tasks after that "
+            "cycle: the snapshot's write failed or lost to another write, or one of the run's task writes raised."
+        ),
     )
 
 

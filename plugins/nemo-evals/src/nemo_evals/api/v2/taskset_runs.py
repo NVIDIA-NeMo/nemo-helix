@@ -364,8 +364,9 @@ async def get_taskset_run_controller(
     """Say whether the run controller is finishing cycles, so a client can tell current run progress from stale.
 
     A run's ``progress`` is rewritten only when one of its counts changes, so it can't show a controller that
-    stopped. Poll this beside the run list: while ``stale`` is false, every open run's progress was current
-    with its tasks at ``cycle_finished_at``. One record read; it lists no run and no task.
+    stopped. Poll this beside the run list: while ``stale`` is false, the controller finished a cycle at
+    ``cycle_finished_at`` that read every open run's tasks and stored each changed snapshot, bar the
+    ``runs_behind`` it reports. One record read; it lists no run and no task.
 
     Args:
         workspace: Workspace whose runs the caller may list; the answer is the same for every workspace.

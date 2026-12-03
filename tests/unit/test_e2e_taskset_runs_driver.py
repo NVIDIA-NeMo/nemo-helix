@@ -464,7 +464,8 @@ def test_failure_captures_diagnostics_before_cancel(tmp_path: Path) -> None:
 
     driver.cancel_open()
 
-    assert order == ["nemo status", "kubectl get", "kubectl describe", "kubectl get", "nemo cancel"]
+    # The last kubectl call lists the namespace's pods, to save the controller's cycle lines.
+    assert order == ["nemo status", "kubectl get", "kubectl describe", "kubectl get", "kubectl -n", "nemo cancel"]
     assert (tmp_path / "evidence" / f"taskset-runs-e2e-inv-{RUN}-status.json").is_file()
     assert (tmp_path / "evidence" / f"taskset-runs-e2e-inv-{RUN}-sandboxes.yaml").is_file()
     assert evidence_file(driver)["cleanup"]["diagnostics"] == "complete"

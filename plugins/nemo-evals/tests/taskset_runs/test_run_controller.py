@@ -2543,6 +2543,7 @@ async def test_a_cancel_that_lands_before_the_snapshot_write_is_kept(harness, st
     stored = await harness.run(run)
     assert stored.cancel_requested_at == T0 and report.progress_writes == 0
     assert stored.progress is not None and stored.progress.members == {MemberPhase.IMAGE_READY: 2}  # the start's
+    assert report.progress_behind == 1  # the run shows counts this cycle couldn't bring up to date
 
     monkeypatch.setattr(store, "write_progress", real)
     report = await harness.cycle()  # re-reads the run: acts on the cancel and stores the snapshot
@@ -2850,6 +2851,7 @@ async def test_a_member_write_that_fails_mid_settle_withholds_that_cycles_snapsh
 
     assert member_lists.await_count == 1
     assert report.progress_writes == 0 and len(run_writes) == written  # not even attempted
+    assert report.progress_behind == 1
     assert (await harness.run(run)).progress == before
     assert (await harness.phases(run))[1] == ("succeeded" if stored else "registered")
 
@@ -2865,11 +2867,14 @@ async def test_a_failed_member_write_withholds_only_its_own_runs_snapshot(
     await harness.cycle()
     before = (await harness.run(failing)).progress
     jobs.finish(task(failing, 0), "active")
+    jobs.finish(task(failing, 1), "active")
     jobs.finish(task(other, 0), "active")
+    # Task 0's write is stored and applied first, so the members in hand have changed when task 1's raises:
+    # only the withholding keeps a snapshot of them from being written.
     fail_one_member_write(
         store,
         monkeypatch,
-        when=lambda m, _: m.task_job == task(failing, 0),
+        when=lambda m, _: m.task_job == task(failing, 1),
         error=RuntimeError("write failed"),
         stored=True,
     )
@@ -3067,17 +3072,22 @@ async def test_a_registration_whose_member_write_fails_withholds_the_snapshot(
     fail_one_member_write(
         store,
         monkeypatch,
-        when=lambda _, changes: ("phase" in changes) == (failing_write == "registered"),
+        # The registered write of task 0, or the intent of task 1 once task 0 is registered: either way a
+        # member write has already been applied, so the members in hand differ from the start's snapshot.
+        when=lambda member, changes: (
+            "phase" in changes if failing_write == "registered" else "phase" not in changes and member.task_index == 1
+        ),
         error=RuntimeError("write failed"),
         stored=False,
     )
     report = await harness.cycle()
 
-    assert report.progress_writes == 0
+    assert report.progress_writes == 0 and report.progress_behind == 1
     behind = (await harness.run(run)).progress
     assert behind is not None and behind.members == {MemberPhase.IMAGE_READY: 2} and behind.queued == 2
+    assert jobs.creates == [task(run, 0)]
     if failing_write == "registered":
-        assert report.used == 1 and jobs.creates == [task(run, 0)]  # the stored intent holds its slot
+        assert report.used == 1  # the stored intent holds its slot
 
     await harness.cycle()
 
@@ -3239,3 +3249,81 @@ async def test_a_cycle_record_another_controller_wrote_is_read_again(harness, st
 
     await harness.cycle()
     assert (await store.find_controller()).cycle_finished_at == T0 + 2 * CYCLE
+
+
+async def test_the_cycle_record_holds_the_cycles_own_start_finish_and_interval(make_harness, harbor_plan, jobs):
+    """The cycle spends 40 s creating task Jobs: its record says when it finished, not when it began."""
+    harness = make_harness(interval_seconds=7.5)
+    await harness.submit(harbor_plan, name="run-a")
+    jobs.script("create", lambda: setattr(harness.clock, "now", T0 + timedelta(seconds=40)))
+
+    await harness.cycle()
+
+    record = await harness.store.find_controller()
+    assert record is not None
+    assert (record.cycle_started_at, record.cycle_finished_at) == (T0, T0 + timedelta(seconds=40))
+    assert (record.interval_seconds, record.runs_behind) == (7.5, 0)
+
+
+async def test_a_cycle_that_cant_list_a_runs_members_records_nothing(harness, harbor_plan, monkeypatch):
+    """The controller isn't watching that run, and grants nothing while it can't: it must come to look stopped."""
+    unlisted = await harness.submit(harbor_plan, name="run-a")
+    await harness.submit(harbor_plan, name="run-b")
+    await harness.cycle()
+    real = harness.store.list_all_members
+
+    async def broken(run):
+        if run.name == unlisted.name:
+            raise RuntimeError("the member list failed")
+        return await real(run)
+
+    monkeypatch.setattr(harness.store, "list_all_members", broken)
+    await harness.cycle()
+    await harness.cycle()
+    stored = await harness.store.find_controller()
+    assert stored is not None and stored.cycle_finished_at == T0
+
+    monkeypatch.setattr(harness.store, "list_all_members", real)
+    await harness.cycle()
+    stored = await harness.store.find_controller()
+    assert stored is not None and stored.cycle_finished_at == T0 + 3 * CYCLE
+
+
+async def test_the_cycle_record_counts_a_run_whose_snapshot_write_failed_until_it_is_stored(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """A failed snapshot write leaves the run showing last cycle's counts. The run itself can't say so; the
+    controller's record does, and stops saying so once the next cycle has stored the snapshot."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
+    real = store.write_progress
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+
+    report = await harness.cycle()
+
+    assert (report.progress_writes, report.progress_behind) == (0, 1)
+    record = await store.find_controller()
+    assert record is not None and record.runs_behind == 1 and record.cycle_finished_at == T0 + CYCLE
+
+    monkeypatch.setattr(store, "write_progress", real)
+    report = await harness.cycle()
+    assert (report.progress_writes, report.progress_behind) == (1, 0)
+    record = await store.find_controller()
+    assert record is not None and record.runs_behind == 0
+    await stored_progress(harness, run)
+
+
+async def test_a_run_that_was_already_going_gets_its_first_snapshot_in_an_idle_cycle(
+    harness, harbor_plan, entity_store
+):
+    """A run from before snapshots were stored: started, its tasks registered, no snapshot, and nothing changing.
+    The first cycle after the upgrade stores one all the same."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    await entity_store.update((await harness.run(run)).model_copy(update={"progress": None}))
+
+    report = await harness.cycle()  # no Job changed
+
+    assert report.progress_writes == 1 and report.progress_behind == 0
+    assert (await stored_progress(harness, run)).members == {MemberPhase.REGISTERED: 2}

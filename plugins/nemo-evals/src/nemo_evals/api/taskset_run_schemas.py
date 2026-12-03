@@ -319,16 +319,18 @@ class TasksetRunStatus(BaseModel):
         description=(
             "The run controller's stored count of the run's tasks, returned by a GET of this run and by run lists "
             "that ask for it; reading it counts nothing. The controller rewrites it in each cycle that changed "
-            "one of the run's tasks (a create intent, a registration, a Job status, trial counts, a settle): as "
-            "soon as it has settled the run when the run gets no new task Job that cycle, after the cycle's task "
-            "Job creates when it does. It also writes it with the run's first slot and, as the final counts, "
-            "with the run's terminal phase. A change in a task Job is seen by the next cycle, so the counts are up "
-            "to one controller interval behind the Job, plus the time of that cycle's creates for a run being "
-            "given slots; a write that fails is made again in the next cycle. Its changed_at says when the counts "
+            "one of the run's tasks (a create intent, a registration, a Job status, trial counts, a settle): once "
+            "the cycle has settled every open run when this run takes no part in the cycle's task Job creates, "
+            "after those creates when it does. It also writes it with the run's first slot and, as the final "
+            "counts, with the run's terminal phase. A change in a task Job shows when the next cycle reads that "
+            "Job: up to one controller interval later, or the length of the previous cycle when that ran longer, "
+            "plus that cycle's settling, and its creates for a run that takes part in them. A Job read, task write "
+            "or snapshot write that fails is made again in the next cycle. Its changed_at says when the counts "
             "last changed, not whether the controller is running: GET .../agent-evaluate/run-controller says "
-            "that. None means no snapshot, not zero progress: a run the controller hasn't picked up yet, one "
-            "that ended before snapshots were stored, or one that ended before any of its tasks was created. "
-            "Also None in other run lists and in submit and cancel responses."
+            "that. None means no snapshot, not zero progress: an open run whose first snapshot the controller "
+            "has not stored yet (it stores one in the first cycle that reads the run's plan with all of its tasks "
+            "created), one that ended before snapshots were stored, or one that ended before any of its tasks "
+            "was created. Also None in other run lists and in submit and cancel responses."
         ),
     )
 
@@ -344,9 +346,11 @@ class TasksetRunControllerStatus(BaseModel):
     """Whether the run controller is finishing cycles, to tell an open run's current progress from stale progress.
 
     A run's ``progress`` changes only when one of its counts does, so unchanged counts, or an old
-    ``progress.changed_at``, say nothing about the controller. This does: every open run's progress was brought
-    up to its tasks in the cycle that finished at ``cycle_finished_at``. A run that has ended needs none of
-    this: its progress is final.
+    ``progress.changed_at``, say nothing about the controller. This does. While ``stale`` is false, the controller
+    finished a cycle at ``cycle_finished_at`` in which it read every open run's tasks and stored each snapshot
+    that had changed, except for the ``runs_behind`` runs it could not bring up to date, which a later cycle
+    catches up. It speaks for the controller's own reading, not for the Jobs service: a task Job the controller
+    could not read keeps the status it last read. A run that has ended needs none of this: its progress is final.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -358,7 +362,7 @@ class TasksetRunControllerStatus(BaseModel):
         default=None,
         description=(
             "When the controller last finished a cycle, after writing its progress snapshots; None when none was "
-            "recorded. Open runs' progress was current with their tasks then."
+            "recorded."
         ),
     )
     interval_seconds: float | None = Field(
@@ -368,29 +372,41 @@ class TasksetRunControllerStatus(BaseModel):
         default=None,
         description="How long after cycle_finished_at open runs' progress counts as possibly stale: 3 intervals.",
     )
+    runs_behind: int | None = Field(
+        default=None,
+        description=(
+            "Open runs, in any workspace, whose progress may still be behind their tasks after that cycle: the "
+            "snapshot's write failed or lost to another write, or one of the run's task writes raised. The next "
+            "cycle tries them again. None when no cycle was recorded."
+        ),
+    )
     as_of: datetime = Field(description="The server's time for this answer; compare it with cycle_finished_at.")
     stale: bool = Field(
         description=(
             "True when no cycle finished within stale_after_seconds of as_of, or none was ever recorded: the "
-            "controller is stopped, starting, or stuck in a cycle, so open runs' progress may be behind their "
-            "tasks. False: it was current at cycle_finished_at."
+            "controller is stopped, starting, stuck in a cycle or unable to list its runs, so open runs' progress "
+            "may be behind their tasks. False: the controller finished a cycle within that time."
         )
     )
+
+
+def _as_utc(value: datetime) -> datetime:
+    """The Entity Store may hand a timestamp back without a timezone; it is UTC."""
+    return value if value.utcoffset() is not None else value.replace(tzinfo=timezone.utc)
 
 
 def to_controller_status(record: TasksetRunControllerEntity | None, *, now: datetime) -> TasksetRunControllerStatus:
     """Project the controller's cycle record, judged at ``now``; a platform with no record is stale."""
     if record is None:
         return TasksetRunControllerStatus(as_of=now, stale=True)
-    finished = record.cycle_finished_at
-    if finished.utcoffset() is None:  # the Entity Store may hand a timestamp back naive; it is UTC
-        finished = finished.replace(tzinfo=timezone.utc)
+    started, finished = _as_utc(record.cycle_started_at), _as_utc(record.cycle_finished_at)
     stale_after = STALE_AFTER_INTERVALS * record.interval_seconds
     return TasksetRunControllerStatus(
-        cycle_started_at=record.cycle_started_at,
-        cycle_finished_at=record.cycle_finished_at,
+        cycle_started_at=started,
+        cycle_finished_at=finished,
         interval_seconds=record.interval_seconds,
         stale_after_seconds=stale_after,
+        runs_behind=record.runs_behind,
         as_of=now,
         stale=(now - finished).total_seconds() > stale_after,
     )

@@ -760,26 +760,27 @@ class RunDriver:
         first = failures[0]
         return f"[image-build] {first['job']}: {first['error']}"
 
-    def save_controller_cycles(self, name: str = "controller-cycles.txt") -> int:
+    def save_controller_cycles(self, name: str = "controller-cycles.txt", *, end: float | None = None) -> int:
         """Save the run controller's per-cycle log lines next to the evidence; how many were saved.
 
         Each line gives a cycle's duration, the task Jobs it created and the progress snapshots it wrote, so the
         evidence shows how long real cycles take. The cluster's log collection keeps only each container's last
         lines, which a cycle every few seconds soon pushes out. Needs a kube context and namespace; never raises.
+        ``end`` replaces the test's budget, for the finalizer, which runs after it.
         """
         if not (self._kube_context and self._kube_namespace):
             return 0
         base = ["--context", self._kube_context, "-n", self._kube_namespace]
         try:
-            pods = self._kubectl([*base, "get", "pods", "-o", "name"], self.sec_left(30)).stdout.split()
+            pods = self._kubectl([*base, "get", "pods", "-o", "name"], self.sec_left(30, end)).stdout.split()
             lines: list[str] = []
             for pod in (pod for pod in pods if "core-controller" in pod):
-                log = self._kubectl([*base, "logs", pod, "--all-containers", "--tail=-1"], self.sec_left(60))
+                log = self._kubectl([*base, "logs", pod, "--all-containers", "--tail=-1"], self.sec_left(60, end))
                 lines += [line for line in log.stdout.splitlines() if "Taskset runs: task slots" in line]
             if lines:
                 self.evidence.save(name, "\n".join(lines) + "\n")
             return len(lines)
-        except (subprocess.TimeoutExpired, BudgetExhausted, OSError):
+        except (subprocess.TimeoutExpired, BudgetExhausted, OSError, ValueError):  # ValueError: undecodable log
             return 0
 
     # --- Cleanup ---------------------------------------------------------------------------------------------
@@ -884,6 +885,8 @@ class RunDriver:
                 except (subprocess.TimeoutExpired, OSError) as exc:
                     errors.append(f"kubectl {name}: {type(exc).__name__}: {exc}")
                     complete = False
+        # A run that never ended is the one whose controller cycles are worth reading.
+        self.save_controller_cycles(end=end)
         return "complete" if complete else "partial"
 
 

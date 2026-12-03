@@ -209,8 +209,9 @@ class EvaluatorTasksetRunsResource:
     def retrieve(self, run_id: str, *, workspace: str | None = None) -> TasksetRunStatus:
         """Get a run's status, with the progress snapshot the run controller stored on it.
 
-        ``progress`` is None while the run has no snapshot: the controller hasn't picked it up yet, or it ended
-        without one. It is the controller's last write, not a count made by this request; see ``controller``.
+        ``progress`` is None while the run has no snapshot: the controller hasn't stored a first one yet, or
+        the run ended without one. It is the controller's last write, not a count made by this request; see
+        ``controller``.
         """
         request = endpoints.get_run(workspace=self._client.resolve_workspace(workspace), run_id=run_id)
         return self._client.send(request).data()
@@ -236,7 +237,11 @@ class EvaluatorTasksetRunsResource:
         return self._client.send(request).data()
 
     def controller(self, *, workspace: str | None = None) -> TasksetRunControllerStatus:
-        """Whether the run controller is finishing cycles; while ``stale`` is False, open runs' progress is current."""
+        """Whether the run controller is finishing cycles.
+
+        While ``stale`` is False, its last cycle read every open run's tasks and stored each changed progress
+        snapshot, bar the ``runs_behind`` it reports; an old ``progress.changed_at`` then means nothing changed.
+        """
         request = endpoints.get_run_controller(workspace=self._client.resolve_workspace(workspace))
         return self._client.send(request).data()
 
@@ -370,8 +375,9 @@ class AsyncEvaluatorTasksetRunsResource:
     async def retrieve(self, run_id: str, *, workspace: str | None = None) -> TasksetRunStatus:
         """Get a run's status, with the progress snapshot the run controller stored on it.
 
-        ``progress`` is None while the run has no snapshot: the controller hasn't picked it up yet, or it ended
-        without one. It is the controller's last write, not a count made by this request; see ``controller``.
+        ``progress`` is None while the run has no snapshot: the controller hasn't stored a first one yet, or
+        the run ended without one. It is the controller's last write, not a count made by this request; see
+        ``controller``.
         """
         request = endpoints.get_run(workspace=self._client.resolve_workspace(workspace), run_id=run_id)
         return (await self._client.send(request)).data()
@@ -397,7 +403,11 @@ class AsyncEvaluatorTasksetRunsResource:
         return (await self._client.send(request)).data()
 
     async def controller(self, *, workspace: str | None = None) -> TasksetRunControllerStatus:
-        """Whether the run controller is finishing cycles; while ``stale`` is False, open runs' progress is current."""
+        """Whether the run controller is finishing cycles.
+
+        While ``stale`` is False, its last cycle read every open run's tasks and stored each changed progress
+        snapshot, bar the ``runs_behind`` it reports; an old ``progress.changed_at`` then means nothing changed.
+        """
         request = endpoints.get_run_controller(workspace=self._client.resolve_workspace(workspace))
         return (await self._client.send(request)).data()
 

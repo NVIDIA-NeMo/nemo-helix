@@ -1373,7 +1373,7 @@ def test_status_of_an_open_run_with_task_rows_but_no_snapshot_says_it_is_coming(
     """Its tasks exist, so "no tasks yet" would be wrong: the controller just hasn't stored the snapshot."""
     result = invoke_on(results_platform(), "status")
     assert result.exit_code == 0, result.output
-    assert "progress  unavailable: the run controller stores it on its next pass" in result.output
+    assert "progress  unavailable: the run controller has not stored it yet" in result.output
 
 
 def test_status_of_an_ended_run_without_a_snapshot_says_none_was_stored():
@@ -1518,7 +1518,7 @@ def test_progress_line_counts_queued_creating_running_and_settled(progress, line
     "ended,has_tasks,line",
     [
         (False, False, "no tasks yet; the run controller creates them on its next pass"),
-        (False, True, "unavailable: the run controller stores it on its next pass"),
+        (False, True, "unavailable: the run controller has not stored it yet"),
         # A run that ended before snapshots were stored, or before its tasks were created (an unreadable plan).
         (True, True, "unavailable: no progress snapshot was stored for this run"),
         (True, False, "unavailable: no progress snapshot was stored for this run"),
