@@ -6670,10 +6670,10 @@ requires-dist = [
     { name = "nemo-relay", marker = "extra == 'services'", specifier = ">=0.11.0,<0.12" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=0.11.0,<0.12" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=0.11.0,<0.12" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'all'", specifier = "==0.1.17" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'nemo-safe-synthesizer-plugin'", specifier = "==0.1.17" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'plugins'", specifier = "==0.1.17" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'services'", specifier = "==0.1.17" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'all'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'nemo-safe-synthesizer-plugin'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'plugins'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'services'", specifier = ">=0.2.1" },
     { name = "nemo-sandboxed-gym", marker = "extra == 'harbor'", editable = "packages/sandboxed_gym" },
     { name = "nemo-sandboxed-gym", marker = "extra == 'nhx-evals-sdk'", editable = "packages/sandboxed_gym" },
     { name = "nemo-switchyard", marker = "extra == 'all'", specifier = "==0.3.0" },
@@ -7533,11 +7533,10 @@ dev = [
 
 [[package]]
 name = "nemo-safe-synthesizer"
-version = "0.1.17"
+version = "0.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "colorama" },
-    { name = "faker" },
     { name = "httpx" },
     { name = "huggingface-hub" },
     { name = "jsonschema" },
@@ -7552,7 +7551,7 @@ dependencies = [
     { name = "typing-extensions" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/77/4a/7f3488c6cedb00f5cafd1b4c36b6dbe7a9977644547ba2588d9316197065/nemo_safe_synthesizer-0.1.17-py3-none-any.whl", hash = "sha256:853a0c093a3c3ae175285d05c4382b826175bf321f05bded60afc56beeaa2ffe", size = 654045, upload-time = "2026-11-12T23:32:34.984Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/7d/593bfa7ff7a7671335ceb5462c3028b019760602bd3c372465b3a563e7f6/nemo_safe_synthesizer-0.2.1-py3-none-any.whl", hash = "sha256:d8c042fed02dc68f8a0397f12091eb7a39c603740dee82f55168c4e704ed7e98", size = 756362, upload-time = "2026-12-03T20:01:42.624Z" },
 ]
 
 [[package]]
@@ -7614,7 +7613,7 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'nemo-helix-plugin'", specifier = ">=4.0.0" },
     { name = "lark", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.1.0" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
-    { name = "nemo-safe-synthesizer", specifier = "==0.1.17" },
+    { name = "nemo-safe-synthesizer", specifier = ">=0.2.1" },
     { name = "openai", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.109.1" },
     { name = "pydantic", marker = "extra == 'nemo-helix-plugin'", specifier = ">=2.12.0" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.9.2" },
