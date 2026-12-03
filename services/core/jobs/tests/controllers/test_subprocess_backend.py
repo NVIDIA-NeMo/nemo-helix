@@ -768,38 +768,104 @@ def test_cancelling_terminates_running_process(mock_nemo_client, tmp_path, mock_
     assert metadata.process.poll() is not None
 
 
-def test_sync_uses_persisted_task_when_local_metadata_is_missing(
-    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_active
+@pytest.mark.parametrize("status", [HelixJobStatus.PENDING, HelixJobStatus.ACTIVE])
+def test_sync_after_restart_fails_only_after_the_subprocess_is_gone(
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending, status
 ):
     backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
-    step = _step_with_command(test_step_active, ["/bin/sh", "-c", "sleep 10"])
+    step = _step_with_command(test_step_pending, ["/bin/sleep", "30"])
+    published = _schedule_without_otel_export(backend, step)
+    try:
+        if status == HelixJobStatus.ACTIVE:
+            published = backend.sync(step)
+        assert published.status == status
+        step.status = status
+        restarted = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+        mock_jobs_client.list_attempt_step_tasks.return_value = data_response(
+            SimpleNamespace(
+                data=[
+                    SimpleNamespace(
+                        status=published.status,
+                        status_details=published.status_details,
+                        error_details={},
+                        created_at=step.created_at,
+                        updated_at=step.updated_at,
+                    )
+                ]
+            )
+        )
+        # Losing the handle is not itself evidence that the child died.
+        surviving = restarted.sync(step)
+        assert surviving.status == status
+        assert surviving.status_details == published.status_details
+        assert not surviving.error_details
+    finally:
+        backend.shutdown()
 
-    _schedule_without_otel_export(backend, step)
-    key = SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
-    metadata = backend._process_registry.get(key)
-    assert metadata is not None
-    metadata.process.terminate()
-    assert metadata.process.wait(timeout=5) is not None
-    backend._process_registry.pop(key)
-    mock_jobs_client.list_job_step_tasks.return_value = data_response(
+    update = restarted.sync(step)
+
+    assert update.status == HelixJobStatus.ERROR
+    assert update.error_details is not None
+    assert "without a recorded result" in update.error_details["message"]
+
+
+@pytest.fixture
+def mock_session_lookup():
+    with patch("nhx.core.jobs.controllers.backends.subprocess.os", wraps=os) as local_os:
+        yield local_os.getsid
+
+
+def test_missing_session_leader_detects_pid_reuse(mock_session_lookup):
+    mock_session_lookup.return_value = 23
+    assert SubprocessJobBackend._session_leader_is_gone({"pid": 17, "pgid": 17})
+    mock_session_lookup.assert_called_once_with(17)
+
+
+@pytest.mark.parametrize("exc", [PermissionError(), OSError(), OverflowError()])
+def test_session_lookup_failure_is_not_evidence_of_exit(mock_session_lookup, exc):
+    mock_session_lookup.side_effect = exc
+    assert not SubprocessJobBackend._session_leader_is_gone({"pid": 17, "pgid": 17})
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {},
+        {"pid": 17},
+        {"pid": "17", "pgid": 17},
+        {"pid": True, "pgid": 1},
+        {"pid": 1, "pgid": True},
+        {"pid": 0, "pgid": 0},
+        {"pid": -1, "pgid": -1},
+        {"pid": 17, "pgid": 23},
+    ],
+)
+def test_malformed_session_metadata_is_not_probed(mock_session_lookup, details):
+    assert not SubprocessJobBackend._session_leader_is_gone(details)
+    mock_session_lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("terminal", [HelixJobStatus.COMPLETED, HelixJobStatus.ERROR, HelixJobStatus.CANCELLED])
+def test_sync_honors_a_terminal_task_without_probing_its_pid(
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_active, mock_session_lookup, terminal
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    details = {"pid": 17, "pgid": 17, "message": "recorded outcome"}
+    error = {"message": "recorded cause"} if terminal == HelixJobStatus.ERROR else {}
+    mock_jobs_client.list_attempt_step_tasks.return_value = data_response(
         SimpleNamespace(
             data=[
                 SimpleNamespace(
-                    status=HelixJobStatus.ACTIVE.value,
-                    status_details={"message": "Job is running"},
-                    error_details={},
-                    created_at=step.created_at,
-                    updated_at=step.updated_at,
+                    status=terminal, status_details=details, error_details=error, updated_at=test_step_active.updated_at
                 )
             ]
         )
     )
-
-    update = backend.sync(step)
-
-    assert update.status == HelixJobStatus.ACTIVE
-    assert update.status_details == {"message": "Job is running"}
-    assert update.error_details == {}
+    update = backend.sync(test_step_active)
+    mock_session_lookup.assert_not_called()
+    assert update.status == terminal
+    assert update.status_details == details
+    assert update.error_details == error
 
 
 def test_get_task_fallback_update_handles_missing_task_timestamps(
@@ -847,6 +913,16 @@ def test_sync_keeps_recent_pending_step_pending_when_local_metadata_is_missing(
 
     assert update.status == HelixJobStatus.PENDING
     assert update.error_details == {}
+
+
+def test_sync_fails_stale_pending_step_without_a_task(
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    test_step_pending.updated_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    mock_jobs_client.list_attempt_step_tasks.return_value = data_response(SimpleNamespace(data=[]))
+
+    assert backend.sync(test_step_pending).status == HelixJobStatus.ERROR
 
 
 def test_pending_step_missing_metadata_stale_check_accepts_typed_timestamp(test_step_pending):

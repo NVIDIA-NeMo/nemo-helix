@@ -497,11 +497,38 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
                 task.updated_at or task.created_at or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
             ),
         )
+        # schedule() publishes PENDING after launch; the first sync normally advances it to ACTIVE.
+        if latest_task.status in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE) and self._session_leader_is_gone(
+            latest_task.status_details
+        ):
+            message = "Local subprocess exited without a recorded result"
+            return JobUpdate(
+                status=HelixJobStatus.ERROR,
+                status_details={**latest_task.status_details, "message": message},
+                error_details={"message": message},
+            )
         return JobUpdate(
             status=latest_task.status,
             status_details=latest_task.status_details,
             error_details=latest_task.error_details or {},
         )
+
+    @staticmethod
+    def _session_leader_is_gone(status_details: dict) -> bool:
+        # schedule() starts a new session on the local host. Its leader cannot change sessions.
+        # A reused PID in a different session therefore cannot be our process. A reused PID that
+        # also leads a session is ambiguous: don't fail the step or signal an unowned process.
+        pid = status_details.get(SUBPROCESS_PID_STATUS_KEY)
+        pgid = status_details.get(SUBPROCESS_PGID_STATUS_KEY)
+        if type(pid) is not int or type(pgid) is not int or pid <= 0 or pid != pgid:
+            return False
+        try:
+            return os.getsid(pid) != pid
+        except ProcessLookupError:
+            return True
+        except (OSError, OverflowError):
+            # A permission error (or an unrepresentable stored PID) is not evidence of exit.
+            return False
 
     @staticmethod
     def _pending_step_missing_metadata_is_stale(step: HelixJobStepWithContext) -> bool:
