@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -44,6 +46,7 @@ MODEL_FREE_NIM_IMAGE = os.environ.get("E2E_MODEL_FREE_NIM_IMAGE", "nvcr.io/nim/n
 MODEL_FREE_NIM_TAG = os.environ.get("E2E_MODEL_FREE_NIM_TAG", "latest")
 
 _DOCKER_LOG_TAIL_LINES = 300
+_KUBECTL_TIMEOUT_SECONDS = 60
 _SENSITIVE_ASSIGNMENT_RE = re.compile(
     r"(?i)\b("
     r"HF_TOKEN|NGC_API_KEY|NEMO_JOBS_IMAGE_REGISTRY_PASSWORD|AWS_SECRET_ACCESS_KEY|"
@@ -140,47 +143,115 @@ def _substrate_deployment_names(deployment_name: str) -> tuple[str, str]:
     return (f"{deployment_name}-puller", f"{deployment_name}-server")
 
 
-def _collect_substrate_docker_logs(workspace: str, deployment_name: str) -> None:
-    """Collect deployments-plugin Docker container logs before model cleanup removes them."""
-    try:
-        import docker
-    except Exception as exc:
-        logger.warning("Docker SDK unavailable; cannot collect substrate logs: %s", exc)
-        return
+def _collect_substrate_logs(workspace: str, deployment_name: str) -> None:
+    """Collect deployments-plugin container logs before model cleanup removes them.
 
+    Docker containers are read through the Docker SDK. Any substrate with no Docker
+    container (the Kubernetes backend, or no reachable Docker daemon) falls back to
+    ``kubectl`` so a crash-looping server pod still leaves its logs behind.
+    """
     log_dir = Path(os.environ.get("JOB_LOGS_DIR", "docker/customizer-logs"))
     log_dir.mkdir(parents=True, exist_ok=True)
 
+    missing = set(_substrate_deployment_names(deployment_name))
     try:
+        import docker
+
         client = docker.from_env()
     except Exception as exc:
-        logger.warning("Docker client unavailable; cannot collect substrate logs: %s", exc)
-        return
-
-    try:
-        for substrate_name in _substrate_deployment_names(deployment_name):
-            filters = {
-                "label": [
-                    "managed-by=nemo-deployments",
-                    f"nemo.nvidia.com/deployment-workspace={workspace}",
-                    f"nemo.nvidia.com/deployment-name={substrate_name}",
-                ]
-            }
-            containers = client.containers.list(all=True, filters=filters)
-            if not containers:
-                (log_dir / f"containers-{_safe_filename(substrate_name)}.txt").write_text(
-                    f"No Docker containers found for {workspace}/{substrate_name}\n"
-                )
-                continue
-            for container in containers:
-                _write_container_diagnostics(log_dir, container, substrate_name)
-    except Exception as exc:
-        logger.warning("Failed to collect substrate Docker logs: %s", exc, exc_info=True)
-    finally:
+        logger.warning("Docker unavailable; trying kubectl for substrate logs: %s", exc)
+    else:
         try:
-            client.close()
-        except Exception:
-            pass
+            for substrate_name in list(missing):
+                containers = client.containers.list(all=True, filters=_substrate_filters(workspace, substrate_name))
+                for container in containers:
+                    _write_container_diagnostics(log_dir, container, substrate_name)
+                if containers:
+                    missing.discard(substrate_name)
+        except Exception as exc:
+            logger.warning("Failed to collect substrate Docker logs: %s", exc, exc_info=True)
+        finally:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    for substrate_name in sorted(missing):
+        if not _collect_substrate_k8s_logs(workspace, substrate_name, log_dir):
+            (log_dir / f"containers-{_safe_filename(substrate_name)}.txt").write_text(
+                f"No Docker containers or Kubernetes pods found for {workspace}/{substrate_name}\n"
+            )
+
+
+def _substrate_filters(workspace: str, substrate_name: str) -> dict[str, list[str]]:
+    return {
+        "label": [
+            "managed-by=nemo-deployments",
+            f"nemo.nvidia.com/deployment-workspace={workspace}",
+            f"nemo.nvidia.com/deployment-name={substrate_name}",
+        ]
+    }
+
+
+def _run_kubectl(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=_KUBECTL_TIMEOUT_SECONDS)
+
+
+def _collect_substrate_k8s_logs(workspace: str, substrate_name: str, log_dir: Path) -> bool:
+    """Write describe output and current/previous container logs for a substrate's pods.
+
+    Returns True when at least one pod matched. Best effort: a missing ``kubectl`` or a
+    failed call must never mask the deployment failure being diagnosed.
+    """
+    if shutil.which("kubectl") is None:
+        return False
+    selector = ",".join(_substrate_filters(workspace, substrate_name)["label"])
+    try:
+        listing = _run_kubectl(["get", "pods", "--all-namespaces", "-l", selector, "-o", "json"])
+        if listing.returncode != 0:
+            logger.warning("kubectl get pods failed for %s: %s", substrate_name, listing.stderr.strip())
+            return False
+        pods = json.loads(listing.stdout).get("items", [])
+    except Exception as exc:
+        logger.warning("Could not list pods for %s: %s", substrate_name, exc)
+        return False
+
+    for pod in pods:
+        namespace = pod["metadata"]["namespace"]
+        pod_name = pod["metadata"]["name"]
+        spec = pod.get("spec", {})
+        containers = [c["name"] for c in spec.get("initContainers", []) + spec.get("containers", [])]
+        stem = _safe_filename(pod_name)
+        try:
+            describe = _run_kubectl(["describe", "pod", pod_name, "-n", namespace])
+            (log_dir / f"k8s-describe-{stem}.txt").write_text(
+                _redact_sensitive_values(describe.stdout + describe.stderr)
+            )
+        except Exception as exc:
+            logger.warning("Could not describe pod %s: %s", pod_name, exc)
+        for container in containers:
+            # --previous holds the crashed attempt, which is the one that explains a CrashLoopBackOff.
+            for suffix, extra in (("", []), ("-previous", ["--previous"])):
+                try:
+                    result = _run_kubectl(
+                        [
+                            "logs",
+                            pod_name,
+                            "-n",
+                            namespace,
+                            "-c",
+                            container,
+                            "--timestamps",
+                            f"--tail={_DOCKER_LOG_TAIL_LINES}",
+                            *extra,
+                        ]
+                    )
+                    text = result.stdout if result.returncode == 0 else f"kubectl logs failed: {result.stderr}"
+                except Exception as exc:
+                    text = f"kubectl logs failed: {exc}\n"
+                name = f"k8s-logs-{stem}-{_safe_filename(container)}{suffix}.txt"
+                (log_dir / name).write_text(_redact_sensitive_values(text))
+    return bool(pods)
 
 
 def _write_container_diagnostics(log_dir: Path, container: Any, substrate_name: str) -> None:
@@ -409,7 +480,7 @@ def _deploy_and_wait(
         # caller, so the caller's try/finally never runs — clean up here to avoid
         # leaking a GPU deployment on every readiness failure.
         logger.warning("Deployment %s failed to become ready; tearing it down", deployment_name)
-        _collect_substrate_docker_logs(workspace, deployment_name)
+        _collect_substrate_logs(workspace, deployment_name)
         delete_deployment(client, workspace, deployment_name, deployment_config_name, wait_seconds=0)
         raise
     logger.info("Deployment %s ready and routable", deployment_name)
@@ -541,7 +612,7 @@ def wait_for_auto_deployment(
         _wait_for_gateway_ready(client, workspace, deployment_name, timeout=gateway_timeout)
     except BaseException:
         logger.warning("Deployment %s failed to become ready; tearing it down", deployment_name)
-        _collect_substrate_docker_logs(workspace, deployment_name)
+        _collect_substrate_logs(workspace, deployment_name)
         delete_deployment(client, workspace, deployment_name, config_name, wait_seconds=0)
         raise
     logger.info("Deployment %s ready and routable", deployment_name)
