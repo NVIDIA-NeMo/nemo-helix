@@ -233,6 +233,10 @@ class AuthClient(BaseModel):
             and self.principal.on_behalf_of == resolved.claims.subject
         ):
             auth_input["verified_workload_delegation"] = True
+            for claim in ("nhx_workload_job", "nhx_workload_workspace"):
+                value = resolved.claims.raw_claims.get(claim)
+                if isinstance(value, str):
+                    auth_input[claim] = value
 
         auth_url = self.config.get_pdp_url("allow")
 

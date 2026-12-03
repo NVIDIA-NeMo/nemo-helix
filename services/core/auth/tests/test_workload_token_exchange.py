@@ -28,6 +28,7 @@ from nhx.common.auth.workload_delegations import (
     kubernetes_pod_uid_delegation_name,
     reference_delegation_name,
 )
+from nhx.common.auth.workload_tokens import resolve_workload_access_token
 from nhx.common.config import AuthConfig, Configuration
 from nhx.common.config.base import AccessKeyConfig, OIDCConfig, OIDCWorkloadConfig, TokenSigningConfig
 from nhx.common.entities import SYSTEM_WORKSPACE, EntityNotFoundError
@@ -1113,7 +1114,13 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     entity_client: _FakeEntityClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    delegation = _reference_delegation_entity()
+    creator = Principal(
+        id="creator@example.com",
+        email="creator@example.com",
+        account_id="account-creator",
+        authz_aliases=["legacy-creator"],
+    )
+    delegation = _reference_delegation_entity(auth_context=PluginAuthContext.from_principal(creator))
     entity_client.entities[delegation.name] = delegation
 
     async def decode_subject_token(
@@ -1136,6 +1143,14 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert entity_client.get_calls == [delegation.name]
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
+    assert claims["nhx_workload_job"] == delegation.job_id
+    assert claims["nhx_workload_workspace"] == delegation.workload_workspace
+    assert claims["nhx_subject_account_id"] == creator.account_id
+    resolved = asyncio.run(resolve_workload_access_token(exchange_config, response.json()["access_token"]))
+    assert resolved is not None
+    assert resolved.principal.on_behalf_of_account_id == creator.account_id
+    assert resolved.principal.on_behalf_of_authz_aliases == [creator.id, "legacy-creator"]
+    assert resolved.principal.account_id is None
     assert claims["act"] == {
         "sub": "system:serviceaccount:nemo-runs:job-runner",
         "groups": "system:serviceaccounts",
@@ -1176,6 +1191,8 @@ def test_kubernetes_reference_row_mints_delegated_access_token_for_deployment_ro
         "sub": "system:serviceaccount:nemo-deployments:deployment-runner",
         "groups": "system:serviceaccounts",
     }
+    assert "nhx_workload_job" not in claims
+    assert "nhx_workload_workspace" not in claims
 
 
 def test_kubernetes_reference_lookup_retries_missing_row_without_waiting(
