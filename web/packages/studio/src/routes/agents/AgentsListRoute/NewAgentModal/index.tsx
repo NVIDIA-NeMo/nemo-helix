@@ -199,7 +199,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const agentNameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
   const watchedRepoUrl = useWatch({ control, name: 'repoUrl' });
   const watchedSecretKey = useWatch({ control, name: 'secretKey' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
   const watchedDefaultModel = useWatch({ control, name: 'defaultModel' });
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
@@ -418,7 +417,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }, [errorMessage]);
 
   const busy = isPending || isCreatingTraced || deployOnCreate.isDeploying;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.isLoading;
   const awaitingModel = needsModel && !watchedDefaultModel;
 
   const defaultModelField = needsModel ? (
@@ -453,7 +452,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const deployFields = (
     <DeployOnCreateFields
       deployOnCreate={deployOnCreate}
-      deployControllerProps={{ control, name: 'deploy' }}
       modeControllerProps={{ control, name: 'deploymentMode' }}
     />
   );

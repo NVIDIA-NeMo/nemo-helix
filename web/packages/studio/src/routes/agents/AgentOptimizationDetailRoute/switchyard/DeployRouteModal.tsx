@@ -137,7 +137,6 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
     mode: 'onTouched',
   });
   const watchedName = useWatch({ control, name: 'name' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === watchedName?.trim();
 
   // The VirtualModel is already named `<agent>-<digest>`, unique per routing setup.
@@ -190,7 +189,7 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
     return undefined;
   };
   const loadError = getLoadError();
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.isLoading;
   const errorText =
     loadError ?? (createError ? getErrorMessage(createError, 'Failed to create agent') : undefined);
 
@@ -253,7 +252,6 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
       )}
       <DeployOnCreateFields
         deployOnCreate={deployOnCreate}
-        deployControllerProps={{ control, name: 'deploy' }}
         modeControllerProps={{ control, name: 'deploymentMode' }}
       />
     </FormModal>

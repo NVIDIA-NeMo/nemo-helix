@@ -17,6 +17,7 @@ import {
   AGENT_CONTAINER_DEPLOYMENTS_ENABLED,
   AGENT_OPTIMIZATION_FORM_ENABLED,
   AGENT_OPTIMIZATIONS_ENABLED,
+  INTAKE_ENABLED,
   OPTIMIZER_ENABLED,
 } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -53,6 +54,7 @@ import {
   VIEW_SEARCH_PARAM,
 } from '@studio/routes/agents/AgentDetailRoute/tabs';
 import { TracesOnlyTab } from '@studio/routes/agents/AgentDetailRoute/tracesOnly/TracesOnlyTab';
+import { TracesTab } from '@studio/routes/agents/AgentDetailRoute/TracesTab';
 import { useAgentDetails } from '@studio/routes/agents/AgentDetailRoute/useAgentDetails';
 import { deriveWalkthroughStep } from '@studio/routes/agents/AgentDetailRoute/walkthrough';
 import { WalkthroughCoachmarks } from '@studio/routes/agents/AgentDetailRoute/WalkthroughCoachmarks';
@@ -63,7 +65,7 @@ import {
 import { CreateDeploymentModal } from '@studio/routes/agents/AgentsListRoute/CreateDeploymentModal';
 import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentModal';
 import { getAgentRunEvaluationRoute, getAgentsListRoute } from '@studio/routes/utils';
-import { type FC, useCallback, useEffect, useRef, useState } from 'react';
+import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const AgentDetailRoute: FC = () => {
@@ -179,7 +181,7 @@ export const AgentDetailRoute: FC = () => {
     setSelectedTab('logs');
   };
 
-  const modelNames = getAgentModelNames(agent?.config);
+  const modelNames = useMemo(() => getAgentModelNames(agent?.config), [agent?.config]);
   const canDeploy = hasAgentConfig(agent?.config);
   const isTracesOnly = !!agent && !canDeploy;
   const completeRegistration = () => setUploadOpen(true);
@@ -391,6 +393,16 @@ export const AgentDetailRoute: FC = () => {
                 onRunStrategy={setLaunchStrategy}
               />
             </TracesOnlyTab>
+          </TabsContent>
+        )}
+
+        {INTAKE_ENABLED && (
+          <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="traces">
+            <TracesTab
+              workspace={workspace}
+              agentName={agentName}
+              onImportTraces={() => setImportTracesOpen(true)}
+            />
           </TabsContent>
         )}
 
