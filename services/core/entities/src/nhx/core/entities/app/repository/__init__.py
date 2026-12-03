@@ -28,6 +28,7 @@ from nhx.core.entities.app.repository.account_identity import (
 )
 from nhx.core.entities.app.repository.entity import EntityRepositoryInterface
 from nhx.core.entities.app.repository.policy import NO_OP_ENTITY_FIELD_POLICY, EntityFieldPolicy
+from nhx.core.entities.app.repository.service_account_workspace import ServiceAccountWorkspaceStore
 from nhx.core.entities.app.repository.sqlalchemy.entity import SQLAlchemyEntityRepository
 from nhx.core.entities.app.repository.sqlalchemy.workspace import SQLAlchemyWorkspaceRepository
 from nhx.core.entities.app.repository.workspace import WorkspaceRepositoryInterface
@@ -152,6 +153,7 @@ def dep_entity_repository(
 
 __all__ = [
     "WorkspaceRepositoryInterface",
+    "ServiceAccountWorkspaceStore",
     "AccountIdentityConflictError",
     "AccountIdentityRecord",
     "AccountIdentityStore",

@@ -46,6 +46,13 @@ The request flow:
 In quickstart deployments without an OIDC provider, the `X-NHX-Principal-*` headers are set directly by the client instead of being derived from a validated JWT. See [Getting Started](/documentation/access-control).
 
 </Note>
+
+<Warning>
+
+A service account can be limited to specific workspaces. When a service account has stored workspaces, the auth service checks the limit on every request, whichever of its keys is used, and the jobs and model deployments it starts carry the limit when they are authorized on its behalf. The limit is a set of immutable workspace IDs stored once with the account. A request outside those workspaces is denied, admin roles included. So are workspace-less routes and routes that span workspaces, and a `filter[workspace]` that differs from the workspace in the path gets a 400. A workspace deleted and recreated under the same name has a new ID, so it is outside the limit. A service account with no stored workspaces is not limited. This release only enforces the limit, and a later release adds a way to set it. The embedded PDP enforces the limit. Under external OPA it does not apply, so don't switch to external OPA for a limited service account.
+
+</Warning>
+
 ## Authentication Modes
 
 NeMo Helix supports two authentication modes: **service-level** bearer-token validation and **gateway bearer-auth callout**.

@@ -66,6 +66,7 @@ Use embedded for new deployments and when you do not already have an OPA fleet.
 - An external OPA sidecar (or server) fetches policy bundles from the auth service and evaluates requests.
 - Set `policy_decision_point_base_url` to the OPA service URL (e.g., `http://opa:8181`).
 - `bundle_cache_seconds` controls how long OPA caches the bundle.
+- A service account's workspace limit is enforced by the auth service's embedded PDP. An external OPA never calls the auth service, so it does not apply the limit. Don't switch to external OPA for a service account that has one.
 
 Use external OPA when you already use OPA for other services or need a single policy engine at the edge.
 

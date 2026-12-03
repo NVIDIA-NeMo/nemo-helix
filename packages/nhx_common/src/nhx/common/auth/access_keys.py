@@ -53,6 +53,10 @@ ACCESS_KEY_JWKS_PATH = "/apis/auth/jwks"
 ACCESS_KEY_METADATA_VERSION = 2
 LEGACY_ACCESS_KEY_METADATA_VERSION = 1
 _ACCESS_KEY_JTI_RE = re.compile(ACCESS_KEY_JTI_PATTERN)
+# Optional `nhx_access_key` field: immutable IDs of the only workspaces the key may be used in.
+ACCESS_KEY_WORKSPACE_IDS_FIELD = "workspace_ids"
+# Workspace IDs are generate_entity_id("workspace"): "workspace-" plus a base58-encoded UUID.
+_WORKSPACE_ID_RE = re.compile(r"^workspace-[1-9A-HJ-NP-Za-km-z]{1,32}$")
 _NEWLY_CREATED_STATUS: AccessKeyStatus = "ACTIVE"
 
 logger = logging.getLogger(__name__)
@@ -112,6 +116,29 @@ def clear_access_key_signing_key_cache() -> None:
 def _groups_claim_for_gateway_header(groups: list[str]) -> str | None:
     groups_claim = ",".join(group.strip() for group in groups if group.strip())
     return groups_claim or None
+
+
+def validate_access_key_workspace_ids(metadata: dict[str, Any]) -> list[str] | None:
+    """Return the key's workspace IDs, or None when it has none.
+
+    Raises AccessKeyValidationError when the field is present on a key that isn't a service account's, or isn't a
+    nonempty list of unique workspace IDs. The limit itself is enforced from the service account's stored workspaces.
+    """
+    if ACCESS_KEY_WORKSPACE_IDS_FIELD not in metadata:
+        return None
+    # Only a service account has a stored limit, so a user's key can't carry one.
+    if metadata.get("entity_type") != "SERVICE_ACCOUNT":
+        raise AccessKeyValidationError("workspace_ids is only allowed on service-account keys")
+    workspace_ids = metadata[ACCESS_KEY_WORKSPACE_IDS_FIELD]
+    if not isinstance(workspace_ids, list) or not workspace_ids:
+        raise AccessKeyValidationError("workspace_ids must be a nonempty list")
+    if not all(
+        isinstance(workspace_id, str) and _WORKSPACE_ID_RE.match(workspace_id) for workspace_id in workspace_ids
+    ):
+        raise AccessKeyValidationError("workspace_ids must contain only workspace IDs")
+    if len(set(workspace_ids)) != len(workspace_ids):
+        raise AccessKeyValidationError("workspace_ids must not repeat a workspace ID")
+    return list(workspace_ids)
 
 
 def is_access_key_token_candidate(token: str) -> bool:
@@ -553,6 +580,8 @@ async def validate_access_key_token(
             return None
         if entity_type not in {"USER", "SERVICE_ACCOUNT"}:
             return None
+        # A malformed limit rejects the token rather than being ignored.
+        validate_access_key_workspace_ids(metadata)
 
         groups = groups_from_claim(claims.get("groups", []))
         scope_claim = claims.get("scope") or claims.get("scp")

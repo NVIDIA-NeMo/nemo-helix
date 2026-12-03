@@ -21,6 +21,8 @@ from nhx.core.entities.app.repository import (
 )
 
 ACCESS_KEY_CREDENTIAL_TYPE: AccountCredentialType = "access_key"
+# Issuer of the identity a service account's keys are issued under. The workspace limit lookup uses the same one.
+SERVICE_ACCOUNT_IDENTITY_ISSUER = "nemo:service-account"
 
 
 class AccessKeyCredentialAdapter:
@@ -41,7 +43,7 @@ class AccessKeyCredentialAdapter:
         if record.is_service_account():
             subject_principal = record.subject_principal or ""
             identity = await self.identity_store.resolve_or_materialize(
-                issuer="nemo:service-account",
+                issuer=SERVICE_ACCOUNT_IDENTITY_ISSUER,
                 subject=subject_principal.removeprefix(SERVICE_ACCOUNT_PRINCIPAL_PREFIX),
                 subject_claim="service_account_id",
                 account_type="service",

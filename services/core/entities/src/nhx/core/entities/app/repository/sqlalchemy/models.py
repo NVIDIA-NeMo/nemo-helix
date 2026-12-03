@@ -294,3 +294,22 @@ class DBAccountCredential(Base):
         Index("idx_account_credentials_type_status", "credential_type", "status"),
         Index("idx_account_credentials_expires", "expires_at"),
     )
+
+
+class DBServiceAccountWorkspace(Base):
+    """A workspace a workspace-limited service account may reach, however its keys are issued.
+
+    Rows hold immutable workspace IDs and are written once, with the account. They have no foreign key to
+    workspaces, so deleting a workspace leaves the row and a recreated workspace with the same name gets a new ID.
+    A service account with no rows is not limited.
+    """
+
+    __tablename__ = "service_account_workspaces"
+
+    account_id: Mapped[str] = mapped_column(
+        String(255), ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    workspace_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, server_default=func.now(), nullable=False)
+
+    __table_args__ = (Index("idx_service_account_workspaces_workspace", "workspace_id", "account_id"),)

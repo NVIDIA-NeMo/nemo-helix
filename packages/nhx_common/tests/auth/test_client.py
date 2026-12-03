@@ -709,3 +709,113 @@ class TestGetNemoClientOnBehalfOf:
         assert delegated2.default_headers["X-NHX-Principal-Id"] == "service:my-service"
         assert delegated2.default_headers["X-NHX-Principal-On-Behalf-Of"] == "user2@example.com"
         assert delegated1 is not delegated2
+
+
+def _pdp_client_returning(result: dict) -> tuple[httpx.AsyncClient, MagicMock]:
+    mock_http_client = httpx.AsyncClient()
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"result": result}
+    mock_response.raise_for_status = MagicMock()
+    return mock_http_client, mock_response
+
+
+class TestAccountIdsInPdpInput:
+    """The auth service limits a service account by its account ID, which every PDP call already carries."""
+
+    @pytest.mark.asyncio
+    async def test_authorize_request_sends_the_actor_account_id(self, auth_config):
+        principal = Principal(id="service-account:ci", account_id="account-ci")
+        mock_http_client, mock_response = _pdp_client_returning({"allowed": True})
+
+        with patch.object(mock_http_client, "post", new_callable=AsyncMock, return_value=mock_response) as mock_post:
+            auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+            await auth_client.authorize_request("GET", "/apis/models/v2/workspaces/team-a/models")
+
+        body = mock_post.call_args.kwargs["json"]["input"]
+        assert body["actor_account_id"] == "account-ci"
+        assert set(body) - {"actor_account_id"} <= {"method", "path", "principal_id", "scopes", "actor_aliases"}
+
+    @pytest.mark.asyncio
+    async def test_has_permissions_sends_the_delegated_subject_account_id(self, auth_config):
+        principal = Principal(
+            id="service:jobs",
+            on_behalf_of="service-account:ci",
+            on_behalf_of_account_id="account-ci",
+        )
+        mock_http_client, mock_response = _pdp_client_returning({"allowed": True})
+
+        with patch.object(mock_http_client, "post", new_callable=AsyncMock, return_value=mock_response) as mock_post:
+            auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+            await auth_client.has_permissions("team-a", ["models.read"])
+
+        assert mock_post.call_args.kwargs["json"]["input"]["subject_account_id"] == "account-ci"
+
+    @pytest.mark.asyncio
+    async def test_has_role_sends_the_delegated_subject_account_id(self, auth_config):
+        principal = Principal(
+            id="service:jobs",
+            on_behalf_of="service-account:ci",
+            on_behalf_of_account_id="account-ci",
+        )
+        mock_http_client, mock_response = _pdp_client_returning({"has_role": True})
+
+        with patch.object(mock_http_client, "post", new_callable=AsyncMock, return_value=mock_response) as mock_post:
+            auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+            await auth_client.has_role("team-a", "Viewer")
+
+        # has_role asks about the subject, so its account ID goes in the actor slot.
+        assert mock_post.call_args.kwargs["json"]["input"]["actor_account_id"] == "account-ci"
+
+
+class TestWorkspaceLimitInPdpResult:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pdp_value", "expected"),
+        [
+            (["team-a"], ["team-a"]),
+            ([], []),
+            ("team-a", []),
+        ],
+        ids=["list", "empty", "malformed-fails-closed"],
+    )
+    async def test_authorize_request_returns_the_workspace_limit(self, auth_config, principal, pdp_value, expected):
+        mock_http_client, mock_response = _pdp_client_returning({"allowed": True, "access_key_workspaces": pdp_value})
+
+        with patch.object(mock_http_client, "post", new_callable=AsyncMock, return_value=mock_response):
+            auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+            result = await auth_client.authorize_request("GET", "/apis/models/v2/workspaces/team-a/models")
+
+        assert result.access_key_workspaces == expected
+
+    @pytest.mark.asyncio
+    async def test_authorize_request_without_limit_returns_none(self, auth_config, principal):
+        mock_http_client, mock_response = _pdp_client_returning({"allowed": True})
+
+        with patch.object(mock_http_client, "post", new_callable=AsyncMock, return_value=mock_response):
+            auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+            result = await auth_client.authorize_request("GET", "/apis/models/v2/workspaces/team-a/models")
+
+        assert result.access_key_workspaces is None
+
+
+@pytest.mark.asyncio
+async def test_wait_role_marks_its_pdp_input_as_a_role_binding_probe(auth_config, principal):
+    mock_http_client, mock_response = _pdp_client_returning({"has_role": True})
+
+    with patch.object(mock_http_client, "post", new_callable=AsyncMock, return_value=mock_response) as mock_post:
+        auth_client = AuthClient(principal=principal, config=auth_config, http_client=mock_http_client)
+        assert (
+            await auth_client.wait_role(
+                "service-account:ci", "team-a", "Viewer", timeout=1, http_client=mock_http_client
+            )
+            is True
+        )
+
+    assert mock_post.call_args.kwargs["json"]["input"]["role_binding_probe"] is True
+
+
+def test_workspace_limits_add_no_trusted_identity_header():
+    """A service account's workspace limit is looked up by principal, so no header carries it or a key ID."""
+    from nhx.common.auth.headers import TRUSTED_IDENTITY_HEADERS
+
+    assert not {header for header in TRUSTED_IDENTITY_HEADERS if "key" in header or "workspace" in header}
