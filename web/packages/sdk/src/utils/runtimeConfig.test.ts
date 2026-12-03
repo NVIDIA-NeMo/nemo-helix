@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   RUNTIME_CONFIG_ELEMENT_ID,
   parseRuntimeConfig,
   readAllEnv,
   readEnv,
   resetRuntimeConfig,
+  setRuntimeConfig,
 } from './runtimeConfig';
 
 // The SDK's tests run in Node, so stand in a minimal `document` holding the
@@ -99,5 +103,35 @@ describe('outside a browser', () => {
     vi.stubGlobal('document', undefined);
     vi.stubEnv('VITE_TEST_SETTING', 'from-build');
     expect(readEnv('VITE_TEST_SETTING')).toBe('from-build');
+  });
+});
+
+describe('setRuntimeConfig', () => {
+  it('lets a web worker install the settings it was handed', () => {
+    vi.stubGlobal('document', undefined);
+    vi.stubEnv('VITE_TEST_SETTING', 'from-build');
+    setRuntimeConfig({ VITE_TEST_SETTING: 'from-page' });
+    expect(readEnv('VITE_TEST_SETTING')).toBe('from-page');
+  });
+
+  it('copies the settings rather than keeping the caller object', () => {
+    const settings = { VITE_TEST_SETTING: 'first' };
+    setRuntimeConfig(settings);
+    settings.VITE_TEST_SETTING = 'second';
+    expect(readEnv('VITE_TEST_SETTING')).toBe('first');
+  });
+});
+
+describe('element id parity', () => {
+  it('matches the id the Studio service writes', () => {
+    // If the two drift apart, every deployed setting is silently lost: auth off,
+    // default flags, same-origin API. Unit tests on each side would still pass.
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');
+    const staticFiles = fs.readFileSync(
+      path.join(repoRoot, 'services/studio/src/nhx/studio/static_files.py'),
+      'utf-8'
+    );
+    const serverId = /^RUNTIME_CONFIG_ELEMENT_ID = "([^"]+)"$/m.exec(staticFiles)?.[1];
+    expect(serverId).toBe(RUNTIME_CONFIG_ELEMENT_ID);
   });
 });

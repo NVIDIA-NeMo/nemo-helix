@@ -13,6 +13,10 @@
  *
  * Read settings through `readEnv`, never `import.meta.env.VITE_*` directly: a
  * direct read only ever sees the build env, so it ignores the deployment.
+ *
+ * Web workers have no `document`, so they can't read the element. Whatever
+ * starts a worker passes `getRuntimeConfig()` in its message, and the worker
+ * calls `setRuntimeConfig` before using the SDK.
  */
 
 /** id of the element the Studio service writes the runtime config into. */
@@ -47,6 +51,14 @@ export const getRuntimeConfig = (): Readonly<Record<string, string>> => {
       ? {}
       : parseRuntimeConfig(document.getElementById(RUNTIME_CONFIG_ELEMENT_ID)?.textContent);
   return runtimeConfig;
+};
+
+/**
+ * Installs the deployment's settings directly. For web workers, which receive
+ * them from the page that started them instead of reading the element.
+ */
+export const setRuntimeConfig = (config: Readonly<Record<string, string>>): void => {
+  runtimeConfig = { ...config };
 };
 
 /** Forgets the cached runtime config so the next read sees the current page. For tests. */

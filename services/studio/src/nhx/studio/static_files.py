@@ -23,8 +23,17 @@ logger = logging.getLogger(__name__)
 # runtime config. The UI reads it in @nemo/sdk/src/utils/runtimeConfig.ts.
 RUNTIME_CONFIG_ELEMENT_ID = "studio-runtime-config"
 
-# Where the runtime config block goes: just before </head>.
+# The app's entry page, the only page that runs the app and so the only one
+# that gets the runtime config. Other HTML in the build output (such as the
+# bundle visualizer's stats.html) is served as built.
+APP_ENTRY_PAGE = "index.html"
+
+# Where the runtime config block goes: just before </head>, or else just after
+# the first opening <head>, <html> or doctype, so it never precedes the doctype.
 _HEAD_CLOSE_PATTERN = re.compile(r"</head\s*>", re.IGNORECASE)
+_LEADING_TAG_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE) for pattern in (r"<head(\s[^>]*)?>", r"<html(\s[^>]*)?>", r"<!doctype[^>]*>")
+)
 
 # Finds inline <script type="importmap">…</script> blocks so their content
 # hash can be authorized in script-src without weakening the policy with
@@ -114,12 +123,21 @@ def render_runtime_config(settings: Mapping[str, str]) -> str:
 
 
 def inject_runtime_config(html: str, settings: Mapping[str, str]) -> str:
-    """Insert the runtime config element before </head> (or at the start if there is none)."""
+    """Insert the runtime config element into *html*, keeping the doctype first.
+
+    Goes before </head> when there is one; otherwise right after the opening
+    <head>, <html> or doctype, whichever comes first in that order; otherwise
+    at the start of the document.
+    """
     element = render_runtime_config(settings)
     match = _HEAD_CLOSE_PATTERN.search(html)
-    if match is None:
-        return element + html
-    return html[: match.start()] + element + html[match.start() :]
+    if match is not None:
+        return html[: match.start()] + element + html[match.start() :]
+    for pattern in _LEADING_TAG_PATTERNS:
+        match = pattern.search(html)
+        if match is not None:
+            return html[: match.end()] + element + html[match.end() :]
+    return element + html
 
 
 def _sha256_script_source(content: str) -> str:
@@ -161,7 +179,7 @@ class SPAStaticFiles(StaticFiles):
     - Serves static assets (JS, CSS, images, etc.) directly
     - Falls back to index.html for non-file routes (SPA routing)
     - Handles .html extension stripping for clean URLs
-    - Writes the UI's runtime config into its HTML pages (once, at startup)
+    - Writes the UI's runtime config into its index.html (once, at startup)
     - Attaches Content-Security-Policy header to HTML responses
     """
 
@@ -176,9 +194,9 @@ class SPAStaticFiles(StaticFiles):
 
         Args:
             runtime_config: Settings the UI reads at runtime, keyed by Vite env var
-                            name. Written into every HTML page as a JSON block once
-                            at startup; JavaScript files are served unmodified. When
-                            None, pages are served as built.
+                            name. Written into the app's index.html as a JSON block
+                            once at startup; every other file is served as built.
+                            When None, index.html is served as built too.
             csp_header: Content-Security-Policy header value to attach to HTML responses.
                         Pass None to disable CSP (not recommended in production).
                         Defaults to DEFAULT_CSP.
@@ -186,7 +204,7 @@ class SPAStaticFiles(StaticFiles):
         super().__init__(*args, **kwargs)
         self._runtime_config = dict(runtime_config) if runtime_config is not None else None
         self._csp_header = csp_header
-        # HTML pages with the runtime config written in (path -> content)
+        # The entry page with the runtime config written in (path -> content)
         self._processed_cache: dict[str, str] = {}
         self._preprocess_files()
         # After preprocessing, derive per-response CSPs that authorize the
@@ -218,28 +236,22 @@ class SPAStaticFiles(StaticFiles):
         return result
 
     def _preprocess_files(self) -> None:
-        """Write the runtime config into every HTML page, once at startup."""
+        """Write the runtime config into the app's entry page, once at startup."""
         if self._runtime_config is None:
             logger.debug("No runtime config provided; serving HTML as built")
             return
 
-        directory = Path(str(self.directory))
-        if not directory.exists():
-            logger.warning(f"Static files directory does not exist: {directory}")
+        entry_page = Path(str(self.directory)) / APP_ENTRY_PAGE
+        if not entry_page.is_file():
+            logger.warning(f"Studio UI entry page does not exist: {entry_page}")
             return
-
-        for file_path in directory.glob("**/*.html"):
-            if not file_path.is_file():
-                continue
-            try:
-                content = file_path.read_text(encoding="utf-8")
-            except Exception as e:
-                logger.warning(f"Failed to read {file_path}: {e}")
-                continue
-            rel_path = str(file_path.relative_to(directory))
-            self._processed_cache[rel_path] = inject_runtime_config(content, self._runtime_config)
-
-        logger.info(f"Wrote Studio UI runtime config into {len(self._processed_cache)} HTML pages")
+        try:
+            content = entry_page.read_text(encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Failed to read {entry_page}: {e}")
+            return
+        self._processed_cache[APP_ENTRY_PAGE] = inject_runtime_config(content, self._runtime_config)
+        logger.info(f"Wrote Studio UI runtime config into {APP_ENTRY_PAGE}")
 
     def _with_csp(self, response: Response, rel_path: str | None = None) -> Response:
         """Attach the CSP header to an HTML response if CSP is configured.
@@ -267,7 +279,7 @@ class SPAStaticFiles(StaticFiles):
         1. Try to serve the requested file directly
         2. If not found and path doesn't have an extension, try adding .html
         3. If still not found, serve index.html for client-side routing
-        4. HTML pages are served with the runtime config written in
+        4. index.html is served with the runtime config written in
         """
         # Normalize path for cache lookup
         rel_path = path.lstrip("/")
@@ -276,7 +288,7 @@ class SPAStaticFiles(StaticFiles):
         try:
             response = await super().get_response(path, scope)
             if response.status_code != 404:
-                # Serve HTML pages with the runtime config written in
+                # Serve the entry page with the runtime config written in
                 if path.endswith(".html"):
                     if rel_path in self._processed_cache:
                         return self._with_csp(
