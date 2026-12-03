@@ -7,11 +7,10 @@ import { Badge, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { ReportTable } from '@studio/routes/SafeSynthesizerJobReportRoute/components/ReportTable';
 import { GradeLabel } from '@studio/routes/SafeSynthesizerJobReportRoute/components/ScorePanels/GradeBadge';
 import { TRAINING_COLUMNS_DESCRIPTION } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
+import { capitalize } from '@studio/util/strings';
 import { type ComponentProps, type FC, useCallback } from 'react';
 
 const PAGE_SIZE = 10;
-
-const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
 const getRowId = (column: ColumnResult) => column.name;
 

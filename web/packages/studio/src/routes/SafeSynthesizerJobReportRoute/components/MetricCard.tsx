@@ -17,7 +17,7 @@ import { InfoTip } from '@studio/routes/SafeSynthesizerJobReportRoute/components
 import type { MetricCopy } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
 import type { FC, ReactNode } from 'react';
 
-/** Mounts details only while the card is open, so closed cards never build their charts. */
+// Closed cards never build their charts.
 const OpenOnly: FC<{ children: ReactNode }> = ({ children }) => {
   const { open } = useAccordionItemContext();
   return open ? children : null;
@@ -28,7 +28,6 @@ interface MetricCardProps {
   copy: MetricCopy;
   score?: MetricScore | null;
   stat?: ReactNode;
-  /** Card details; a card without them cannot be expanded. */
   children?: ReactNode;
 }
 
@@ -79,7 +78,6 @@ interface MetricGroupProps {
   children: ReactNode;
 }
 
-/** A titled list of metric cards; each card expands on its own. */
 export const MetricGroup: FC<MetricGroupProps> = ({ title, description, icon, children }) => (
   <Stack gap="density-md" data-testid="metric-group">
     <Flex align="start" gap="density-md">

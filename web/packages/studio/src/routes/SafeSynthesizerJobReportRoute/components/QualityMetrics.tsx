@@ -36,7 +36,7 @@ const TEXT_STRUCTURE_CHARTS = [
   ['characters_per_word', 'Characters Per Word'],
 ] as const;
 
-/** Columns charted in the library report: those with a distribution, plus numeric ones without (shown empty). */
+// Numeric columns without a distribution still get an empty chart, as in the library report.
 const chartedColumns = (columns: readonly ColumnResult[]): ColumnResult[] =>
   columns.filter((column) => column.distribution !== null || column.training.type === 'numeric');
 

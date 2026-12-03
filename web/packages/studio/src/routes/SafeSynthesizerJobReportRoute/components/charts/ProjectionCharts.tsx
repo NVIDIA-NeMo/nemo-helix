@@ -122,7 +122,6 @@ const projectionPoints = (projection: Projection) => {
   };
 };
 
-/** Training and synthetic records on the same two principal components, side by side. */
 export const DeepStructureScatter: FC<{ projection: Projection }> = ({ projection }) => {
   const { training, synthetic, xDomain, yDomain } = useMemo(
     () => projectionPoints(projection),
@@ -195,7 +194,6 @@ const ComponentHistogram: FC<{ label: string; training: number[]; synthetic: num
   );
 };
 
-/** A text column's embeddings: density of each component and the two components against each other. */
 export const TextSemanticCharts: FC<{ column: string; projection: Projection }> = ({
   column,
   projection,

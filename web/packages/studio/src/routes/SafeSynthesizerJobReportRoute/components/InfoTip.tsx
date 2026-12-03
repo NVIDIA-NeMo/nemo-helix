@@ -17,7 +17,7 @@ const keepParentClosedOnActivate = (event: KeyboardEvent) => {
   }
 };
 
-/** An info icon with explanatory text on hover; clicks never reach an enclosing accordion toggle. */
+// Stops clicks so they never toggle an enclosing accordion.
 export const InfoTip: FC<{ label: string; text: string }> = ({ label, text }) => (
   <Tooltip
     slotContent={

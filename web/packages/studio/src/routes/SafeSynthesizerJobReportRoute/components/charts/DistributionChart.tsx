@@ -122,7 +122,6 @@ const BinnedAreas: FC<{ distribution: Distribution; height: number }> = ({
   );
 };
 
-/** Training and synthetic percentages per category, or per bin overlaid like a histogram. */
 export const DistributionChart: FC<DistributionChartProps> = ({
   title,
   distribution,

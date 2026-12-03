@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getTextWithCount } from '@nemo/common/src/utils/formatters';
 import { Shield } from '@nemo/icons/icons';
 import type {
   EvaluationReportData,
@@ -12,7 +13,6 @@ import {
   piiColumnGroups,
   piiHeadline,
   piiReplayNote,
-  plural,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
 import { DatasetLegend } from '@studio/routes/SafeSynthesizerJobReportRoute/components/charts/DatasetLegend';
 import {
@@ -64,7 +64,6 @@ const PiiReplacementCard: FC<{ pii: PIIReplacement; replay: PIIReplayMetric | nu
   );
 };
 
-/** The library's Protection Metrics panel, or only the PII card when no privacy score was computed. */
 export const DataPrivacyMetrics: FC<{ data: EvaluationReportData; withPrivacyScore: boolean }> = ({
   data,
   withPrivacyScore,
@@ -95,7 +94,7 @@ export const DataPrivacyMetrics: FC<{ data: EvaluationReportData; withPrivacySco
             <Subheading>Breakdown of protection levels across simulated attacks.</Subheading>
             {mia.excluded_columns.length ? (
               <Subheading>
-                {`${plural(mia.excluded_columns.length, 'column')} excluded from this metric: ${mia.excluded_columns.join(', ')}`}
+                {`${getTextWithCount('column', mia.excluded_columns.length)} excluded from this metric: ${mia.excluded_columns.join(', ')}`}
               </Subheading>
             ) : null}
             <MembershipInferencePie metric={mia} />

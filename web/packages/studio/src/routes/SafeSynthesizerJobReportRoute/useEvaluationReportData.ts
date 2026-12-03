@@ -42,11 +42,11 @@ const fetchEvaluationReportData = async (
   }
 };
 
-/** Resolves to null when the job has no report data or it cannot be read, so callers fall back to the summary. */
 export const useEvaluationReportData = (workspace: string, job: string, enabled: boolean) =>
   useQuery({
     queryKey: getSafeSynthesizerDownloadJobResultEvaluationReportDataQueryKey(workspace, job),
     queryFn: ({ signal }) => fetchEvaluationReportData(workspace, job, signal),
     enabled,
     staleTime: Infinity,
+    retry: false,
   });

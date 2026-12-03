@@ -17,14 +17,12 @@ import type { FC, ReactNode } from 'react';
 
 interface DataPrivacyPanelProps {
   reportSummary?: SafeSynthesizerSummary;
-  /** Overrides the summary's DPS, such as with the report data's. */
   score?: number | null;
   dpEnabled: boolean;
   epsilon?: number | null;
   delta?: number | string | null;
   title: string;
   icon: ReactNode;
-  /** Per-metric cards; without them the panel lists the summary's subscores. */
   children?: ReactNode;
 }
 

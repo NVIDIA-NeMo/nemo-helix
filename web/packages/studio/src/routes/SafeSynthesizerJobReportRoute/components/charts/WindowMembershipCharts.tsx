@@ -257,7 +257,6 @@ const ClosestMatch: FC<{ details: Details }> = ({ details }) => {
   );
 };
 
-/** Window distances, most-flagged groups, and the closest synthetic window, as in the library report. */
 export const WindowMembershipCharts: FC<{ details: Details }> = ({ details }) => {
   const hasDistances = Boolean(details.distances?.training.length);
   return (

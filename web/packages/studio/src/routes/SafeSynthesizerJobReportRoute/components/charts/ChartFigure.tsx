@@ -31,7 +31,6 @@ interface ColumnSelectProps {
   onChange: (column: string) => void;
 }
 
-/** Picks the numeric column a time-series chart shows; hidden when there is only one. */
 export const ColumnSelect: FC<ColumnSelectProps> = ({ columns, value, onChange }) =>
   columns.length > 1 ? (
     <Select

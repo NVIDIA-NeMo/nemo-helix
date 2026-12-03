@@ -110,7 +110,6 @@ interface OverviewTabProps {
   onViewPrivacy?: () => void;
 }
 
-/** The library report's overview: only the two scores and the dataset statistics. */
 export const OverviewTab: FC<OverviewTabProps> = ({
   jobId,
   sqsScore,

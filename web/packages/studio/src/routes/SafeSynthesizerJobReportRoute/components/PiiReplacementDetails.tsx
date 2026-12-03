@@ -27,7 +27,7 @@ interface PiiRow {
   replayPercentage: number | null;
 }
 
-/** One row per PII type; a column's name and replacement show only on its first row, as the library's merged cells. */
+// A column's name and replacement show only on its first row, like the library's merged cells.
 const piiRows = (groups: readonly PiiColumnGroup[]): PiiRow[] =>
   groups.flatMap((group) =>
     group.entities.map((entity, index) => ({
@@ -38,7 +38,12 @@ const piiRows = (groups: readonly PiiColumnGroup[]): PiiRow[] =>
     }))
   );
 
-const formatCount = (value: number | null) => (value === null ? '—' : value.toLocaleString());
+const formatCount = (value: number | null) => {
+  if (value === null) {
+    return '—';
+  }
+  return value.toLocaleString();
+};
 
 const ReplacedWith: FC<{ replacement: PIIReplacementColumn | null }> = ({ replacement }) => {
   if (replacement === null) {

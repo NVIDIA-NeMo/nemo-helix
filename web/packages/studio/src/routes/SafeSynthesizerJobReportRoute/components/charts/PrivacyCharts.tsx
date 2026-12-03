@@ -100,7 +100,7 @@ interface BarLabelProps {
 
 const BAR_LABEL_GAP = 6;
 
-/** Drawn as one unwrapped line past the bar end, since recharts wraps labels to the bar's width. */
+// One unwrapped line past the bar end, since recharts wraps labels to the bar width.
 const renderBarLabel = ({ x, y, width, height, value }: BarLabelProps) => (
   <text
     x={Number(x) + Number(width) + BAR_LABEL_GAP}
@@ -113,7 +113,6 @@ const renderBarLabel = ({ x, y, width, height, value }: BarLabelProps) => (
   </text>
 );
 
-/** Membership inference attack outcomes by protection grade. */
 export const MembershipInferencePie: FC<{ metric: MembershipInferenceMetric }> = ({ metric }) => {
   const { slices, total } = useMemo(() => outcomeSlices(metric), [metric]);
   const title =
@@ -151,7 +150,7 @@ export const MembershipInferencePie: FC<{ metric: MembershipInferenceMetric }> =
 
 const MIN_BAR_WIDTH = 3;
 
-/** Columns least protected first; each carries a label so a zero or missing protection still reads. */
+// Each row carries a label so a zero or missing protection still reads.
 const attributeInferenceRows = (metric: AttributeInferenceMetric) =>
   [...metric.columns]
     .sort(
@@ -173,7 +172,6 @@ const protectionTooltip = (
   item: { payload?: { label?: string } }
 ): [string, string] => [item.payload?.label ?? '', 'Protection'];
 
-/** Attribute inference protection per column, least protected first, colored by grade. */
 export const AttributeInferenceBars: FC<{ metric: AttributeInferenceMetric }> = ({ metric }) => {
   const rows = useMemo(() => attributeInferenceRows(metric), [metric]);
   const height = Math.max(MIN_BAR_CHART_HEIGHT, rows.length * ROW_HEIGHT + 60);

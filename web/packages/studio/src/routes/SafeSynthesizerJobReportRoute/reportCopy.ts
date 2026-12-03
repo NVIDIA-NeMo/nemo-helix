@@ -92,15 +92,15 @@ export const METRIC_COPY = {
 
 export const CHART_TOOLTIPS = {
   autocorrelationTypical:
-    'How strongly each value relates to the values before it, at each lag (the number of steps apart). Lines show the median across groups and bands cover the middle half of groups. In good synthetic data the orange and blue lines overlap. Use the dropdown to switch columns.',
+    'How strongly each value relates to the values before it, at each lag (the number of steps apart). Lines show the median across groups and bands cover the middle half of groups. In good synthetic data the blue and yellow lines overlap. Use the dropdown to switch columns.',
   autocorrelationDifference:
     "The average gap between training and synthetic autocorrelation at each lag, across all group-column pairs. Short, pale bars are good. Tall, red bars mark lags where the synthetic data's timing pattern differs from the training data.",
   autocorrelationPairScores:
-    "One dot per group and numeric column, scored from 0 to 10. White dots near 10 match the training data's timing pattern, and redder dots further left do not. The dashed line is the overall score. Hover over a dot to see its column and group.",
+    "One dot per group and numeric column, scored from 0 to 10. Pale dots near 10 match the training data's timing pattern, and redder dots further left do not. The dashed line is the overall score. Hover over a dot to see its column and group.",
   windowDistance:
     'How close each training and holdout window comes to its nearest synthetic window, as the typical difference per value in training standard deviations. Windows left of the dashed line are flagged. In well-protected synthetic data the blue and gray bars overlap. Blue bars piled up near 0 mean training windows were copied.',
   windowGroups:
-    "The share of each training group's windows that are flagged, for the most-flagged groups. Chance alone flags about as many as the dashed holdout line, so white bars near it are expected and redder bars mean a group's sequences are closer to the synthetic data than unseen sequences are. Hover over a bar to see its group, window count, and exact copies.",
+    "The share of each training group's windows that are flagged, for the most-flagged groups. Chance alone flags about as many as the dashed holdout line, so pale bars near it are expected and redder bars mean a group's sequences are closer to the synthetic data than unseen sequences are. Hover over a bar to see its group, window count, and exact copies.",
   windowClosest:
     "The synthetic window closest to any training window. When it is an exact copy, its training window is drawn too and the lines lie on top of each other. Otherwise the training window is hidden, so the report shows no training values that the synthetic data doesn't contain. Use the dropdown to switch columns.",
 } as const;

@@ -9,8 +9,12 @@ import type { FC } from 'react';
 const CELL_GAP = 1;
 const VIEWBOX = 100;
 
-const formatCorrelation = (value: number | null | undefined): string =>
-  value === null || value === undefined ? 'n/a' : value.toFixed(2);
+const formatCorrelation = (value: number | null | undefined): string => {
+  if (value === null || value === undefined) {
+    return 'n/a';
+  }
+  return value.toFixed(2);
+};
 
 interface HeatmapProps {
   title: string;
@@ -69,7 +73,6 @@ const Heatmap: FC<HeatmapProps> = ({ title, color, values, matrices }) => {
   );
 };
 
-/** Training, synthetic, and absolute difference correlation heatmaps; hover a cell for its values. */
 export const CorrelationHeatmaps: FC<{ matrices: CorrelationMatrices }> = ({ matrices }) => (
   <Grid cols={{ xs: 1, md: 3 }} gap="density-lg">
     <Heatmap

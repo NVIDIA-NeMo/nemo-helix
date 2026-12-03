@@ -7,6 +7,7 @@ import {
   type ScoreTier,
   UNAVAILABLE_COLOR,
 } from '@nemo/common/src/components/ScoreGauge/consts';
+import { getTextWithCount } from '@nemo/common/src/utils/formatters';
 import type {
   AutocorrelationProfile,
   Distribution,
@@ -39,12 +40,14 @@ export const GRADES_BEST_FIRST = Object.keys(SCORE_TIER_COLORS) as Exclude<
   'Unavailable'
 >[];
 
-export const gradeColor = (grade: string): string =>
-  grade in SCORE_TIER_COLORS
-    ? SCORE_TIER_COLORS[grade as keyof typeof SCORE_TIER_COLORS]
-    : UNAVAILABLE_COLOR;
+export const gradeColor = (grade: string): string => {
+  if (grade in SCORE_TIER_COLORS) {
+    return SCORE_TIER_COLORS[grade as keyof typeof SCORE_TIER_COLORS];
+  }
+  return UNAVAILABLE_COLOR;
+};
 
-/** Shades `color` by `intensity` (0 to 1) against whatever surface the chart sits on, so it reads in both themes. */
+// Mixes with transparent rather than white so the shade reads on both themes.
 export const heatColor = (color: string, intensity: number): string => {
   const clamped = Math.min(Math.max(Number.isFinite(intensity) ? intensity : 0, 0), 1);
   return `color-mix(in srgb, ${color} ${Math.round(clamped * 100)}%, transparent)`;
@@ -53,8 +56,12 @@ export const heatColor = (color: string, intensity: number): string => {
 export const finiteValues = (values: readonly (number | null)[]): number[] =>
   values.filter((value): value is number => value !== null && Number.isFinite(value));
 
-export const formatPercent = (value: number | null, digits = 2): string =>
-  value === null ? '—' : `${value.toFixed(digits)}%`;
+export const formatPercent = (value: number | null, digits = 2): string => {
+  if (value === null) {
+    return '—';
+  }
+  return `${value.toFixed(digits)}%`;
+};
 
 export interface CategoryRow {
   label: string;
@@ -73,7 +80,6 @@ export interface BinRow extends CategoryRow {
   edge: number;
 }
 
-/** Rows for step areas drawn over bin edges: one per bin start, plus the closing edge repeating the last bin. */
 export const binnedRows = (distribution: Distribution): BinRow[] => {
   const edges = distribution.bin_edges ?? [];
   const rows = categoryRows(distribution).map((row, index) => ({ ...row, edge: edges[index] }));
@@ -87,7 +93,7 @@ export const binnedRows = (distribution: Distribution): BinRow[] => {
 export const hasSyntheticValues = (distribution: Distribution): boolean =>
   distribution.synthetic_percent.some((value) => value !== null && value !== 0);
 
-/** Linear-interpolated quantile of sorted values, as numpy's default. */
+// Matches numpy's default linear interpolation.
 export const quantile = (sorted: readonly number[], q: number): number => {
   if (sorted.length === 0) {
     return Number.NaN;
@@ -100,7 +106,7 @@ export const quantile = (sorted: readonly number[], q: number): number => {
 
 const MAX_AUTO_BINS = 100;
 
-/** Shared bin edges for two samples, like numpy's `bins="auto"` capped at 100 bins. */
+// Matches numpy's bins="auto", capped at 100 bins.
 export const autoBinEdges = (first: readonly number[], second: readonly number[]): number[] => {
   const values = [...first, ...second].sort((a, b) => a - b);
   if (values.length === 0) {
@@ -122,7 +128,7 @@ export const autoBinEdges = (first: readonly number[], second: readonly number[]
 
 export type HistogramNorm = 'percent' | 'density';
 
-/** Share of `values` in each bin; the last bin includes its upper edge, as numpy's histogram. */
+// The last bin includes its upper edge, as numpy's histogram does.
 export const histogram = (
   values: readonly number[],
   edges: readonly number[],
@@ -162,7 +168,6 @@ export interface HistogramRow {
 export const formatNumber = (value: number, digits = 3): string =>
   Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(digits)));
 
-/** Overlaid histogram rows over shared edges, closed with a repeat of the last bin for step areas. */
 export const overlaidHistogramRows = (
   training: readonly number[],
   synthetic: readonly number[],
@@ -207,17 +212,20 @@ export const pointsDomain = (
   points: readonly ScatterPoint[],
   axis: 'x' | 'y'
 ): [number, number] => {
-  const values = points.map((point) => point[axis]);
-  if (values.length === 0) {
+  if (points.length === 0) {
     return [0, 1];
   }
-  const low = Math.min(...values);
-  const high = Math.max(...values);
+  let low = Infinity;
+  let high = -Infinity;
+  for (const point of points) {
+    low = Math.min(low, point[axis]);
+    high = Math.max(high, point[axis]);
+  }
   const pad = (high - low || 1) * 0.05;
   return [low - pad, high + pad];
 };
 
-/** Deterministic pseudo-random numbers in [0, 1), so jittered dots stay put across renders. */
+// Seeded so jittered dots stay put across renders.
 export const seededRandom = (seed: number): (() => number) => {
   let state = seed >>> 0;
   return () => {
@@ -239,12 +247,16 @@ export const shortenLabel = (name: string): string => {
   return `${name.slice(0, LABEL_EDGE_LENGTH)}...${name.slice(-LABEL_EDGE_LENGTH)}`;
 };
 
-export const groupLabel = (group: string | null): string => (group === null ? 'all rows' : group);
+export const groupLabel = (group: string | null): string => {
+  if (group === null) {
+    return 'all rows';
+  }
+  return group;
+};
 
 const mean = (values: readonly number[]): number =>
   values.reduce((sum, value) => sum + value, 0) / values.length;
 
-/** Columns from lowest to highest mean pair similarity, names breaking ties. */
 export const orderAutocorrelationColumns = (
   profiles: readonly AutocorrelationProfile[]
 ): string[] => {
@@ -296,7 +308,6 @@ const lagQuantiles = (rows: readonly (readonly (number | null)[])[]) =>
       };
     });
 
-/** Median and interquartile band of training and synthetic autocorrelation per lag for one column. */
 export const autocorrelationSummaryRows = (
   profiles: readonly AutocorrelationProfile[],
   column: string
@@ -325,7 +336,6 @@ export interface LagDifferenceRow {
   pairs: number;
 }
 
-/** Mean absolute training and synthetic autocorrelation difference per lag, over pairs finite at that lag. */
 export const lagDifferenceRows = (
   profiles: readonly AutocorrelationProfile[]
 ): LagDifferenceRow[] => {
@@ -375,7 +385,6 @@ const piiEntity = (piiType: string, found: number, replay?: PIIReplayEntry): Pii
   replayPercentage: replay?.unique_synthetic_data_percentage ?? null,
 });
 
-/** Each replaced column joined with its replay results, one entry per PII type found, most frequent first. */
 export const piiColumnGroups = (
   pii: PIIReplacement,
   replay: PIIReplayMetric | null
@@ -414,7 +423,6 @@ export const piiColumnGroups = (
   return groups;
 };
 
-/** Why PII replay results are missing or partial, or null when replay ran in full. */
 export const piiReplayNote = (replay: PIIReplayMetric | null): string | null => {
   if (replay === null) {
     return null;
@@ -431,19 +439,16 @@ export const piiReplayNote = (replay: PIIReplayMetric | null): string | null => 
   return null;
 };
 
-export const plural = (count: number, noun: string): string =>
-  `${count} ${noun}${count === 1 ? '' : 's'}`;
-
 export const piiHeadline = (
   pii: PIIReplacement,
   groups: readonly PiiColumnGroup[],
   replayNote: string | null
 ): string => {
   if (pii.columns.length) {
-    return `${plural(pii.columns.length, 'column')} replaced`;
+    return `${getTextWithCount('column', pii.columns.length)} replaced`;
   }
   if (groups.length) {
-    return `PII in ${plural(groups.length, 'column')}, not replaced`;
+    return `PII in ${getTextWithCount('column', groups.length)}, not replaced`;
   }
   return replayNote ? 'Replay not run' : 'No PII found';
 };

@@ -13,11 +13,9 @@ import type { FC, ReactNode } from 'react';
 
 interface SyntheticQualityPanelProps {
   reportSummary?: SafeSynthesizerSummary;
-  /** Overrides the summary's SQS, such as with the report data's. */
   score?: number | null;
   title: string;
   icon: ReactNode;
-  /** Per-metric cards; without them the panel lists the summary's subscores. */
   children?: ReactNode;
 }
 

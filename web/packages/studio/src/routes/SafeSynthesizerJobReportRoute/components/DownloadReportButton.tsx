@@ -13,7 +13,6 @@ interface DownloadReportButtonProps {
   enabled: boolean;
 }
 
-/** Downloads the library's HTML report; hidden until the job has one. */
 export const DownloadReportButton: FC<DownloadReportButtonProps> = ({
   workspace,
   jobName,

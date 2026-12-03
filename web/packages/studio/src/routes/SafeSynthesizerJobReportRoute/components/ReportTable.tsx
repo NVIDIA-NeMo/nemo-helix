@@ -14,10 +14,7 @@ interface ReportTableProps<Row> {
   pageSize: number;
 }
 
-/**
- * A read-only, client-paged table. State stays local rather than in the URL, since the report
- * shows several tables on one route and URL-synced ones would share the same params.
- */
+// Local state, not URL params: several tables share one route.
 export const ReportTable = <Row,>({
   rows,
   makeColumns,

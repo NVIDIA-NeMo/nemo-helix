@@ -263,7 +263,6 @@ const PairScores: FC<{
   );
 };
 
-/** Typical profiles, mean difference by lag, and per-pair scores, as in the library report. */
 export const AutocorrelationCharts: FC<{
   profiles: AutocorrelationProfile[];
   overallScore: number | null;

@@ -19,7 +19,6 @@ export type ReportTab = keyof typeof REPORT_TABS;
 export const isScoreAvailable = (score: MetricScore | null | undefined): boolean =>
   score !== null && score !== undefined && score.grade !== 'Unavailable';
 
-/** Tabs the library report would show for this data; without data, the summary-backed tabs. */
 export const visibleReportTabs = (data: EvaluationReportData | null): ReportTab[] => {
   if (data === null) {
     return ['overview', 'synthetic-quality', 'data-privacy'];

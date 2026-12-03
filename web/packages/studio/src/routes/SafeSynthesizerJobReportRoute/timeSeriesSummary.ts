@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getTextWithCount } from '@nemo/common/src/utils/formatters';
 import type {
   AutocorrelationProfile,
   WindowMembershipInferenceDetails,
 } from '@nemo/sdk/generated/safe-synthesizer/schema';
-import { plural } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
 
 export const PAIR_SCORE_MAX_COLUMNS = 8;
 
@@ -14,11 +14,10 @@ const percent = (rate: number) => `${(100 * rate).toFixed(1)}%`;
 const noun = (value: number, singular: string, pluralForm: string) =>
   value === 1 ? singular : pluralForm;
 
-/** The library report's sentences above the autocorrelation charts. */
 export const autocorrelationSummary = (profiles: readonly AutocorrelationProfile[]): string[] => {
   const groups = new Set(profiles.map((profile) => String(profile.group))).size;
   const columns = new Set(profiles.map((profile) => profile.column)).size;
-  let pairs = `Summarizing ${profiles.length} group-column pairs (${plural(groups, 'group')}, ${columns} numeric ${noun(columns, 'column', 'columns')}).`;
+  let pairs = `Summarizing ${profiles.length} group-column pairs (${getTextWithCount('group', groups)}, ${columns} numeric ${noun(columns, 'column', 'columns')}).`;
   if (columns > PAIR_SCORE_MAX_COLUMNS) {
     pairs += ` Pair scores shows the ${PAIR_SCORE_MAX_COLUMNS} lowest-scoring columns.`;
   }
@@ -37,7 +36,6 @@ export const autocorrelationSummary = (profiles: readonly AutocorrelationProfile
   return lines;
 };
 
-/** The library report's sentences above the window membership inference charts. */
 export const windowMembershipSummary = (details: WindowMembershipInferenceDetails): string[] => {
   const lines: string[] = [];
   const { counts } = details;
@@ -50,7 +48,7 @@ export const windowMembershipSummary = (details: WindowMembershipInferenceDetail
     const holdout = full
       ? ` and ${count(counts.holdout_windows)} holdout ${noun(counts.holdout_windows, 'window', 'windows')} from ${counts.holdout_groups_with_windows} holdout ${noun(counts.holdout_groups_with_windows, 'group', 'groups')}`
       : '';
-    let line = `Compared ${count(counts.training_windows)} training ${noun(counts.training_windows, 'window', 'windows')} from ${plural(details.training_group_count, 'group')}${holdout} with ${count(counts.synthetic_windows)} synthetic ${noun(counts.synthetic_windows, 'window', 'windows')} (${details.window_size} steps across ${details.columns.length} numeric ${noun(details.columns.length, 'column', 'columns')}).`;
+    let line = `Compared ${count(counts.training_windows)} training ${noun(counts.training_windows, 'window', 'windows')} from ${getTextWithCount('group', details.training_group_count)}${holdout} with ${count(counts.synthetic_windows)} synthetic ${noun(counts.synthetic_windows, 'window', 'windows')} (${details.window_size} steps across ${details.columns.length} numeric ${noun(details.columns.length, 'column', 'columns')}).`;
     if (sampled.length) {
       line += ` Windows were sampled reproducibly from ${sampled.join(' and ')} windows.`;
     }

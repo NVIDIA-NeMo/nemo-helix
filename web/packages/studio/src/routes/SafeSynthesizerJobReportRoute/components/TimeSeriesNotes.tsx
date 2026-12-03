@@ -17,7 +17,6 @@ const Note: FC<{ children: string }> = ({ children }) => (
   </Text>
 );
 
-/** Score notes, skipped comparisons, and one-sided group counts of a time-series metric. */
 export const TimeSeriesNotes: FC<{ score: MetricScore; details: ComparisonDetails }> = ({
   score,
   details,
