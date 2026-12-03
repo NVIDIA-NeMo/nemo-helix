@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from multidict import CIMultiDict
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
 from nemo_helix_plugin.models.types import ModelProviderStatus
 from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.v2 import providers
@@ -48,6 +49,26 @@ def test_provider_proxy_without_discovered_models(
     assert upstream["url"] == "https://upstream.example/custom/v1/chat/completions"
     assert upstream["params"] == {"trace": "yes"}
     assert json.loads(upstream["data"]) == payload
+
+
+def test_nested_provider_connection_is_used_for_proxy(client: TestClient, mock_proxy_client, model_cache: ModelCache):
+    info = model_cache.get_from_provider("default", "ollama")
+    assert info is not None
+    info.model_provider.host_url = None
+    info.model_provider.backend_config = GenericHTTPBackendConfig(
+        host_url="https://nested.example/v1",
+        api_key_secret_name="nested-key",
+        auth_header_format="X-Key: <auth_secret>",
+    )
+    info.secret_value = "resolved-secret"
+    response = client.post(
+        "/v2/workspaces/default/provider/ollama/-/v1/chat/completions", json={"model": "upstream/model"}
+    )
+    assert response.status_code == 200
+    upstream = mock_proxy_client.request.call_args.kwargs
+    assert upstream["url"] == "https://nested.example/v1/chat/completions"
+    assert upstream["headers"]["X-Key"] == "resolved-secret"
+    assert json.loads(upstream["data"])["model"] == "upstream/model"
 
 
 def test_provider_proxy_with_headers(client: TestClient, mock_proxy_client):
@@ -137,6 +158,53 @@ def test_provider_proxy_inlines_fileset_images(
     else:
         assert calls == []
         assert data == expected
+
+
+def test_provider_proxy_keeps_connection_snapshot_during_fileset_resolution(
+    client: TestClient, mock_proxy_client, model_cache: ModelCache, monkeypatch: pytest.MonkeyPatch
+):
+    info = model_cache.get_from_provider("default", "ollama")
+    assert info is not None
+    info.model_provider.host_url = None
+    info.model_provider.backend_config = GenericHTTPBackendConfig(
+        host_url="https://old.example/v1", api_key_secret_name="old-key", auth_header_format="X-Old: <auth_secret>"
+    )
+    info.model_provider.required_extra_headers = {"X-Config": "old"}
+    info.secret_value = "old-secret"
+    original_provider = info.model_provider
+    context_providers = []
+
+    async def refresh_during_resolve(body, **kwargs):
+        info.model_provider = original_provider.model_copy(
+            update={
+                "backend_config": GenericHTTPBackendConfig(
+                    host_url="https://new.example/v1",
+                    api_key_secret_name="new-key",
+                    auth_header_format="X-New: <auth_secret>",
+                ),
+                "required_extra_headers": {"X-Config": "new"},
+                "calls_back_as_caller": True,
+            }
+        )
+        info.secret_value = "new-secret"
+
+    def capture_context(provider, headers, seal):
+        context_providers.append(provider)
+        return {}
+
+    monkeypatch.setattr(providers, "resolve_fileset_images", refresh_during_resolve)
+    monkeypatch.setattr(providers, "context_headers", capture_context)
+    response = client.post(
+        "/v2/workspaces/default/provider/ollama/-/v1/chat/completions",
+        json={"model": "upstream", "messages": [{"role": "user", "content": [_FILESET_IMAGE]}]},
+    )
+    assert response.status_code == 200
+    upstream = mock_proxy_client.request.call_args.kwargs
+    assert upstream["url"] == "https://old.example/v1/chat/completions"
+    assert upstream["headers"]["X-Old"] == "old-secret"
+    assert upstream["headers"]["X-Config"] == "old"
+    assert "X-New" not in upstream["headers"]
+    assert context_providers == [original_provider]
 
 
 def test_provider_proxy_with_default_extra_body(client: TestClient, mock_proxy_client, model_cache: ModelCache):

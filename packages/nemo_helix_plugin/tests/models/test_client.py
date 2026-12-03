@@ -219,10 +219,15 @@ def test_openai_route_base_url_missing_workspace_raises() -> None:
         client.get_openai_route_base_url()
 
 
-def test_provider_route_appends_v1_conditionally() -> None:
+@pytest.mark.parametrize("nested", [False, True])
+def test_provider_route_appends_v1_conditionally(nested: bool) -> None:
     client = ModelsClient(base_url=BASE, workspace="default")
     p_openai = ModelProvider.model_validate(_model_json("p", host_url="https://api.openai.com"))
     p_nim = ModelProvider.model_validate(_model_json("p", host_url="https://nim.example.com/v1"))
+    if nested:
+        for provider in (p_openai, p_nim):
+            provider.backend_config = provider.http_config
+            provider.host_url = None
 
     assert client.get_provider_route_openai_url(p_openai).endswith("/provider/p/-/v1")
     assert client.get_provider_route_openai_url(p_nim).endswith("/provider/p/-")

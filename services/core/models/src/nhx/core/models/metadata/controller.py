@@ -157,14 +157,11 @@ class ModelMetadataController:
         logger.info("Updated metadata for model %s from %s", model_key, result.metadata.sources)
 
     async def _provider_api_key(self, provider: ModelProvider) -> str | None:
-        if not provider.api_key_secret_name:
+        secret_name = provider.http_config.api_key_secret_name
+        if not secret_name:
             return None
         try:
-            secret = (
-                await self._secrets_client.access_secret(
-                    workspace=provider.workspace, name=provider.api_key_secret_name
-                )
-            ).data()
+            secret = (await self._secrets_client.access_secret(workspace=provider.workspace, name=secret_name)).data()
         except NemoClientError as exc:
             raise SourceUnavailableError(
                 f"Could not read the API key for provider {provider.workspace}/{provider.name}: {exc}"

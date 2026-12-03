@@ -1116,6 +1116,7 @@ async def virtual_model_proxy(
             backend_format = BackendFormat.SYSTEMONE
         ctx.backend_format = backend_format
         resolved_served_model_name, resolved_model_provider_info = resolved_model_entity.model_providers[0]
+        http_config = resolved_model_provider_info.model_provider.http_config
 
         # Context used to enrich the 424 message when the upstream provider
         # rejects the request (401/403/404), and to label the upstream-requests
@@ -1124,16 +1125,13 @@ async def virtual_model_proxy(
         restored_model_id = f"{modified_model_ref.workspace}/{modified_model_ref.name}"
         upstream_context = UpstreamProviderContext(
             model_provider_name=resolved_model_provider_info.model_provider.name,
-            provider_host_url=resolved_model_provider_info.model_provider.host_url,
+            provider_host_url=http_config.host_url,
             model_name=restored_model_id,
             purpose=f"proxying {proxy_path!r}",
             workspace=workspace,
         )
 
-        if (
-            resolved_model_provider_info.model_provider.api_key_secret_name
-            and not resolved_model_provider_info.secret_value
-        ):
+        if http_config.api_key_secret_name and not resolved_model_provider_info.secret_value:
             raise_unresolved_provider_secret(
                 resolved_model_provider_info.model_provider.workspace,
                 resolved_model_provider_info.model_provider.name,
@@ -1218,10 +1216,10 @@ async def virtual_model_proxy(
 
             next_request_info = await build_next_request(
                 request,
-                host_url=resolved_model_provider_info.model_provider.host_url,
+                host_url=http_config.host_url,
                 trailing_uri=proxy_path,
                 auth_token=resolved_model_provider_info.secret_value,
-                auth_header_format=resolved_model_provider_info.model_provider.auth_header_format,
+                auth_header_format=http_config.auth_header_format,
                 body=json_body,
                 default_extra_body=resolved_model_provider_info.model_provider.default_extra_body,
                 default_extra_headers=resolved_model_provider_info.model_provider.default_extra_headers,

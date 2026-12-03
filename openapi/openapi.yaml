@@ -14332,7 +14332,87 @@ components:
       title: CreateModelEntityRequest
       description: Request model for creating a Model Entity.
     CreateModelProviderRequest:
+      anyOf:
+      - properties:
+          host_url:
+            type: string
+            minLength: 1
+        required:
+        - host_url
+      - properties:
+          backend_config:
+            properties:
+              host_url:
+                type: string
+                minLength: 1
+            type: object
+            required:
+            - host_url
+        required:
+        - backend_config
+      not:
+        anyOf:
+        - properties:
+            host_url:
+              type: string
+          required:
+          - host_url
+        - properties:
+            api_key_secret_name:
+              type: string
+          required:
+          - api_key_secret_name
+        - properties:
+            auth_header_format:
+              type: string
+          required:
+          - auth_header_format
+        properties:
+          backend_config:
+            type: object
+            additionalProperties: true
+        required:
+        - backend_config
       properties:
+        backend_type:
+          allOf:
+          - $ref: '#/components/schemas/ModelProviderBackendType'
+          description: Upstream backend integration.
+          default: generic_http
+        backend_config:
+          oneOf:
+          - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+          - type: 'null'
+          description: Canonical backend connection settings. Reads also expose legacy
+            HTTP mirrors; creates accept only one representation.
+        host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Host Url
+          description: Legacy upstream endpoint URL.
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+          description: Reference to an API key secret stored in the Secrets service.
+            Create the secret first via secrets API, then pass the secret name here.
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+          description: 'Literal header format controlling how the API key secret is
+            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
+            which is replaced with the resolved secret value at request time. It is
+            plain text, not a template: no `{` or `}` characters or line breaks are
+            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
+            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
+            Bearer <auth_secret>''`.'
         name:
           type: string
           maxLength: 63
@@ -14355,17 +14435,6 @@ components:
           description: Optional description of the model provider
           type: string
           maxLength: 1000
-        host_url:
-          type: string
-          maxLength: 2048
-          title: Host Url
-          description: The network endpoint URL for the model provider
-        api_key_secret_name:
-          title: Api Key Secret Name
-          description: Reference to an API key secret stored in the Secrets service.
-            Create the secret first via secrets API, then pass the secret name here.
-          type: string
-          maxLength: 255
         enabled_models:
           title: Enabled Models
           description: Optional list of specific models to enable from this provider
@@ -14413,17 +14482,6 @@ components:
           description: Status message
           type: string
           maxLength: 1000
-        auth_header_format:
-          title: Auth Header Format
-          description: 'Literal header format controlling how the API key secret is
-            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
-            which is replaced with the resolved secret value at request time. It is
-            plain text, not a template: no `{` or `}` characters or line breaks are
-            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
-            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
-            Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         calls_back_as_caller:
           type: boolean
           title: Calls Back As Caller
@@ -14436,7 +14494,6 @@ components:
       type: object
       required:
       - name
-      - host_url
       title: CreateModelProviderRequest
       description: Request model for creating a ModelProvider.
     CreatePromptRequest:
@@ -17475,6 +17532,35 @@ components:
       type: object
       title: GenerationStats
       description: General stats about the generation.
+    GenericHTTPBackendConfig:
+      properties:
+        host_url:
+          type: string
+          maxLength: 2048
+          title: Host Url
+          description: Upstream HTTP endpoint URL.
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+          description: Name of a Secrets service secret containing the upstream API
+            key.
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+          description: 'Literal header format containing <auth_secret>. Defaults to
+            ''Authorization: Bearer <auth_secret>''.'
+      additionalProperties: false
+      type: object
+      required:
+      - host_url
+      title: GenericHTTPBackendConfig
+      description: Connection settings for a generic HTTP inference endpoint.
     GenericSortField:
       type: string
       enum:
@@ -21658,6 +21744,44 @@ components:
         config.
     ModelProvider:
       properties:
+        backend_type:
+          allOf:
+          - $ref: '#/components/schemas/ModelProviderBackendType'
+          description: Upstream backend integration.
+          default: generic_http
+        backend_config:
+          oneOf:
+          - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+          - type: 'null'
+          description: Canonical backend connection settings. Reads also expose legacy
+            HTTP mirrors; creates accept only one representation.
+        host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Host Url
+          description: Legacy network endpoint URL for the model provider
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+          description: Reference to the API key stored in Secrets service
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+          description: 'Literal header format controlling how the API key secret is
+            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
+            which is replaced with the resolved secret value at request time. It is
+            plain text, not a template: no `{` or `}` characters or line breaks are
+            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
+            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
+            Bearer <auth_secret>''`.'
         id:
           type: string
           title: Id
@@ -21702,16 +21826,6 @@ components:
           description: Optional description of the model provider
           type: string
           maxLength: 1000
-        host_url:
-          type: string
-          maxLength: 2048
-          title: Host Url
-          description: The network endpoint URL for the model provider
-        api_key_secret_name:
-          title: Api Key Secret Name
-          description: Reference to the API key stored in Secrets service
-          type: string
-          maxLength: 255
         served_models:
           title: Served Models
           description: List of models served by this provider with routing information
@@ -21773,17 +21887,6 @@ components:
           allOf:
           - $ref: '#/components/schemas/AuthContext'
           description: Auth context captured at provider creation.
-        auth_header_format:
-          title: Auth Header Format
-          description: 'Literal header format controlling how the API key secret is
-            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
-            which is replaced with the resolved secret value at request time. It is
-            plain text, not a template: no `{` or `}` characters or line breaks are
-            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
-            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
-            Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         calls_back_as_caller:
           type: boolean
           title: Calls Back As Caller
@@ -21799,7 +21902,6 @@ components:
       - workspace
       - created_at
       - updated_at
-      - host_url
       title: ModelProvider
       description: 'A ModelProvider defines a reachable network endpoint that provides
         an inference
@@ -21816,6 +21918,11 @@ components:
 
 
         The unique identifier for a ModelProvider is the combination of workspace/name.'
+    ModelProviderBackendType:
+      type: string
+      enum:
+      - generic_http
+      title: ModelProviderBackendType
     ModelProviderFilter:
       additionalProperties: false
       description: Filter for ModelProvider queries.
@@ -25569,7 +25676,83 @@ components:
 
         ``null`` explicitly to clear them.'
     UpsertModelProviderRequest:
+      allOf:
+      - if:
+          anyOf:
+          - properties:
+              api_key_secret_name:
+                type: string
+            required:
+            - api_key_secret_name
+          - properties:
+              auth_header_format:
+                type: string
+            required:
+            - auth_header_format
+        then:
+          properties:
+            host_url:
+              type: string
+          required:
+          - host_url
+      anyOf:
+      - properties:
+          host_url:
+            type: string
+            minLength: 1
+        required:
+        - host_url
+      - properties:
+          backend_config:
+            properties:
+              host_url:
+                type: string
+                minLength: 1
+            type: object
+            required:
+            - host_url
+        required:
+        - backend_config
       properties:
+        backend_type:
+          allOf:
+          - $ref: '#/components/schemas/ModelProviderBackendType'
+          description: Upstream backend integration.
+          default: generic_http
+        backend_config:
+          oneOf:
+          - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+          - type: 'null'
+          description: Canonical backend connection settings. Reads also expose legacy
+            HTTP mirrors; creates accept only one representation.
+        host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Host Url
+          description: Legacy upstream endpoint URL.
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+          description: Reference to an API key secret stored in the Secrets service.
+            Create the secret first via secrets API, then pass the secret name here.
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+          description: 'Literal header format controlling how the API key secret is
+            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
+            which is replaced with the resolved secret value at request time. It is
+            plain text, not a template: no `{` or `}` characters or line breaks are
+            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
+            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
+            Bearer <auth_secret>''`.'
         project:
           title: Project
           description: The URN of the project associated with this model provider
@@ -25581,17 +25764,6 @@ components:
           description: Optional description of the model provider
           type: string
           maxLength: 1000
-        host_url:
-          type: string
-          maxLength: 2048
-          title: Host Url
-          description: The network endpoint URL for the model provider
-        api_key_secret_name:
-          title: Api Key Secret Name
-          description: Reference to an API key secret stored in the Secrets service.
-            Create the secret first via secrets API, then pass the secret name here.
-          type: string
-          maxLength: 255
         enabled_models:
           title: Enabled Models
           description: Optional list of specific models to enable from this provider
@@ -25639,17 +25811,6 @@ components:
           description: Status message
           type: string
           maxLength: 1000
-        auth_header_format:
-          title: Auth Header Format
-          description: 'Literal header format controlling how the API key secret is
-            sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
-            which is replaced with the resolved secret value at request time. It is
-            plain text, not a template: no `{` or `}` characters or line breaks are
-            allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
-            `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
-            Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         calls_back_as_caller:
           title: Calls Back As Caller
           description: For a router that calls models back through the gateway on
@@ -25660,8 +25821,6 @@ components:
             an update keeps the provider's current setting.
           type: boolean
       type: object
-      required:
-      - host_url
       title: UpsertModelProviderRequest
       description: 'Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 

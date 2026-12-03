@@ -54,15 +54,16 @@ class BedrockMetadataSource(NemoModelMetadataSource):
     name = "bedrock"
 
     def handles(self, provider: ModelProvider) -> bool:
-        return control_plane_url(provider.host_url) is not None
+        return control_plane_url(provider.http_config.host_url) is not None
 
     async def fetch(self, target: MetadataTarget, ctx: MetadataSourceContext) -> ModelMetadata | None:
         provider = target.provider
-        base_url = control_plane_url(provider.host_url)
-        if base_url is None or not provider.api_key_secret_name:
+        connection = provider.http_config
+        base_url = control_plane_url(connection.host_url)
+        if base_url is None or not connection.api_key_secret_name:
             return None
         catalog = await self.cached_for_cycle(
-            f"{base_url}|{provider.workspace}/{provider.api_key_secret_name}",
+            f"{base_url}|{provider.workspace}/{connection.api_key_secret_name}",
             lambda: _fetch_catalog(provider, base_url, ctx),
         )
         for model_id in foundation_model_candidates(target.upstream_model_id):
