@@ -20,6 +20,10 @@
 #                    Default: official OPA downloads, then GitHub releases.
 #   OPA_DOWNLOAD_BASE_URL
 #                  - Legacy single download root override.
+#   OPA_DOWNLOAD_MAX_TIME, OPA_DOWNLOAD_RETRY_MAX_TIME
+#                  - Seconds for one OPA download attempt, and for its retries in all, per download root.
+#                    Default: 30 and 45. Raise them for a slow link; keep the defaults wherever a caller
+#                    bounds the whole script, as embedded_pdp/policy_wasm.py does.
 set -eu
 
 # --- Configuration ---
@@ -27,6 +31,8 @@ REPO_ROOT="${REPO_ROOT:-$(git rev-parse --show-toplevel)}"
 OPA_VERSION="${OPA_VERSION:-v1.8.0}"
 OPA_VERSION_NO_V="${OPA_VERSION#v}"
 OPA_CACHE_DIR="${OPA_CACHE_DIR:-${REPO_ROOT}/.cache/opa}"
+OPA_DOWNLOAD_MAX_TIME="${OPA_DOWNLOAD_MAX_TIME:-30}"
+OPA_DOWNLOAD_RETRY_MAX_TIME="${OPA_DOWNLOAD_RETRY_MAX_TIME:-45}"
 if [ -n "${OPA_DOWNLOAD_BASE_URLS:-}" ]; then
   RESOLVED_OPA_DOWNLOAD_BASE_URLS="${OPA_DOWNLOAD_BASE_URLS}"
 elif [ -n "${OPA_DOWNLOAD_BASE_URL:-}" ]; then
@@ -135,7 +141,8 @@ download_opa() {
     echo "Downloading OPA ${OPA_VERSION} from ${url}..." >&2
 
     if curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
-        --connect-timeout 10 --max-time 30 --retry-max-time 45 "${url}" -o "${tmp_bin}" && \
+        --connect-timeout 10 --max-time "${OPA_DOWNLOAD_MAX_TIME}" --retry-max-time "${OPA_DOWNLOAD_RETRY_MAX_TIME}" \
+        "${url}" -o "${tmp_bin}" && \
       curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
         --connect-timeout 10 --max-time 10 --retry-max-time 15 "${sha_url}" -o "${tmp_sha}"; then
       downloaded=1
