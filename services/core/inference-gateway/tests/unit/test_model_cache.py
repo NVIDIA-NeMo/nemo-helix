@@ -25,6 +25,8 @@ from nhx.core.inference_gateway.api.model_cache import (
 )
 from nhx.core.inference_gateway.api.virtual_model_cache import VirtualModelCache
 
+pytestmark = pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
+
 
 def new_model_infos() -> list[ModelProviderInfo]:
     """Create new model provider infos for testing."""

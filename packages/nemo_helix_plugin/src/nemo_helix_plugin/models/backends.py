@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any
 from urllib.parse import urlsplit
 
+from nemo_helix_plugin.models.request_path_rewrite import RequestPathRewriteRules
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, TypeAdapter, ValidationInfo, field_validator
 
 
@@ -19,6 +20,7 @@ def _preserve_nullable_fields(schema: dict[str, Any]) -> None:
         "backend_config",
         "region",
         "endpoint_url",
+        "request_path_rewrite_rules",
     ):
         field = properties.get(name, {})
         # The platform strips nullable anyOf branches. Keep null in a disjoint oneOf,
@@ -245,6 +247,15 @@ class ModelProviderConnection(BaseModel):
         default=None,
         description="Connection settings for the provider's backend.",
     )
+    request_path_rewrite_rules: RequestPathRewriteRules | None = Field(
+        default=None,
+        description=(
+            "Inference path prefixes. Omitted/null preserves legacy HTTP joining or uses AWS defaults; "
+            "a supplied object replaces all defaults. Merge selected prefix with incoming path, then host path, "
+            "using maximal case-sensitive whole-segment boundary overlap, otherwise concatenate. "
+            "Deployment paths are preserved; discovery is unaffected. No API translation."
+        ),
+    )
     host_url: str | None = Field(default=None, description="Legacy upstream endpoint URL.", max_length=2048)
     api_key_secret_name: str | None = Field(default=None, max_length=255)
     auth_header_format: str | None = Field(default=None, max_length=1024)
@@ -299,7 +310,7 @@ class ModelProviderConnection(BaseModel):
         )
 
     def validate_connection(self, *, allow_mirrors: bool = False) -> None:
-        """Require a connection; only updates may submit populated compatibility mirrors."""
+        """Require a connection; only PUT requests may submit populated compatibility mirrors."""
         if is_aws_backend_type(self.backend_type):
             if self.has_legacy_connection:
                 raise ValueError("AWS backends do not accept legacy HTTP connection fields; use backend_config")
