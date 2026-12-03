@@ -33,6 +33,7 @@ from enum import Enum, StrEnum
 from typing import Any, Literal, NotRequired, Self, TypedDict
 
 from nemo_helix_plugin.inference_middleware import BackendFormat
+from nemo_helix_plugin.models.backends import ModelProviderConnection
 from pydantic import AnyUrl, AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # ---------------------------------------------------------------------------
@@ -576,7 +577,7 @@ class ServedModelMapping(BaseModel):
     )
 
 
-class ModelProvider(ModelEntityBaseModel):
+class ModelProvider(ModelEntityBaseModel, ModelProviderConnection):
     """A reachable network endpoint that provides inference for one or more Model Entities.
 
     The unique identifier for a ModelProvider is the combination of workspace/name.
@@ -588,8 +589,9 @@ class ModelProvider(ModelEntityBaseModel):
         description="Optional description of the model provider",
         max_length=1000,
     )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
+    host_url: str | None = Field(
+        default=None,
+        description="Legacy network endpoint URL for the model provider",
         max_length=2048,
     )
     api_key_secret_name: str | None = Field(
@@ -665,8 +667,13 @@ class ModelProviderSort(StrEnum):
     STATUS_DESC = "-status"
 
 
-class CreateModelProviderRequest(BaseModel):
+class CreateModelProviderRequest(ModelProviderConnection):
     """Request model for creating a ModelProvider."""
+
+    @model_validator(mode="after")
+    def validate_backend_connection(self) -> Self:
+        self.validate_connection()
+        return self
 
     name: str = Field(
         description=f"Name of the model provider. {_NAME_DESC}",
@@ -684,10 +691,6 @@ class CreateModelProviderRequest(BaseModel):
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
-    )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
-        max_length=2048,
     )
     api_key_secret_name: str | None = Field(
         default=None,
@@ -741,12 +744,17 @@ class CreateModelProviderRequest(BaseModel):
     )
 
 
-class UpsertModelProviderRequest(BaseModel):
+class UpsertModelProviderRequest(ModelProviderConnection):
     """Request model for upserting a ModelProvider (PUT).
 
     All fields must be provided - partial updates are not supported for security reasons.
     Use PUT /status endpoint to update status-related fields only.
     """
+
+    @model_validator(mode="after")
+    def validate_backend_connection(self) -> Self:
+        self.validate_connection(allow_mirrors=True)
+        return self
 
     project: str | None = Field(
         default=None,
@@ -758,10 +766,6 @@ class UpsertModelProviderRequest(BaseModel):
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
-    )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
-        max_length=2048,
     )
     api_key_secret_name: str | None = Field(
         default=None,

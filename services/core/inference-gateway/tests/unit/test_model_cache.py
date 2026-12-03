@@ -41,6 +41,33 @@ def new_model_infos() -> list[ModelProviderInfo]:
     ]
 
 
+@pytest.mark.parametrize("new_secret", [None, "new-key"])
+async def test_connection_refresh_never_publishes_old_credential_for_new_host(monkeypatch, new_secret):
+    cache = ModelCache()
+    provider = new_model_infos()[0].model_provider
+    provider.api_key_secret_name = "old-key"
+    provider.served_models = [ServedModelMapping(model_entity_id="default/model", served_model_name="upstream")]
+    old = ModelProviderInfo(model_provider=provider, secret_value="old-secret", secret_value_updated_at=datetime.now())
+    cache.update_model_info(old)
+    cache.rebuild_model_entity_map_if_changed([provider])
+    replacement = provider.model_copy(update={"host_url": "https://new.example", "api_key_secret_name": new_secret})
+
+    async def fetch_secret(**kwargs):
+        visible = cache.get_from_provider("default", "new")
+        assert visible.model_provider.host_url == "http://localhost:8080"
+        assert visible.secret_value == "old-secret"
+        raise HTTPException(status_code=404, detail="missing new key")
+
+    fetch = AsyncMock(side_effect=fetch_secret)
+    monkeypatch.setattr(model_cache_module, "retrieve_secret_value", fetch)
+    await refresh_model_cache(cache, AsyncMock(return_value=[replacement]), Mock())
+    refreshed = cache.get_from_provider("default", "new")
+    assert refreshed.model_provider.host_url == "https://new.example"
+    assert refreshed.secret_value is None
+    assert cache.get_from_model_entity("default", "model").model_providers[0][1] is refreshed
+    assert fetch.await_count == (1 if new_secret else 0)
+
+
 async def async_new_model_providers() -> list[ModelProvider]:
     return [mpi.model_provider for mpi in new_model_infos()]
 

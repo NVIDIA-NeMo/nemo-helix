@@ -5,6 +5,7 @@
 
 from typing import Any, ClassVar, Optional, Self
 
+from nemo_helix_plugin.models.backends import ModelProviderConnection
 from nhx.common.auth import AuthContext
 from nhx.common.entities import constants
 from nhx.common.entities.client import EntityBase
@@ -144,7 +145,7 @@ class Model(EntityBase):
     )
 
 
-class ModelProvider(EntityBase):
+class ModelProvider(EntityBase, ModelProviderConnection):
     """ModelProvider entity defining a reachable network endpoint for inference.
 
     Examples include OpenAI, NIMs, Bedrock, NVIDIA Build, etc.
@@ -154,8 +155,9 @@ class ModelProvider(EntityBase):
 
     __entity_type__: ClassVar[str] = "model_provider"
 
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider.",
+    host_url: str | None = Field(
+        default=None,
+        description="Legacy network endpoint URL for the model provider.",
         max_length=2048,
     )
     api_key_secret_name: str | None = Field(

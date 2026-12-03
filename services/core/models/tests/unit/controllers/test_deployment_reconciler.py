@@ -9,6 +9,8 @@ from enum import Enum
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
+from nemo_helix_plugin.models.types import ModelProvider
 from nhx.core.models.config import ControllerConfig
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate
 from nhx.core.models.controllers.backends.registry import BackendRegistry
@@ -439,6 +441,8 @@ async def test_ensure_model_provider_reuses_existing_when_already_set(reconciler
     # Mock provider exists (retrieve succeeds) with matching host_url
     mock_provider = MagicMock()
     mock_provider.host_url = "http://test-ns/test-deployment"
+    mock_provider.http_config.host_url = mock_provider.host_url
+    mock_provider.backend_config = None
     mock_provider.description = "Existing provider"
     mock_provider.enabled_models = None
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))
@@ -469,11 +473,34 @@ async def test_ensure_model_provider_reuses_existing_when_already_set(reconciler
 
 
 @pytest.mark.asyncio
+async def test_nested_provider_repoint_does_not_forward_old_credentials(reconciler, make_deployment):
+    provider = ModelProvider(
+        name="existing-provider",
+        workspace="test-ns",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        backend_config=GenericHTTPBackendConfig(
+            host_url="https://old.example", api_key_secret_name="old-key", auth_header_format="X-Key: <auth_secret>"
+        ),
+    )
+    reconciler._models_client.upsert_provider = AsyncMock()
+    deployment = make_deployment(workspace="test-ns", model_provider_id="test-ns/existing-provider")
+    await reconciler._ensure_model_provider(deployment, "https://new.example", provider)
+    body = reconciler._models_client.upsert_provider.call_args.kwargs["body"]
+    assert body.host_url is None
+    assert body.backend_config.host_url == "https://new.example"
+    assert body.http_config.api_key_secret_name is None
+    assert body.http_config.auth_header_format is None
+
+
+@pytest.mark.asyncio
 async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, make_deployment):
     """Test that ensure_model_provider updates existing provider when host_url changes."""
     # Mock provider exists (retrieve succeeds) with different host_url
     mock_provider = MagicMock()
     mock_provider.host_url = "http://old-host/test-deployment"
+    mock_provider.http_config.host_url = mock_provider.host_url
+    mock_provider.backend_config = None
     mock_provider.description = "Existing provider"
     mock_provider.enabled_models = ["model1", "model2"]
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))
