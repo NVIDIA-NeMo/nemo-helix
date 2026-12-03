@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { streamingOperationIds } from './streamingOperationIds';
+
+const operation = (operationId: string, mediaType: string) => ({
+  operationId,
+  responses: {
+    '200': { content: { [mediaType]: {} } },
+    '422': { content: { 'application/json': {} } },
+  },
+});
+
+describe('streamingOperationIds', () => {
+  it('picks operations that answer with NDJSON or server-sent events', () => {
+    const spec = {
+      paths: {
+        '/preview': {
+          parameters: [],
+          post: operation('preview_post', 'application/x-ndjson'),
+        },
+        '/logs/stream': { get: operation('logs_stream_get', 'text/event-stream') },
+        '/items': {
+          get: operation('list_items_get', 'application/json'),
+          delete: { operationId: 'delete_items', responses: { '204': { description: 'gone' } } },
+        },
+      },
+    };
+
+    expect(streamingOperationIds(spec)).toEqual(['preview_post', 'logs_stream_get']);
+  });
+
+  it('skips streams on error responses and success responses that also offer JSON', () => {
+    const spec = {
+      paths: {
+        '/negotiated': {
+          get: {
+            operationId: 'negotiated_get',
+            responses: {
+              '200': { content: { 'application/json': {}, 'text/event-stream': {} } },
+            },
+          },
+        },
+        '/errors': {
+          get: {
+            operationId: 'errors_get',
+            responses: {
+              '200': { content: { 'application/json': {} } },
+              '500': { content: { 'application/x-ndjson': {} } },
+            },
+          },
+        },
+      },
+    };
+
+    expect(streamingOperationIds(spec)).toEqual([]);
+  });
+
+  it('returns nothing for a spec without paths', () => {
+    expect(streamingOperationIds({})).toEqual([]);
+    expect(streamingOperationIds(null)).toEqual([]);
+  });
+});
