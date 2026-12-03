@@ -9,7 +9,6 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 from nhx.common.api.filter import FilterOperation
 from nhx.common.entities import ALL_WORKSPACES
-from nhx.core.entities.app.database import QuerySummary
 from nhx.core.entities.app.repository.entity import EntityRepositoryInterface
 from nhx.core.entities.app.repository.exceptions import (
     EntityNotFoundError,
@@ -178,7 +177,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
         """Get an entity by id."""
         async with self._get_session(session) as sess:
             query = select(DBEntity).where(DBEntity.id == entity_id)
-            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.ENTITY_BY_ID))
+            result = await sess.execute(query)
             db_entity = result.scalar_one_or_none()
             if db_entity is None:
                 return None
@@ -210,7 +209,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             else:
                 query = query.where(DBEntity.parent == parent)
 
-            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.ENTITY_BY_NAME))
+            result = await sess.execute(query)
             db_entity = result.scalar_one_or_none()
 
             if db_entity is None:

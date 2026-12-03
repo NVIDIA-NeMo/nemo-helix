@@ -9,7 +9,6 @@ from datetime import datetime
 from typing import AsyncIterator, List, Optional
 
 from nhx.common.api.filter import FilterOperation
-from nhx.core.entities.app.database import QuerySummary
 from nhx.core.entities.app.repository.sqlalchemy.filter import SQLAlchemyFilterRepository
 from nhx.core.entities.app.repository.sqlalchemy.models import DBWorkspace, _utcnow
 from nhx.core.entities.app.repository.sqlalchemy.pagination import execute_page
@@ -89,7 +88,7 @@ class SQLAlchemyWorkspaceRepository(WorkspaceRepositoryInterface):
         """Get a workspace by name."""
         async with self._get_session(session) as sess:
             query = select(DBWorkspace).where(DBWorkspace.name == name)
-            result = await sess.execute(query.execution_options(entities_query_summary=QuerySummary.WORKSPACE_BY_NAME))
+            result = await sess.execute(query)
             db_workspace = result.scalar_one_or_none()
 
             if db_workspace is None:
