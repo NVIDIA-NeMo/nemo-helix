@@ -8,7 +8,7 @@ import {
   type PreviewRecord,
   streamPreview,
 } from '@studio/components/NewDataDesignerJobForm/previewApi';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 const PREVIEW_PATH_TEMPLATE = '/apis/data-designer/v2/workspaces/:workspace/preview';
 
@@ -60,8 +60,7 @@ export function usePreview({
   const [hasPreviewRun, setHasPreviewRun] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-  /** Identifies the newest run, so a superseded one can't clear state that isn't its own. */
-  const runIdRef = useRef(0);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const stopPreview = useCallback(() => {
     abortRef.current?.abort();
@@ -72,10 +71,10 @@ export function usePreview({
   }, []);
 
   const runPreview = useCallback(async () => {
-    const runId = ++runIdRef.current;
-    const isCurrent = () => runIdRef.current === runId;
     abortRef.current?.abort();
-    abortRef.current = null;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const isCurrent = () => abortRef.current === controller;
 
     const failBeforeStreaming = (message: string) => {
       setPreviewLogs(message);
@@ -105,8 +104,7 @@ export function usePreview({
     setPreviewColumnOrder(configColumnNames(config));
     setPreviewError(undefined);
     setHasPreviewRun(true);
-    abortRef.current = new AbortController();
-    const signal = abortRef.current.signal;
+    const { signal } = controller;
     setIsPreviewing(true);
 
     try {
@@ -117,7 +115,9 @@ export function usePreview({
         signal,
         {
           onLog: (line) => {
-            if (isCurrent()) appendLogLine(line);
+            if (isCurrent()) {
+              appendLogLine(line);
+            }
           },
           onStatus: (message) => {
             if (!isCurrent()) {
@@ -128,10 +128,14 @@ export function usePreview({
             );
           },
           onRecords: (records) => {
-            if (isCurrent()) setPreviewRecords(records);
+            if (isCurrent()) {
+              setPreviewRecords(records);
+            }
           },
           onError: (message) => {
-            if (isCurrent()) setPreviewError(message);
+            if (isCurrent()) {
+              setPreviewError(message);
+            }
           },
         }
       );
@@ -148,7 +152,6 @@ export function usePreview({
     } finally {
       if (isCurrent()) {
         setIsPreviewing(false);
-        abortRef.current = null;
       }
     }
   }, [workspace, accessToken, getCurrentConfig, appendLogLine]);
