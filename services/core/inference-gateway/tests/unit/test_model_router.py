@@ -289,8 +289,8 @@ def test_model_entity_proxy_empty_served_model_name(app, client: TestClient, moc
             workspace="ns1",
             name="provider1",
             host_url="http://provider1.com",
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime(2026, 1, 1),
+            updated_at=datetime(2026, 1, 1),
             served_models=[
                 ServedModelMapping(
                     model_entity_id="ns1/my-model",
@@ -368,8 +368,8 @@ def test_model_router_routes_cross_workspace_lora(
                 workspace="ws-a",
                 name="nim-provider",
                 host_url="http://nim.workspace-a.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws-a/base&adapters/ws-b/adapter",
@@ -412,8 +412,8 @@ def test_model_router_routes_cross_workspace_lora(
     assert sent_body["model"] == "ws-b--adapter"
 
     # Upstream URL hits the provider in workspace ``ws-a``, never anything keyed off ``ws-b``.
-    assert urlparse(call_args.kwargs["url"]).hostname == "nim.workspace-a.example.com"
-    assert "ws-b" not in call_args.kwargs["url"]
+    assert urlparse(str(call_args.kwargs["url"])).hostname == "nim.workspace-a.example.com"
+    assert "ws-b" not in str(call_args.kwargs["url"])
 
 
 def test_model_router_routes_url_encoded_cross_workspace_lora(
@@ -437,8 +437,8 @@ def test_model_router_routes_url_encoded_cross_workspace_lora(
                 workspace="ws-a",
                 name="nim-provider",
                 host_url="http://nim.workspace-a.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws-a/base&adapters/ws-b/adapter",
@@ -474,8 +474,8 @@ def test_model_router_routes_url_encoded_cross_workspace_lora(
 
     sent_body = json.loads(call_args.kwargs["data"])
     assert sent_body["model"] == "ws-b--adapter"
-    assert urlparse(call_args.kwargs["url"]).hostname == "nim.workspace-a.example.com"
-    assert "ws-b" not in call_args.kwargs["url"]
+    assert urlparse(str(call_args.kwargs["url"])).hostname == "nim.workspace-a.example.com"
+    assert "ws-b" not in str(call_args.kwargs["url"])
 
 
 def test_model_router_adapter_routes_through_base_vm(
@@ -497,8 +497,8 @@ def test_model_router_adapter_routes_through_base_vm(
                 workspace="ws",
                 name="nim-provider",
                 host_url="http://nim.example.com",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id="ws/base&adapters/ws/adder",
@@ -731,7 +731,7 @@ def test_model_entity_proxy_forwards_multipart_body_unchanged(
     kwargs = mock_proxy_client.request.call_args.kwargs
     assert kwargs["data"] == response.request.read()
     assert kwargs["headers"]["content-type"].startswith("multipart/form-data; boundary=")
-    assert urlparse(kwargs["url"]).path.endswith("/audio/synthesize")
+    assert urlparse(str(kwargs["url"])).path.endswith("/audio/synthesize")
 
 
 def test_model_entity_proxy_forwards_octet_stream_body_unchanged(client: TestClient, mock_proxy_client):

@@ -419,8 +419,8 @@ async def test_virtual_model_proxy_typed_context_defaults_unset_backend_format_t
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -442,6 +442,7 @@ async def test_virtual_model_proxy_typed_context_defaults_unset_backend_format_t
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -503,6 +504,7 @@ async def test_virtual_model_proxy_adds_request_nemo_client_to_middleware_contex
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(files_handler)) as http_client:
         request_nemo_client = AsyncNemoClient(
@@ -589,8 +591,8 @@ async def test_virtual_model_proxy_injects_request_context_annotations_without_r
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -612,6 +614,7 @@ async def test_virtual_model_proxy_injects_request_context_annotations_without_r
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -691,8 +694,8 @@ async def test_virtual_model_proxy_original_request_snapshot_isolated_from_neste
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -714,6 +717,7 @@ async def test_virtual_model_proxy_original_request_snapshot_isolated_from_neste
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     await virtual_model_proxy(
         request=request,
@@ -819,8 +823,8 @@ async def test_virtual_model_proxy_injects_annotations_after_response_middleware
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -848,6 +852,7 @@ async def test_virtual_model_proxy_injects_annotations_after_response_middleware
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -886,8 +891,8 @@ async def test_virtual_model_proxy_with_unresolved_provider_secret_returns_424(m
                 name="secure-provider",
                 host_url="http://secure.local",
                 api_key_secret_name="missing-secret",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -905,6 +910,7 @@ async def test_virtual_model_proxy_with_unresolved_provider_secret_returns_424(m
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     with pytest.raises(HTTPException) as exc_info:
         await virtual_model_proxy(
@@ -982,6 +988,7 @@ async def test_virtual_model_proxy_preserves_request_middleware_backend_format_f
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -1060,6 +1067,7 @@ async def test_virtual_model_proxy_preserves_immediate_response_annotations_thro
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -1144,8 +1152,8 @@ async def test_virtual_model_proxy_post_response_receives_canonical_non_streamin
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -1175,6 +1183,7 @@ async def test_virtual_model_proxy_post_response_receives_canonical_non_streamin
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -1251,6 +1260,7 @@ async def test_virtual_model_proxy_broken_vm_returns_503_without_running_middlew
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     with pytest.raises(HTTPException) as exc_info:
         await virtual_model_proxy(
@@ -1285,8 +1295,8 @@ def _serving_provider(workspace: str, name: str, model_entity_id: str) -> ModelP
             workspace=workspace,
             name=name,
             host_url=f"http://{name}.local",
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime(2026, 1, 1),
+            updated_at=datetime(2026, 1, 1),
             served_models=served_models,
             status=ModelProviderStatus.READY,
         )
@@ -1321,6 +1331,7 @@ async def _proxy_to_model_entity(
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
     vm_name = "explicit-probe"
     return await virtual_model_proxy(
         request=request,
@@ -1604,6 +1615,7 @@ async def test_virtual_model_proxy_success_records_final_client_status():
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     with patch("nhx.core.inference_gateway.api.proxy.record_upstream_request") as record:
         await virtual_model_proxy(
@@ -1672,6 +1684,7 @@ async def test_virtual_model_proxy_response_middleware_rejection_records_client_
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     with patch("nhx.core.inference_gateway.api.proxy.record_upstream_request") as record:
         with pytest.raises(HTTPException) as exc_info:
@@ -3070,8 +3083,8 @@ async def test_virtual_model_proxy_scrubs_served_name_on_upstream_error(mock_pro
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -3088,6 +3101,7 @@ async def test_virtual_model_proxy_scrubs_served_name_on_upstream_error(mock_pro
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     with pytest.raises(HTTPException) as exc_info:
         await virtual_model_proxy(
@@ -3211,8 +3225,8 @@ async def test_virtual_model_proxy_rewrites_response_model_non_streaming(mock_pr
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -3229,6 +3243,7 @@ async def test_virtual_model_proxy_rewrites_response_model_non_streaming(mock_pr
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -3290,8 +3305,8 @@ async def test_virtual_model_proxy_rewrites_response_model_openai_streaming(mock
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -3308,6 +3323,7 @@ async def test_virtual_model_proxy_rewrites_response_model_openai_streaming(mock
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -3389,8 +3405,8 @@ async def test_virtual_model_proxy_rewrites_response_model_anthropic_streaming(m
                 workspace="default",
                 name="anthropic",
                 host_url="http://anthropic.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -3407,6 +3423,7 @@ async def test_virtual_model_proxy_rewrites_response_model_anthropic_streaming(m
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -3492,8 +3509,8 @@ async def test_virtual_model_proxy_rewrites_response_model_to_post_middleware_en
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=routed_entity_id,
@@ -3515,6 +3532,7 @@ async def test_virtual_model_proxy_rewrites_response_model_to_post_middleware_en
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     response = await virtual_model_proxy(
         request=request,
@@ -3592,8 +3610,8 @@ async def test_virtual_model_proxy_response_rewrite_runs_before_response_middlew
                 workspace="default",
                 name="nim",
                 host_url="http://nim.local",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(
                         model_entity_id=model_entity_id,
@@ -3615,6 +3633,7 @@ async def test_virtual_model_proxy_response_rewrite_runs_before_response_middlew
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
 
     await virtual_model_proxy(
         request=request,
