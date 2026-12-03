@@ -40,6 +40,28 @@ test_verified_secret_authority_matrix if {
 	}
 }
 
+# Delegations whose tokens carry the raw Secret access marker (OpenShell) arrive
+# without the verified fact: they keep ordinary delegated reads but never the
+# Secret value route.
+test_unverified_delegation_keeps_reads_but_not_secret_values if {
+	unverified := object.remove(secret_input, ["verified_workload_delegation"])
+	secret := authz.allow with input as unverified
+		with data.authz.scope_families as {"secrets": true, "jobs": true, "platform": true}
+		with data.authz.roles as secret_roles
+		with data.authz.principals as secret_principals
+		with data.authz.workspaces as {"ws": {}}
+		with data.authz.endpoints as secret_contracts
+	secret.allowed == false
+
+	routes := {"/apis/audit/v2/workspaces/{workspace}/human": {"get": {"direct": {"actor_perms": ["secrets.read"]}, "delegated": {"actor_perms": [], "subject_perms": ["secrets.read"]}, "callers": ["principal"]}}}
+	read := authz.allow with input as object.union(unverified, {"path": "/apis/audit/v2/workspaces/ws/human"})
+		with data.authz.roles as secret_roles
+		with data.authz.principals as secret_principals
+		with data.authz.workspaces as {"ws": {}}
+		with data.authz.endpoints as routes
+	read.allowed == true
+}
+
 test_verified_secret_requires_actor_capability if {
 	result := authz.allow with input as secret_input
 		with data.authz.roles as object.remove(secret_roles, ["DelegatedService"])

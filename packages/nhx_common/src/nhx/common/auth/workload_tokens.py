@@ -242,6 +242,7 @@ def _encode_access_token(
     *,
     subject_claims: dict[str, Any],
     scope: str | None,
+    ttl_seconds: int | None = None,
 ) -> str:
     workload = config.oidc.workload
     if workload is None:
@@ -253,7 +254,7 @@ def _encode_access_token(
         "aud": _default_workload_audience(config),
         "iat": now,
         "nbf": now,
-        "exp": now + workload.token_ttl_seconds,
+        "exp": now + (ttl_seconds or workload.token_ttl_seconds),
     }
     if scope:
         claims["scope"] = scope
@@ -285,13 +286,16 @@ async def issue_service_workload_access_token_async(
     *,
     service_name: str,
     on_behalf_of: str | Principal | None = None,
+    ttl_seconds: int | None = None,
 ) -> str:
+    """Sign a service workload access token; ttl_seconds overrides auth.oidc.workload.token_ttl_seconds."""
     signing_key = await workload_signing_key_async(config)
     return _encode_access_token(
         config,
         signing_key,
         subject_claims=_service_token_claims(service_name, on_behalf_of),
         scope=granted_workload_scope(config, None),
+        ttl_seconds=ttl_seconds,
     )
 
 

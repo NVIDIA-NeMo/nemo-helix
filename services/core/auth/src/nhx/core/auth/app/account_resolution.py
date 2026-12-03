@@ -10,12 +10,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
-from nemo_helix_plugin.discovery import discover_entry_points
 from nhx.common.auth.principal_identifier import (
     InvalidPrincipalIdentifier,
     parse_principal_identifier,
     parse_service_name,
 )
+from nhx.common.auth.service_principals import helix_service_names
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.entities.app.repository import (
     AccountIdentityConflictError,
@@ -35,26 +35,6 @@ AccountType = Literal["user", "service"]
 
 _TRUSTED_IDENTIFIER_RE = re.compile(r"^[a-zA-Z0-9@._\-:+/]+$")
 _ACCESS_KEYS_PATH = "/apis/auth/v2/access-keys"
-_BUILT_IN_SERVICE_NAMES = {
-    "auth",
-    "customizer",
-    "entities",
-    "files",
-    "guardrails",
-    "hello-world",
-    "inference-gateway",
-    "intake",
-    "jobs",
-    "jobs-controller",
-    "models",
-    "models-controller",
-    "platform",
-    "platform-seed",
-    "rl",
-    "secrets",
-    "studio",
-    "unsloth",
-}
 
 
 class AccountResolutionError(RuntimeError):
@@ -154,16 +134,8 @@ def _account_type_from_descriptor(descriptor: Mapping[str, Any]) -> AccountType:
 
 
 def _available_service_names(config: AuthServiceConfig) -> set[str]:
-    names = set(_BUILT_IN_SERVICE_NAMES)
+    names = helix_service_names()
     names.update(config.allowed_service_principals)
-    try:
-        from nhx.platform_runner.registry import get_available_services
-
-        names.update(get_available_services().keys())
-    except Exception:
-        logger.debug("Could not load Helix service registry for service principal allowlist", exc_info=True)
-    # The inference gateway authenticates each middleware it loads as service:<entry-point name>.
-    names.update(discover_entry_points("nemo.inference_middleware").keys())
     return names
 
 

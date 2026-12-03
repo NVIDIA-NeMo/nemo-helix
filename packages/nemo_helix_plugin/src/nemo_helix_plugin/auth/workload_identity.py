@@ -95,6 +95,22 @@ def get_workload_delegation_audience() -> str:
         return DEFAULT_WORKLOAD_AUDIENCE
 
 
+def get_workload_token_issuer() -> str:
+    """Return the issuer of this Helix's workload access tokens, which identifies the installation.
+
+    Raises WorkloadIdentityConfigError when the platform auth config is unavailable.
+    """
+    try:
+        from nhx.common.auth.workload_tokens import workload_token_issuer
+        from nhx.common.config import get_auth_config
+
+        return workload_token_issuer(get_auth_config())
+    except (ImportError, RuntimeError, ValidationError) as exc:
+        message = "Could not resolve the Helix workload token issuer"
+        logger.warning(message, exc_info=True)
+        raise WorkloadIdentityConfigError(message) from exc
+
+
 def docker_job_workload_group(workspace: str) -> str:
     """Stable actor group for verified Docker jobs, requiring explicit workspace role grants."""
     return f"nhx:docker:jobs:{workspace}"
@@ -135,6 +151,7 @@ def build_docker_opaque_workload_delegation(
     job_id: str | None = None,
     attempt_id: str | None = None,
     step_id: str | None = None,
+    raw_secret_access: bool = True,
 ) -> tuple[WorkloadDelegationEntity, str]:
     """Build a Docker opaque-proof delegation row and the corresponding proof token."""
     _validate_optional_job_fields(job_id=job_id, attempt_id=attempt_id, step_id=step_id)
@@ -162,6 +179,7 @@ def build_docker_opaque_workload_delegation(
             step_id=step_id,
             auth_context=_copy_auth_context(auth_context),
             opaque_subject_token_hash=proof_token_hash,
+            raw_secret_access=raw_secret_access,
             expires_at=workload_delegation_expires_at(ttl_seconds_active=ttl_seconds_active, now=now),
         ),
         proof_token,

@@ -13,6 +13,7 @@ from nemo_helix_plugin.auth.workload_identity import (
     DEFAULT_WORKLOAD_AUDIENCE,
     WorkloadIdentityConfigError,
     get_workload_delegation_audience,
+    get_workload_token_issuer,
     is_workload_identity_token_exchange_enabled,
 )
 from nhx.common.auth import AuthClient, AuthConfig, Principal, auth_client_context
@@ -94,6 +95,15 @@ def test_get_workload_delegation_audience_warns_and_defaults_on_config_error(cap
 
     assert audience == DEFAULT_WORKLOAD_AUDIENCE
     assert "Could not resolve auth config for workload delegation audience" in caplog.text
+
+
+def test_workload_token_issuer_matches_the_tokens_this_helix_signs() -> None:
+    config = AuthConfig.model_validate({"token_signing": {"issuer": "https://helix.example/apis/auth"}})
+    with patch("nhx.common.config.get_auth_config", return_value=config):
+        assert get_workload_token_issuer() == "https://helix.example/apis/auth"
+    with patch("nhx.common.config.get_auth_config", side_effect=RuntimeError("invalid config")):
+        with pytest.raises(WorkloadIdentityConfigError, match="workload token issuer"):
+            get_workload_token_issuer()
 
 
 def test_workload_identity_token_exchange_enabled_raises_distinct_config_error() -> None:
