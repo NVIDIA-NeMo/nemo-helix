@@ -71,6 +71,24 @@ describe('useAgentModelsChatStatus', () => {
     expect(result.current).toEqual({ status: 'enabled' });
   });
 
+  it('also checks models passed alongside the config', async () => {
+    vi.mocked(getVirtualModel).mockImplementation(async (_workspace, name) => {
+      if (name === 'gone') throw { response: { status: 404 } };
+      return virtualModel();
+    });
+
+    const { result } = renderHook(() => useAgentModelsChatStatus(undefined, ['default/gone']), {
+      wrapper,
+    });
+
+    await waitFor(() =>
+      expect(result.current).toEqual({
+        status: 'disabled',
+        reason: 'Model default/gone does not exist.',
+      })
+    );
+  });
+
   it('disables chat with the reason of a failing provider', async () => {
     vi.mocked(modelsGetProvider).mockResolvedValue(
       provider(ModelProviderStatus.ERROR, '401 Unauthorized')
