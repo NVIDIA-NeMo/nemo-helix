@@ -69,8 +69,8 @@ mise activate | source
 ```
 
 Entering the checkout checks and syncs the Python environment, installs missing
-Git hooks, and displays a welcome. Dependency-file changes trigger another
-check at the next prompt. Node.js and pnpm are also on `PATH`. After editing web
+Git hooks, and displays a welcome. Run `mise run sync-python` after pulling or
+switching branches with Python dependency changes. Node.js and pnpm are also on `PATH`. After editing web
 dependency manifests, run `pnpm install` from `web/` to update the lockfile and
 install dependencies. Use `pnpm install --frozen-lockfile` when the manifests
 and lockfile are already synchronized, such as after pulling matching changes.

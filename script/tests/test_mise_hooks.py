@@ -112,9 +112,7 @@ def test_entry_prepares_only_interactive_shells(tmp_path: Path, shell: str, inte
     ("shell", "startup_activation"),
     [("bash", False), ("zsh", False), ("zsh", True), ("fish", False), ("fish", True)],
 )
-def test_make_dev_shell_keeps_directory_and_dependency_hooks(
-    tmp_path: Path, shell: str, startup_activation: bool
-) -> None:
+def test_make_dev_shell_syncs_on_entry_only(tmp_path: Path, shell: str, startup_activation: bool) -> None:
     shell_bin = shutil.which(shell)
     make = shutil.which("gmake") or shutil.which("make")
     if not shutil.which("mise") or not shell_bin or not make:
@@ -136,7 +134,10 @@ def test_make_dev_shell_keeps_directory_and_dependency_hooks(
         '[tasks.sync-python]\nrun = "echo sync >> sync.log"\n'
         '[tasks.prepare-dev]\ndepends = ["sync-python"]\nrun = "echo prepared >> prepared.log"\n'
         + hooks
-        + '\n[[watch_files]]\npatterns = ["uv.lock"]\ntask = "sync-python"\n'
+        + "".join(
+            f"\n[[watch_files]]\npatterns = {json.dumps(watch['patterns'])}\ntask = {json.dumps(watch['task'])}\n"
+            for watch in config.get("watch_files", [])
+        )
     )
     venv_bin = project / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
@@ -207,7 +208,7 @@ def test_make_dev_shell_keeps_directory_and_dependency_hooks(
     assert "OUTSIDE_VENV=unset" in result.stdout, result.stderr
     assert "REENTER=active" in result.stdout, result.stderr
     assert (project / "prepared.log").read_text().splitlines() == ["prepared", "prepared"], result.stderr
-    assert len((project / "sync.log").read_text().splitlines()) >= 3, result.stderr
+    assert (project / "sync.log").read_text().splitlines() == ["sync", "sync"], result.stderr
     assert not list(tmp_path.glob("nemo-dev-shell.*"))
     if shell == "fish":
         assert result.stdout.count("(NeMo Helix) USER_PROMPT> ") == 2, result.stdout

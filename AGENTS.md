@@ -111,7 +111,7 @@ When working with the NeMo CLI (`nemo`), always check available skills first bef
 - Run `mise exec -- actionlint` to validate GitHub workflow and action syntax.
 - Mise 2026.11.15 or newer reads the worktree boundary from `.miserc.toml`.
 - Activate with `eval "$(mise activate)"` in Bash or Zsh. In Fish, use `mise activate | source`. Activation enables dependency sync and missing Git-hook installation. `make dev-shell` activates the selected shell. `mise exec` provides the pinned tools for Make and CI without running entry hooks.
-- The watcher syncs Python dependencies. Run `pnpm install --frozen-lockfile` from `web/` after web dependency changes.
+- Run `mise run sync-python` after Python dependency changes. Run `pnpm install --frozen-lockfile` from `web/` after web dependency changes.
 - For unattended setup, use `make BOOTSTRAP_SHELL=0 bootstrap`. Interactive `make bootstrap` opens the development shell.
 
 ## Building a Studio plugin web UI

@@ -170,13 +170,13 @@ For Fish:
 mise activate | source
 ```
 
-The entry hook checks the worktree's Python dependencies, synchronizes them when needed, installs missing Git hooks, and displays a welcome. Entry preparation runs only in interactive shells, so SSH `Match exec` commands do not launch development setup. Changes to `uv.lock` or workspace `pyproject.toml` files trigger another dependency check at the next prompt. Mise activates the worktree venv in Bash, Zsh, and Fish; Fish also adds a project prompt label. Leaving the checkout restores the previous shell environment. Sync uses `--inexact` to preserve additional locally installed packages.
+The entry hook checks the worktree's Python dependencies, synchronizes them when needed, installs missing Git hooks, and displays a welcome. Entry preparation runs only in interactive shells, so SSH `Match exec` commands do not launch development setup. Run `mise run sync-python` after pulling or switching branches with Python dependency changes. Mise activates the worktree venv in Bash, Zsh, and Fish; Fish also adds a project prompt label. Leaving the checkout restores the previous shell environment. Sync uses `--inexact` to preserve additional locally installed packages.
 
 If you add activation to `~/.config/fish/config.fish`, wrap it in
 `if status is-interactive` / `end` so noninteractive commands avoid shell
 integration overhead.
 
-`make dev-shell` opens your configured `$SHELL` with this same activation for Bash, Zsh, and Fish. It loads your interactive startup configuration without editing it and keeps directory and file-change hooks active. Other shells use a prepared subshell with `mise en`. Plain `mise en` loads tool paths and the venv but requires activation to run those hooks.
+`make dev-shell` opens your configured `$SHELL` with this same activation for Bash, Zsh, and Fish. It loads your interactive startup configuration without editing it and keeps directory hooks active. Other shells use a prepared subshell with `mise en`. Plain `mise en` loads tool paths and the venv but requires activation to run those hooks.
 
 `.miserc.toml` stops Mise config discovery at the parent of the current checkout, including nested worktrees. Make and Git hooks use `mise exec`. Each checkout has its own uv workspace, lockfile and `.venv`.
 
@@ -205,8 +205,7 @@ Activation supplies pinned Node.js and pnpm. Web dependencies are installed
 by `make bootstrap-studio`. After editing web dependency manifests, run
 `pnpm install` from `web/` to update the lockfile and install dependencies.
 Use `pnpm install --frozen-lockfile` when the manifests and lockfile are already
-synchronized, such as in CI or after pulling matching changes. The Python watcher does not
-install JS dependencies or rebuild Studio. Use `mise deactivate` to disable
+synchronized, such as in CI or after pulling matching changes. Use `mise deactivate` to disable
 Mise in the current shell, or `exit` to leave a development subshell.
 
 For preinstalled tools, match `make toolchain-versions` and run `make TOOLCHAIN=system bootstrap`. Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because the deployments service defaults to the Docker executor; it is not required for dependency bootstrap, remote/CLI-only use, or configs that omit or reconfigure deployments. See [docs/get-started/local-docker-and-executors.mdx](docs/get-started/local-docker-and-executors.mdx) for when jobs and agents use subprocess instead.

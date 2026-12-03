@@ -124,7 +124,3 @@ if functions -q __nemo_helix_fish_prompt
   functions -e __nemo_helix_fish_prompt
 end
 '''
-
-[[watch_files]]
-patterns = ["uv.lock", "pyproject.toml", "packages/**/pyproject.toml", "plugins/**/pyproject.toml", "services/**/pyproject.toml"]
-task = "sync-python"

@@ -67,12 +67,12 @@ end
 ```
 
 The entry hook runs in interactive shells. It syncs the worktree's Python environment when needed
-and installs missing Git hooks. A watcher checks Python dependencies after
-`uv.lock` or workspace manifests change. The Fish prompt shows
+and installs missing Git hooks. Run `mise run sync-python` after pulling or
+switching branches with Python dependency changes. The Fish prompt shows
 `(NeMo Helix)` while the environment is active. Hooks run at shell prompts.
 
 Use `make dev-shell` to open an activated Bash, Zsh, or Fish child shell,
-with ongoing directory and dependency-file hooks. It loads your normal
+with ongoing directory hooks. It loads your normal
 interactive startup configuration without modifying it. Use `exit` to leave it, or
 `mise deactivate` to disable Mise in the current shell. To provision without
 opening a shell, run `make BOOTSTRAP_SHELL=0 bootstrap`.
@@ -134,7 +134,7 @@ entering the worktree creates and syncs its Python environment. Use
 `make bootstrap-studio` in that worktree when you need Studio assets.
 Automatic tool installation is disabled. Update a tool pin with `mise lock`
 and install it explicitly. After changing a Python requirement, update
-`uv.lock` with the pinned uv before relying on the dependency watcher.
+`uv.lock` with the pinned uv, then run `mise run sync-python`.
 
 Git hook launchers can be shared between linked worktrees and refer to the
 Python interpreter that installed them. Install hooks from a durable checkout

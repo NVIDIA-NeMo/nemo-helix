@@ -118,7 +118,7 @@ the checkout restores the previous environment; `exit` leaves a shell
 opened by `make dev-shell`. That target activates Mise in Bash, Zsh, and Fish
 after loading your interactive startup configuration without modifying it.
 Plain `mise en` provides a subshell with the
-tools and venv, while activation enables the directory and dependency hooks.
+tools and venv, while activation enables the directory hooks.
 
 ### Worktrees and tool updates
 
@@ -130,8 +130,8 @@ each worktree selects its own versions.
 
 After updating tool pins, run `mise lock` and `mise install --locked`.
 Automatic tool installation is disabled. Update Python requirements and their
-lockfile with the pinned uv, then let the watcher synchronize the environment.
-If a dependency hook fails, correct the error and run `mise run sync-python`.
+lockfile with the pinned uv, then run `mise run sync-python` to synchronize the environment.
+Also run `mise run sync-python` after pulling or switching branches with Python dependency changes.
 A new worktree may show a missing-venv warning before its entry hook creates it.
 
 Git hooks can share a launcher between linked worktrees. Keep the Python
