@@ -103,8 +103,8 @@ For future Fish sessions, add that line to `~/.config/fish/config.fish`
 inside `if status is-interactive` / `end`.
 Entering a checkout checks and syncs the Python dependencies from its
 `uv.lock`, creates its `.venv` when needed, and installs missing Git hooks.
-Changes to Python dependency manifests or the lockfile trigger another check
-at the next prompt. Fish shows `(NeMo Helix)` while the project environment
+After changing Python dependency manifests or `uv.lock`, run
+`mise run sync-python`. Bash, Zsh, and Fish show `(NeMo Helix)` while the project environment
 is active. Sync preserves extra locally installed packages with `--inexact`.
 
 Activation also supplies the pinned Node.js and pnpm. After editing web

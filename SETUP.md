@@ -136,7 +136,7 @@ export OPENROUTER_API_KEY=sk-or-...
 nemo setup --auto --start-services --install-skills
 ```
 
-`make bootstrap` provisions the toolchain and dependencies. On an interactive terminal it opens the development shell, with `nemo` on `PATH` and a virtualenv prompt in Fish. Use `exit` to return to your original shell. CI and redirected runs skip opening the shell. To skip it explicitly, use `make BOOTSTRAP_SHELL=0 bootstrap`.
+`make bootstrap` provisions the toolchain and dependencies. On an interactive terminal it opens the development shell, with `nemo` on `PATH` and a `(NeMo Helix)` prompt label in Bash, Zsh, and Fish. Use `exit` to return to your original shell. CI and redirected runs skip opening the shell. To skip it explicitly, use `make BOOTSTRAP_SHELL=0 bootstrap`.
 
 Use these targets for individual steps:
 
@@ -170,7 +170,7 @@ For Fish:
 mise activate | source
 ```
 
-The entry hook checks the worktree's Python dependencies, synchronizes them when needed, installs missing Git hooks, and displays a welcome. Entry preparation runs only in interactive shells, so SSH `Match exec` commands do not launch development setup. Run `mise run sync-python` after pulling or switching branches with Python dependency changes. Mise activates the worktree venv in Bash, Zsh, and Fish; Fish also adds a project prompt label. Leaving the checkout restores the previous shell environment. Sync uses `--inexact` to preserve additional locally installed packages.
+The entry hook checks the worktree's Python dependencies, synchronizes them when needed, installs missing Git hooks, and displays a welcome. Entry preparation runs only in interactive shells, so SSH `Match exec` commands do not launch development setup. Run `mise run sync-python` after pulling or switching branches with Python dependency changes. Mise activates the worktree venv and adds a `(NeMo Helix)` prompt label in Bash, Zsh, and Fish. Leaving the checkout restores the previous shell environment. Sync uses `--inexact` to preserve additional locally installed packages.
 
 If you add activation to `~/.config/fish/config.fish`, wrap it in
 `if status is-interactive` / `end` so noninteractive commands avoid shell

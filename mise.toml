@@ -77,6 +77,10 @@ case $- in
   *i*)
     if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev; then
       eval "$(MISE_NO_HOOKS=1 mise hook-env --force --shell bash)"
+      case ${PS1:-} in
+        '(NeMo Helix) '*) ;;
+        *) PS1="(NeMo Helix) ${PS1-}" ;;
+      esac
     fi
     ;;
 esac
@@ -89,9 +93,35 @@ case $- in
   *i*)
     if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev; then
       eval "$(MISE_NO_HOOKS=1 mise hook-env --force --shell zsh)"
+      if [[ ${PS1:-} != '(NeMo Helix) '* ]]; then
+        PS1="(NeMo Helix) ${PS1-}"
+      fi
     fi
     ;;
 esac
+'''
+
+[[hooks.cd]]
+shell = "bash"
+script = '''
+case $- in
+  *i*)
+    if [ -n "${VIRTUAL_ENV:-}" ]; then
+      case ${PS1:-} in
+        '(NeMo Helix) '*) ;;
+        *) PS1="(NeMo Helix) ${PS1-}" ;;
+      esac
+    fi
+    ;;
+esac
+'''
+
+[[hooks.cd]]
+shell = "zsh"
+script = '''
+if [[ -o interactive && -n ${VIRTUAL_ENV:-} && ${PS1:-} != '(NeMo Helix) '* ]]; then
+  PS1="(NeMo Helix) ${PS1-}"
+fi
 '''
 
 [[hooks.cd]]
@@ -112,6 +142,18 @@ if status is-interactive; and not functions -q __nemo_helix_update_prompt
     end
   end
 end
+'''
+
+[[hooks.leave]]
+shell = "bash"
+script = '''
+PS1=${PS1#"(NeMo Helix) "}
+'''
+
+[[hooks.leave]]
+shell = "zsh"
+script = '''
+PS1=${PS1#"(NeMo Helix) "}
 '''
 
 [[hooks.leave]]

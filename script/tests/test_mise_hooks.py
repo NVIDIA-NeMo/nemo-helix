@@ -245,13 +245,20 @@ def test_first_entry_and_exit_with_venv_created_by_prepare(tmp_path: Path, entry
     )
     path_value = "(string join : $PATH)" if shell == "fish" else '"$PATH"'
     command = f"printf 'BEFORE_PATH=%s\\n' {path_value}\n"
+    if shell != "fish":
+        command += "PS1='USER_PROMPT> '\n"
     command += f"{mise} activate fish | source\n" if shell == "fish" else f'eval "$("{mise}" activate {shell})"\n'
     if entry == "cd":
         command += 'cd "fresh worktree"\n'
     # Check the first command, before any prompt can refresh the environment.
     command += 'printf "VENV=%s\\n" "$VIRTUAL_ENV"\n'
     command += "command -s python\npython\n" if shell == "fish" else "command -v python\npython\n"
+    if shell != "fish":
+        command += 'printf "ENTRY_PROMPT=%s\\n" "$PS1"\n'
+        command += 'mkdir nested\ncd nested\nprintf "NESTED_PROMPT=%s\\n" "$PS1"\ncd ..\n'
     command += 'cd ..\nprintf "AFTER_EXIT_VENV=%s\\n" "$VIRTUAL_ENV"\n'
+    if shell != "fish":
+        command += 'printf "EXIT_PROMPT=%s\\n" "$PS1"\n'
     command += f"printf 'AFTER_EXIT_PATH=%s\\n' {path_value}\n"
     flags = {"fish": ["--no-config"], "bash": ["--noprofile", "--norc"], "zsh": ["-f"]}[shell]
     result = subprocess.run(
@@ -267,6 +274,10 @@ def test_first_entry_and_exit_with_venv_created_by_prepare(tmp_path: Path, entry
     assert f"VENV={project}/.venv" in result.stdout, result.stderr + result.stdout
     assert f"{project}/.venv/bin/python" in result.stdout, result.stderr + result.stdout
     assert "project-python" in result.stdout, result.stderr + result.stdout
+    if shell != "fish":
+        assert "ENTRY_PROMPT=(NeMo Helix) USER_PROMPT> \n" in result.stdout, result.stderr + result.stdout
+        assert "NESTED_PROMPT=(NeMo Helix) USER_PROMPT> \n" in result.stdout, result.stderr + result.stdout
+        assert "EXIT_PROMPT=USER_PROMPT> \n" in result.stdout, result.stderr + result.stdout
     values = dict(
         line.split("=", 1) for line in result.stdout.splitlines() if line.startswith(("BEFORE_PATH=", "AFTER_EXIT_"))
     )

@@ -68,7 +68,7 @@ end
 
 The entry hook runs in interactive shells. It syncs the worktree's Python environment when needed
 and installs missing Git hooks. Run `mise run sync-python` after pulling or
-switching branches with Python dependency changes. The Fish prompt shows
+switching branches with Python dependency changes. Bash, Zsh, and Fish prompts show
 `(NeMo Helix)` while the environment is active. Hooks run at shell prompts.
 
 Use `make dev-shell` to open an activated Bash, Zsh, or Fish child shell,
