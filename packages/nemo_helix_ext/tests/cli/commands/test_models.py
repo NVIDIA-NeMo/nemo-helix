@@ -700,3 +700,29 @@ def test_bedrock_provider_code_output_compiles_with_global_profiles() -> None:
     assert "global_profiles=True" in result.stdout
     compile(result.stdout, "<bedrock-provider-code>", "exec")
     assert recorder.requests == []
+
+
+def test_mantle_provider_code_output_uses_correct_config_class() -> None:
+    recorder = Recorder([])
+    runner, state = make_runner(recorder)
+    result = runner.invoke(
+        app,
+        [
+            "inference",
+            "providers",
+            "create",
+            "mantle",
+            "--backend-type",
+            "aws_bedrock_mantle",
+            "--backend-config",
+            '{"region":"us-east-1", "endpoint_url":"https://private.example"}',
+            "-f",
+            "code",
+        ],
+        obj=state,
+    )
+    assert result.exit_code == 0, result.output
+    assert "BedrockMantleBackendConfig" in result.stdout
+    assert "us-east-1" in result.stdout and "https://private.example" in result.stdout
+    compile(result.stdout, "<mantle-provider-code>", "exec")
+    assert recorder.requests == []

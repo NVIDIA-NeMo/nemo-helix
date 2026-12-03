@@ -914,3 +914,19 @@ def test_bedrock_provider_url_uses_authenticated_gateway_without_region_resoluti
     assert client.workspace == "client-workspace"
     assert isinstance(provider.connection_config, BedrockRuntimeBackendConfig)
     assert provider.connection_config.region is None
+
+
+@pytest.mark.parametrize("client_type", [ModelsClient, AsyncModelsClient])
+def test_mantle_provider_url_uses_explicit_v1_gateway_path_without_aws_resolution(client_type):
+    from nemo_helix_plugin.models.backends import BedrockMantleBackendConfig
+
+    client = client_type(base_url=BASE, workspace="default")
+    provider = ModelProvider.model_validate(
+        _provider_json(
+            backend_type="aws_bedrock_mantle",
+            backend_config={},
+            host_url=None,
+        )
+    )
+    assert client.get_provider_route_openai_url(provider).endswith("/provider/my-provider/-/v1")
+    assert provider.connection_config == BedrockMantleBackendConfig()

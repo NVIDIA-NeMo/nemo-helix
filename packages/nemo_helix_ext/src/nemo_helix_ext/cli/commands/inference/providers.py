@@ -222,7 +222,8 @@ def create_providers(
         input_payload,
         ["name"]
         if input_payload.get("backend_config") is not None
-        or input_payload.get("backend_type") == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+        or input_payload.get("backend_type")
+        in (ModelProviderBackendType.AWS_BEDROCK_RUNTIME, ModelProviderBackendType.AWS_BEDROCK_MANTLE)
         else ["host_url", "name"],
         "inference providers create",
         {
@@ -543,7 +544,8 @@ def update_providers(
         input_payload,
         []
         if input_payload.get("backend_config") is not None
-        or input_payload.get("backend_type") == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+        or input_payload.get("backend_type")
+        in (ModelProviderBackendType.AWS_BEDROCK_RUNTIME, ModelProviderBackendType.AWS_BEDROCK_MANTLE)
         else ["host_url"],
         "inference providers update",
         {

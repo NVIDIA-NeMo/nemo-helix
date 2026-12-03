@@ -496,6 +496,8 @@ async def fetch_proxy_response(
     served_model_name: str | None = None,
     restored_model_id: str | None = None,
     upstream_context: UpstreamProviderContext | None = None,
+    *,
+    allow_streaming: bool = True,
 ) -> tuple[ResponseResult, CIMultiDict[str], int]:
     """Execute a proxied HTTP request and return the response as a ``ResponseResult``.
 
@@ -584,7 +586,7 @@ async def fetch_proxy_response(
         status_code = response.status
         content_type = response.headers.get("content-type", "")
 
-        if "text/event-stream" in content_type:
+        if allow_streaming and "text/event-stream" in content_type:
             # Ownership of the live aiohttp response is transferred to the
             # generator for streaming responses.
             result: ResponseResult = _parse_sse_stream(response, next_request_info)
