@@ -443,7 +443,7 @@ class _AgentEvalJobBase(NemoJob):
             if staged:
                 assert evaluator_config is not None
                 try:
-                    require_fileset_environment_sandboxed(canonical_spec.target, evaluator_config)
+                    require_fileset_environment_sandboxed(canonical_spec.target, evaluator_config, profile=profile)
                     require_fileset_sandbox_storage_identity(
                         canonical_spec.target,
                         evaluator_config,
