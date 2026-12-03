@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import fnmatch
 import hashlib
 import hmac
 import re
@@ -67,9 +68,8 @@ def _hashed_host_matches(pattern: str, name: str) -> bool:
 
 
 def _pattern_matches(pattern: str, name: str) -> bool:
-    # ssh patterns know only * and ?, so the brackets of [host]:port stay literal.
-    regex = "".join(".*" if char == "*" else "." if char == "?" else re.escape(char) for char in pattern)
-    return re.fullmatch(regex, name, flags=re.DOTALL) is not None
+    # ssh patterns know only * and ?, so [ is escaped to keep [host]:port literal.
+    return fnmatch.fnmatchcase(name, pattern.replace("[", "[[]"))
 
 
 def _host_matches(patterns: str, name: str) -> bool:

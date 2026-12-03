@@ -52,6 +52,8 @@ def test_known_hosts_name_brackets_only_a_non_default_port(url: str, name: str) 
         (f"!{HOST},*.example.com", HOST, False),
         (HOST_ON_PORT, HOST_ON_PORT, True),
         (HOST_ON_PORT, HOST, False),
+        ("[*.example.com]:2222", HOST_ON_PORT, True),
+        ("*" * 24 + "b", HOST, False),
         (_hashed(HOST), HOST, True),
         (_hashed(HOST_ON_PORT), HOST_ON_PORT, True),
         (_hashed(HOST_ON_PORT), HOST, False),
@@ -59,7 +61,7 @@ def test_known_hosts_name_brackets_only_a_non_default_port(url: str, name: str) 
     ],
 )
 def test_known_host_entries_matches_hosts_as_ssh_does(patterns: str, name: str, listed: bool) -> None:
-    known_hosts = f"# comment\n  {patterns} {' '.join(ED25519)} deploy@build-host"
+    known_hosts = f"# comment\n\n  {patterns} {' '.join(ED25519)} deploy@build-host"
 
     assert known_host_entries(known_hosts, name).trusted == ({ED25519} if listed else frozenset())
 
@@ -72,10 +74,17 @@ def test_known_host_entries_keeps_only_revoked_marker_lines(marker: str, revoked
     assert entries.revoked == ({ED25519} if revoked else frozenset())
 
 
+def test_known_host_entries_collects_every_line_for_the_host() -> None:
+    known_hosts = f"{HOST} {' '.join(ED25519)}\n{HOST} {' '.join(RSA)}\n@revoked * {' '.join(RSA)}"
+
+    assert known_host_entries(known_hosts, HOST) == KnownHostEntries(frozenset({ED25519, RSA}), frozenset({RSA}))
+
+
 @pytest.mark.parametrize(
     ("trusted", "revoked", "verdict"),
     [
         ({ED25519}, set(), LocalVerdict.MATCH),
+        ({RSA, ED25519}, set(), LocalVerdict.MATCH),
         ({RSA}, set(), LocalVerdict.MISMATCH),
         ({ED25519}, {ED25519}, LocalVerdict.MISMATCH),
         (set(), set(), LocalVerdict.UNKNOWN),
