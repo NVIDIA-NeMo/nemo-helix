@@ -19,7 +19,9 @@ from nemo_deployments_plugin.auth_proxy import AUTH_PROXY_CONTAINER_NAME
 from nemo_deployments_plugin.backends.base import (
     BackendStatusUpdate,
     DeploymentBackend,
+    ImageInUseError,
     LogResult,
+    ManagedImage,
     MissingBackendDependencyError,
     VolumeStatusUpdate,
 )
@@ -1633,6 +1635,35 @@ class DockerDeploymentBackend(DeploymentBackend):
             if ws and dep_name:
                 seen.add(f"{ws}/{dep_name}")
         return sorted(seen)
+
+    async def list_managed_images(self) -> list[ManagedImage]:
+        images = await asyncio.to_thread(
+            self._client.images.list,
+            filters=managed_by_filter(resource_scope=self._executor_config.resource_scope),
+        )
+        return [
+            ManagedImage(
+                id=image.id,
+                tags=list(image.tags),
+                labels=labels,
+                created=datetime.fromisoformat(image.attrs["Created"]),
+                size_bytes=int(image.attrs.get("Size") or 0),
+            )
+            for image in images
+            if (labels := image.labels or {}).get(MANAGED_BY_KEY) == MANAGED_BY_LABEL
+            and self._labels_match_resource_scope(labels)
+        ]
+
+    async def delete_image(self, image: ManagedImage) -> None:
+        for reference in image.tags or [image.id]:
+            try:
+                await asyncio.to_thread(self._client.images.remove, reference, force=False)
+            except (self._docker_errors.ImageNotFound, self._docker_errors.NotFound):
+                continue
+            except self._docker_errors.APIError as exc:
+                if exc.status_code == 409:
+                    raise ImageInUseError(f"Image {image.id} is in use: {exc}") from exc
+                raise
 
     def _executor_volume_bindings(self) -> dict[str, dict[str, str]]:
         return {

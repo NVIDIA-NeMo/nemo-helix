@@ -8,6 +8,7 @@ from __future__ import annotations
 import abc
 from abc import abstractmethod
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from nemo_deployments_plugin.types import DeploymentStatus, Endpoint, VolumeStatus
@@ -45,6 +46,21 @@ class VolumeStatusUpdate(BaseModel):
     status: VolumeStatus
     status_message: str = ""
     error_details: dict[str, Any] | None = None
+
+
+class ImageInUseError(RuntimeError):
+    """The image store refused to remove an image a container still uses."""
+
+
+@dataclass(frozen=True)
+class ManagedImage:
+    """A platform-labeled image in a backend's local image store."""
+
+    id: str
+    tags: list[str]
+    labels: dict[str, str]
+    created: datetime
+    size_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -104,6 +120,19 @@ class DeploymentBackend(abc.ABC):
     @abstractmethod
     async def list_managed_deployment_names(self) -> list[str]:
         raise NotImplementedError
+
+    async def list_managed_images(self) -> list[ManagedImage]:
+        """Images labeled as managed by this platform; empty on backends without a local image store."""
+        return []
+
+    async def delete_image(self, image: ManagedImage) -> None:
+        """Untag each of *image*'s tags, or remove it by id when it has none, without forcing.
+
+        The last tag removed deletes the image, so callers pass only the tags they own and a
+        tag added elsewhere keeps the image on disk. Raises :class:`ImageInUseError` when a
+        container still uses it. A no-op on backends without a local image store.
+        """
+        return None
 
     @abstractmethod
     async def get_logs(
