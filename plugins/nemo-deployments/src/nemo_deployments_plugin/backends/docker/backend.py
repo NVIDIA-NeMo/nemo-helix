@@ -1657,6 +1657,8 @@ class DockerDeploymentBackend(DeploymentBackend):
     async def delete_image(self, image: ManagedImage) -> None:
         for reference in image.tags or [image.id]:
             try:
+                if (await asyncio.to_thread(self._client.images.get, reference)).id != image.id:
+                    continue
                 await asyncio.to_thread(self._client.images.remove, reference, force=False)
             except (self._docker_errors.ImageNotFound, self._docker_errors.NotFound):
                 continue

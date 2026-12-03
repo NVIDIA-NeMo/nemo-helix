@@ -18,6 +18,11 @@ _MANAGED = {MANAGED_BY_KEY: "nemo-deployments", RESOURCE_SCOPE_LABEL: "default"}
 _CREATED = datetime(2026, 11, 1, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _tags_resolve_to_listed_image(mock_docker_client: MagicMock) -> None:
+    mock_docker_client.images.get.return_value = MagicMock(id="sha256:a")
+
+
 def _image(image_id: str, tags: list[str], labels: dict[str, str] | None) -> MagicMock:
     image = MagicMock(id=image_id, tags=tags, labels=labels)
     image.attrs = {"Created": "2026-11-01T00:00:00.123456789Z", "Size": 1024}
@@ -79,6 +84,16 @@ async def test_delete_image_skips_missing_tags(
     await docker_backend.delete_image(_managed(["a:1", "b:1"]))
 
     assert mock_docker_client.images.remove.call_count == 2
+
+
+async def test_delete_image_skips_tags_moved_to_another_image(
+    docker_backend: DockerDeploymentBackend, mock_docker_client: MagicMock
+) -> None:
+    mock_docker_client.images.get.side_effect = [MagicMock(id="sha256:b"), MagicMock(id="sha256:a")]
+
+    await docker_backend.delete_image(_managed(["a:1", "b:1"]))
+
+    mock_docker_client.images.remove.assert_called_once_with("b:1", force=False)
 
 
 async def test_delete_image_in_use_raises(

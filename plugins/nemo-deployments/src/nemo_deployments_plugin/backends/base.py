@@ -129,7 +129,8 @@ class DeploymentBackend(abc.ABC):
         """Untag each of *image*'s tags, or remove it by id when it has none, without forcing.
 
         The last tag removed deletes the image, so callers pass only the tags they own and a
-        tag added elsewhere keeps the image on disk. Raises :class:`ImageInUseError` when a
+        tag added elsewhere keeps the image on disk. A tag that now names a different image is
+        skipped. Raises :class:`ImageInUseError` when a
         container still uses it. A no-op on backends without a local image store.
         """
         return None
