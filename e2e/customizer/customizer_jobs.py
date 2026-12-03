@@ -47,6 +47,8 @@ MODEL_FREE_NIM_TAG = os.environ.get("E2E_MODEL_FREE_NIM_TAG", "latest")
 
 _DOCKER_LOG_TAIL_LINES = 300
 _KUBECTL_TIMEOUT_SECONDS = 60
+_MODEL_STORE_MOUNT_PATH = "/model-store"
+_MODEL_STORE_LISTING_LINES = 200
 _SENSITIVE_ASSIGNMENT_RE = re.compile(
     r"(?i)\b("
     r"HF_TOKEN|NGC_API_KEY|NEMO_JOBS_IMAGE_REGISTRY_PASSWORD|AWS_SECRET_ACCESS_KEY|"
@@ -251,7 +253,75 @@ def _collect_substrate_k8s_logs(workspace: str, substrate_name: str, log_dir: Pa
                     text = f"kubectl logs failed: {exc}\n"
                 name = f"k8s-logs-{stem}-{_safe_filename(container)}{suffix}.txt"
                 (log_dir / name).write_text(_redact_sensitive_values(text))
+        _write_model_store_listing(pod, log_dir / f"k8s-model-store-{stem}.txt")
     return bool(pods)
+
+
+def _model_store_claim_name(pod: dict[str, Any]) -> str | None:
+    """Return the PVC a pod mounts at the model store, if any."""
+    spec = pod.get("spec", {})
+    volume_names = {
+        mount["name"]
+        for container in spec.get("containers", [])
+        for mount in container.get("volumeMounts", [])
+        if mount.get("mountPath") == _MODEL_STORE_MOUNT_PATH
+    }
+    for volume in spec.get("volumes", []):
+        claim = volume.get("persistentVolumeClaim")
+        if claim and volume.get("name") in volume_names:
+            return claim.get("claimName")
+    return None
+
+
+def _write_model_store_listing(pod: dict[str, Any], path: Path) -> None:
+    """List what the weight puller left on the model store.
+
+    A weights puller can exit 0 while leaving no model behind, and its pod is deleted
+    within a minute of finishing, so a server that then cannot find its model shows
+    nothing but its own error. A short read-only pod on the same volume records it.
+    """
+    claim = _model_store_claim_name(pod)
+    if claim is None:
+        return
+    namespace = pod["metadata"]["namespace"]
+    overrides = {
+        "spec": {
+            "restartPolicy": "Never",
+            "volumes": [{"name": "model-store", "persistentVolumeClaim": {"claimName": claim, "readOnly": True}}],
+            "containers": [
+                {
+                    "name": "ls",
+                    "image": "docker.io/library/busybox:latest",
+                    "command": [
+                        "sh",
+                        "-c",
+                        f"ls -laR {_MODEL_STORE_MOUNT_PATH} | head -n {_MODEL_STORE_LISTING_LINES}",
+                    ],
+                    "volumeMounts": [
+                        {"name": "model-store", "mountPath": _MODEL_STORE_MOUNT_PATH, "readOnly": True},
+                    ],
+                }
+            ],
+        }
+    }
+    try:
+        result = _run_kubectl(
+            [
+                "run",
+                f"model-store-ls-{_safe_filename(pod['metadata']['name'])[-20:].lower()}",
+                "-n",
+                namespace,
+                "--rm",
+                "-i",
+                "--restart=Never",
+                "--image=docker.io/library/busybox:latest",
+                f"--overrides={json.dumps(overrides)}",
+            ]
+        )
+        text = result.stdout if result.returncode == 0 else f"model store listing failed: {result.stderr}"
+    except Exception as exc:
+        text = f"model store listing failed: {exc}\n"
+    path.write_text(f"PVC {claim} mounted at {_MODEL_STORE_MOUNT_PATH}:\n{text}")
 
 
 def _write_container_diagnostics(log_dir: Path, container: Any, substrate_name: str) -> None:
