@@ -14,9 +14,12 @@ controller does the rest, in cycles of two phases:
   within that creator to its oldest run below its caps. It registers in grant order, then retries pending
   creates, which already hold a slot.
 
-Each cycle ends by storing a progress snapshot (:func:`progress_snapshot`) on every open run whose members
-changed: the counts the API serves, taken from the members the cycle already holds, so readers never count
-members themselves. A run's final snapshot is written with its terminal phase, in the same write.
+Each cycle stores a progress snapshot (:func:`progress_snapshot`) on every open run whose members changed: the
+counts the API serves, taken from the members the cycle already holds, so readers never count members
+themselves. A run the grant phase won't touch gets its snapshot as soon as the settle phase is over; a run that
+is granted slots, or has creates to retry, gets it after the grant phase, so it counts those registrations. A
+run's first slot writes its queued tasks with its start, and its final snapshot is written with its terminal
+phase, each in that one write.
 
 A task holds a slot from its create intent (``task_job`` written before the create) until its member settles,
 so timeouts and crashes never push the cluster over ``max_cluster_concurrent_jobs``. Jobs that refused to
@@ -335,9 +338,23 @@ class CycleReport:
     jobs_timeouts: int = 0
     jobs_reads: int = 0  # Jobs read requests: lists, GETs, results, step listings
     created: int = 0
-    progress_writes: int = 0  # open runs whose progress snapshot changed and was stored this cycle
+    # Runs whose changed snapshot was stored by a write of its own; one carried by a start or terminal write
+    # isn't counted.
+    progress_writes: int = 0
     grant_skipped: str | None = None
     grants: list[str] = field(default_factory=list)  # run names in grant order, as allocate() returned them
+
+
+@dataclass(frozen=True)
+class _GrantPlan:
+    """What the grant phase will attempt, fixed before its first create."""
+
+    grants: list[str]  # run ids, in allocate()'s grant order
+    pending: list[tuple[_RunState, TasksetRunMemberEntity]]  # creates to retry, in rotation order
+
+    def run_ids(self) -> set[str]:
+        """The only runs whose record or members the grant phase can write: ``_register`` runs for no other."""
+        return {*self.grants, *(state.run.id for state, _ in self.pending)}
 
 
 class MemberListingIncompleteError(RuntimeError):
@@ -555,17 +572,20 @@ class TasksetRunReconciler:
         tallies = [state.tally() for state in ordered]
         stuck_by_creator = Counter(entry.creator for entry in self.stuck.values())
         free = task_slots(tallies, stuck_by_creator, self.config)
-        if listing_failed:
+        plan = None if listing_failed else self._plan_grants(ordered, tallies, free, stuck_by_creator)
+        granting = plan.run_ids() if plan is not None else set()
+        # Every other run's members are final for this cycle: its snapshot doesn't wait for the creates.
+        report.progress_writes = await self._store_progress([s for s in ordered if s.run.id not in granting])
+        if plan is None:
             report.grant_skipped = f"members of {', '.join(listing_failed)} couldn't be listed"
         # A tripped breaker doesn't skip granting: it bounds itself (each drain ends at its first ambiguous create),
         # and a single Job whose GET hangs must not stop every grant in the cluster.
         elif self._stop_requested():
             report.grant_skipped = "shutting down"
         else:
-            await self._hand_out(ordered, tallies, free, stuck_by_creator, report)
-        if not self._stop_requested():
-            # After the grants, so the snapshot counts this cycle's create intents and registrations.
-            report.progress_writes = await self._store_progress(ordered)
+            await self._hand_out(ordered, plan, report)
+        # After the grants, so these snapshots count this cycle's create intents and registrations.
+        report.progress_writes += await self._store_progress([s for s in ordered if s.run.id in granting])
         self._report(report, ordered, stuck_by_creator, breaker, now, started, runs)
         return report
 
@@ -1029,26 +1049,13 @@ class TasksetRunReconciler:
 
     # ---- grant phase ------------------------------------------------------------------------------------
 
-    async def _hand_out(
-        self,
-        ordered: list[_RunState],
-        tallies: list[RunTally],
-        free: int,
-        stuck_by_creator: Counter[str],
-        report: CycleReport,
-    ) -> None:
-        """The grant phase: register in ``allocate()``'s grant order, then retry pending creates, within one budget.
+    def _plan_grants(
+        self, ordered: list[_RunState], tallies: list[RunTally], free: int, stuck_by_creator: Counter[str]
+    ) -> _GrantPlan:
+        """Decide the cycle's grants and the creates to retry, before any is attempted.
 
-        Every create attempt, a grant or a retry, spends one of ``max_creates_per_cycle``: creates are sequential
-        (~3 s each in AC 9.2), so the budget bounds the cycle. Retries get up to half of it while grants are due
-        and whatever the grants leave: grants can't starve them even when finished tasks free slots every cycle,
-        and a burst of retries can't stop every grant. Retries start just past the intent the last cycle tried, so
-        the same ones failing again can't keep the others waiting.
-
-        Two drains, each ending at its first ambiguous create (a timeout or 5xx may still be saving): an
-        ambiguous grant doesn't stop the retries, and an ambiguous retry doesn't stop the grants. The clock is
-        read again before each create, and a run gets nothing past its ``execution_deadline_at``. An error for
-        one run (a 409 on its ``running`` write after a cancel landed) ends only that run's creates this cycle.
+        Retries get up to half of the create budget while grants are due, and start just past the intent the last
+        cycle tried, so the same ones failing again can't keep the others waiting.
         """
         budget = self.config.max_creates_per_cycle
         pending = sorted(
@@ -1064,10 +1071,27 @@ class TasksetRunReconciler:
             k = next((i for i, item in enumerate(pending) if _retry_key(item) > self._retry_last), 0)
             pending = [*pending[k:], *pending[:k]]
         reserve = min(len(pending), budget // 2)
-        by_id = {state.run.id: state for state in ordered}
         grants = allocate(
             tallies, min(free, budget - reserve), self.config.max_concurrent_task_jobs_per_creator, stuck_by_creator
         )
+        return _GrantPlan(grants=list(grants), pending=pending)
+
+    async def _hand_out(self, ordered: list[_RunState], plan: _GrantPlan, report: CycleReport) -> None:
+        """The grant phase: register in ``allocate()``'s grant order, then retry pending creates, within one budget.
+
+        Every create attempt, a grant or a retry, spends one of ``max_creates_per_cycle``: creates are sequential
+        (~3 s each in AC 9.2), so the budget bounds the cycle. Retries get up to half of it while grants are due
+        (reserved by ``_plan_grants``) and whatever the grants leave: grants can't starve them even when finished
+        tasks free slots every cycle, and a burst of retries can't stop every grant.
+
+        Two drains, each ending at its first ambiguous create (a timeout or 5xx may still be saving): an
+        ambiguous grant doesn't stop the retries, and an ambiguous retry doesn't stop the grants. The clock is
+        read again before each create, and a run gets nothing past its ``execution_deadline_at``. An error for
+        one run (a 409 on its ``running`` write after a cancel landed) ends only that run's creates this cycle.
+        """
+        budget = self.config.max_creates_per_cycle
+        by_id = {state.run.id: state for state in ordered}
+        grants, pending = plan.grants, plan.pending
         report.grants = [by_id[run_id].run.name for run_id in grants]
         granted = ((by_id[run_id], next((m for m in by_id[run_id].members if is_queued(m)), None)) for run_id in grants)
         attempts = 0
@@ -1117,7 +1141,10 @@ class TasksetRunReconciler:
         assert state.plan is not None
         try:
             if state.run.started_at is None:
-                state.run = await self.store.start(state.run, now=now)
+                # The start write carries the members as stored now, before the first intent: the run's queued
+                # tasks show at once, not when the cycle's creates are over.
+                queued = progress_snapshot(state.members, stored=state.run.progress, now=now)
+                state.run = await self.store.start(state.run, now=now, progress=queued)
                 now = self._clock()  # a slow write must not send a Job already past the deadline it just set
                 if now >= _utc(state.run.execution_deadline_at):
                     state.no_grant = True
@@ -1133,7 +1160,10 @@ class TasksetRunReconciler:
         return outcome is not Registration.AMBIGUOUS
 
     async def _store_progress(self, states: list[_RunState]) -> int:
-        """Store each open run's progress snapshot when it changed this cycle; the number of runs written.
+        """Store each of ``states``' progress snapshots when it changed this cycle; the number of runs written.
+
+        Called twice a cycle over disjoint runs: before the grant phase for the runs it can't touch, and after it
+        for the rest, so no run gets more than one snapshot write a cycle.
 
         Counted from the members the cycle already holds, as the settle and grant phases last wrote them: no
         member is read for it, and a run whose counts didn't change gets no write. Skipped for a run that ended

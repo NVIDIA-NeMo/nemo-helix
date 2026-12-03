@@ -1222,3 +1222,36 @@ async def test_set_state_writes_the_final_snapshot_with_the_terminal_phase(store
 async def test_set_state_with_only_an_unchanged_snapshot_writes_nothing(store, entity_store, acceptance) -> None:
     run = await store.write_progress(await entity_store.create(make_run(acceptance)), _progress(registered=1))
     assert await store.set_state(run, progress=_progress(registered=1)) is run
+
+
+async def test_start_writes_the_snapshot_with_the_clock_in_one_write(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance))
+    queued = _progress(image_ready=2)
+
+    started = await store.start(run, now=acceptance.accepted_at, progress=queued)
+
+    assert started.db_version == run.db_version + 1
+    stored = await store.find(run.workspace, run.name)
+    assert (stored.phase, stored.started_at, stored.progress) == (
+        TasksetRunPhase.RUNNING,
+        acceptance.accepted_at,
+        queued,
+    )
+
+
+async def test_start_without_a_snapshot_keeps_the_stored_one(store, entity_store, acceptance) -> None:
+    run = await store.write_progress(await entity_store.create(make_run(acceptance)), _progress(image_ready=2))
+    started = await store.start(run, now=acceptance.accepted_at)
+    assert started.progress == _progress(image_ready=2) and started.db_version == run.db_version + 1
+
+
+async def test_start_with_a_snapshot_loses_to_a_cancel_request(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance))
+    await store.request_cancel(run.workspace, run.name, now=acceptance.accepted_at)
+
+    with pytest.raises(NemoEntityConflictError):
+        await store.start(run, now=acceptance.accepted_at, progress=_progress(image_ready=2))
+
+    stored = await store.find(run.workspace, run.name)
+    assert stored.cancel_requested_at == acceptance.accepted_at
+    assert (stored.phase, stored.progress) == (TasksetRunPhase.ACCEPTED, None)

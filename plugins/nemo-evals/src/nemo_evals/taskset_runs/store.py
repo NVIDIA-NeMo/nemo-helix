@@ -549,23 +549,28 @@ class TasksetRunStore:
             return run
         return await self._update_run(run.model_copy(update={"progress": progress}))
 
-    async def start(self, run: TasksetRunEntity, *, now: datetime) -> TasksetRunEntity:
+    async def start(
+        self, run: TasksetRunEntity, *, now: datetime, progress: TasksetRunProgress | None = None
+    ) -> TasksetRunEntity:
         """The run's first slot: start its execution clock; one versioned write, before its first create intent.
 
         Writes ``running``, ``started_at`` and both deadlines, counted from ``now``. Every task Job carries the
-        run's execution deadline, so this happens once, before any member has a ``task_job``.
+        run's execution deadline, so this happens once, before any member has a ``task_job``. ``progress``, the
+        run's snapshot before that first intent, rides in the same write when it differs from the stored one.
         Raises ``NemoEntityConflictError`` when another writer (a cancel) updated the run first.
         """
         assert run.started_at is None, f"run {run.name} already started"
         assert_run_transition(run.phase, TasksetRunPhase.RUNNING)
         grace = (run.finalization_deadline_at - run.execution_deadline_at).total_seconds()  # submit's grace
         execution, finalization = resolve_deadlines(now, run.timeout_seconds, int(grace))
-        update = {
+        update: dict[str, object] = {
             "phase": TasksetRunPhase.RUNNING,
             "started_at": now,
             "execution_deadline_at": execution,
             "finalization_deadline_at": finalization,
         }
+        if progress is not None and progress != run.progress:
+            update["progress"] = progress
         return await self._update_run(run.model_copy(update=update))
 
     async def request_cancel(self, workspace: str, run_id: str, *, now: datetime) -> TasksetRunEntity:

@@ -1240,6 +1240,17 @@ class Sim:
                 and sim_run.id not in self.disrupted
             ):
                 self.violate(7, f"{sim_run.label} still {stored.phase} in a cycle after its finalization deadline")
+            if (
+                stored.phase not in TERMINAL_RUN_PHASES
+                and members
+                and not disrupted_cycle
+                and sim_run.id not in self.disrupted
+            ):
+                # An undisturbed cycle leaves every open run's snapshot equal to its members: counted from the
+                # members the cycle wrote, with no second listing.
+                progress = stored.progress
+                if progress is None or progress.model_copy(update={"changed_at": None}) != build_progress(members):
+                    self.violate(6, f"open run {sim_run.label}'s stored progress is behind its members: {progress}")
             for member in members:
                 key = (sim_run.id, member.name)
                 before = self._settled.get(key)
