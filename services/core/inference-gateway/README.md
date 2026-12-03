@@ -37,6 +37,29 @@ The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"http
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.
 
+## Discovery failure recovery
+
+The Models controller retains the last known model mappings when discovery fails.
+For a previously READY provider, nine consecutive transient discovery failures leave
+it READY; the tenth moves it to recoverable ERROR with a bounded diagnostic message.
+ERROR providers retry discovery every 60 seconds. A successful discovery clears the
+failure streak and message, restores READY, and publishes the new catalog (including
+an empty catalog). HTTP 401/403 discovery rejections still move providers to ERROR
+immediately.
+
+The pre-threshold streak lives in the controller's reconciler and resets on controller
+restart, successful or unsupported discovery, provider removal, or a connection update
+that resets status to CREATED. The recoverable ERROR marker is persisted, so a demoted
+provider continues retrying after restart and cannot become LOST merely because it was
+created long ago. Newly CREATED/UNKNOWN providers retain their existing 30-second error
+grace period and initial-failure LOST policy.
+
+For generic HTTP providers, a missing or noncompliant `/v1/models` endpoint is not a
+transient failure: the provider stays READY with model entity routing disabled. Direct
+provider proxy requests do not require READY status or discovered model mappings and
+continue to forward the caller's upstream model ID. Discovery is not an inference API
+compatibility check.
+
 ## Amazon Bedrock Runtime
 
 Register a Runtime backend without static credentials or a host URL:
