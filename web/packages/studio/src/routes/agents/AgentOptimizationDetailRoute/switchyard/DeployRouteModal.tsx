@@ -189,7 +189,7 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
     return undefined;
   };
   const loadError = getLoadError();
-  const awaitingDeployModes = deployOnCreate.blocksSubmit;
+  const awaitingDeployModes = deployOnCreate.isLoading;
   const errorText =
     loadError ?? (createError ? getErrorMessage(createError, 'Failed to create agent') : undefined);
 

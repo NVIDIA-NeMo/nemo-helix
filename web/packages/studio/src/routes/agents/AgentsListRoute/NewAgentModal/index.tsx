@@ -417,7 +417,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }, [errorMessage]);
 
   const busy = isPending || isCreatingTraced || deployOnCreate.isDeploying;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit;
+  const awaitingDeployModes = deployOnCreate.isLoading;
   const awaitingModel = needsModel && !watchedDefaultModel;
 
   const defaultModelField = needsModel ? (

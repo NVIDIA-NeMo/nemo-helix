@@ -51,8 +51,6 @@ export interface DeployOnCreate {
   discoveryError: string | null;
   isRetrying: boolean;
   retry: () => void;
-  /** Whether submit must wait: the deployment cannot be planned until the runtimes load. */
-  blocksSubmit: boolean;
   needsImageBuild: (mode: DeploymentMode) => boolean;
   /** The deployment to run once the agent exists, or null to only create it. */
   plan: (choice: DeployOnCreateFormData) => DeployOnCreatePlan | null;
@@ -162,7 +160,6 @@ export const useDeployOnCreate = (
     discoveryError,
     isRetrying,
     retry,
-    blocksSubmit: isLoading,
     needsImageBuild,
     plan,
     isDeploying,

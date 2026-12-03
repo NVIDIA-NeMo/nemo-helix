@@ -212,7 +212,7 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
     (applied?.ok === false ? applied.error : undefined) ??
     (createError ? getErrorMessage(createError, 'Failed to create agent') : undefined);
   const isLoading = isLoadingAgent || isLoadingStudyConfig;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit;
+  const awaitingDeployModes = deployOnCreate.isLoading;
 
   return (
     <FormModal
