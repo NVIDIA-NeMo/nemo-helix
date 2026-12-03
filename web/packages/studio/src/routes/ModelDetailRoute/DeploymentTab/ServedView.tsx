@@ -23,6 +23,7 @@ import { AdaptersSection } from '@studio/routes/ModelDetailRoute/DetailsTab/Adap
 import { DetailPanel } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/DetailPanel';
 import { LineageCard } from '@studio/routes/ModelDetailRoute/DetailsTab/LineageSection/LineageCard';
 import { getWorkspaceDeploymentDetailsRoute } from '@studio/routes/utils';
+import { modelProviderConnection } from '@studio/utils/modelProviderConnection';
 import type { FC } from 'react';
 
 export interface ServedViewProps {
@@ -65,6 +66,7 @@ export const ServedView: FC<ServedViewProps> = ({ model, adapter, providerRef, d
     }
   );
 
+  const hostUrl = provider ? modelProviderConnection(provider).host_url : undefined;
   const servedIds = new Set(provider?.served_models?.map((served) => served.model_entity_id));
   const isLoaded = (candidate: Adapter) =>
     servedIds.has(toInferenceModelEntityId(model, candidate));
@@ -105,13 +107,11 @@ export const ServedView: FC<ServedViewProps> = ({ model, adapter, providerRef, d
             }
           />
         )}
-        {provider?.host_url && (
+        {hostUrl && (
           <LineageCard
             label="Endpoint"
-            value={provider.host_url}
-            action={
-              <CopyButton text={provider.host_url} kind="tertiary" aria-label="Copy endpoint" />
-            }
+            value={hostUrl}
+            action={<CopyButton text={hostUrl} kind="tertiary" aria-label="Copy endpoint" />}
           />
         )}
       </Grid>

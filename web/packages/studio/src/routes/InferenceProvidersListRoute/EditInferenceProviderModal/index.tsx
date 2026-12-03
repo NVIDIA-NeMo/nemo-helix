@@ -23,6 +23,10 @@ import type { ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { Stack } from '@nvidia/foundations-react-core';
 import { CreateSecretModal } from '@studio/routes/SecretsListRoute/CreateSecretModal';
 import { SecretSearchableSelect } from '@studio/routes/SecretsListRoute/SecretSearchableSelect';
+import {
+  modelProviderConnection,
+  isHTTPModelProvider,
+} from '@studio/utils/modelProviderConnection';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useEffect, useState } from 'react';
 import { type SubmitHandler, useForm } from 'react-hook-form';
@@ -49,7 +53,9 @@ export const EditInferenceProviderModal: FC<EditInferenceProviderModalProps> = (
   const toast = useToast();
   const queryClient = useQueryClient();
   const [createSecretModalOpen, setCreateSecretModalOpen] = useState(false);
-  const currentSecretName = provider.api_key_secret_name ?? '';
+  const connection = modelProviderConnection(provider);
+  const isHTTP = isHTTPModelProvider(provider);
+  const currentSecretName = connection.api_key_secret_name ?? '';
 
   const {
     mutateAsync: upsertProvider,
@@ -79,8 +85,8 @@ export const EditInferenceProviderModal: FC<EditInferenceProviderModalProps> = (
   } = useForm<EditProviderFormData>({
     resolver: zodResolver(editProviderFormSchema),
     defaultValues: {
-      host_url: provider.host_url ?? '',
-      api_key_secret_name: provider.api_key_secret_name ?? '',
+      host_url: connection.host_url ?? '',
+      api_key_secret_name: connection.api_key_secret_name ?? '',
     },
     disabled: isPending,
     mode: 'onChange',
@@ -89,17 +95,17 @@ export const EditInferenceProviderModal: FC<EditInferenceProviderModalProps> = (
   useEffect(() => {
     if (open) {
       resetForm({
-        host_url: provider.host_url ?? '',
-        api_key_secret_name: provider.api_key_secret_name ?? '',
+        host_url: connection.host_url ?? '',
+        api_key_secret_name: connection.api_key_secret_name ?? '',
       });
     }
-  }, [open, provider.name, provider.host_url, provider.api_key_secret_name, resetForm]);
+  }, [open, provider.name, connection.host_url, connection.api_key_secret_name, resetForm]);
 
   const reset = () => {
     resetUpsertMutation();
     resetForm({
-      host_url: provider.host_url ?? '',
-      api_key_secret_name: provider.api_key_secret_name ?? '',
+      host_url: connection.host_url ?? '',
+      api_key_secret_name: connection.api_key_secret_name ?? '',
     });
   };
 
@@ -109,14 +115,21 @@ export const EditInferenceProviderModal: FC<EditInferenceProviderModalProps> = (
   };
 
   const onSubmit: SubmitHandler<EditProviderFormData> = async (formData) => {
+    if (!isHTTP) return;
     try {
       await upsertProvider({
         workspace,
         name: provider.name,
         data: {
-          host_url: formData.host_url,
-          api_key_secret_name: formData.api_key_secret_name || undefined,
+          backend_type: 'generic_http',
+          backend_config: {
+            host_url: formData.host_url,
+            api_key_secret_name: formData.api_key_secret_name || undefined,
+            auth_header_format: connection.auth_header_format,
+          },
           project: provider.project,
+          description: provider.description,
+          calls_back_as_caller: provider.calls_back_as_caller,
           enabled_models: provider.enabled_models,
           default_extra_body: provider.default_extra_body,
           default_extra_headers: provider.default_extra_headers,
@@ -133,6 +146,8 @@ export const EditInferenceProviderModal: FC<EditInferenceProviderModalProps> = (
       // Error handling via mutation
     }
   };
+
+  if (!isHTTP) return null;
 
   return (
     <>
