@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
-// TEMP: makes CI run the web tests for the shard measurement; reverted before review.
 
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { resourceRefSchema, type ResourceRef } from '@nemo/common/src/types';
