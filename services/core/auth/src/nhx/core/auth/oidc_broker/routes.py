@@ -12,6 +12,7 @@ confidential-client secrets never leave this service.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -50,6 +51,7 @@ from nhx.core.entities.app.repository.account_identity import AccountIdentityRec
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import URL
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Authentication"])
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -320,6 +322,20 @@ async def _exchange_code(client: BrokerClient, code: str, verifier: str) -> dict
     )
 
 
+def _provider_error_code(response: httpx.Response) -> int | None:
+    try:
+        payload = response.json()
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    codes = payload.get("error_codes")
+    if not isinstance(codes, list) or not codes:
+        return None
+    code = codes[0]
+    return code if isinstance(code, int) and 10_000 <= code <= 99_999_999 else None
+
+
 async def _post_token(client_config: BrokerClient, form: dict[str, str]) -> dict[str, object]:
     headers: dict[str, str] = {}
     if client_config.client_secret_env_var is None:
@@ -331,8 +347,21 @@ async def _post_token(client_config: BrokerClient, form: dict[str, str]) -> dict
         async with httpx.AsyncClient() as client:
             response = await client.post(client_config.token_endpoint, data=form, headers=headers)
     except httpx.HTTPError as exc:
+        logger.warning(
+            "OIDC token request failed: client=%s grant_type=%s transport_error=%s",
+            client_config.name,
+            form["grant_type"],
+            type(exc).__name__,
+        )
         raise HTTPException(status_code=502, detail="Identity provider token request failed") from exc
     if not response.is_success:
+        logger.warning(
+            "OIDC token request rejected: client=%s grant_type=%s http_status=%s provider_error_code=%s",
+            client_config.name,
+            form["grant_type"],
+            response.status_code,
+            _provider_error_code(response),
+        )
         raise HTTPException(status_code=502, detail="Identity provider token request failed")
     try:
         payload = response.json()

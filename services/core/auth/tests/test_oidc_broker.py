@@ -23,6 +23,7 @@ from nhx.common.config.base import (
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
 )
+from nhx.core.auth.oidc_broker import routes
 from nhx.core.auth.oidc_broker.crypto import client_secret_basic_header, pkce_challenge
 from nhx.core.auth.oidc_broker.routes import get_credential_store, get_identity_store, get_login_store
 from nhx.core.auth.oidc_broker.store import DBAuthLoginTransaction, LoginRecord, OidcLoginStore
@@ -542,7 +543,7 @@ def test_invalid_provider_token_response_is_sanitized(broker_app) -> None:
     assert callback.json() == {"detail": "Identity provider token response was invalid"}
 
 
-def test_provider_token_transport_failure_is_sanitized(broker_app) -> None:
+def test_provider_token_transport_failure_is_sanitized(broker_app, caplog: pytest.LogCaptureFixture) -> None:
     client, _transactions, _credentials = broker_app
     with respx.mock:
         respx.post("https://idp.example.com/token").mock(
@@ -559,14 +560,35 @@ def test_provider_token_transport_failure_is_sanitized(broker_app) -> None:
     assert callback.status_code == 502
     assert callback.json() == {"detail": "Identity provider token request failed"}
     assert "provider details" not in callback.text
+    broker_logs = [record.getMessage() for record in caplog.records if record.name == routes.__name__]
+    assert broker_logs == [
+        "OIDC token request failed: client=confidential grant_type=authorization_code transport_error=ConnectError"
+    ]
 
 
-def test_provider_token_error_response_is_sanitized(broker_app) -> None:
+@pytest.mark.parametrize(
+    ("provider_response", "error_code"),
+    [
+        (
+            httpx.Response(
+                400,
+                json={"error": "invalid_grant", "error_description": "provider details", "error_codes": [9002327]},
+            ),
+            9002327,
+        ),
+        (httpx.Response(400, json={"error_codes": ["provider details"]}), None),
+        (httpx.Response(400, content=b"provider details"), None),
+    ],
+)
+def test_provider_token_error_response_is_sanitized(
+    broker_app,
+    caplog: pytest.LogCaptureFixture,
+    provider_response: httpx.Response,
+    error_code: int | None,
+) -> None:
     client, _transactions, _credentials = broker_app
     with respx.mock:
-        respx.post("https://idp.example.com/token").mock(
-            return_value=httpx.Response(400, json={"error": "invalid_grant", "error_description": "provider details"})
-        )
+        respx.post("https://idp.example.com/token").mock(return_value=provider_response)
         state, _redirect = _start_cli_authorization(client)
 
         callback = client.get(
@@ -578,6 +600,11 @@ def test_provider_token_error_response_is_sanitized(broker_app) -> None:
     assert callback.status_code == 502
     assert callback.json() == {"detail": "Identity provider token request failed"}
     assert "provider details" not in callback.text
+    broker_logs = [record.getMessage() for record in caplog.records if record.name == routes.__name__]
+    assert broker_logs == [
+        "OIDC token request rejected: client=confidential grant_type=authorization_code "
+        f"http_status=400 provider_error_code={error_code}"
+    ]
 
 
 def test_provider_callback_error_redirects_to_cli_loopback(broker_app) -> None:
