@@ -15,6 +15,8 @@ A Job is visible as `creation_pending` while its resources are being prepared. I
 
 Deletion first records `deletion_pending` on an eligible Job. HTTP 204 acknowledges that request; the Jobs controller finishes resource cleanup and removes the Job afterward. Poll the existing get operation using the returned Job ID until it returns not found when you need to wait for completion. A service error or timeout does not mean the Job has disappeared. Workspace deletion performs this wait before advancing to Files cleanup.
 
+Before removing an execution profile, finish deleting Jobs whose current configuration or earlier Attempts used persistent storage on that profile. If the controller reports a missing profile during deletion, restore the original provider, profile name, and storage configuration. The controller retries cleanup automatically and removes the Job after storage cleanup is confirmed.
+
 The controller retries failed cleanup and retains the Job until its known owned resources are settled. Caller-supplied output locations remain borrowed. Do not select another Job's auto-created artifact Fileset as an output location: that usage has no sharing protection. An unknown empty allocation can remain after an allocation response is lost, and can block a later create with the same name.
 
 Deleting a legacy Job without an allocation receipt removes the Job and its child records but retains the unverified Fileset for reconciliation. That Fileset can still block creating another Job with the same name until it is reconciled.

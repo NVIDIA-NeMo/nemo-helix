@@ -34,12 +34,7 @@ from nhx.core.jobs.controllers.backends.exceptions import (
     SchedulingDeferred,
 )
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
-from nhx.core.jobs.controllers.concurrency_admission import (
-    IN_FLIGHT_STATUSES,
-    ConcurrencyAdmission,
-    quota_key,
-    round_robin_by_user,
-)
+from nhx.core.jobs.controllers.concurrency_admission import IN_FLIGHT_STATUSES, quota_key, round_robin_by_user
 from nhx.core.jobs.controllers.diagnostics import log_job_diagnostics_if_debug
 from nhx.core.jobs.controllers.job_group_admission import JobGroupAdmission, JobGroupAdmissionDeferred
 from opentelemetry import metrics, trace
@@ -251,8 +246,7 @@ class JobScheduler(HeartbeatMixin, Controller):
                     try:
                         update = self.schedule_step(step)
                     except JobGroupAdmissionDeferred:
-                        if isinstance(self._admission, ConcurrencyAdmission):
-                            self._admission.release(step)
+                        self._admission.release(step)
                         raise
                     logger.debug(
                         "Scheduled job step",
