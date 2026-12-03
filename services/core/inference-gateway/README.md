@@ -43,7 +43,7 @@ Register a Runtime backend without static credentials or a host URL:
   "backend_type": "aws_bedrock_runtime",
   "backend_config": {
     "region": "us-west-2",
-    "model_discovery": {"direct": true, "geographic": false, "global": false}
+    "model_discovery": {"direct_models": true, "geographic_profiles": false, "global_profiles": false}
   }
 }
 ```
@@ -54,11 +54,16 @@ including IRSA and local environment/profile credentials, and refreshes temporar
 credentials off the event loop. Provider create/update validates configuration only;
 discovery reports asynchronous credential, IAM, region and connectivity errors.
 AWS providers do not accept HTTP secret/header fields or `calls_back_as_caller=true`.
+Discovery switches require JSON booleans; omitted switches retain the defaults shown above.
 
 An optional HTTPS `endpoint_url` overrides **inference only**, including private/custom
 domains with normal TLS verification. Discovery always uses the regional Bedrock
-control-plane endpoint. Requests are signed with SigV4 (`bedrock`) after body/header
-overrides, using the actual outgoing URL and bytes. Signed requests never follow redirects.
+control-plane endpoint. Ambient SDK endpoint URL overrides are ignored; only the provider's
+explicit HTTPS override can change the inference destination. Requests are signed with
+SigV4 (`bedrock`) after body/header overrides, preserving encoded operation paths and using
+the actual outgoing URL and bytes. Signed requests never follow redirects. AWS errors expose
+only safe status, recognized error-code and request-ID diagnostics, never raw upstream error
+bodies or SDK/transport exception messages.
 
 For now, supply the complete upstream operation path, such as
 `provider/bedrock/-/openai/v1/chat/completions`. No model-specific path rewriting or API
@@ -70,11 +75,15 @@ Discovery synthesizes `GET provider/bedrock/-/v1/models` from `ListFoundationMod
 and (when enabled) paginated `ListInferenceProfiles(typeEquals=SYSTEM_DEFINED)`.
 Geographic and global profiles are opt-in and share one fetch; application profiles
 are excluded. IDs are returned verbatim, without filtering for API compatibility.
-Callers must select a model supporting their requested operation. Successful categories
-replace prior entries (including empty success); failures retain persisted entries in
-that category. Disabled categories and `enabled_models` still remove entries. Partial
-warnings remain visible in provider status; total failures retain existing error/status
-handling and never promote a provider to READY.
+Callers must select a model supporting their requested operation. Discovery returns a
+normal OpenAI-style model list only when every enabled category and page succeeds;
+disabled categories are not queried. Any failure returns an error and preserves the
+entire stored catalog, even after endpoint/region changes. Category and `enabled_models`
+removals take effect on the next successful refresh, including an empty success.
+Enabling profiles without list permission therefore blocks otherwise successful direct
+discovery: disable profiles or fix IAM permissions. Safe category diagnostics accompany
+errors; authoritative auth failures use the existing recoverable ERROR status, while
+transient failures follow existing controller handling. There is no partial-success state.
 
 The static middleware direct-target helper currently rejects AWS providers: it cannot
 safely issue reusable signed headers or supply per-call platform authentication. Use an

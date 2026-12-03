@@ -4,6 +4,9 @@
 """Gateway-owned SDK lifecycle and SigV4 authentication."""
 
 import asyncio
+import json
+import re
+from collections.abc import Mapping
 from threading import Lock
 from urllib.parse import quote, urlencode
 
@@ -12,10 +15,75 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.client import BaseClient
 from botocore.config import Config
-from botocore.exceptions import NoCredentialsError
+from botocore.exceptions import ClientError, NoCredentialsError
 from multidict import CIMultiDict
+from nemo_helix_plugin.models.backends import ModelProviderBackendType
 from nhx.core.inference_gateway.backends.request import NextRequestInfo
 from yarl import URL
+
+_SAFE_ERROR_CODES = frozenset(
+    {
+        "AccessDeniedException",
+        "UnrecognizedClientException",
+        "InvalidSignatureException",
+        "ExpiredTokenException",
+        "ThrottlingException",
+        "ServiceUnavailableException",
+        "InternalServerException",
+        "ValidationException",
+        "ResourceNotFoundException",
+        "ModelErrorException",
+        "ModelNotReadyException",
+        "ModelTimeoutException",
+        "ServiceQuotaExceededException",
+        "IncompleteSignature",
+        "InvalidClientTokenId",
+        "SignatureDoesNotMatch",
+    }
+)
+_REQUEST_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def _error_diagnostics(code: object, request_id: object) -> str:
+    parts = []
+    if isinstance(code, str) and code in _SAFE_ERROR_CODES:
+        parts.append(code)
+    if isinstance(request_id, str) and _REQUEST_ID.fullmatch(request_id):
+        parts.append(f"request ID {request_id}")
+    return "; ".join(parts)
+
+
+def sanitize_error_response(status: int, headers: Mapping[str, str], body: str) -> tuple[str, dict[str, str]]:
+    """Only known error codes and UUID request IDs may cross the AWS error boundary."""
+    headers = {key.lower(): value for key, value in headers.items()}
+    try:
+        payload = json.loads(body)
+    except (ValueError, TypeError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    code = headers.get("x-amzn-errortype", "").split(":", 1)[0] or payload.get("__type", payload.get("code"))
+    diagnostics = _error_diagnostics(code, headers.get("x-amzn-requestid", headers.get("x-amz-request-id")))
+    detail = f"AWS backend returned HTTP {status}" + (f" ({diagnostics})" if diagnostics else "")
+    retry_after = headers.get("retry-after", "")
+    safe_headers = {"retry-after": retry_after} if re.fullmatch(r"[0-9]{1,10}", retry_after) else {}
+    return detail, safe_headers
+
+
+def sanitize_exception(exc: Exception) -> str:
+    """Never expose SDK/transport messages, which can contain signed request headers."""
+    if isinstance(exc, ClientError):
+        error = exc.response.get("Error", {})
+        metadata = exc.response.get("ResponseMetadata", {})
+        diagnostics = _error_diagnostics(
+            error.get("Code") if isinstance(error, dict) else None,
+            metadata.get("RequestId") if isinstance(metadata, dict) else None,
+        )
+        status = metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
+        if type(status) is int and 100 <= status <= 599:
+            diagnostics += ("; " if diagnostics else "") + f"HTTP {status}"
+        return diagnostics or "ClientError"
+    return type(exc).__name__
 
 
 class AWSBackendSession:
@@ -44,7 +112,13 @@ class AWSBackendSession:
                 self._clients[key] = self._get_session().client(
                     service,
                     region_name=region,
-                    config=Config(connect_timeout=5, read_timeout=20, retries={"max_attempts": 2}),
+                    config=Config(
+                        connect_timeout=5,
+                        read_timeout=20,
+                        retries={"max_attempts": 2},
+                        # Botocore supports this option; the installed botocore-stubs signature omits it.
+                        ignore_configured_endpoint_urls=True,  # ty: ignore[unknown-argument]
+                    ),
                 )
             return self._clients[key]
 
@@ -58,7 +132,7 @@ class AWSBackendSession:
     def _sign(self, request: NextRequestInfo, region: str, service: str) -> NextRequestInfo:
         # Canonicalize exactly once, before signing. The transport uses encoded=True
         # and no separate params so aiohttp cannot re-encode signed path/query bytes.
-        base_url = URL(request.url)
+        base_url = URL(request.url, encoded=True)
         parameters = list(base_url.query.items())
         parameters.extend(
             request.query_params.items() if isinstance(request.query_params, dict) else request.query_params
@@ -101,6 +175,7 @@ class AWSBackendSession:
             body=request.body,
             query_params={},
             signed=True,
+            backend_type=ModelProviderBackendType.AWS_BEDROCK_RUNTIME,
         )
 
     async def close(self) -> None:

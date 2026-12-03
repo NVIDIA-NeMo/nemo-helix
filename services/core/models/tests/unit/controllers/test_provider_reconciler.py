@@ -4148,115 +4148,48 @@ def _bedrock_provider():
 
 
 @pytest.mark.asyncio
-async def test_bedrock_discovery_accepts_partial_diagnostics_and_preserves_entity_binding(reconciler):
-    from nemo_helix_plugin.inference_gateway.types import BedrockDiscoverySnapshot
-
+@pytest.mark.parametrize("ids", [[], ["vendor.model:1", "us.vendor.profile:1"]])
+async def test_bedrock_discovery_accepts_ordinary_openai_list(reconciler, ids):
     provider = _bedrock_provider()
-    snapshot = BedrockDiscoverySnapshot(
-        model_ids=["vendor.model:1"],
-        retained_models={"vendor.model:1": "test-ns/custom-name"},
-        diagnostics=["profiles unavailable"],
-        failed=False,
-        auth_error=False,
-    )
     reconciler._gateway_provider_client.get_provider_models = AsyncMock(
-        return_value={"data": [{"id": "vendor.model:1"}], "bedrock_discovery": snapshot.model_dump()}
+        return_value={"object": "list", "data": [{"id": model_id} for model_id in ids]}
     )
     result = await reconciler._discover_models(provider)
     assert isinstance(result, DiscoverySuccess)
-    assert result.diagnostics == ["profiles unavailable"]
-    mappings = reconciler._generate_external_served_model_mappings(provider, result)
-    assert mappings == provider.served_models[:1]
+    assert result.model_ids == ids
     provider.enabled_models = []
     assert reconciler._generate_external_served_model_mappings(provider, result) == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("auth_error", [False, True])
 @pytest.mark.parametrize("allowlist", [None, []])
-async def test_bedrock_total_failure_prunes_disabled_and_allowlisted_models_without_ready_transition(
-    reconciler, mock_client, entity_cache, auth_error, allowlist
+@pytest.mark.parametrize("retained_ids", [[], ["vendor.model:1"], ["vendor.stale"]])
+async def test_bedrock_failure_ignores_stale_retained_data_without_catalog_or_diagnostic_writes(
+    reconciler, mock_client, entity_cache, allowlist, retained_ids
 ):
-    from nemo_helix_plugin.inference_gateway.types import BedrockDiscoverySnapshot
-    from nhx.core.models.controllers.provider_reconciler import DiscoveryBedrockFailure
+    import httpx
 
     provider = _bedrock_provider()
     provider.enabled_models = allowlist
-    snapshot = BedrockDiscoverySnapshot(
-        model_ids=["vendor.model:1"],
-        retained_models={"vendor.model:1": "test-ns/custom-name"},
-        diagnostics=["Bedrock direct discovery failed"],
-        failed=True,
-        auth_error=auth_error,
+    previous = list(provider.served_models)
+    await seed_entity_cache(
+        mock_client,
+        entity_cache,
+        [
+            _existing_entity("test-ns", name, model_providers=["test-ns/test-provider"])
+            for name in ("custom-name", "disabled")
+        ],
     )
-    ctx = ModelContext(model_provider=provider, model_deployment=None, model_deployment_config=None, model_entity=None)
-    mock_client.models_client.update_provider_status = AsyncMock(return_value=_ModelResponse(provider))
-    with patch.object(reconciler, "_discover_models", return_value=DiscoveryBedrockFailure(snapshot)):
-        await reconcile_and_flush(reconciler, entity_cache, [ctx])
-    updates = [call.kwargs["body"] for call in mock_client.models_client.update_provider_status.call_args_list]
-    assert updates[0].served_models == (provider.served_models[:1] if allowlist is None else [])
-    assert "Bedrock direct" in updates[0].status_message
-    assert updates[-1].status == (ModelProviderStatus.ERROR if auth_error else ModelProviderStatus.READY)
-    # A not-yet-READY provider must not become READY merely because a retained snapshot exists.
-    provider.status = ModelProviderStatus.CREATED
-    mock_client.models_client.update_provider_status.reset_mock()
-    with patch.object(reconciler, "_discover_models", return_value=DiscoveryBedrockFailure(snapshot)):
-        await reconcile_and_flush(reconciler, entity_cache, [ctx])
-    assert all(
-        call.kwargs["body"].status != ModelProviderStatus.READY
-        for call in mock_client.models_client.update_provider_status.call_args_list
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "envelope",
-    [
-        None,
-        {},
-        {"failed": True},
-        {"model_ids": [], "retained_models": {}, "diagnostics": [], "failed": True, "auth_error": False},
-        {
-            "model_ids": ["vendor.model:1"],
-            "retained_models": {"vendor.model:1": "other/forged"},
-            "diagnostics": ["failure"],
-            "failed": True,
-            "auth_error": False,
-        },
-    ],
-)
-async def test_bedrock_invalid_or_missing_error_snapshot_is_ordinary_transient(reconciler, envelope):
-    import httpx
-    from nemo_helix_plugin.client.errors import NemoHTTPError
-
-    provider = _bedrock_provider()
-    error = NemoHTTPError(
-        httpx.Response(
-            502,
-            json={"detail": "failure", "bedrock_discovery": envelope},
-            request=httpx.Request("GET", "https://gateway.example"),
-        )
-    )
-    reconciler._gateway_provider_client.get_provider_models = AsyncMock(side_effect=error)
-    result = await reconciler._discover_models(provider)
-    assert isinstance(result, DiscoveryTransientError)
-
-
-@pytest.mark.asyncio
-async def test_bedrock_error_snapshot_can_be_explicitly_empty_but_is_not_trusted_for_generic_http(reconciler):
-    import httpx
-    from nemo_helix_plugin.client.errors import NemoHTTPError
-    from nhx.core.models.controllers.provider_reconciler import DiscoveryBedrockFailure
-
+    # A stale gateway can still send the removed envelope; it has no authority over stored mappings.
     error = NemoHTTPError(
         httpx.Response(
             502,
             json={
-                "detail": "failure",
+                "detail": "Bedrock geographic discovery failed (ThrottlingException)",
                 "bedrock_discovery": {
-                    "model_ids": [],
-                    "retained_models": {},
-                    "diagnostics": ["failure"],
+                    "model_ids": retained_ids,
+                    "retained_models": {name: "test-ns/custom-name" for name in retained_ids},
+                    "diagnostics": ["stale cached warning"],
                     "failed": True,
                     "auth_error": False,
                 },
@@ -4265,26 +4198,86 @@ async def test_bedrock_error_snapshot_can_be_explicitly_empty_but_is_not_trusted
         )
     )
     reconciler._gateway_provider_client.get_provider_models = AsyncMock(side_effect=error)
-    result = await reconciler._discover_models(_bedrock_provider())
-    assert isinstance(result, DiscoveryBedrockFailure)
-    assert result.snapshot.model_ids == []
-    assert isinstance(await reconciler._discover_models(_make_discoverable_provider()), DiscoveryTransientError)
-
-
-@pytest.mark.asyncio
-async def test_bedrock_partial_warning_reaches_ready_status(reconciler, mock_client, entity_cache):
-    provider = _bedrock_provider()
-    result = DiscoverySuccess([], diagnostics=["direct unavailable; retained zero models"])
     ctx = ModelContext(model_provider=provider, model_deployment=None, model_deployment_config=None, model_entity=None)
-    with patch.object(reconciler, "_discover_models", return_value=result):
-        await reconcile_and_flush(reconciler, entity_cache, [ctx])
-    update = mock_client.models_client.update_provider_status.call_args.kwargs["body"]
-    assert update.status == ModelProviderStatus.READY
-    assert update.status_message == "direct unavailable; retained zero models"
+    await reconcile_and_flush(reconciler, entity_cache, [ctx])
+    assert ctx.served_models is None
+    assert provider.served_models == previous
+    mock_client.models_client.update_provider_status.assert_not_awaited()
+    mock_client.models_client.create_model.assert_not_awaited()
+    mock_client.models_client.update_model.assert_not_awaited()
+    mock_client.virtual_models_client.create_virtual_model.assert_not_awaited()
+    mock_client.virtual_models_client.delete_virtual_model.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body", ["not-json", {}, {"data": None}, {"data": []}, {"data": [], "bedrock_discovery": {}}])
-async def test_invalid_bedrock_success_envelope_does_not_clear_catalog(reconciler, body):
+@pytest.mark.parametrize("auth_error", [False, True])
+@pytest.mark.parametrize("initial_status", [ModelProviderStatus.READY, ModelProviderStatus.CREATED])
+async def test_bedrock_errors_use_existing_auth_and_transient_status_handling(
+    reconciler, mock_client, entity_cache, auth_error, initial_status
+):
+    import httpx
+
+    provider = _bedrock_provider()
+    provider.status = initial_status
+    provider.enabled_models = []
+    detail = "Bedrock geographic discovery failed; check IAM permissions"
+    if auth_error:
+        detail = "upstream rejected the request [nemo_upstream_status=403]. " + detail
+    reconciler._gateway_provider_client.get_provider_models = AsyncMock(
+        side_effect=NemoHTTPError(
+            httpx.Response(
+                424 if auth_error else 502,
+                json={"detail": detail},
+                request=httpx.Request("GET", "https://gateway.example"),
+            )
+        )
+    )
+    result = await reconciler._discover_models(provider)
+    assert isinstance(result, DiscoveryAuthError if auth_error else DiscoveryTransientError)
+    assert "Bedrock geographic" in result.message
+    ctx = ModelContext(model_provider=provider, model_deployment=None, model_deployment_config=None, model_entity=None)
+    await reconcile_and_flush(reconciler, entity_cache, [ctx])
+    assert ctx.served_models is None
+    if auth_error:
+        update = mock_client.models_client.update_provider_status.call_args.kwargs["body"]
+        assert update.status == ModelProviderStatus.ERROR
+        assert update.status_message.startswith(_AUTH_FAILURE_STATUS_PREFIX)
+        assert "Bedrock geographic" in update.status_message
+        assert "served_models" not in update.model_fields_set
+    else:
+        mock_client.models_client.update_provider_status.assert_not_awaited()
+    mock_client.models_client.create_model.assert_not_awaited()
+    mock_client.virtual_models_client.create_virtual_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    ["not-json", {}, {"data": None}, {"data": [None]}, {"data": [{"id": 123}]}, {"data": [{"id": "ok"}, {"id": ""}]}],
+)
+async def test_invalid_bedrock_success_response_does_not_clear_catalog(reconciler, body):
     reconciler._gateway_provider_client.get_provider_models = AsyncMock(return_value=body)
     assert isinstance(await reconciler._discover_models(_bedrock_provider()), DiscoveryTransientError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", ["", "[nemo_upstream_status=404]", "[nemo_upstream_status=garbled]"])
+async def test_bedrock_rejection_never_uses_noncompliant_ready_fallback(reconciler, mock_client, entity_cache, token):
+    import httpx
+
+    provider = _bedrock_provider()
+    provider.status = ModelProviderStatus.CREATED
+    reconciler._gateway_provider_client.get_provider_models = AsyncMock(
+        side_effect=NemoHTTPError(
+            httpx.Response(
+                424,
+                json={"detail": f"upstream rejected the request {token}"},
+                request=httpx.Request("GET", "https://gateway.example"),
+            )
+        )
+    )
+    assert isinstance(await reconciler._discover_models(provider), DiscoveryTransientError)
+    ctx = ModelContext(model_provider=provider, model_deployment=None, model_deployment_config=None, model_entity=None)
+    await reconcile_and_flush(reconciler, entity_cache, [ctx])
+    assert ctx.served_models is None
+    mock_client.models_client.update_provider_status.assert_not_awaited()

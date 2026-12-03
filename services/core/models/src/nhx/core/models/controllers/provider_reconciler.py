@@ -16,7 +16,6 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import ConflictError, NemoHTTPError, NotFoundError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.inference_gateway.client import AsyncInferenceGatewayProviderClient
-from nemo_helix_plugin.inference_gateway.types import BedrockDiscoverySnapshot
 from nemo_helix_plugin.models.backends import ModelProviderBackendType
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.types import (
@@ -43,7 +42,6 @@ from nhx.core.models.config import ControllerConfig
 from nhx.core.models.controllers.context import ModelContext
 from nhx.core.models.controllers.entity_cache import ModelEntityCache
 from nhx.core.models.schemas import BackendFormat
-from pydantic import ValidationError
 
 logger = getLogger(__name__)
 
@@ -176,51 +174,17 @@ class DiscoverySuccess(DiscoveryResult):
     model_ids is derived from models for external provider path.
     """
 
-    def __init__(
-        self,
-        models: list[DiscoveredModel],
-        diagnostics: list[str] | None = None,
-        retained_models: dict[str, str] | None = None,
-    ) -> None:
+    def __init__(self, models: list[DiscoveredModel]) -> None:
         """Initialize with list of model objects from GET /v1/models data[].
 
         Each dict has an ``id`` (str); ``root`` and ``parent`` may be str or None.
         """
         self.models = models
-        self.diagnostics = diagnostics or []
-        self.retained_models = retained_models or {}
 
     @property
     def model_ids(self) -> list[str]:
         """List of model id strings for external provider path."""
         return [m["id"] for m in self.models if isinstance(m, dict) and "id" in m]
-
-
-class DiscoveryBedrockFailure(DiscoveryResult):
-    """Explicit retained snapshot from the gateway, not an ordinary transport error."""
-
-    def __init__(self, snapshot: BedrockDiscoverySnapshot) -> None:
-        self.snapshot = snapshot
-
-
-def _bedrock_snapshot(provider: ModelProvider, body: object) -> BedrockDiscoverySnapshot | None:
-    if provider.backend_type != ModelProviderBackendType.AWS_BEDROCK_RUNTIME or not isinstance(body, Mapping):
-        return None
-    try:
-        snapshot = BedrockDiscoverySnapshot.model_validate(body.get("bedrock_discovery"))
-    except ValidationError:
-        return None
-    # Only preserve entity IDs already persisted on this provider. Never accept a
-    # gateway-supplied arbitrary entity binding (including stale cache bindings).
-    previous = {m.served_model_name: m.model_entity_id for m in provider.served_models or []}
-    if any(
-        previous.get(name) != entity_id or name not in snapshot.model_ids
-        for name, entity_id in snapshot.retained_models.items()
-    ):
-        return None
-    if snapshot.failed and (not snapshot.diagnostics or set(snapshot.model_ids) != set(snapshot.retained_models)):
-        return None
-    return snapshot
 
 
 class DiscoveryNonCompliant(DiscoveryResult):
@@ -570,38 +534,6 @@ class ModelProviderReconciler:
 
         result = await self._discover_models(provider)
 
-        if isinstance(result, DiscoveryBedrockFailure):
-            snapshot = result.snapshot
-            retained = DiscoverySuccess(
-                [{"id": model_id} for model_id in snapshot.model_ids], snapshot.diagnostics, snapshot.retained_models
-            )
-            # Reapply the current allowlist even when every SDK category failed.
-            served_models = self._generate_external_served_model_mappings(provider, retained)
-            message = "; ".join(snapshot.diagnostics)
-            status_message = provider.status_message if self._is_auth_demoted(provider) else message
-            if served_models != (provider.served_models or []) or status_message != provider.status_message:
-                try:
-                    ctx.model_provider = (
-                        await self._models_client.update_provider_status(
-                            name=provider.name,
-                            workspace=provider.workspace,
-                            body=UpdateModelProviderStatusRequest(
-                                served_models=served_models,
-                                status=provider.status,
-                                status_message=status_message,
-                            ),
-                        )
-                    ).data()
-                    ctx.served_models = served_models
-                    self._unlink_dropped_model_entities(provider, provider_id, served_models)
-                except Exception:
-                    logger.exception("Failed to apply retained Bedrock discovery snapshot for %s", provider_id)
-            result = (
-                DiscoveryAuthError(status_code=403, message=message)
-                if snapshot.auth_error
-                else DiscoveryTransientError(message)
-            )
-
         match result:
             case DiscoveryTransientError() as err:
                 await self._on_transient_failure(provider, provider_id, err, now)
@@ -724,7 +656,7 @@ class ModelProviderReconciler:
                     body=UpdateModelProviderStatusRequest(
                         served_models=served_models,
                         status=ModelProviderStatus.READY,
-                        status_message="; ".join(success.diagnostics),
+                        status_message="",
                     ),
                 )
             ).data()
@@ -1026,10 +958,16 @@ class ModelProviderReconciler:
             models: list[DiscoveredModel] = []
             for model in discovered_models:
                 if not isinstance(model, Mapping):
+                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                        return DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
                     logger.warning(f"Skipping invalid model entry in {provider_id}: {model}")
                     continue
                 model_id = model.get("id")
-                if not isinstance(model_id, str):
+                if not isinstance(model_id, str) or (
+                    not model_id and provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                ):
+                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                        return DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
                     logger.warning(f"Skipping invalid model entry in {provider_id}: {model}")
                     continue
                 root = model.get("root")
@@ -1045,17 +983,9 @@ class ModelProviderReconciler:
                 }
                 models.append(discovered_model)
 
-            snapshot = _bedrock_snapshot(provider, models_response)
-            if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
-                if snapshot is None or snapshot.failed or snapshot.model_ids != [m["id"] for m in models]:
-                    return DiscoveryTransientError("Invalid Bedrock discovery snapshot from gateway")
-                return DiscoverySuccess(models, snapshot.diagnostics, snapshot.retained_models)
             return DiscoverySuccess(models)
 
         except NemoHTTPError as e:
-            snapshot = _bedrock_snapshot(provider, e.body)
-            if snapshot is not None and snapshot.failed and e.status_code in (424, 502):
-                return DiscoveryBedrockFailure(snapshot)
             # 404 from the provider proxy is only returned when the provider is not in the gateway
             # cache yet (single code path in IGW). Preserve served_models.
             if e.status_code == 404:
@@ -1081,8 +1011,12 @@ class ModelProviderReconciler:
                     )
                     return DiscoveryAuthError(
                         status_code=upstream_status,
-                        message=f"upstream rejected credentials (HTTP {upstream_status})",
+                        message=e.detail
+                        if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                        else f"upstream rejected credentials (HTTP {upstream_status})",
                     )
+                if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                    return DiscoveryTransientError("Invalid Bedrock discovery rejection from gateway")
                 # Not an auth rejection. Two sub-cases, both non-compliant (stays READY, model
                 # entity routing disabled), but logged distinctly so an operator can tell a real
                 # "no GET /v1/models route" (404) apart from an older IGW that predates the
@@ -1103,7 +1037,11 @@ class ModelProviderReconciler:
                 "Failed to get models from provider via gateway",
                 extra={"provider": provider_id, "error": str(e), "status_code": e.status_code},
             )
-            return DiscoveryTransientError(f"Gateway error (HTTP {e.status_code})")
+            return DiscoveryTransientError(
+                e.detail
+                if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                else f"Gateway error (HTTP {e.status_code})"
+            )
         except Exception as e:
             # Network errors, timeouts, etc. — do NOT clear served_models
             logger.debug(
@@ -1163,11 +1101,9 @@ class ModelProviderReconciler:
 
         modes = {m["id"]: m.get("mode") for m in result.models if "id" in m}
         for model_id, normalized in valid_pairs:
-            retained_id = result.retained_models.get(model_id)
-            retained_ref = parse_entity_ref(retained_id) if retained_id else None
             await self._ensure_model_entity_for_provider(
-                model_workspace=retained_ref.workspace if retained_ref else provider.workspace,
-                model_name=retained_ref.name if retained_ref else normalized,
+                model_workspace=provider.workspace,
+                model_name=normalized,
                 provider=provider,
                 provider_id=provider_id,
                 ctx=ctx,
@@ -1189,7 +1125,7 @@ class ModelProviderReconciler:
         valid_pairs, _ = _partition_valid_external_models(provider, result)
         return [
             ServedModelMapping(
-                model_entity_id=result.retained_models.get(model_id, f"{provider.workspace}/{normalized}"),
+                model_entity_id=f"{provider.workspace}/{normalized}",
                 served_model_name=model_id,  # Keep original unnormalized name for backend
             )
             for model_id, normalized in valid_pairs

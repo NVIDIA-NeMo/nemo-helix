@@ -12876,17 +12876,17 @@ components:
         credential chain.
     BedrockRuntimeModelDiscovery:
       properties:
-        direct:
+        direct_models:
           type: boolean
-          title: Direct
+          title: Direct Models
           default: true
-        geographic:
+        geographic_profiles:
           type: boolean
-          title: Geographic
+          title: Geographic Profiles
           default: false
-        global:
+        global_profiles:
           type: boolean
-          title: Global
+          title: Global Profiles
           default: false
       additionalProperties: false
       type: object

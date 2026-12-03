@@ -36,6 +36,7 @@ from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.proxy import (
     PROXY_OPENAPI_EXTRA,
     UpstreamProviderContext,
+    _dependency_failure_detail,
     proxy_request,
 )
 from nhx.core.inference_gateway.api.validation import validate_workspace_and_name
@@ -190,17 +191,17 @@ async def provider_proxy(
         try:
             catalog = await discover_served_models(provider, aws_session)
         except BedrockDiscoveryError as exc:
-            return JSONResponse(
-                status_code=424 if exc.snapshot.auth_error else 502,
-                content={"detail": str(exc), "bedrock_discovery": exc.snapshot.model_dump()},
+            detail = (
+                _dependency_failure_detail(exc.auth_status, str(exc), None) if exc.auth_status is not None else str(exc)
             )
+            raise HTTPException(
+                status.HTTP_424_FAILED_DEPENDENCY if exc.auth_error else status.HTTP_502_BAD_GATEWAY,
+                detail=detail,
+            ) from exc
         return JSONResponse(
             {
                 "object": "list",
-                "data": [
-                    {"id": model_id, "object": "model", "owned_by": "amazon-bedrock"} for model_id in catalog.model_ids
-                ],
-                "bedrock_discovery": catalog.model_dump(),
+                "data": [{"id": model_id, "object": "model", "owned_by": "amazon-bedrock"} for model_id in catalog],
             }
         )
 

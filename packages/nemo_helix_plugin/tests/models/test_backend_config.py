@@ -126,7 +126,7 @@ def test_nested_config_rejects_unknown_fields():
 
 
 @pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
-@pytest.mark.parametrize("config", [None, {}, {"model_discovery": {"geographic": True}}])
+@pytest.mark.parametrize("config", [None, {}, {"model_discovery": {"geographic_profiles": True}}])
 def test_bedrock_config_does_not_require_host_or_resolve_sdk_settings(request_type, config):
     from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
 
@@ -137,9 +137,9 @@ def test_bedrock_config_does_not_require_host_or_resolve_sdk_settings(request_ty
     effective = request.connection_config
     assert isinstance(effective, BedrockRuntimeBackendConfig)
     assert effective.region is None and effective.endpoint_url is None
-    assert effective.model_discovery.direct is True
-    assert effective.model_discovery.global_ is False
-    assert effective.model_dump()["model_discovery"]["global"] is False
+    assert effective.model_discovery.direct_models is True
+    assert effective.model_discovery.global_profiles is False
+    assert effective.model_dump()["model_discovery"]["global_profiles"] is False
     assert request.host_url is None
     assert request_type.model_validate(request.model_dump()) == request
 
@@ -177,3 +177,33 @@ def test_bedrock_custom_https_endpoint_and_read_without_http_mirrors():
     assert request.configured_endpoint_url == "https://private.example:8443/deployment"
     with pytest.raises(ValueError, match="only available for generic_http"):
         _ = request.http_config
+
+
+@pytest.mark.parametrize("field", ["direct_models", "geographic_profiles", "global_profiles"])
+@pytest.mark.parametrize("value", ["false", "true", "0", "1", 0, 1, 0.0, 1.0, None, [], {}])
+def test_bedrock_discovery_requires_json_booleans(field, value):
+    import json
+
+    from nemo_helix_plugin.models.backends import BedrockRuntimeModelDiscovery
+
+    with pytest.raises(ValidationError):
+        BedrockRuntimeModelDiscovery.model_validate_json(json.dumps({field: value}))
+
+
+@pytest.mark.parametrize("field", ["direct", "geographic", "global", "global_"])
+def test_bedrock_discovery_rejects_unshipped_names(field):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeModelDiscovery
+
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        BedrockRuntimeModelDiscovery.model_validate({field: True})
+
+
+@pytest.mark.parametrize("field", ["direct_models", "geographic_profiles", "global_profiles"])
+@pytest.mark.parametrize("value", [False, True])
+def test_bedrock_discovery_boolean_round_trip_and_defaults(field, value):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeModelDiscovery
+
+    expected = {"direct_models": True, "geographic_profiles": False, "global_profiles": False, field: value}
+    discovery = BedrockRuntimeModelDiscovery.model_validate({field: value})
+    assert discovery.model_dump() == expected
+    assert BedrockRuntimeModelDiscovery.model_validate_json(discovery.model_dump_json()) == discovery

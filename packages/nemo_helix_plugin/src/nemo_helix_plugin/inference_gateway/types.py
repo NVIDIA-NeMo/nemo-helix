@@ -47,19 +47,3 @@ class ProviderReadyResponse(BaseModel):
 
     workspace: str | None = None
     name: str | None = None
-
-
-class BedrockDiscoverySnapshot(BaseModel):
-    """Internal gateway/controller catalog result, including an explicit retained snapshot.
-
-    Only the Bedrock gateway generates this envelope. Ordinary HTTP failures do not
-    supply a snapshot and must never clear persisted models.
-    """
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    model_ids: list[str]
-    retained_models: dict[str, str]
-    diagnostics: list[str]
-    failed: bool
-    auth_error: bool

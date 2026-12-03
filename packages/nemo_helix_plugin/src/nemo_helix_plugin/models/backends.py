@@ -6,7 +6,7 @@
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, TypeAdapter, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, TypeAdapter, ValidationInfo, field_validator
 
 
 def _connection_schema(schema: dict[str, Any], *, write: bool = False, create: bool = False) -> None:
@@ -121,11 +121,11 @@ class GenericHTTPBackendConfig(BaseModel):
 class BedrockRuntimeModelDiscovery(BaseModel):
     """Catalog categories. Cross-region system profiles are opt-in."""
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+    model_config = ConfigDict(extra="forbid")
 
-    direct: bool = True
-    geographic: bool = False
-    global_: bool = Field(default=False, alias="global")
+    direct_models: StrictBool = True
+    geographic_profiles: StrictBool = False
+    global_profiles: StrictBool = False
 
 
 class BedrockRuntimeBackendConfig(BaseModel):

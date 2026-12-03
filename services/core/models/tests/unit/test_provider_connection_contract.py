@@ -44,7 +44,10 @@ def test_create_schema_rejects_equal_populated_mirrors():
     [
         ({"backend_type": "aws_bedrock_runtime"}, True),
         ({"backend_type": "aws_bedrock_runtime", "backend_config": None, "host_url": None}, True),
-        ({"backend_type": "aws_bedrock_runtime", "backend_config": {"model_discovery": {"global": True}}}, True),
+        (
+            {"backend_type": "aws_bedrock_runtime", "backend_config": {"model_discovery": {"global_profiles": True}}},
+            True,
+        ),
         ({"backend_type": "aws_bedrock_runtime", "backend_config": {"host_url": "https://example.com"}}, False),
         ({"backend_type": "aws_bedrock_runtime", "host_url": "https://example.com"}, False),
         ({"backend_type": "aws_bedrock_runtime", "calls_back_as_caller": True}, False),
