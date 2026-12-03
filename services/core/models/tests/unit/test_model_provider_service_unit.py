@@ -1270,3 +1270,67 @@ async def test_delete_provider_retry_cannot_select_a_replacement(model_provider_
     mock_entity_client.delete_by_id.assert_awaited_once_with(
         ModelProviderEntity, "original-id", expected_db_version=original.db_version
     )
+
+
+@pytest.mark.asyncio
+async def test_bedrock_create_and_update_are_canonical_schema_only(mock_entity_client):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
+
+    mock_entity_client.get.side_effect = EntityNotFoundError("missing")
+    mock_entity_client.create.side_effect = lambda value: create_provider_entity(**value.model_dump())
+    service = ModelProviderService(mock_entity_client)
+    created = await service.create_model_provider(
+        CreateModelProviderRequest.model_validate({"name": "bedrock", "backend_type": "aws_bedrock_runtime"}), "default"
+    )
+    assert isinstance(created.backend_config, BedrockRuntimeBackendConfig)
+    assert created.backend_config.region is None
+    assert created.host_url is created.api_key_secret_name is created.auth_header_format is None
+    entity = create_provider_entity(
+        name="bedrock",
+        workspace="default",
+        backend_type=created.backend_type,
+        backend_config=created.backend_config,
+        status=ModelProviderStatus.READY,
+    )
+    mock_entity_client.get.side_effect = None
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    authorize = AsyncMock()
+    updated = await service.upsert_model_provider(
+        "default",
+        "bedrock",
+        UpsertModelProviderRequest.model_validate(
+            {"backend_type": "aws_bedrock_runtime", "backend_config": {"region": "us-east-1"}}
+        ),
+        authorize_connection=authorize,
+    )
+    authorize.assert_awaited_once_with(updated.backend_config)
+    assert updated.status == ModelProviderStatus.CREATED
+    assert isinstance(entity.backend_config, BedrockRuntimeBackendConfig)
+    assert entity.backend_config.region == "us-east-1"
+    assert entity.host_url is entity.api_key_secret_name is None
+
+
+@pytest.mark.asyncio
+async def test_http_to_aws_does_not_inherit_router_flag_or_mutate_before_authorization(mock_entity_client):
+    from nhx.core.models.api.service.model_provider_service import ModelProviderConnectionError
+
+    entity = create_provider_entity(
+        name="provider", workspace="default", host_url="https://example.com", calls_back_as_caller=True
+    )
+    mock_entity_client.get.return_value = entity
+    service = ModelProviderService(mock_entity_client)
+    with pytest.raises(ModelProviderConnectionError, match="calls_back_as_caller"):
+        await service.upsert_model_provider(
+            "default", "provider", UpsertModelProviderRequest(backend_type="aws_bedrock_runtime")
+        )
+    mock_entity_client.update.assert_not_called()
+    with pytest.raises(PermissionError):
+        await service.upsert_model_provider(
+            "default",
+            "provider",
+            UpsertModelProviderRequest(backend_type="aws_bedrock_runtime", calls_back_as_caller=False),
+            authorize_connection=AsyncMock(side_effect=PermissionError()),
+        )
+    assert entity.host_url == "https://example.com" and entity.calls_back_as_caller
+    assert entity.backend_type == "generic_http"

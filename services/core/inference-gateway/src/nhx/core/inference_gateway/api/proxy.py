@@ -30,6 +30,7 @@ from nemo_helix_plugin.inference_middleware import (
 )
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.inference_middleware_types import SYSTEMONE_PATH
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref
@@ -53,9 +54,10 @@ from nhx.core.inference_gateway.api.middleware_registry import (
 )
 from nhx.core.inference_gateway.api.mock_provider import handle_mock_request, is_mock_provider
 from nhx.core.inference_gateway.api.typed_request import build_inference_request
-from nhx.core.inference_gateway.backends.generic_http import build_next_request
+from nhx.core.inference_gateway.backends.provider import build_provider_request
 from nhx.core.inference_gateway.backends.request import NextRequestInfo
 from pydantic import BaseModel
+from yarl import URL
 
 if TYPE_CHECKING:
     from nhx.core.inference_gateway.api.model_cache import ModelCache
@@ -372,11 +374,12 @@ async def proxy_request(
     try:
         response = await http_client.request(
             next_request_info.method,
-            url=next_request_info.url,
+            url=URL(next_request_info.url, encoded=True) if next_request_info.signed else next_request_info.url,
             headers=next_request_info.headers,
             params=next_request_info.query_params,
             data=next_request_info.body,
             timeout=None,
+            allow_redirects=not next_request_info.signed,
         )
         upstream_status_seen = response.status
 
@@ -549,11 +552,12 @@ async def fetch_proxy_response(
     try:
         response = await http_client.request(
             next_request_info.method,
-            url=next_request_info.url,
+            url=URL(next_request_info.url, encoded=True) if next_request_info.signed else next_request_info.url,
             headers=next_request_info.headers,
             params=next_request_info.query_params,
             data=next_request_info.body,
             timeout=None,
+            allow_redirects=not next_request_info.signed,
             auto_decompress=True,
         )
         upstream_status_seen = response.status
@@ -1086,7 +1090,9 @@ async def virtual_model_proxy(
             backend_format = BackendFormat.SYSTEMONE
         ctx.backend_format = backend_format
         resolved_served_model_name, resolved_model_provider_info = resolved_model_entity.model_providers[0]
-        http_config = resolved_model_provider_info.model_provider.http_config
+        provider = resolved_model_provider_info.model_provider
+        secret_value = resolved_model_provider_info.secret_value
+        connection = provider.connection_config
 
         # Context used to enrich the 424 message when the upstream provider
         # rejects the request (401/403/404), and to label the upstream-requests
@@ -1095,13 +1101,13 @@ async def virtual_model_proxy(
         restored_model_id = f"{modified_model_ref.workspace}/{modified_model_ref.name}"
         upstream_context = UpstreamProviderContext(
             model_provider_name=resolved_model_provider_info.model_provider.name,
-            provider_host_url=http_config.host_url,
+            provider_host_url=provider.configured_endpoint_url,
             model_name=restored_model_id,
             purpose=f"proxying {proxy_path!r}",
             workspace=workspace,
         )
 
-        if http_config.api_key_secret_name and not resolved_model_provider_info.secret_value:
+        if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name and not secret_value:
             raise_unresolved_provider_secret(
                 resolved_model_provider_info.model_provider.workspace,
                 resolved_model_provider_info.model_provider.name,
@@ -1184,21 +1190,14 @@ async def virtual_model_proxy(
                 path=proxy_path,
             )
 
-            next_request_info = await build_next_request(
+            next_request_info = await build_provider_request(
                 request,
-                host_url=http_config.host_url,
-                trailing_uri=proxy_path,
-                auth_token=resolved_model_provider_info.secret_value,
-                auth_header_format=http_config.auth_header_format,
+                provider,
+                proxy_path,
+                secret_value=secret_value,
                 body=json_body,
-                default_extra_body=resolved_model_provider_info.model_provider.default_extra_body,
-                default_extra_headers=resolved_model_provider_info.model_provider.default_extra_headers,
-                required_extra_body=resolved_model_provider_info.model_provider.required_extra_body,
-                required_extra_headers=resolved_model_provider_info.model_provider.required_extra_headers,
                 request_headers=modified_request.headers,
-            )
-            next_request_info.headers.update(
-                context_headers(resolved_model_provider_info.model_provider, modified_request.headers, gateway_seal())
+                context_headers=context_headers(provider, modified_request.headers, gateway_seal()),
             )
             proxy_response_result, response_headers, response_status = await fetch_proxy_response(
                 http_client,

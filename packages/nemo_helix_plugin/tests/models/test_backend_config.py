@@ -86,7 +86,9 @@ def test_update_connection_resolution(legacy, nested, expected):
         with pytest.raises(ValueError, match="Conflicting"):
             request.resolve_update_connection(previous)
     else:
-        assert request.resolve_update_connection(previous).host_url == f"https://{expected}.example"
+        resolved = request.resolve_update_connection(previous)
+        assert isinstance(resolved, GenericHTTPBackendConfig)
+        assert resolved.host_url == f"https://{expected}.example"
 
 
 def test_update_compares_whole_connection_not_individual_fields():
@@ -103,7 +105,9 @@ def test_update_compares_whole_connection_not_individual_fields():
 def test_update_does_not_inherit_omitted_optional_secret():
     previous = GenericHTTPBackendConfig(host_url="https://A.example", api_key_secret_name="old")
     request = UpsertModelProviderRequest(host_url="https://B.example")
-    assert request.resolve_update_connection(previous).api_key_secret_name is None
+    resolved = request.resolve_update_connection(previous)
+    assert isinstance(resolved, GenericHTTPBackendConfig)
+    assert resolved.api_key_secret_name is None
 
 
 def test_upsert_create_rejects_equal_mirrors():
@@ -119,3 +123,57 @@ def test_nested_config_rejects_unknown_fields():
         CreateModelProviderRequest.model_validate(
             {"name": "provider", "backend_config": {"host_url": "https://example.com", "api_token": "wrong-field"}}
         )
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize("config", [None, {}, {"model_discovery": {"geographic": True}}])
+def test_bedrock_config_does_not_require_host_or_resolve_sdk_settings(request_type, config):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
+
+    payload = {"backend_type": "aws_bedrock_runtime", "backend_config": config}
+    if request_type is CreateModelProviderRequest:
+        payload["name"] = "bedrock"
+    request = request_type.model_validate(payload)
+    effective = request.connection_config
+    assert isinstance(effective, BedrockRuntimeBackendConfig)
+    assert effective.region is None and effective.endpoint_url is None
+    assert effective.model_discovery.direct is True
+    assert effective.model_discovery.global_ is False
+    assert effective.model_dump()["model_discovery"]["global"] is False
+    assert request.host_url is None
+    assert request_type.model_validate(request.model_dump()) == request
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"backend_config": {"region": "us-east-1"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"host_url": "https://example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "host_url": "https://example.com"},
+        {"backend_type": "aws_bedrock_runtime", "api_key_secret_name": "secret"},
+        {"backend_type": "aws_bedrock_runtime", "auth_header_format": "X-Key: <auth_secret>"},
+        {"backend_type": "aws_bedrock_runtime", "calls_back_as_caller": True},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "http://example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https://user:pass@example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https://example.com?q=value"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https://example.com/#fragment"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"discovery_endpoint_url": "https://example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"model_discovery": {"application": True}}},
+    ],
+)
+def test_backend_type_is_authoritative_and_aws_rejects_http_credentials(payload):
+    with pytest.raises(ValidationError):
+        CreateModelProviderRequest.model_validate({"name": "bedrock", **payload})
+
+
+def test_bedrock_custom_https_endpoint_and_read_without_http_mirrors():
+    request = CreateModelProviderRequest.model_validate(
+        {
+            "name": "bedrock",
+            "backend_type": "aws_bedrock_runtime",
+            "backend_config": {"endpoint_url": "https://private.example:8443/deployment", "region": "us-east-1"},
+        }
+    )
+    assert request.configured_endpoint_url == "https://private.example:8443/deployment"
+    with pytest.raises(ValueError, match="only available for generic_http"):
+        _ = request.http_config

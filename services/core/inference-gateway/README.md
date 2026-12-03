@@ -32,3 +32,52 @@ PUT remains a replacement: supply a valid endpoint in at least one form, and pre
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.
+
+## Amazon Bedrock Runtime
+
+Register a Runtime backend without static credentials or a host URL:
+
+```json
+{
+  "name": "bedrock",
+  "backend_type": "aws_bedrock_runtime",
+  "backend_config": {
+    "region": "us-west-2",
+    "model_discovery": {"direct": true, "geographic": false, "global": false}
+  }
+}
+```
+
+`region` is optional and falls back to the gateway process's AWS SDK configuration;
+resolved regions are not persisted. The gateway uses the SDK credential chain,
+including IRSA and local environment/profile credentials, and refreshes temporary
+credentials off the event loop. Provider create/update validates configuration only;
+discovery reports asynchronous credential, IAM, region and connectivity errors.
+AWS providers do not accept HTTP secret/header fields or `calls_back_as_caller=true`.
+
+An optional HTTPS `endpoint_url` overrides **inference only**, including private/custom
+domains with normal TLS verification. Discovery always uses the regional Bedrock
+control-plane endpoint. Requests are signed with SigV4 (`bedrock`) after body/header
+overrides, using the actual outgoing URL and bytes. Signed requests never follow redirects.
+
+For now, supply the complete upstream operation path, such as
+`provider/bedrock/-/openai/v1/chat/completions`. No model-specific path rewriting or API
+translation is performed. Model/VirtualModel routes also support explicit operation
+paths. A direct provider request does not require discovery, READY status, or a registered
+model, and passes the supplied upstream model ID through unchanged.
+
+Discovery synthesizes `GET provider/bedrock/-/v1/models` from `ListFoundationModels`
+and (when enabled) paginated `ListInferenceProfiles(typeEquals=SYSTEM_DEFINED)`.
+Geographic and global profiles are opt-in and share one fetch; application profiles
+are excluded. IDs are returned verbatim, without filtering for API compatibility.
+Callers must select a model supporting their requested operation. Successful categories
+replace prior entries (including empty success); failures retain persisted entries in
+that category. Disabled categories and `enabled_models` still remove entries. Partial
+warnings remain visible in provider status; total failures retain existing error/status
+handling and never promote a provider to READY.
+
+The static middleware direct-target helper currently rejects AWS providers: it cannot
+safely issue reusable signed headers or supply per-call platform authentication. Use an
+authenticated gateway request instead. This also means Switchyard's provider-direct
+judge transport does not currently support AWS providers. HTTP-only metadata plugins
+are skipped for AWS; no direct AWS endpoint is fabricated in model artifact metadata.

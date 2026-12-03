@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 import httpx
+from nemo_helix_plugin.models.backends import ModelProviderBackendType
 from nemo_helix_plugin.models.metadata import (
     MAX_DESCRIPTION_LENGTH,
     MetadataSourceContext,
@@ -109,6 +110,8 @@ class NgcMetadataSource(NemoModelMetadataSource):
         self._unavailable = None
 
     def handles(self, provider: ModelProvider) -> bool:
+        if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP:
+            return False
         return urlparse(provider.http_config.host_url).hostname == NVIDIA_BUILD_HOST
 
     async def fetch(self, target: MetadataTarget, ctx: MetadataSourceContext) -> ModelMetadata | None:

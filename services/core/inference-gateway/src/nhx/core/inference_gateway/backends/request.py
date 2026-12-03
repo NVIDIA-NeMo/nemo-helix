@@ -16,4 +16,5 @@ class NextRequestInfo:
     body: bytes | None
     headers: CIMultiDict[str]
     method: str
-    query_params: dict[str, str]
+    query_params: dict[str, str] | list[tuple[str, str]]
+    signed: bool = False
