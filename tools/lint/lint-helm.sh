@@ -328,6 +328,25 @@ for disabled_setting in platformConfig.auth.enabled=false api.enabled=false plat
   fi
 done
 
+# The controller stages the OpenShell registration key only when its Secret is named.
+if helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  --show-only templates/core/controller-deployment.yaml | grep -Fq "openshell-registration-key"; then
+  echo "The OpenShell registration key was staged without a Secret name" >&2
+  exit 1
+fi
+registration_key_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/37-controller-openshell-registration-key.yaml" \
+  --show-only templates/core/controller-deployment.yaml)
+grep -Fq 'name: stage-openshell-registration-key' <<<"${registration_key_output}"
+grep -Fq 'readOnlyRootFilesystem: true' <<<"${registration_key_output}"
+grep -Fq 'secretName: "openshell-nemo-registration-key"' <<<"${registration_key_output}"
+grep -Fq 'key: "REGISTRATION_KEY"' <<<"${registration_key_output}"
+grep -Fq 'medium: Memory' <<<"${registration_key_output}"
+# The init container writes the staged copy; the controller mounts it read-only.
+test "$(grep -c 'mountPath: /run/nhx-openshell-credentials$' <<<"${registration_key_output}")" = 2
+test "$(grep -A2 -Fx '            - name: openshell-registration-key' <<<"${registration_key_output}" \
+  | grep -c 'readOnly: true')" = 1
+
 # Validate the Helm chart by rendering templates with all values files in ci/ directory
 VAP_API_VERSION=admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 shopt -s nullglob

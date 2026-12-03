@@ -5,6 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 {{- if .Values.core.enabled }}
 {{- $imagePullSecrets := include "nemo-common.imagepullsecrets" . }}
+{{- $registrationKeySecret := .Values.core.controller.openshellCredentials.registrationKeySecret }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -46,6 +47,29 @@ spec:
       serviceAccountName: {{ include "nhx-core.controllerServiceAccountName" . }}
       securityContext:
         {{- include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.core.controller.podSecurityContext "globalIds" true) | nindent 8 }}
+      {{- if $registrationKeySecret.name }}
+      initContainers:
+        # The controller reads the registration key only from a regular 0600 file
+        # owned by its own user. Secret volume files are root-owned and carry
+        # fsGroup bits, so copy the key as the controller user instead.
+        - name: stage-openshell-registration-key
+          securityContext:
+            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" (mergeOverwrite (deepCopy (.Values.core.controller.securityContext | default dict)) (dict "readOnlyRootFilesystem" true))) | nindent 12 }}
+          image: {{ include "nhx-core.image" . | quote }}
+          imagePullPolicy: {{ .Values.core.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - umask 077 && cat /run/nhx-openshell-credentials-source/registration.key > /run/nhx-openshell-credentials/registration.key && chmod 0600 /run/nhx-openshell-credentials/registration.key
+          resources:
+            {{- toYaml .Values.core.controller.resources | nindent 12 }}
+          volumeMounts:
+            - name: openshell-registration-key-source
+              mountPath: /run/nhx-openshell-credentials-source
+              readOnly: true
+            - name: openshell-registration-key
+              mountPath: /run/nhx-openshell-credentials
+      {{- end }}
       containers:
         - name: nhx-core
           securityContext:
@@ -124,6 +148,11 @@ spec:
             - name: config
               mountPath:  /etc/nhx/config.yaml
               subPath: config.yaml
+            {{- if $registrationKeySecret.name }}
+            - name: openshell-registration-key
+              mountPath: /run/nhx-openshell-credentials
+              readOnly: true
+            {{- end }}
             {{- with .Values.core.controller.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -131,6 +160,18 @@ spec:
         - name: config
           configMap:
             name: {{ include "nemo-helix.platform-configmap" . }}
+        {{- if $registrationKeySecret.name }}
+        - name: openshell-registration-key-source
+          secret:
+            secretName: {{ $registrationKeySecret.name | quote }}
+            items:
+              - key: {{ $registrationKeySecret.key | default "registration.key" | quote }}
+                path: registration.key
+        - name: openshell-registration-key
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- end }}
         {{- with .Values.core.controller.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
