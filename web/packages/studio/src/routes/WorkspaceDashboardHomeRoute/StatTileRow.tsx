@@ -8,14 +8,12 @@ import {
   CUSTOMIZER_ENABLED,
   EVALS_ENABLED,
   EXPERIMENT_ENABLED,
-  OPTIMIZER_ENABLED,
 } from '@studio/constants/environment';
 import {
   getAgentsListRoute,
   getCustomizationJobListRoute,
   getEvaluationResultsRoute,
   getExperimentRoute,
-  getOptimizerRoute,
 } from '@studio/routes/utils';
 import {
   useDashboardStatCounts,
@@ -30,7 +28,6 @@ export interface StatTileRowProps {
    * how the row degrades as individual sections are disabled.
    */
   agentsEnabled?: boolean;
-  optimizerEnabled?: boolean;
   evalsEnabled?: boolean;
   experimentEnabled?: boolean;
   customizerEnabled?: boolean;
@@ -58,14 +55,12 @@ const TILE_MIN_WIDTH = '200px';
 export const StatTileRow: FC<StatTileRowProps> = ({
   workspace,
   agentsEnabled = true,
-  optimizerEnabled = OPTIMIZER_ENABLED,
   evalsEnabled = EVALS_ENABLED,
   experimentEnabled = EXPERIMENT_ENABLED,
   customizerEnabled = CUSTOMIZER_ENABLED,
 }) => {
   const counts = useDashboardStatCounts(workspace, {
     agents: agentsEnabled,
-    insights: optimizerEnabled,
     testCases: evalsEnabled,
     experiments: experimentEnabled,
     customModels: customizerEnabled,
@@ -79,14 +74,6 @@ export const StatTileRow: FC<StatTileRowProps> = ({
       icon: <ENTITY_ICONS.agents className="size-4" />,
       to: getAgentsListRoute(workspace),
       count: counts.agents,
-    },
-    {
-      key: 'insights',
-      enabled: optimizerEnabled,
-      label: 'Insights',
-      icon: <ENTITY_ICONS.optimizerInsights className="size-4" />,
-      to: getOptimizerRoute(workspace),
-      count: counts.insights,
     },
     {
       key: 'test-cases',

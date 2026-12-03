@@ -69,7 +69,7 @@ import {
   DEFAULT_MODEL_PLACEHOLDER,
   DefaultModelRequiredError,
   findNonUtf8Path,
-  parseAgentConfig,
+  resolveAgentConfig,
   pickedFromDataTransfer,
   pickedFromFileList,
   selectionRootName,
@@ -108,6 +108,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     node?.setAttribute('webkitdirectory', '');
   }, []);
   const [entries, setEntries] = useState<UploadAgentEntry[]>([]);
+  const [configPath, setConfigPath] = useState('');
   const [sourceLabel, setSourceLabel] = useState('');
   const [selectionError, setSelectionError] = useState<string | undefined>(undefined);
   const [replaceArmedFor, setReplaceArmedFor] = useState<string | null>(null);
@@ -198,7 +199,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const agentNameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
   const watchedRepoUrl = useWatch({ control, name: 'repoUrl' });
   const watchedSecretKey = useWatch({ control, name: 'secretKey' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
   const watchedDefaultModel = useWatch({ control, name: 'defaultModel' });
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
@@ -278,23 +278,19 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       return;
     }
 
-    const configEntry = collected.find((item) => item.path === AGENT_CONFIG_FILENAME);
-    try {
-      const config = parseAgentConfig((await configEntry?.file.text()) ?? '');
-      if (superseded()) return;
-      setValue('name', initialName ?? agentNameFromConfig(config) ?? '', {
-        shouldValidate: true,
-      });
-      setUploadNeedsModel(containsDefaultModelPlaceholder(config));
-    } catch (error) {
-      if (superseded()) return;
+    const resolution = await resolveAgentConfig(collected);
+    if (superseded()) return;
+    if (!resolution.ok) {
       setEntries([]);
-      setSelectionError(
-        getErrorMessage(error as Error) || `Could not read ${AGENT_CONFIG_FILENAME}`
-      );
+      setSelectionError(resolution.error);
       return;
     }
 
+    setValue('name', initialName ?? agentNameFromConfig(resolution.config) ?? '', {
+      shouldValidate: true,
+    });
+    setUploadNeedsModel(containsDefaultModelPlaceholder(resolution.config));
+    setConfigPath(resolution.path);
     setEntries(collected);
   };
 
@@ -376,6 +372,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         workspace,
         name,
         entries,
+        configPath,
         defaultModel,
         replaceOrphanedFileset: replaceOrphan,
       });
@@ -420,7 +417,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }, [errorMessage]);
 
   const busy = isPending || isCreatingTraced || deployOnCreate.isDeploying;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.isLoading;
   const awaitingModel = needsModel && !watchedDefaultModel;
 
   const defaultModelField = needsModel ? (
@@ -455,7 +452,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const deployFields = (
     <DeployOnCreateFields
       deployOnCreate={deployOnCreate}
-      deployControllerProps={{ control, name: 'deploy' }}
       modeControllerProps={{ control, name: 'deploymentMode' }}
     />
   );
@@ -519,7 +515,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   data-testid="agent-directory-dropzone"
                   onDrop={onFilesDropped}
                   slotAnchor={sourceLabel ? 'Choose a different folder' : 'Choose a folder'}
-                  slotHeaderText=" containing agent.yaml, or drop it here."
+                  slotHeaderText=" containing an agent config, or drop it here."
                 >
                   <UploadInputElement
                     ref={setFolderInput}

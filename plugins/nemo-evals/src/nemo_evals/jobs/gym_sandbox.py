@@ -47,6 +47,7 @@ from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
 from nhx_evals_sdk.agent_eval.progress import tell
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
+from nhx_evals_sdk.inference import deep_merge
 from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field
 from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S
@@ -124,11 +125,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
         }
 
     # Merged last so an explicit override wins over the derived binding, matching the CLI ordering.
-    for key, value in target.hydra_params.items():
-        if isinstance(value, dict) and isinstance(config.get(key), dict):
-            config[key] = {**config[key], **value}
-        else:
-            config[key] = value
+    config = deep_merge(config, target.hydra_params)
 
     if has_staged_environment(target):
         # Gym does not read this key. The host uses it to rebuild config_paths.
@@ -161,8 +158,8 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
     if not config.sandbox_cluster_capable:
         raise SandboxUnavailableError(
             "sandboxed Gym execution is enabled but this cluster is not marked sandbox-capable. "
-            "Set `sandbox_cluster_capable` once OpenSandbox is available, or disable "
-            "`sandboxed_gym_default` to run Gym in the job container."
+            "Set `sandbox_cluster_capable` once the selected host provider is available, or disable "
+            "sandboxing for the selected execution profile to run Gym in the job container."
         )
     missing = [
         name for name, value in (("sandbox_job_storage_pvc_claim", config.sandbox_job_storage_pvc_claim),) if not value
@@ -249,6 +246,7 @@ def resolve_sandbox_plan(
     target: GymRunnerTarget,
     *,
     sandbox_server_protocol: str | None = None,
+    profile: str | None = None,
 ) -> SandboxPlan | None:
     """The sandbox settings for this target, or ``None`` when the deployment runs Gym colocated.
 
@@ -257,12 +255,12 @@ def resolve_sandbox_plan(
     cannot run colocated at all -- ``GymAgentTaskRunner`` would ignore the staged package.
     """
     if has_staged_environment(target):
-        require_fileset_environment_sandboxed(target, config)
-    if not config.sandboxed_gym_default:
+        require_fileset_environment_sandboxed(target, config, profile=profile)
+    if not config.sandboxed_gym_for_profile(profile):
         if target.docker:
             raise SandboxUnavailableError(
                 "`docker: true` needs sandboxed Gym execution, but this deployment runs Gym in the job container "
-                "(`sandboxed_gym_default` is off)"
+                "(`sandboxed_gym_default` or its profile override is off)"
             )
         return None
     require_sandbox_available(config, target)
@@ -345,18 +343,21 @@ def _merged(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, A
     return merged
 
 
-def require_fileset_environment_sandboxed(target: GymRunnerTarget, config: EvaluatorConfig) -> None:
+def require_fileset_environment_sandboxed(
+    target: GymRunnerTarget, config: EvaluatorConfig, *, profile: str | None = None
+) -> None:
     """Refuse a custom environment that colocated execution would silently ignore."""
     if not has_staged_environment(target):
         return
-    if not config.sandboxed_gym_default:
+    if not config.sandboxed_gym_for_profile(profile):
         what = (
             "A registered agent's Gym package"
             if isinstance(target.source, RegisteredAgentSource)
             else "Gym environment FileSets"
         )
         raise SandboxUnavailableError(
-            f"{what} require sandboxed execution. Enable `sandboxed_gym_default`, or select a Gym agent by "
+            f"{what} require sandboxed execution. Enable sandboxing for the selected profile via "
+            "`sandboxed_gym_profiles` or `sandboxed_gym_default`, or select a Gym agent by "
             "`component` without `target.environment`, so colocated GymAgentTaskRunner cannot ignore the staged package."
         )
     require_sandbox_available(config, target)

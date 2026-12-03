@@ -63,8 +63,8 @@ Three things that trip people up, each covered in full below:
   `wiki_search` is broken upstream regardless (see the egress note in
   [One-time setup](#one-time-setup)). Your own agent almost certainly needs it.
   [More](#run-it-from-the-cli)
-- **The Studio entry appears as soon as the plugin is installed** — the UI ships inside the plugin
-  as a Studio bundle, so there is no flag to set. [More](#run-it-in-the-ui)
+- **The Studio entry appears once the plugin is installed with its UI built** — no flag to set. In a
+  source checkout, run `make build-plugin-web` first. [More](#run-it-in-the-ui)
 
 Got your own agent instead? `init --agent <name>` works for any registered agent, and
 `init --project-dir <path>` war-games a local NAT project with nothing registered at all.
@@ -257,7 +257,8 @@ uv run nemo agents register --name react-agent \
 ## Run it in the UI
 
 The UI ships **inside this plugin** as a Studio plugin bundle, so there is no feature flag to set:
-installing the plugin is what puts it in Studio. Studio discovers it through the `nemo.studio`
+installing the plugin is what puts it in Studio. From a source checkout, build the bundle first with
+`make build-plugin-web` (`make bootstrap` runs it too). Studio discovers it through the `nemo.studio`
 entry point, serves the bundle at `/plugin-ui/agent-hardener/index.js`, and renders it inside its own
 React tree.
 
@@ -269,7 +270,9 @@ uv run nemo services run --service-group all --controllers models,jobs \
 ```
 
 Open **http://localhost:8080/studio/** → **Safety → Agent Hardening**. If the entry is missing,
-confirm the plugin is installed (`curl -s localhost:8080/apis/plugins`) and hard-reload (⌘⇧R).
+confirm the plugin is installed (`curl -s localhost:8080/apis/plugins`) and that
+`make build-plugin-web` has run. Studio looks for plugin bundles only at startup, so restart
+`nemo services run` after building, then hard-reload (⌘⇧R).
 
 1. **Manifests → New Manifest** — pick `react-agent`, accept the detected port and secrets, add any
    **egress** hosts the agent calls (same rule as the CLI, see the warning above), **Create**.
@@ -507,12 +510,13 @@ The contract and its rules — shared singletons, KUI, theme tokens, auth — ar
 cd plugins/nemo-agent-hardener/web
 pnpm install
 pnpm gen        # regenerate the API client from ../openapi/openapi.yaml
-pnpm build      # emits ../src/nemo_agent_hardener_plugin/web/dist/index.js (shipped in the wheel)
+pnpm build      # emits ../src/nemo_agent_hardener_plugin/web/dist/index.js
 pnpm typecheck && pnpm lint && pnpm test
 ```
 
-Commit the rebuilt `dist/index.js` — it is the artifact the wheel installs, and the repo's global
-`dist` ignore means it needs `git add -f`.
+Don't commit `dist/index.js`. Like Studio's own assets, it is built when it's needed:
+`make build-plugin-web` (also run by `make bootstrap`) builds it locally, the API image builds it
+in Docker, and CI typechecks, lints, tests and builds the UI whenever `web/` changes.
 
 Two things to keep in mind when editing it:
 

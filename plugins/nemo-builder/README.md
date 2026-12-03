@@ -35,11 +35,12 @@ image the build steps run in; and `nhx-kaniko`, the sandbox's. On an x86 machine
 instead of `linux/arm64`.
 
 ```bash
-# The Studio UI is stubbed out; the builder doesn't use it
-mkdir -p /tmp/empty-studio/artifacts && touch /tmp/empty-studio/artifacts/.keep
+# The Studio and plugin UIs are stubbed out; the builder doesn't use them
+mkdir -p /tmp/empty-studio/artifacts /tmp/empty-plugin-ui && touch /tmp/empty-studio/artifacts/.keep
 docker buildx bake -f docker-bake.hcl nhx-api-docker nhx-builder-tasks-docker nhx-kaniko-docker --load \
-  --allow=fs.read=/tmp/empty-studio --set '*.platform=linux/arm64' \
-  --set nhx-api-docker.contexts.nhx-studio-ui=/tmp/empty-studio
+  --allow=fs.read=/tmp/empty-studio --allow=fs.read=/tmp/empty-plugin-ui --set '*.platform=linux/arm64' \
+  --set nhx-api-docker.contexts.nhx-studio-ui=/tmp/empty-studio \
+  --set nhx-api-docker.contexts.nhx-plugin-ui=/tmp/empty-plugin-ui
 
 minikube image load my-registry/nhx-api:local
 minikube image load my-registry/nhx-builder-tasks:local

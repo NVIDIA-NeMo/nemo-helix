@@ -7,7 +7,8 @@ import logging
 import os
 import tarfile
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum, auto
@@ -39,7 +40,8 @@ from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
 from nemo_helix_plugin.authz import GENERATED_ROUTE_CALLERS, AuthzScope, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NemoHTTPError
+from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError, NemoTransportError
+from nemo_helix_plugin.client.retry import body_was_sent
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.dependencies import (
@@ -100,12 +102,14 @@ from nemo_helix_plugin.jobs.types import (
     ListAttemptsQueryParams,
     ListJobResultsQueryParams,
     ListJobsQueryParams,
+    StoredJobSpec,
     UpdateHelixJobRequest,
     validate_output_location,
 )
 from nemo_helix_plugin.jobs.types import (
     HelixJobResponse as HelixJob,
 )
+from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import Page, PaginationData
 from pydantic import (
     BaseModel,
@@ -161,6 +165,16 @@ _JOB_PERMISSION_DESCRIPTIONS: dict[str, str] = {
 # on typed definition updates; direct core Jobs updates remain a generic surface. The factory
 # strips this reserved field before validating or returning the plugin's public spec.
 _JOB_ROUTE_DISCRIMINATOR_SPEC_KEY = "_nemo_job_route"
+
+#: Retries for creating a job that stored its spec: only after a try the Jobs service can't have acted on, a
+#: connection that never opened or a 429. Every refusal then answers the only try that could have made the job,
+#: so undoing what the spec stored can't break a job an earlier try made.
+_STORED_SPEC_CREATE_RETRY = RetryPolicy(
+    max_retries=2,
+    retryable_status_codes=(429,),
+    retry_all_server_errors=False,
+    resend_after_body_sent=False,
+)
 
 JobConfigT = TypeVar("JobConfigT", bound=BaseModel)
 JobInputT = TypeVar("JobInputT", bound=BaseModel)
@@ -604,6 +618,10 @@ JobNameGenerator = Callable[[], str]
 # Signature: (transformed_spec, platform_spec, workspace, async_client, full) -> checks, where
 # ``full`` (``?dry_run_full=true``) asks for every check in full, such as every dataset row, not a sample.
 DryRunChecks = Callable[[Any, HelixJobSpec, str, AsyncNemoClient, bool], Awaitable[list[JobDryRunCheck]]]
+# Given the canonical spec, workspace, job name (``None`` when the Jobs service will name the job) and client,
+# writes what a new job keeps outside its record and returns the spec it stores instead (``None`` stores the
+# canonical spec). Runs on a create, after compile.
+SpecStorer = Callable[[Any, str, str | None, AsyncNemoClient], Awaitable[StoredJobSpec | None]]
 
 
 def _unwrap_annotated_schema(obj: object) -> object:
@@ -795,9 +813,17 @@ async def _run_deferred_writes(deferred: list[DeferredWrite], spec: JobSchemaLik
     Raises:
         HTTPException: 403 when a write raises ``PermissionError``, 422 for any other failure.
     """
-    try:
+    with _submission_write_errors(service_name):
         for write in deferred:
             spec = await write(spec)
+    return spec
+
+
+@contextmanager
+def _submission_write_errors(service_name: str) -> Generator[None]:
+    """Map a failed submission write to 403 for ``PermissionError``, and to 422 for any other failure."""
+    try:
+        yield
     except HTTPException:
         raise
     except PermissionError as e:
@@ -807,7 +833,38 @@ async def _run_deferred_writes(deferred: list[DeferredWrite], spec: JobSchemaLik
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Failed to submit {service_name} job: {str(e)}",
         ) from e
-    return spec
+
+
+async def _store_job_spec(
+    store_spec: SpecStorer,
+    spec: JobSchemaLike,
+    workspace: str,
+    job_name: str | None,
+    async_client: AsyncNemoClient,
+    service_name: str,
+) -> StoredJobSpec | None:
+    """Run the job type's :data:`SpecStorer`, mapping its failures as a deferred write's are.
+
+    Raises:
+        HTTPException: 403 when it raises ``PermissionError``, 422 for any other failure.
+    """
+    with _submission_write_errors(service_name):
+        return await store_spec(spec, workspace, job_name, async_client)
+
+
+async def _discard_stored_spec(stored: StoredJobSpec, *, workspace: str, job_name: str | None) -> None:
+    """Undo what storing a refused job's spec wrote, logging rather than raising, so the refusal surfaces."""
+    if stored.discard is None:
+        return
+    try:
+        await stored.discard()
+    except Exception:
+        logger.warning(
+            "Could not remove what refused job %s/%s stored outside its record",
+            sanitize_for_log(workspace),
+            sanitize_for_log(job_name or "(unnamed)"),
+            exc_info=True,
+        )
 
 
 async def _compile_platform_spec(
@@ -945,6 +1002,8 @@ def job_route_factory(
     legacy_job_filter: FilterOperation | None = None,
     excluded_job_discriminator: str | None = None,
     dry_run_checks: DryRunChecks | None = None,
+    *,
+    store_spec: SpecStorer | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
 
@@ -997,6 +1056,14 @@ def job_route_factory(
             given the canonical spec and the compiled platform spec, such as reading a few dataset
             rows, or every row with ``?dry_run_full=true``. Every dry run first checks that each
             step's execution profile is configured.
+        store_spec: Turns a create's canonical spec into the spec the job stores, an instance of
+            ``job_output``, writing what the job keeps outside its record. It runs after compile, never on a
+            dry run. The route resends that create only after a try the Jobs service can't have acted on, so a
+            refusal means no job was made: when the Jobs service refuses the job with a 4xx, or the
+            connection never opened, it undoes those writes. A 5xx or a lost reply leaves the job's existence
+            unknown, so the writes stay. A job route that stores its spec refuses
+            a ``PATCH`` that sets ``spec`` with 422, since an update would store a canonical spec as is;
+            ``description`` can still change.
 
     Example with separate input/output types:
         ```python
@@ -1395,12 +1462,22 @@ def job_route_factory(
                     platform_spec, job_spec, workspace, async_client, dry_run_checks, full=dry_run.full
                 )
                 response.status_code = status.HTTP_200_OK
+                preview = cast(BaseModel, job_spec)
+                if (
+                    isinstance(job_output, type)
+                    and isinstance(job_spec, BaseModel)
+                    and not isinstance(job_spec, job_output)
+                ):
+                    # The job's replies render another schema (``NemoJob.stored_spec_schema``), so the spec is
+                    # rendered through it too. Nothing is stored yet, so a job that keeps its spec's parts
+                    # elsewhere once created (agent-evaluate's tasks file) still shows them inline here.
+                    preview = handle_job_spec_mismatch(job_output, job_spec.model_dump(mode="json"))
                 return TypedJobResponse(
                     name=dry_run_name,
                     workspace=workspace,
                     description=request.description,
                     project=request.project,
-                    spec=cast(BaseModel, job_spec),
+                    spec=preview,
                     ownership=request.ownership,
                     custom_fields=request.custom_fields,
                     status_details={"checks": [check.model_dump() for check in checks]},
@@ -1425,7 +1502,13 @@ def job_route_factory(
             # bundle's raw ``bytes``, whose ``ser_json_bytes="base64"`` never runs) that then fail to
             # JSON-encode on the wire (invalid utf-8 on the pickle marker). ``mode="json"`` runs each
             # nested model's own JSON serializer, so bytes base64-encode and round-trip on read.
-            spec_dict = job_spec.model_dump(mode="json") if isinstance(job_spec, BaseModel) else job_spec
+            stored: StoredJobSpec | None = None
+            if store_spec is not None:
+                stored = await _store_job_spec(store_spec, job_spec, workspace, job_name, async_client, service_name)
+            if stored is not None:
+                spec_dict = stored.spec.model_dump(mode="json")
+            else:
+                spec_dict = job_spec.model_dump(mode="json") if isinstance(job_spec, BaseModel) else job_spec
             # Stamp only after transform/compile; metadata must not enter task configuration.
             spec_dict = _stored_job_spec(spec_dict)
 
@@ -1452,7 +1535,22 @@ def job_route_factory(
                 create_fields["output_location"] = request.output_location
 
             jobs = AsyncJobsClient.from_client(async_client)
-            job_resp = (await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))).data()
+            if stored is not None:
+                jobs = jobs.with_retry(_STORED_SPEC_CREATE_RETRY)
+            try:
+                job_resp = (
+                    await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))
+                ).data()
+            except HTTPClientError:
+                # A refused job owns nothing it stored. A 5xx or a lost reply leaves the job unknown, so those keep it.
+                if stored is not None:
+                    await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
+                raise
+            except NemoTransportError as exc:
+                # A connection that never opened sent nothing, so no job exists to own what the spec stored.
+                if stored is not None and not body_was_sent(exc.error):
+                    await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
+                raise
             return from_response(job_resp)
 
         async def list_jobs(
@@ -1569,6 +1667,11 @@ def job_route_factory(
         ) -> TypedJobResponse:
             f"""Update a job for the {service_name} microservice."""
 
+            if store_spec is not None and "spec" in request.model_fields_set:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="This job's spec can't be replaced; submit a new job instead.",
+                )
             jobs = AsyncJobsClient.from_client(async_client)
             existing_job = await _require_mutation_target_in_collection(
                 name=name,
