@@ -643,9 +643,14 @@ def test_deletion_reuses_confirmed_retention_cleanup_after_restart(backend_regis
             saved = store.get_by_id(HelixJob, job.id)
             assert saved.storage_deletion_completed(confirmed)
             assert not saved.storage_deletion_completed(skipped)
+            reconciler._cleanup_pending_jobs()
+            saved = store.get_by_id(HelixJob, job.id)
+            assert saved.status == HelixJobStatus.DELETION_PENDING
             backends["unavailable"] = MagicMock()
             restarted = JobReconciler(backend_registry, ctx.client)
-            assert restarted._settle_pending_storage(saved) is not None
+            restarted._cleanup_pending_jobs()
+            with pytest.raises(EntityNotFoundError):
+                store.get_by_id(HelixJob, job.id)
 
         for target in backends.values():
             target.reclaim_persistent_storage.assert_called_once_with(job.workspace, job.name, job_id=job.id)

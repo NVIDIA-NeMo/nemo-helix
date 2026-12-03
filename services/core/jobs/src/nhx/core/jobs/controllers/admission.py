@@ -39,9 +39,16 @@ class AdmissionController(Protocol):
 
     def check(self, step: HelixJobStepWithContext) -> AdmissionDecision: ...
 
+    def release(self, step: HelixJobStepWithContext) -> None:
+        """Undo an admitted check when group admission defers dispatch."""
+        ...
+
 
 class AlwaysAdmit:
     """Admission controller that admits every step; preserves pre-queueing behavior."""
 
     def check(self, step: HelixJobStepWithContext) -> AdmissionDecision:
         return AdmissionDecision.admit()
+
+    def release(self, step: HelixJobStepWithContext) -> None:
+        pass

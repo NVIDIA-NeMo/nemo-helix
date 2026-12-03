@@ -90,7 +90,8 @@ def test_scheduler_does_not_dispatch_until_group_admission_succeeds(
 ) -> None:
     group_admission = Mock(spec=JobGroupAdmission)
     group_admission.reserve.side_effect = JobGroupAdmissionDeferred("Waiting for JobGroup capacity")
-    scheduler = JobScheduler(backend_registry, mock_nemo_client, group_admission=group_admission)
+    admission = _DeferringAdmission(set())
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, group_admission=group_admission, admission=admission)
     mock_jobs_client.list_steps.return_value = paginated_response([test_step_created])
     backend = backend_registry.get_backend(provider="cpu", profile="default")
     assert isinstance(backend, MockDockerCPUJobBackend)
@@ -98,6 +99,7 @@ def test_scheduler_does_not_dispatch_until_group_admission_succeeds(
     scheduler.step()
 
     group_admission.reserve.assert_called_once()
+    assert admission.released == [test_step_created.id]
     assert backend.mock.schedule_calls == []
     assert mock_jobs_client.update_attempt_step_status.call_args.kwargs["body"].status == HelixJobStatus.QUEUED
 
@@ -372,12 +374,16 @@ class _DeferringAdmission:
     def __init__(self, deferred_names: set[str]) -> None:
         self._deferred_names = deferred_names
         self.checked: list[str] = []
+        self.released: list[str] = []
 
     def check(self, step: SDKJobStepWithContext) -> AdmissionDecision:
         self.checked.append(step.name)
         if step.name in self._deferred_names:
             return AdmissionDecision.defer("waiting for capacity")
         return AdmissionDecision.admit()
+
+    def release(self, step: SDKJobStepWithContext) -> None:
+        self.released.append(step.id)
 
 
 def test_default_admission_dispatches_every_ready_step(
