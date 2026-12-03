@@ -17,7 +17,7 @@ from typing import Generator
 
 import pytest
 from nemo_helix_plugin.client.client import NemoClient
-from nemo_helix_plugin.client.errors import PermissionDeniedError
+from nemo_helix_plugin.client.errors import PermissionDeniedError, UnprocessableEntityError
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.secrets.client import SecretsClient
@@ -198,6 +198,28 @@ class TestJobCreationWithSecretsAccess:
 
         assert "secrets.value.read" in str(exc_info.value)
         assert workspace_shared in str(exc_info.value)
+
+    @pytest.mark.parametrize("secret_ref", ["a/b/c", "shared/"])
+    def test_create_job_with_malformed_secret_reference_is_a_validation_error(
+        self, client: NemoClient, secret_ref: str
+    ):
+        """A secret reference that cannot be parsed is rejected as invalid input, not as a server error."""
+        workspace = short_unique_name("user-ws")
+        admin_client = as_user(client, TEST_ADMIN_EMAIL)
+        WorkspacesClient.from_client(admin_client).create_workspace(body=CreateWorkspaceRequest(name=workspace)).data()
+
+        with pytest.raises(UnprocessableEntityError) as exc_info:
+            JobsClient.from_client(admin_client).create_job(
+                workspace=workspace,
+                body=CreateHelixJobRequest(
+                    name=short_unique_name("job-bad-secret-ref"),
+                    source="integration-test",
+                    spec={},
+                    platform_spec=_platform_spec_with_secret(secret_ref),
+                ),
+            )
+
+        assert "invalid entity reference" in str(exc_info.value)
 
     def test_contributor_runs_jobs_but_cannot_pass_secret_value(self, client: NemoClient):
         """A Contributor can create jobs, and can see a workspace secret, but not take its value into a job."""

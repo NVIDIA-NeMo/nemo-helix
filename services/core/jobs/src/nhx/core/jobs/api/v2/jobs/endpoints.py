@@ -360,14 +360,18 @@ async def require_secret_value_permission(auth_client: AuthClient, job_spec: Hel
 
     A ``from_secret`` variable puts the value in the step's environment, where the creator's code
     can read it. That takes ``secrets.value.read`` in the secret's workspace. ``secrets.read`` alone
-    lets a user reference a secret for the platform to use, not receive it.
+    lets a user reference a secret for the platform to use, not receive it. A reference that cannot be
+    parsed is refused with 422.
     """
-    secret_workspaces = {
-        parse_entity_ref(env_var.from_secret.name, default_workspace=workspace).workspace
-        for step in job_spec.steps
-        for env_var in step.environment or []
-        if env_var.from_secret
-    }
+    try:
+        secret_workspaces = {
+            parse_entity_ref(env_var.from_secret.name, default_workspace=workspace).workspace
+            for step in job_spec.steps
+            for env_var in step.environment or []
+            if env_var.from_secret
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     for secret_workspace in sorted(secret_workspaces):
         if not await auth_client.has_permissions(secret_workspace, ["secrets.value.read"]):
             raise HTTPException(
