@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# CI validates by running: helm template nemo-helix . -f ci/38-envoy-session-auth-callout.yaml
+# A confidential-client deployment turns on the default Envoy's ext_authz callout, which
+# exchanges the browser session cookie for a bearer token.
+
+platformConfig:
+  auth:
+    enabled: true
+    oidc:
+      issuer: https://idp.example.com
+      confidential_client:
+        client_id: studio

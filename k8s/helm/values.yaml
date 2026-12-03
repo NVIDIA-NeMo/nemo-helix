@@ -1431,6 +1431,23 @@ envoyProxy:
     - x-nhx-internal
     - x-nhx-scopes
 
+  # Authenticate API requests at the proxy through the platform's ext-authz callout.
+  # Browser sessions (the confidential OIDC client, or a public client with
+  # server_side_sessions) keep the login in an HttpOnly `nhx_session` cookie, and the API only
+  # reads bearer tokens. The callout turns the cookie into a short-lived bearer token, so without
+  # it every Studio API call reaches the API anonymous and returns 401. Ignored when
+  # envoyProxy.configOverride is set; copy the callout from this chart's default config instead.
+  authCallout:
+    # -- Whether the default Envoy config calls the ext-authz callout for `/apis/` requests.
+    # `auto` turns it on exactly when the platform config enables browser sessions
+    # (`auth.oidc.confidential_client`, or `auth.oidc.public_client.server_side_sessions`).
+    # Set `true` or `false` to force it. When on, requests without a valid session cookie, bearer
+    # token or access key are rejected at the proxy with 401, and the endpoints that must work
+    # before login (discovery, jwks, the login broker, workload token exchange) skip the callout.
+    enabled: auto
+    # -- How long the proxy waits for the callout before failing the request with 503. Fails closed.
+    timeout: 5s
+
   # Number of Envoy proxy replicas
   replicaCount: 2
 
@@ -1569,7 +1586,9 @@ envoyProxy:
   # Example: ["--concurrency", "4"]
   extraArgs: []
 
-  # -- Full Envoy config override. When set, this replaces the chart's default passthrough Envoy config.
+  # -- Full Envoy config override. When set, this replaces the chart's default Envoy config, including the
+  # ext-authz callout from `authCallout`. A deployment that uses browser sessions must keep an equivalent
+  # callout in its override.
   configOverride: ""
 
   # -- Additional volume mounts to add to the Envoy container.
