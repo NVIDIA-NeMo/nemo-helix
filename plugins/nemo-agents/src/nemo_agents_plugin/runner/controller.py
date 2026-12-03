@@ -94,6 +94,7 @@ class AgentDeploymentController(NemoController):
         self._startup_sessions_reconciled = False
         self._startup_session_reconciliation_at: datetime | None = None
         self._interval_seconds: float = 5.0  # default; overwritten in on_startup
+        self._image_cleanup_elapsed_seconds: float = 0.0
 
     # ------------------------------------------------------------------
     # Narrowing properties — raise clearly if accessed before on_startup()
@@ -203,6 +204,28 @@ class AgentDeploymentController(NemoController):
             await self._retry_pending_restart_reconciliations()
         if not self.stop_requested():
             await self._reconcile_expired_sessions()
+        if not self.stop_requested():
+            await self._reconcile_orphan_images()
+
+    async def _reconcile_orphan_images(self) -> None:
+        interval = self.controller_config.image_cleanup_interval_seconds
+        if interval <= 0:
+            return
+        self._image_cleanup_elapsed_seconds += self._interval_seconds
+        if self._image_cleanup_elapsed_seconds < interval:
+            return
+        self._image_cleanup_elapsed_seconds = 0.0
+        # Deferred like the deployments backend itself: it pulls in nemo-deployments.
+        from nemo_agents_plugin.runner.image_cleanup import image_backends, reconcile_orphan_images
+
+        try:
+            backends = await image_backends(self.registry)
+        except Exception:
+            logger.warning("Skipping image cleanup: no deployment backends", exc_info=True)
+            return
+        await reconcile_orphan_images(
+            backends, self.entities, grace_seconds=self.controller_config.image_cleanup_grace_seconds
+        )
 
     async def _reconcile_deployments(self) -> None:
         """Reconcile each deployment with per-entity error isolation."""
