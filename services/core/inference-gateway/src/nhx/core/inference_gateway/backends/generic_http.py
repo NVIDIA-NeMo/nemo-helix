@@ -6,6 +6,7 @@
 import json
 import logging
 import re
+from collections.abc import Mapping
 
 from fastapi import HTTPException, Request
 from fastapi import status as http_status
@@ -28,6 +29,14 @@ _DEFAULT_AUTH_HEADER_FORMAT = "Authorization: Bearer <auth_secret>"
 # Revalidate persisted formats at use time; keep in sync with the models service validator.
 _AUTH_SECRET_PLACEHOLDER_RE = re.compile(r"<auth_secret>|\{\{[ \t]*auth_secret[ \t]*\}\}")
 _AUTH_HEADER_FORBIDDEN_CHARS = frozenset("{}\r\n")
+
+
+def sanitize_error_response(status: int, headers: Mapping[str, str], body: str) -> tuple[str, dict[str, str]]:
+    return body, {key: value for key, value in headers.items() if key.lower() == "retry-after"}
+
+
+def sanitize_exception(exc: Exception) -> Exception:
+    return exc
 
 
 def render_auth_header(secret_value: str, auth_header_format: str | None) -> tuple[str, str]:

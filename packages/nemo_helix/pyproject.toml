@@ -206,6 +206,8 @@ inference-gateway-service = [
   "nemo-helix-plugin",
   "aiohttp[speedups]>=3.14.1",
   "cryptography>=42.0.0",
+  "boto3>=1.43.3,<1.44",
+  "botocore>=1.43.3,<1.44",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.

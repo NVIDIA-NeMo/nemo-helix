@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+from nemo_helix_plugin.models.backends import ModelProviderBackendType
 from nemo_helix_plugin.models.metadata import (
     MAX_DISPLAY_NAME_LENGTH,
     MetadataSourceContext,
@@ -54,6 +55,8 @@ class BedrockMetadataSource(NemoModelMetadataSource):
     name = "bedrock"
 
     def handles(self, provider: ModelProvider) -> bool:
+        if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP:
+            return False
         return control_plane_url(provider.http_config.host_url) is not None
 
     async def fetch(self, target: MetadataTarget, ctx: MetadataSourceContext) -> ModelMetadata | None:

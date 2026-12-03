@@ -6,7 +6,11 @@
 import logging
 from collections.abc import Awaitable, Callable
 
-from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
+from nemo_helix_plugin.models.backends import (
+    GenericHTTPBackendConfig,
+    ModelProviderBackendConfig,
+    ModelProviderBackendType,
+)
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.filter import FilterOperation
 from nhx.common.auth import AuthContext
@@ -74,7 +78,7 @@ def _validate_extra_headers(headers: dict[str, str] | None, field_name: str) -> 
 
 def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
     """Convert an EntityBase ModelProvider to the API schema."""
-    connection = entity.http_config
+    connection = entity.connection_config
     return ModelProvider(
         id=entity.id,
         name=entity.name,
@@ -83,8 +87,10 @@ def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
         description=entity.description,
         backend_type=entity.backend_type,
         backend_config=connection,
-        host_url=connection.host_url,
-        api_key_secret_name=connection.api_key_secret_name,
+        host_url=connection.host_url if isinstance(connection, GenericHTTPBackendConfig) else None,
+        api_key_secret_name=connection.api_key_secret_name
+        if isinstance(connection, GenericHTTPBackendConfig)
+        else None,
         served_models=entity.served_models or [],
         enabled_models=entity.enabled_models,
         status=entity.status,
@@ -95,7 +101,7 @@ def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
         required_extra_headers=entity.required_extra_headers,
         model_deployment_id=entity.model_deployment_id,
         auth_context=entity.auth_context,
-        auth_header_format=connection.auth_header_format,
+        auth_header_format=connection.auth_header_format if isinstance(connection, GenericHTTPBackendConfig) else None,
         calls_back_as_caller=entity.calls_back_as_caller,
         created_at=entity.created_at,
         updated_at=entity.updated_at,
@@ -137,7 +143,7 @@ class ModelProviderService:
             project=request.project,
             description=request.description,
             backend_type=request.backend_type,
-            backend_config=request.http_config,
+            backend_config=request.connection_config,
             enabled_models=request.enabled_models,
             default_extra_body=request.default_extra_body,
             default_extra_headers=request.default_extra_headers,
@@ -223,7 +229,7 @@ class ModelProviderService:
         name: str,
         request: UpsertModelProviderRequest,
         auth_context: AuthContext | None = None,
-        authorize_connection: Callable[[GenericHTTPBackendConfig], Awaitable[None]] | None = None,
+        authorize_connection: Callable[[ModelProviderBackendConfig], Awaitable[None]] | None = None,
     ) -> ModelProvider:
         """Create or update a model provider."""
         logger.debug("Upserting model provider", extra={"workspace": workspace, "provider_name": name})
@@ -242,9 +248,20 @@ class ModelProviderService:
             pass
 
         try:
-            connection = request.resolve_update_connection(existing_entity.http_config if existing_entity else None)
-            _validate_host_url(connection.host_url)
-            _validate_auth_header_format(connection.auth_header_format)
+            connection = request.resolve_update_connection(
+                existing_entity.connection_config if existing_entity else None
+            )
+            if isinstance(connection, GenericHTTPBackendConfig):
+                _validate_host_url(connection.host_url)
+                _validate_auth_header_format(connection.auth_header_format)
+            if request.backend_type != ModelProviderBackendType.GENERIC_HTTP and (
+                request.calls_back_as_caller
+                if request.calls_back_as_caller is not None
+                else existing_entity.calls_back_as_caller
+                if existing_entity
+                else False
+            ):
+                raise ValueError("AWS backends do not support calls_back_as_caller")
         except ValueError as exc:
             raise ModelProviderConnectionError(str(exc)) from exc
         if authorize_connection is not None:
@@ -266,11 +283,16 @@ class ModelProviderService:
             # be re-evaluated by the reconciler from scratch. Reset to CREATED and IGNORE any
             # incoming status (Studio's edit modal re-sends the old status verbatim, which would
             # otherwise re-assert a stale READY on a provider whose key was just rotated).
-            connection_changed = (
-                existing_entity.backend_type != request.backend_type
-                or existing_entity.http_config.api_key_secret_name != connection.api_key_secret_name
-                or existing_entity.http_config.host_url != connection.host_url
-            )
+            previous_connection = existing_entity.connection_config
+            if isinstance(previous_connection, GenericHTTPBackendConfig) and isinstance(
+                connection, GenericHTTPBackendConfig
+            ):
+                connection_changed = (
+                    previous_connection.host_url != connection.host_url
+                    or previous_connection.api_key_secret_name != connection.api_key_secret_name
+                )
+            else:
+                connection_changed = previous_connection != connection
             if connection_changed:
                 status = ModelProviderStatus.CREATED
                 status_message = "Model provider connection changed; re-evaluating"

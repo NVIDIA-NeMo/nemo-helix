@@ -3651,7 +3651,7 @@ nemo inference providers [OPTIONS] COMMAND [ARGS]...
 
 Create a new model provider.
 
-**Required fields:** name and either host_url or backend_config
+**Required fields:** name; generic_http also requires host_url or backend_config.host_url
 
 **Examples:**
 
@@ -3675,7 +3675,7 @@ nemo inference providers create [OPTIONS] [NAME]
 **Options:**
 
 * `--workspace`
-* `--backend-type <CHOICE>`: [possible values: generic_http]
+* `--backend-type <CHOICE>`: [possible values: generic_http, aws_bedrock_runtime]
 * `--backend-config`: Backend connection settings as JSON; replaces legacy connection fields.
 * `--host-url`: Legacy endpoint URL; required unless `--backend-config` is provided
 * `--api-key-secret-name`: Reference to an API key secret stored in the Secrets service. Create the secret first via secrets API, then pass the secret name here.
@@ -3806,7 +3806,7 @@ nemo inference providers get [OPTIONS] NAME
 
 Create or update a model provider.
 
-**Required fields:** host_url or backend_config
+**Required fields:** generic_http requires host_url or backend_config.host_url; AWS derives its endpoint
 
 **Examples:**
 
@@ -3830,7 +3830,7 @@ nemo inference providers update [OPTIONS] NAME
 **Options:**
 
 * `--workspace`
-* `--backend-type <CHOICE>`: [possible values: generic_http]
+* `--backend-type <CHOICE>`: [possible values: generic_http, aws_bedrock_runtime]
 * `--backend-config`: Backend connection settings as JSON; replaces legacy connection fields.
 * `--host-url`: Legacy endpoint URL; required unless `--backend-config` is provided
 * `--api-key-secret-name`: Reference to an API key secret stored in the Secrets service. Create the secret first via secrets API, then pass the secret name here.

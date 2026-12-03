@@ -170,7 +170,7 @@ def create_providers(
 ) -> None:
     """Create a new model provider.
 
-    [bold red]Required fields:[/] name and either host_url or backend_config
+    [bold red]Required fields:[/] name; generic_http also requires host_url or backend_config.host_url
 
     [green]Examples:[/]
     nemo inference providers create <name> --input-file config.json
@@ -220,7 +220,10 @@ def create_providers(
         input_payload["exist_ok"] = exist_ok
     validate_required_fields(
         input_payload,
-        ["name"] if input_payload.get("backend_config") is not None else ["host_url", "name"],
+        ["name"]
+        if input_payload.get("backend_config") is not None
+        or input_payload.get("backend_type") == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+        else ["host_url", "name"],
         "inference providers create",
         {
             "host_url": "The network endpoint URL for the model provider (required)",
@@ -492,7 +495,7 @@ def update_providers(
 ) -> None:
     """Create or update a model provider.
 
-    [bold red]Required fields:[/] host_url or backend_config
+    [bold red]Required fields:[/] generic_http requires host_url or backend_config.host_url; AWS derives its endpoint
 
     [green]Examples:[/]
     nemo inference providers update <name> --input-file config.json
@@ -538,7 +541,10 @@ def update_providers(
         input_payload["status_message"] = status_message
     validate_required_fields(
         input_payload,
-        [] if input_payload.get("backend_config") is not None else ["host_url"],
+        []
+        if input_payload.get("backend_config") is not None
+        or input_payload.get("backend_type") == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+        else ["host_url"],
         "inference providers update",
         {
             "host_url": "The network endpoint URL for the model provider (required)",

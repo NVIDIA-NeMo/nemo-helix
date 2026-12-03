@@ -1526,3 +1526,16 @@ def test_pop_exist_ok_parses_string_booleans(raw: object, expected: bool) -> Non
 
     assert pop_exist_ok(payload) is expected
     assert "exist_ok" not in payload
+
+
+@pytest.mark.parametrize("command,method", [("create", "POST"), ("update", "PUT")])
+def test_bedrock_provider_cli_does_not_require_http_host(command: str, method: str) -> None:
+    recorder = Recorder([httpx.Response(200, json=PROVIDER)])
+    runner, state = make_runner(recorder)
+    result = runner.invoke(
+        app, ["inference", "providers", command, "bedrock", "--backend-type", "aws_bedrock_runtime"], obj=state
+    )
+    assert result.exit_code == 0, result.output
+    assert recorder.last.method == method
+    assert _body(recorder.last)["backend_type"] == "aws_bedrock_runtime"
+    assert "host_url" not in _body(recorder.last)
