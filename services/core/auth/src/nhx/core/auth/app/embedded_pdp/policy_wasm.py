@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 AUTH_PACKAGE_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_POLICY_WASM_PATH = AUTH_PACKAGE_DIR / "assets" / "policy.wasm"
 DEFAULT_BUILD_TIMEOUT_SECONDS = 120
+_DOWNLOAD_LIMIT_VARIABLES = frozenset({"OPA_DOWNLOAD_MAX_TIME", "OPA_DOWNLOAD_RETRY_MAX_TIME"})
 OPA_VERSION = os.environ.get("OPA_VERSION", "v1.8.0")
 OPA_VERSION_NO_V = OPA_VERSION.removeprefix("v")
 
@@ -94,7 +95,9 @@ def _build_policy_wasm(
             f"but the build script was not found at {build_script}." + _offline_build_hint(repo_root, wasm_path)
         )
 
-    build_env = os.environ.copy()
+    # The script's download limits (30 s per attempt, 45 s with retries, per source) fit both sources and `opa build`
+    # in this build's deadline. A raised limit exported for an image build mustn't stretch it: only env_overrides may.
+    build_env = {key: value for key, value in os.environ.items() if key not in _DOWNLOAD_LIMIT_VARIABLES}
     build_env.update(
         {
             "REPO_ROOT": str(repo_root),
