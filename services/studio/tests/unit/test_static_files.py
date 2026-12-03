@@ -228,6 +228,11 @@ class TestRuntimeConfig:
         assets = tmp_path / "assets"
         assets.mkdir()
         (assets / "main.js").write_text("const env = {VITE_PLATFORM_BASE_URL: ''};", encoding="utf-8")
+        # Other HTML in the build output that does not run the app.
+        (tmp_path / "stats.html").write_text("<html><head></head><body>report</body></html>", encoding="utf-8")
+        reports = tmp_path / "reports"
+        reports.mkdir()
+        (reports / "index.html").write_text("<html><head></head><body>nested</body></html>", encoding="utf-8")
         return tmp_path
 
     @pytest.fixture()
@@ -254,6 +259,15 @@ class TestRuntimeConfig:
         response = config_client.get("/studio/assets/main.js")
         assert response.status_code == 200
         assert response.text == (config_dir / "assets" / "main.js").read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        ("path", "file"), [("/studio/stats.html", "stats.html"), ("/studio/reports/", "reports/index.html")]
+    )
+    def test_other_html_is_served_as_built(self, config_client: TestClient, config_dir: Path, path: str, file: str):
+        """Only the app's entry page gets the config; reports like stats.html are not held in memory or altered."""
+        response = config_client.get(path)
+        assert response.status_code == 200
+        assert response.text == (config_dir / file).read_text(encoding="utf-8")
 
     def test_without_runtime_config_html_is_served_as_built(self, client: TestClient):
         assert client.get("/studio/").text == "<html><body>hello</body></html>"
@@ -287,7 +301,21 @@ class TestRenderRuntimeConfig:
         assert html.index(RUNTIME_CONFIG_ELEMENT_ID) < html.index("</HEAD>")
         assert html.count(RUNTIME_CONFIG_ELEMENT_ID) == 1
 
-    def test_prepends_when_there_is_no_head(self):
+    @pytest.mark.parametrize(
+        ("page", "after"),
+        [
+            ("<!doctype html><html lang='en'><head><title>x</title><body></body></html>", "<head>"),
+            ("<!doctype html><html lang='en'><body></body></html>", "<html lang='en'>"),
+            ("<!DOCTYPE html><p>bare</p>", "<!DOCTYPE html>"),
+        ],
+    )
+    def test_without_head_close_keeps_the_doctype_first(self, page: str, after: str):
+        html = inject_runtime_config(page, {"A": "1"})
+        assert html.startswith(page[:15])
+        assert html.index(after) + len(after) == html.index("<script")
+        assert html.replace(render_runtime_config({"A": "1"}), "") == page
+
+    def test_prepends_when_there_is_nothing_to_follow(self):
         html = inject_runtime_config("<p>bare</p>", {"A": "1"})
         assert html.startswith('<script type="application/json"')
         assert html.endswith("<p>bare</p>")

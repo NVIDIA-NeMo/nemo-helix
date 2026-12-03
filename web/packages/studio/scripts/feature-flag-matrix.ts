@@ -86,7 +86,7 @@ function parseStudioDefaults(src: string): Record<string, string> {
  */
 function parseEnvMappings(src: string): Record<string, string> {
   const re =
-    /key="(VITE_FF_\w+)"[\s\S]*?config_path="studio\.feature_flags\.(\w+)"[\s\S]*?default="([^"]*)"/g;
+    /key="(VITE_FF_\w+)"[^)]*?config_path="studio\.feature_flags\.(\w+)"[^)]*?default="([^"]*)"/g;
   const entries = matchAll(re, src, (m) => [snakeToCamel(m[2]), m[3]] as const);
   return Object.fromEntries(entries);
 }
