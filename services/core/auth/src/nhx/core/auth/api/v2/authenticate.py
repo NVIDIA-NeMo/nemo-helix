@@ -569,7 +569,7 @@ async def authenticate_bearer_token_post(
 
 @router.api_route(
     "/ext-authz",
-    methods=["DELETE", "GET", "PATCH", "POST", "PUT", "OPTIONS"],
+    methods=["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "OPTIONS"],
     include_in_schema=False,
 )
 async def ext_authz_bearer_token(
@@ -588,7 +588,7 @@ async def ext_authz_bearer_token(
 
 @router.api_route(
     "/ext-authz/{original_path:path}",
-    methods=["DELETE", "GET", "PATCH", "POST", "PUT", "OPTIONS"],
+    methods=["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "OPTIONS"],
     include_in_schema=False,
 )
 async def ext_authz_bearer_token_prefixed(

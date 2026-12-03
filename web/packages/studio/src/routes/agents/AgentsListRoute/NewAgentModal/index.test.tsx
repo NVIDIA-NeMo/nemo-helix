@@ -361,6 +361,22 @@ describe('NewAgentModal upload tab', () => {
     expect(uploaded).toEqual(['agent.yaml']);
   });
 
+  it('uploads a config file with any name under that name', async () => {
+    const user = userEvent.setup();
+    const { uploaded, created } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickFiles(dialog, [looseFile('agent-mini-swe-agent.yaml', FABRIC_YAML)]);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('calc')).toBeInTheDocument());
+
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(uploaded).toEqual(['agent-mini-swe-agent.yaml']);
+  });
+
   it('shows why an owned name is refused instead of a generic failure', async () => {
     const user = userEvent.setup();
     const { created } = mockHelix({ filesetExists: true, agentExists: true });
@@ -397,7 +413,7 @@ describe('NewAgentModal upload tab', () => {
     await waitFor(() => expect(created).toHaveLength(1));
   });
 
-  it('rejects a directory with no agent.yaml at the top level', async () => {
+  it('rejects a directory with no agent config at the top level', async () => {
     mockHelix();
 
     renderModal();
@@ -405,7 +421,7 @@ describe('NewAgentModal upload tab', () => {
     await openUploadTab(dialog);
     pickDirectory(dialog, [makeFile('calc-agent/mcps/calculator.py', 'print(1)\n')]);
 
-    expect(await within(dialog).findByText(/No agent\.yaml/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/has no agent config/)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
@@ -1186,7 +1202,7 @@ describe('NewAgentModal deploy after create', () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
-    expect(within(dialog).getByRole('checkbox', { name: 'Deploy after creating' })).toBeChecked();
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
     await submit(dialog, user);
 
     await waitFor(() =>
@@ -1217,21 +1233,6 @@ describe('NewAgentModal deploy after create', () => {
 
     release?.();
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
-  });
-
-  it('creates without deploying when the box is cleared', async () => {
-    const user = userEvent.setup();
-    const { created, deployments } = mockHelix();
-
-    renderModal();
-    const dialog = await screen.findByRole('dialog');
-    await pickAgent(dialog);
-    await user.click(within(dialog).getByRole('checkbox', { name: 'Deploy after creating' }));
-    await submit(dialog, user);
-
-    expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
-    expect(created).toHaveLength(1);
-    expect(deployments).toEqual([]);
   });
 
   const serveModeList = (modes: { mode: string; enabled: boolean; requires_image: boolean }[]) =>
@@ -1295,10 +1296,9 @@ describe('NewAgentModal deploy after create', () => {
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
     await waitFor(() =>
-      expect(
-        within(dialog).queryByRole('checkbox', { name: 'Deploy after creating' })
-      ).not.toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
     );
+    expect(within(dialog).queryByRole('combobox', { name: 'Runtime' })).not.toBeInTheDocument();
     await submit(dialog, user);
 
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
@@ -1331,7 +1331,7 @@ describe('NewAgentModal deploy after create', () => {
     await waitFor(() => expect(register).toBeEnabled());
   });
 
-  it('holds Register when the runtimes cannot be read until deploying is unchecked', async () => {
+  it('creates without deploying when the runtimes cannot be read', async () => {
     const user = userEvent.setup();
     server.use(http.get(DEPLOYMENT_MODES_URL, () => HttpResponse.json({}, { status: 403 })));
     const { created, deployments } = mockHelix();
@@ -1339,14 +1339,10 @@ describe('NewAgentModal deploy after create', () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
-    expect(
-      await within(dialog).findByText(/Could not load the available runtimes/)
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText(/created without being deployed/)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled();
 
-    await user.click(within(dialog).getByRole('checkbox', { name: 'Deploy after creating' }));
-    expect(within(dialog).queryByText(/Could not load the available runtimes/)).toBeNull();
     await submit(dialog, user);
 
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
@@ -1371,13 +1367,13 @@ describe('NewAgentModal deploy after create', () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
-    const register = within(dialog).getByRole('button', { name: 'Register' });
     await user.click(await within(dialog).findByRole('button', { name: 'Retry' }));
-    expect(register).toBeDisabled();
 
     failModes = false;
     await user.click(await within(dialog).findByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(register).toBeEnabled());
+    await waitFor(() =>
+      expect(within(dialog).queryByText(/Could not load the available runtimes/)).toBeNull()
+    );
     await submit(dialog, user);
 
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();

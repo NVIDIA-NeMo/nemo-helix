@@ -17,16 +17,18 @@ from nemo_evals.entities import TaskEntity, TaskRevisionEntity
 from nemo_evals.image_builds.models import (
     ImageBuild,
     ImageBuildRequest,
+    ImageBuildSummary,
     TaskImageBuildEntity,
+    TasksetMemberImageBuild,
     build_entity_name,
     build_job_name,
 )
 from nemo_evals.image_builds.planning import parse_task_config
 from nemo_evals.image_builds.runner import TaskImageBuildSpec
 from nemo_evals.jobs.task_image_build import is_job_for, task_image_build_job_request
-from nemo_evals.revisions import get_revision
+from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.task_identity import UnsupportedTaskKindError
-from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
+from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.dependencies import RequestAuthorizer
 from nemo_helix_plugin.entities import EntityClient, ListResponse, PaginationInfo
 from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
@@ -71,6 +73,25 @@ def builder_authorizer(authorize: RequestAuthorizer) -> AuthorizeBuilds:
             ) from e
 
     return authorize_builds
+
+
+#: Raises :class:`ImageBuildForbiddenError` unless the caller may read a task revision's image builds.
+AuthorizeBuildReads = Callable[[str, str, str], Awaitable[None]]
+
+
+def build_read_authorizer(authorize: RequestAuthorizer) -> AuthorizeBuildReads:
+    """Check the caller may list a task revision's image builds, as the per-task route would."""
+
+    async def authorize_build_reads(workspace: str, name: str, revision: str) -> None:
+        ws, task, rev = (quote(part, safe="") for part in (workspace, name, revision))
+        try:
+            await authorize("GET", f"/apis/evals/v2/workspaces/{ws}/tasks/{task}/revisions/{rev}/image-builds")
+        except HTTPException as e:
+            if e.status_code != status.HTTP_403_FORBIDDEN:
+                raise
+            raise ImageBuildForbiddenError(f"You may not read image builds of {workspace}/{name}") from e
+
+    return authorize_build_reads
 
 
 @dataclass(frozen=True)
@@ -241,6 +262,27 @@ class ImageBuildService:
         task_revision = await get_revision(self.entity_client, TaskRevisionEntity, head, revision)
         newest = await self._newest_for(head, task_revision.content_hash, platform)
         return None if newest is None else ImageBuild.from_entity(newest)
+
+    async def member_build(
+        self, workspace: str, name: str, revision: str, authorize_reads: AuthorizeBuildReads
+    ) -> TasksetMemberImageBuild:
+        """A taskset member's newest build for the deployment's default platform, the one a run submit takes."""
+        member = TasksetMemberImageBuild(task=f"{workspace}/{name}", revision=revision)
+        try:
+            await authorize_reads(workspace, name, revision)
+        except ImageBuildForbiddenError:
+            return member.model_copy(update={"unavailable": "forbidden"})
+        try:
+            build = await self.newest_build(workspace, name, revision)
+        except (NemoEntityNotFoundError, RevisionNotFoundError):
+            return member.model_copy(update={"unavailable": "missing"})
+        except PermissionDeniedError:
+            return member.model_copy(update={"unavailable": "forbidden"})
+        if build is None:
+            return member
+        return member.model_copy(
+            update={"build": ImageBuildSummary(id=build.id, status=build.status, error=build.error)}
+        )
 
     async def _newest_for(
         self, head: TaskEntity, revision_digest: str, platform: str | None

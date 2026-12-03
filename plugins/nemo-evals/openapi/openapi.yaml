@@ -3668,6 +3668,99 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/tasksets/{name}/revisions/{revision}/image-builds:
+    get:
+      tags:
+      - Evals Plugin Task Image Build Routes
+      summary: List Taskset Image Builds
+      description: 'List the newest container image build of every member of a taskset
+        revision, one row per member.
+
+
+        Each row holds the member''s newest build for the deployment''s default platform,
+        the build a run submit
+
+        takes, re-read at submit time. When every row is `ready`, a submit that follows
+        finds every task''s images
+
+        built unless a build has since been deleted or replaced by a newer attempt,
+        such as a rebuild someone else
+
+        requested, which sends that member back to `pending`. Submit still applies
+        its other checks, such as the
+
+        sandbox profile''s resource limits. A row whose `unavailable` is null and
+        that showed a build but now shows none, or an older attempt,
+
+        means that build was deleted.
+
+
+        A member whose builds the caller may not read is marked `forbidden`, and one
+        whose task or task revision
+
+        no longer exists is marked `missing`; neither fails the request.'
+      operationId: list_taskset_image_builds_apis_evals_v2_workspaces__workspace__tasksets__name__revisions__revision__image_builds_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-\.]+$
+          title: Name
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-\.]+$
+          description: Revision digest or tag.
+          title: Revision
+        description: Revision digest or tag.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 100
+          title: Page Size
+        description: Page size.
+      responses:
+        '200':
+          description: The newest image build of each member, in taskset order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TasksetMemberImageBuildsPage'
+        '404':
+          description: Taskset or revision not found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/evals/v2/workspaces/{workspace}/tasksets/{name}/tags/{tag}:
     put:
       tags:
@@ -3852,6 +3945,93 @@ components:
       type: object
       title: AgentEvalMetricOutputCoverage
       description: Coverage counts for one metric output across scored trials.
+    AgentEvalOutputSpec:
+      properties:
+        target:
+          anyOf:
+          - $ref: '#/components/schemas/ModelTarget'
+          - $ref: '#/components/schemas/AgentTarget'
+          - $ref: '#/components/schemas/FabricRunnerTarget'
+          - $ref: '#/components/schemas/GymRunnerTarget'
+          - $ref: '#/components/schemas/HarborRunnerTarget'
+          title: Target
+          description: 'What generates trials online: a Model or Agent endpoint, or
+            an agent runner (e.g. a Fabric harness). Endpoint targets carry their
+            own request config (prompt template / inference params). Mutually exclusive
+            with `trials`.'
+        trials:
+          title: Trials
+          description: Precomputed trials to score directly (offline eval), instead
+            of generating them from a `target`. Mutually exclusive with `target`.
+          items:
+            $ref: '#/components/schemas/AgentEvalTrial'
+          type: array
+        max_concurrent_tasks:
+          type: integer
+          minimum: 1.0
+          title: Max Concurrent Tasks
+          description: 'Concurrency for this evaluation''s SDK work. Harbor and Gym:
+            concurrent scoring calls only (trials are bounded by the runner). Other
+            runners: concurrent trials and scoring calls. For model and agent targets,
+            target.params.parallelism bounds concurrent inference requests during
+            trial generation. On Kubernetes runs it applies per task Job; the task-Job
+            cap is execution.max_concurrent_task_jobs.'
+          default: 4
+        fail_fast:
+          type: boolean
+          title: Fail Fast
+          description: Fail on the first metric error instead of recording an errored
+            score. On Kubernetes runs it fails that task's Job.
+          default: false
+        labels:
+          additionalProperties:
+            type: string
+          type: object
+          title: Labels
+          description: Caller-supplied tags recorded on the run's metadata (e.g. benchmark,
+            mode, backend).
+        result_ignore_patterns:
+          items:
+            type: string
+            minLength: 1
+          type: array
+          title: Result Ignore Patterns
+          description: Files to leave out of the saved result bundle. `*.ext` and
+            `name` match files at any depth, `name/` matches directories with that
+            name at any depth (folder globs allowed), and `dir/sub/` matches that
+            directory at the bundle root, with each folder name a glob such as `sub*`.
+            Omit to keep every file.
+        publication:
+          allOf:
+          - $ref: '#/components/schemas/PublicationSpec'
+          description: Where the completed run publishes its results, beyond its own
+            result bundle. Omit to publish nowhere.
+        tasks:
+          title: Tasks
+          description: Resolved task snapshots in execution order. Only archive materialization
+            remains on the worker.
+          items:
+            $ref: '#/components/schemas/ResolvedTask'
+          type: array
+          minItems: 1
+        task_count:
+          title: Task Count
+          description: Number of tasks the job runs, set when `tasks` is omitted because
+            the job keeps its tasks outside its record.
+          type: integer
+          minimum: 1.0
+        frozen_tasks:
+          allOf:
+          - $ref: '#/components/schemas/FrozenTasksRef'
+          description: The file that holds the job's tasks and trials, set when the
+            job keeps them outside its record. Helix deletes it once the job succeeds.
+      type: object
+      title: AgentEvalOutputSpec
+      description: 'An agent evaluation as its job stores and returns it.
+
+
+        It holds the resolved tasks, or, for a job that keeps them in a file, their
+        count and that file.'
     AgentEvalResult:
       properties:
         id:
@@ -3975,110 +4155,27 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
       title: AgentEvalResultsPage
-    AgentEvalSpec:
-      oneOf:
-      - properties:
-          target:
-            not:
-              type: 'null'
-        required:
-        - target
-      - properties:
-          trials:
-            not:
-              type: 'null'
-        required:
-        - trials
-      properties:
-        target:
-          anyOf:
-          - $ref: '#/components/schemas/ModelTarget'
-          - $ref: '#/components/schemas/AgentTarget'
-          - $ref: '#/components/schemas/FabricRunnerTarget'
-          - $ref: '#/components/schemas/GymRunnerTarget'
-          - $ref: '#/components/schemas/HarborRunnerTarget'
-          title: Target
-          description: 'What generates trials online: a Model or Agent endpoint, or
-            an agent runner (e.g. a Fabric harness). Endpoint targets carry their
-            own request config (prompt template / inference params). Mutually exclusive
-            with `trials`.'
-        trials:
-          title: Trials
-          description: Precomputed trials to score directly (offline eval), instead
-            of generating them from a `target`. Mutually exclusive with `target`.
-          items:
-            $ref: '#/components/schemas/AgentEvalTrial'
-          type: array
-        max_concurrent_tasks:
-          type: integer
-          minimum: 1.0
-          title: Max Concurrent Tasks
-          description: 'Concurrency for this evaluation''s SDK work. Harbor and Gym:
-            concurrent scoring calls only (trials are bounded by the runner). Other
-            runners: concurrent trials and scoring calls. For model and agent targets,
-            target.params.parallelism bounds concurrent inference requests during
-            trial generation. On Kubernetes runs it applies per task Job; the task-Job
-            cap is execution.max_concurrent_task_jobs.'
-          default: 4
-        fail_fast:
-          type: boolean
-          title: Fail Fast
-          description: Fail on the first metric error instead of recording an errored
-            score. On Kubernetes runs it fails that task's Job.
-          default: false
-        labels:
-          additionalProperties:
-            type: string
-          type: object
-          title: Labels
-          description: Caller-supplied tags recorded on the run's metadata (e.g. benchmark,
-            mode, backend).
-        result_ignore_patterns:
-          items:
-            type: string
-            minLength: 1
-          type: array
-          title: Result Ignore Patterns
-          description: Files to leave out of the saved result bundle. `*.ext` and
-            `name` match files at any depth, `name/` matches directories with that
-            name at any depth (folder globs allowed), and `dir/sub/` matches that
-            directory at the bundle root, with each folder name a glob such as `sub*`.
-            Omit to keep every file.
-        publication:
-          allOf:
-          - $ref: '#/components/schemas/PublicationSpec'
-          description: Where the completed run publishes its results, beyond its own
-            result bundle. Omit to publish nowhere.
-        tasks:
-          items:
-            $ref: '#/components/schemas/ResolvedTask'
-          type: array
-          minItems: 1
-          title: Tasks
-          description: Resolved task snapshots in execution order. Only archive materialization
-            remains on the worker.
-      additionalProperties: false
-      type: object
-      required:
-      - tasks
-      title: AgentEvalSpec
-      description: Canonical evaluation containing self-contained, resolved task snapshots.
     AgentEvalTaskInput:
       properties:
         id:
@@ -4216,7 +4313,7 @@ components:
           type: string
           format: date-time
         spec:
-          $ref: '#/components/schemas/AgentEvalSpec'
+          $ref: '#/components/schemas/AgentEvalOutputSpec'
         status:
           $ref: '#/components/schemas/HelixJobStatus'
         status_details:
@@ -4260,7 +4357,7 @@ components:
           type: integer
           title: Seq
         spec:
-          $ref: '#/components/schemas/AgentEvalSpec'
+          $ref: '#/components/schemas/AgentEvalOutputSpec'
         status:
           $ref: '#/components/schemas/HelixJobStatus'
         status_details:
@@ -4303,18 +4400,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4414,18 +4516,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5232,18 +5339,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5343,18 +5455,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5487,18 +5604,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5866,6 +5988,25 @@ components:
       title: FilesetTaskSource
       description: A Gym jsonl dataset file in a FileSet, converted into tasks at
         submission, optionally published first.
+    FrozenTasksRef:
+      properties:
+        ref:
+          type: string
+          minLength: 1
+          title: Ref
+          description: The file, as `<workspace>/<fileset>#tasks.json`.
+        digest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Digest
+          description: SHA-256 of the file's exact bytes, in hex.
+      type: object
+      required:
+      - ref
+      - digest
+      title: FrozenTasksRef
+      description: The file a job keeps its resolved tasks and trials in, and the
+        SHA-256 of its exact bytes.
     GenericAgent:
       properties:
         url:
@@ -6906,6 +7047,34 @@ components:
       type: object
       title: ImageBuildRequest
       description: Options for an image build of one task revision.
+    ImageBuildSummary:
+      properties:
+        id:
+          type: string
+          pattern: ^[1-9][0-9]*$
+          title: Id
+          description: The build's attempt number for its task revision.
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - ready
+          - failed
+          title: Status
+        error:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Error
+      type: object
+      required:
+      - id
+      - status
+      - error
+      title: ImageBuildSummary
+      description: The attempt number, status and error of one container image build,
+        without its per-image details.
     ImageBuildsPage:
       properties:
         data:
@@ -6914,18 +7083,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -7594,18 +7768,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -8542,18 +8721,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -8653,18 +8837,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -8745,18 +8934,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -9314,18 +9508,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -9515,6 +9714,75 @@ components:
       description: "Create/replace body for a stored taskset (the name comes from\
         \ the path).\n\nThe authorable subset of :class:`Taskset` \u2014 minus server-owned\
         \ fields (id, name, workspace,\ntimestamps)."
+    TasksetMemberImageBuild:
+      properties:
+        task:
+          type: string
+          pattern: ^[\w\-\.]+/[\w\-\.]+$
+          title: Task
+          description: '`<workspace>/<name>` of the member task.'
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          pattern: ^[0-9a-f]{64}$
+          title: Revision
+          description: Content digest of the member's task revision.
+        build:
+          oneOf:
+          - $ref: '#/components/schemas/ImageBuildSummary'
+          - type: 'null'
+          description: The member's newest build, the one a run submit takes. None
+            when the member has none, or when `unavailable` says why it can't be read.
+        unavailable:
+          oneOf:
+          - type: string
+            enum:
+            - forbidden
+            - missing
+          - type: 'null'
+          title: Unavailable
+          description: 'Why the member''s builds can''t be read: `forbidden`, the
+            caller may not read image builds in the member''s workspace; `missing`,
+            the member''s task or task revision no longer exists.'
+      type: object
+      required:
+      - task
+      - revision
+      - build
+      - unavailable
+      title: TasksetMemberImageBuild
+      description: The newest image build of one taskset member, for the deployment's
+        default platform.
+    TasksetMemberImageBuildsPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/TasksetMemberImageBuild'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: TasksetMemberImageBuildsPage
     TasksetRef:
       type: string
       pattern: ^[\w\-.]+(/[\w\-.]+)?(#[\w\-.]+)?$
@@ -9829,18 +10097,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -10074,18 +10347,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -10109,18 +10387,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
