@@ -103,16 +103,21 @@ files.
 
 ### Exclude Local Files
 
-For Fabric agents, `register` and `redeploy` skip files named `.env`, `.fabric/` run records in
-the configured workspace and artifacts directories, and the Deep Agents directory `.nemo-deepagents/`.
+For Fabric agents, `register` and `redeploy` skip these files and directories by default.
 
-Put Git-style patterns in `.helixignore` beside `agent.yaml`. This example keeps local datasets
-out of the upload and uses `!` to include the product catalog the agent needs.
+- Files named `.env` and configured local Relay traces
+- `.fabric/` run records in the workspace and artifacts directories
+- `.nemo-deepagents/`, `conversation_history/`, and `large_tool_results/` at the workspace root, regardless of harness
+
+The CLI reads Git-style rules only from the `.helixignore` beside `agent.yaml`.
+Use `!` to include a file, even one excluded by default.
 
 ```text
 /data/*
 !/data/product-catalog.csv
 ```
+
+The CLI warns and skips non-UTF-8 files. Any symlink stops the upload, even in an ignored directory.
 
 ### Default Model
 
