@@ -3,6 +3,7 @@
 
 import type { DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
 import {
+  AGENT_CONTAINER_DEPLOYMENTS_ENABLED,
   AGENT_OPTIMIZATIONS_ENABLED,
   INTAKE_ENABLED,
   OPTIMIZER_ENABLED,
@@ -18,6 +19,7 @@ const DETAIL_TABS = [
   'insights',
   'optimizations',
   'deployments',
+  'images',
   'logs',
 ] as const;
 
@@ -31,6 +33,7 @@ const TAB_LABELS: Record<AgentDetailTab, string> = {
   insights: 'Insights',
   optimizations: 'Optimizations',
   deployments: 'Deployment',
+  images: 'Images',
   logs: 'Logs',
 };
 
@@ -38,6 +41,7 @@ const TAB_ENABLED: Partial<Record<AgentDetailTab, boolean>> = {
   traces: INTAKE_ENABLED,
   insights: OPTIMIZER_ENABLED,
   optimizations: AGENT_OPTIMIZATIONS_ENABLED,
+  images: AGENT_CONTAINER_DEPLOYMENTS_ENABLED,
 };
 
 export const AGENT_DETAIL_TABS: DetailPageTab<AgentDetailTab>[] = DETAIL_TABS.filter(
