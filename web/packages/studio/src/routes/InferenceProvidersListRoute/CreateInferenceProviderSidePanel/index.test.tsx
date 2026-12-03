@@ -11,6 +11,7 @@
  */
 
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { bedrockProvider, httpProvider } from '@studio/mocks/modelProviders';
 import { server } from '@studio/mocks/node';
 import { CreateInferenceProviderSidePanel } from '@studio/routes/InferenceProvidersListRoute/CreateInferenceProviderSidePanel';
 import { render } from '@studio/tests/util/render';
@@ -243,6 +244,7 @@ describe('CreateInferenceProviderSidePanel', () => {
           workspace: 'test-workspace',
           data: {
             name: 'myprovider',
+            backend_type: 'generic_http',
             host_url: 'https://api.example.com/v1',
             api_key_secret_name: undefined,
           },
@@ -284,6 +286,7 @@ describe('CreateInferenceProviderSidePanel', () => {
       await waitFor(() => {
         expect(createRequests[0].data).toEqual({
           name: 'build',
+          backend_type: 'generic_http',
           host_url: 'https://integrate.api.nvidia.com/v1',
           api_key_secret_name: undefined,
         });
@@ -362,6 +365,46 @@ describe('CreateInferenceProviderSidePanel', () => {
   });
 
   describe('Preset disabled when already added', () => {
+    it.each([
+      ['legacy', { host_url: 'https://integrate.api.nvidia.com/v1/' }],
+      [
+        'nested',
+        {
+          host_url: null,
+          backend_type: 'generic_http',
+          backend_config: { host_url: 'https://integrate.api.nvidia.com/v1/' },
+        },
+      ],
+    ] as const)(
+      'disables a preset matching a %s HTTP URL alongside non-HTTP records',
+      async (_representation, connection) => {
+        const user = userEvent.setup();
+        server.use(
+          http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/providers`, () =>
+            HttpResponse.json({
+              data: [
+                httpProvider({ name: 'renamed-build', ...connection }),
+                bedrockProvider({ backend_type: 'aws_bedrock_runtime' }),
+                bedrockProvider({ name: 'mantle', backend_type: 'aws_bedrock_mantle' }),
+              ],
+              pagination: {
+                page: 1,
+                page_size: 100,
+                current_page_size: 3,
+                total_pages: 1,
+                total_results: 3,
+              },
+            })
+          )
+        );
+        render(<CreateInferenceProviderSidePanel {...defaultProps} />);
+        const submit = await screen.findByRole('button', { name: 'Add Provider' });
+        await waitFor(() => expect(submit).toBeEnabled());
+        await openModelProviderSelect(user);
+        expect(screen.getByRole('option', { name: /^nvidia build$/i })).toBeDisabled();
+      }
+    );
+
     it('disables NVIDIA Build option when build provider exists', async () => {
       const user = userEvent.setup();
       server.use(

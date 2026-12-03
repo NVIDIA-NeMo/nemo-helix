@@ -15,6 +15,7 @@ import type {
 import { Engine } from '@nemo/sdk/generated/platform/schema/Engine';
 import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
 import { useGetVirtualModel } from '@nemo/sdk/generated/platform/virtual-models';
+import { bedrockProvider, httpProvider } from '@studio/mocks/modelProviders';
 import { useDeleteDeploymentAndConfig } from '@studio/routes/DeploymentsListRoute/useDeleteDeploymentAndConfig';
 import { ServedView } from '@studio/routes/ModelDetailRoute/DeploymentTab/ServedView';
 import { render, screen } from '@studio/tests/util/render';
@@ -96,6 +97,43 @@ describe('ServedView', () => {
     expect(screen.getByText('content-safety')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /undeploy/i })).not.toBeInTheDocument();
   });
+
+  it('shows the nested HTTP endpoint and keeps the copy action', () => {
+    vi.mocked(useModelsGetProvider).mockReturnValue(
+      query(
+        httpProvider({
+          host_url: null,
+          backend_type: 'generic_http',
+          backend_config: { host_url: 'https://nested.example/v1' },
+        })
+      )
+    );
+    render(<ServedView model={model} adapter={null} providerRef="ws/my-provider" />);
+
+    expect(screen.getByText('https://nested.example/v1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy endpoint' })).toBeInTheDocument();
+  });
+
+  it.each(['aws_bedrock_runtime', 'aws_bedrock_mantle'] as const)(
+    'omits the HTTP endpoint card for %s',
+    (backend_type) => {
+      vi.mocked(useModelsGetProvider).mockReturnValue(
+        query(
+          bedrockProvider({
+            backend_type,
+            backend_config: { region: 'us-east-1', endpoint_url: 'https://private.example' },
+          })
+        )
+      );
+      render(<ServedView model={model} adapter={null} providerRef="ws/bedrock" />);
+
+      expect(screen.getByText('bedrock')).toBeInTheDocument();
+      expect(screen.queryByText('Endpoint')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Copy endpoint' })).not.toBeInTheDocument();
+      expect(screen.queryByText('https://private.example')).not.toBeInTheDocument();
+      expect(screen.queryByText('us-east-1')).not.toBeInTheDocument();
+    }
+  );
 
   it('marks which adapters the deployment has loaded, leading with the current one', () => {
     render(

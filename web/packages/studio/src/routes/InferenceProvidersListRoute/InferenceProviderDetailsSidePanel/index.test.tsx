@@ -12,6 +12,7 @@
 
 import type { ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
+import { bedrockProvider } from '@studio/mocks/modelProviders';
 import { InferenceProviderDetailsSidePanel } from '@studio/routes/InferenceProvidersListRoute/InferenceProviderDetailsSidePanel';
 import { render, screen } from '@studio/tests/util/render';
 
@@ -62,6 +63,26 @@ describe('InferenceProviderDetailsSidePanel', () => {
     expect(screen.getByText('my-secret')).toBeInTheDocument();
   });
 
+  it('renders nested connection settings without populated legacy fields', async () => {
+    render(
+      <InferenceProviderDetailsSidePanel
+        open
+        onClose={mockOnClose}
+        provider={baseProvider({
+          host_url: undefined,
+          backend_type: 'generic_http',
+          backend_config: {
+            host_url: 'https://nested.example/v1',
+            api_key_secret_name: 'nested-secret',
+          },
+        })}
+      />
+    );
+    await screen.findByRole('dialog');
+    expect(screen.getByText('https://nested.example/v1')).toBeInTheDocument();
+    expect(screen.getByText('nested-secret')).toBeInTheDocument();
+  });
+
   it('renders status message in a banner when status_message is present', async () => {
     render(
       <InferenceProviderDetailsSidePanel
@@ -102,3 +123,26 @@ describe('InferenceProviderDetailsSidePanel', () => {
     expect(screen.getByText('gpt-oss-120b', { exact: false })).toBeInTheDocument();
   });
 });
+
+it.each(['aws_bedrock_runtime', 'aws_bedrock_mantle'] as const)(
+  'uses the existing empty host placeholder for %s',
+  async (backend_type) => {
+    render(
+      <InferenceProviderDetailsSidePanel
+        open
+        onClose={mockOnClose}
+        provider={bedrockProvider({
+          backend_type,
+          backend_config: { region: 'us-east-1', endpoint_url: 'https://private.example' },
+        })}
+      />
+    );
+    await screen.findByRole('dialog');
+    const hostRow = screen.getByText('Host URL').parentElement;
+    expect(hostRow).toHaveTextContent('—');
+    expect(screen.queryByText('https://private.example')).not.toBeInTheDocument();
+    expect(screen.queryByText('us-east-1')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Manage AWS/)).not.toBeInTheDocument();
+    expect(screen.queryByText('API key secret')).not.toBeInTheDocument();
+  }
+);
