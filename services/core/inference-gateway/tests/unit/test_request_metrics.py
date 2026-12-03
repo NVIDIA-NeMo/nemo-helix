@@ -289,6 +289,62 @@ async def test_provider_passthrough_only_observes_readable_sse(
     observed_metrics.assert_request("openai_responses", True, outcome, first_output_s)
 
 
+@pytest.mark.parametrize(
+    "frame_end",
+    [pytest.param(b"\r\n\r\n", id="crlf"), pytest.param(b"\n\r\n", id="mixed")],
+)
+async def test_provider_passthrough_observes_fragmented_sse_frames(observed_metrics, frame_end):
+    output_lines = [b"event: response.output_text.delta", b'data: {"delta":"first"}']
+    completed = b"event: response.completed\r\ndata: {}\r\n\r\n"
+
+    async def upstream():
+        observed_metrics.clock.return_value = 101.0
+        yield output_lines[0] + b"\r"
+        yield b"\n" + output_lines[1][:8]
+        yield output_lines[1][8:]
+        observed_metrics.clock.return_value = 102.0
+        for byte in frame_end:
+            yield bytes([byte])
+        observed_metrics.clock.return_value = 103.0
+        yield memoryview(completed)
+
+    response = StreamingResponse(upstream(), media_type="text/event-stream")
+    transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        result = await client.get(f"{WORKSPACE_PATH}/provider/private-provider/-/v1/responses/private-response")
+
+    assert result.status_code == 200
+    assert result.content == b"\r\n".join(output_lines) + frame_end + completed
+    observed_metrics.assert_request("openai_responses", True, "success", first_output_s=2.0)
+
+
+@pytest.mark.parametrize(("extra_bytes", "first_output"), [(0, 1.0), (1, None)], ids=["at-limit", "over-limit"])
+async def test_provider_passthrough_observes_error_after_fragmented_sse_at_size_limit(
+    observed_metrics, extra_bytes, first_output
+):
+    prefix = b'event: response.output_text.delta\r\ndata: {"delta":"'
+    frame = prefix + b"x" * (256 * 1024 - len(prefix) - 2 + extra_bytes) + b'"}'
+    error = b'event: error\r\ndata: {"message":"provider failed"}\r\n\r\n'
+
+    async def upstream():
+        observed_metrics.clock.return_value = 101.0
+        for start in range(0, len(frame), 4096):
+            yield frame[start : start + 4096]
+        yield b"\r\n"
+        yield b"\r"
+        observed_metrics.clock.return_value = 102.0
+        yield b"\n" + error
+
+    response = StreamingResponse(upstream(), media_type="text/event-stream")
+    transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        result = await client.get(f"{WORKSPACE_PATH}/provider/private-provider/-/v1/responses/private-response")
+
+    assert result.status_code == 200
+    assert result.content == frame + b"\r\n\r\n" + error
+    observed_metrics.assert_request("openai_responses", True, "stream_error", first_output)
+
+
 async def test_provider_passthrough_does_not_count_raw_done_as_completion(observed_metrics):
     response = Response(b"data: [DONE]\n\n", media_type="text/event-stream")
     transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))

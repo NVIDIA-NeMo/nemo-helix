@@ -25,7 +25,8 @@ _PROTOCOLS = {
     "messages": "anthropic_messages",
 }
 _OPENAI_CHOICE_PROTOCOLS = {"openai_chat", "openai_completions"}
-_SSE_BOUNDARY = re.compile(rb"(?>\r\n|\r|\n){2}")
+# The possessive optional LF keeps CRLF together as a single newline.
+_SSE_BOUNDARY = re.compile(rb"(?:\n|\r\n?+)(?:\n|\r\n?)")
 # Bound how much response data telemetry holds or parses. An oversized frame is
 # skipped, and later frames can still supply output or termination evidence.
 _MAX_OBSERVED_BODY_BYTES = 256 * 1024
@@ -42,14 +43,30 @@ def _json_object(data: bytes | bytearray) -> dict[str, Any]:
 
 class _SSEFrames:
     def __init__(self) -> None:
-        self._pending = b""
+        self._pending: bytes | bytearray | None = None
         self._discarding = False
+        self._skip_lf = False
         self.skipped_frame = False
 
-    def feed(self, body: bytes) -> Iterator[tuple[str, dict[str, Any]]]:
-        data = self._pending + body
-        start = 0
-        for boundary in _SSE_BOUNDARY.finditer(data):
+    def feed(self, body: bytes | memoryview) -> Iterator[tuple[str, dict[str, Any]]]:
+        if not body:
+            return
+
+        data: bytes | bytearray
+        pending = self._pending
+        if pending is None:
+            data = body if isinstance(body, bytes) else bytes(body)
+            start = search_from = 1 if self._skip_lf and data.startswith(b"\n") else 0
+        else:
+            # Only one newline (at most CRLF) can precede a split boundary.
+            start = 0
+            search_from = max(0, len(pending) - 2)
+            if isinstance(pending, bytes):
+                pending = bytearray(pending)
+            pending.extend(body)
+            data = pending
+
+        for boundary in _SSE_BOUNDARY.finditer(data, search_from):
             if not self._discarding and boundary.start() - start <= _MAX_OBSERVED_BODY_BYTES:
                 event = b""
                 fields = []
@@ -65,11 +82,25 @@ class _SSEFrames:
                 self.skipped_frame = True
             self._discarding = False
             start = boundary.end()
-        if len(data) - start > _MAX_OBSERVED_BODY_BYTES:
-            self._discarding = True
+
+        remaining = len(data) - start
+        # A trailing CR may be the second newline even if its LF arrives later.
+        self._skip_lf = remaining == 0 and data.endswith(b"\r")
+        if remaining > _MAX_OBSERVED_BODY_BYTES:
+            newline_prefix = 2 if data.endswith(b"\r\n") else int(data.endswith((b"\n", b"\r")))
+            self._discarding |= remaining - newline_prefix > _MAX_OBSERVED_BODY_BYTES
+        if self._discarding:
             self.skipped_frame = True
-        # Preserve enough of a discarded frame to recognize a split delimiter.
-        self._pending = data[max(start, len(data) - 3) :] if self._discarding else data[start:]
+            start = max(start, len(data) - 2)
+
+        if remaining == 0:
+            self._pending = None
+        elif isinstance(data, bytearray):
+            if start:
+                del data[:start]
+            self._pending = data
+        else:
+            self._pending = data[start:]
 
 
 def _has_text(value: Any) -> bool:
