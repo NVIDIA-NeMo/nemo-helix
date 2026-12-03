@@ -50,7 +50,7 @@ from nemo_agents_plugin.telemetry.intake_export import (
     supports_intake_atif_export,
 )
 from nemo_agents_plugin.utils import get_base_url, get_internal_base_url
-from nemo_deployments_plugin.backends.base import LogResult
+from nemo_deployments_plugin.backends.base import DeploymentBackend, LogResult
 from nemo_deployments_plugin.backends.docker.config import DockerExecutorConfig
 from nemo_deployments_plugin.backends.labels import DEFAULT_RESOURCE_SCOPE
 from nemo_deployments_plugin.backends.openshell.config import OpenShellExecutorConfig
@@ -758,6 +758,9 @@ class DeploymentsRunnerBackend(RunnerBackend):
                     self._executor_registry_task = None
         assert self._executor_registry is not None
         return self._executor_registry
+
+    async def deployment_backends(self) -> list[DeploymentBackend]:
+        return (await self._registry()).all_backends()
 
     async def create_deployment(
         self,

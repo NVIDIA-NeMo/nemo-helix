@@ -420,3 +420,40 @@ class TestReconcileOne:
         assert dep.status == "failed"
         assert "timed out" in dep.error.lower()
         ctrl.entities.update.assert_awaited()
+
+
+class TestImageCleanupGate:
+    @pytest.fixture
+    def sweep(self, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+        sweep = AsyncMock()
+        monkeypatch.setattr("nemo_agents_plugin.runner.image_cleanup.reconcile_orphan_images", sweep)
+        monkeypatch.setattr("nemo_agents_plugin.runner.image_cleanup.image_backends", AsyncMock(return_value=[]))
+        return sweep
+
+    def _controller(self, interval: int) -> Any:
+        ctrl = _make_controller(interval_seconds=100)
+        ctrl._controller_config.image_cleanup_interval_seconds = interval
+        ctrl.list_objects = AsyncMock(return_value=[])
+        ctrl._startup_sessions_reconciled = True
+        ctrl._reconcile_expired_sessions = AsyncMock()
+        ctrl.stop_requested = MagicMock(return_value=False)
+        return ctrl
+
+    async def test_runs_once_the_interval_elapses(self, sweep: AsyncMock) -> None:
+        ctrl = self._controller(interval=300)
+
+        for _ in range(2):
+            await ctrl.reconcile()
+        sweep.assert_not_awaited()
+        await ctrl.reconcile()
+
+        sweep.assert_awaited_once()
+        assert ctrl._image_cleanup_elapsed_seconds == 0.0
+
+    async def test_zero_interval_disables_it(self, sweep: AsyncMock) -> None:
+        ctrl = self._controller(interval=0)
+
+        for _ in range(5):
+            await ctrl.reconcile()
+
+        sweep.assert_not_awaited()
