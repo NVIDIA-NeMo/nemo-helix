@@ -19,6 +19,7 @@ import {
   getListExperimentsQueryKey,
   useCreateExperiment,
 } from '@nemo/sdk/generated/platform/experiments';
+import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
 import { FormField, Stack, TextInput } from '@nvidia/foundations-react-core';
 import { queryClient } from '@studio/api/queryClient';
 import {
@@ -37,12 +38,14 @@ import { useController, useForm, type SubmitHandler } from 'react-hook-form';
 
 export interface ExperimentCreateModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   workspace: string;
+  onCreated?: (experiment: ExperimentResponse) => void;
 }
 
 export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
   open,
   onClose,
   workspace,
+  onCreated,
 }) => {
   const {
     reset,
@@ -82,10 +85,11 @@ export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
 
   const onSubmit: SubmitHandler<ExperimentCreateFormFields> = async (data) => {
     try {
-      await createExperiment({
+      const experiment = await createExperiment({
         workspace,
         data: { name: data.name, ...experimentSettingsPayload(data) },
       });
+      onCreated?.(experiment);
       resetAndClose();
     } catch (error) {
       const errorDetail =

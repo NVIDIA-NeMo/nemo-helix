@@ -197,26 +197,22 @@ describe('AgentEvaluationWizard', () => {
     vi.mocked(evaluationConfigError).mockResolvedValue(null);
   });
 
-  it('starts by asking how to begin, and routes to the experiment form for a new experiment', async () => {
+  it('starts by asking how to begin, and goes straight to the dataset for a new evaluation', async () => {
     mockLists();
     const user = userEvent.setup();
     renderWizard();
 
     expect(await screen.findByText('How do you want to start?')).toBeInTheDocument();
     // Neither path's fields are on screen until the choice is made.
-    expect(screen.queryByLabelText('Name')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Dataset file ref')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('radio', { name: /Create a new experiment/ }));
+    await user.click(screen.getByRole('radio', { name: /Start a new evaluation/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
-    // The experiment step is the Experiments page's own form: name plus every setting.
-    expect(await screen.findByLabelText('Name')).toBeInTheDocument();
-    expect(screen.getByLabelText('Description (Optional)')).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: /evaluate over time/i })).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: /favorite/i })).toBeInTheDocument();
+    expect(await screen.findByLabelText('Dataset file ref')).toBeInTheDocument();
   });
 
-  it("does not carry the re-run path's derived name onto a new experiment", async () => {
+  it("does not carry the re-run path's derived name onto a new evaluation", async () => {
     mockLists();
     const user = userEvent.setup();
     renderWizard();
@@ -232,11 +228,7 @@ describe('AgentEvaluationWizard', () => {
     await waitFor(() => expect(seeded).toHaveValue('nemotron-super-3-temp-point5'));
 
     await user.click(screen.getByRole('button', { name: 'Back' }));
-    await user.click(await screen.findByRole('radio', { name: /Create a new experiment/ }));
-    await user.click(screen.getByRole('button', { name: 'Next' }));
-
-    await user.type(await screen.findByLabelText('Name'), 'model-update-tests');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    await user.click(await screen.findByRole('radio', { name: /Start a new evaluation/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     await user.click(await screen.findByLabelText('Dataset file ref'));
@@ -252,10 +244,10 @@ describe('AgentEvaluationWizard', () => {
     );
     await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await screen.findByLabelText('Evaluation Name');
-
     // A borrowed name would say this run is a repeat of some other experiment's run.
-    expect(screen.getByLabelText<HTMLInputElement>('Evaluation Name')).toHaveValue('');
+    expect(
+      await screen.findByLabelText<HTMLInputElement>('Evaluation Name (Optional)')
+    ).toHaveValue('');
   });
 
   it('offers a parallel-requests setting that defaults to 1', async () => {
@@ -263,28 +255,10 @@ describe('AgentEvaluationWizard', () => {
     const user = userEvent.setup();
     renderWizard();
 
-    await user.click(await screen.findByRole('radio', { name: /Create a new experiment/ }));
-    await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.type(await screen.findByLabelText('Name'), 'model-update-tests');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    await user.click(await screen.findByRole('radio', { name: /Start a new evaluation/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     expect(await screen.findByRole('spinbutton', { name: 'Parallel Requests' })).toHaveValue(1);
-  });
-
-  it('will not advance past the experiment step without a name', async () => {
-    mockLists();
-    const user = userEvent.setup();
-    renderWizard();
-
-    await user.click(await screen.findByRole('radio', { name: /Create a new experiment/ }));
-    await user.click(screen.getByRole('button', { name: 'Next' }));
-
-    await screen.findByLabelText('Name');
-    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
-
-    await user.type(screen.getByLabelText('Name'), 'model-update-tests');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
   });
 
   it('names every step under its dot, not just the one in progress', async () => {
@@ -292,15 +266,13 @@ describe('AgentEvaluationWizard', () => {
     const user = userEvent.setup();
     renderWizard();
 
-    // Re-running has no experiment to set up, so it is two steps.
     expect(await screen.findByText('Begin')).toBeInTheDocument();
     expect(screen.getByText('Run Evaluation')).toBeInTheDocument();
-    expect(screen.queryByText('Create experiment')).not.toBeInTheDocument();
+    expect(screen.queryByText('Configuration')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('radio', { name: /Create a new experiment/ }));
+    await user.click(screen.getByRole('radio', { name: /Start a new evaluation/ }));
 
-    // The new-experiment path gains its own step, and all three are named up front.
-    expect(await screen.findByText('Create experiment')).toBeInTheDocument();
+    expect(await screen.findByText('Configuration')).toBeInTheDocument();
     expect(screen.getByText('Begin')).toBeInTheDocument();
     expect(screen.getByText('Run Evaluation')).toBeInTheDocument();
   });
