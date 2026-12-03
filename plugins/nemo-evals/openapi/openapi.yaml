@@ -3683,14 +3683,14 @@ paths:
         takes, re-read at submit time. When every row is `ready`, a submit that follows
         finds every task''s images
 
-        built unless a newer attempt, such as a rebuild someone else requested, has
-        replaced a build since, sending
+        built unless a build has since been deleted or replaced by a newer attempt,
+        such as a rebuild someone else
 
-        that member back to `pending`. Submit still applies its other checks, such
-        as the sandbox profile''s resource
+        requested, which sends that member back to `pending`. Submit still applies
+        its other checks, such as the
 
-        limits. A row whose `unavailable` is null and that showed a build but now
-        shows none, or an older attempt,
+        sandbox profile''s resource limits. A row whose `unavailable` is null and
+        that showed a build but now shows none, or an older attempt,
 
         means that build was deleted.
 

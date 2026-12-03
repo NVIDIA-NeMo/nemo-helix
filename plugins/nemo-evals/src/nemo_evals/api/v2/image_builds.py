@@ -178,9 +178,9 @@ async def list_taskset_image_builds(
 
     Each row holds the member's newest build for the deployment's default platform, the build a run submit
     takes, re-read at submit time. When every row is `ready`, a submit that follows finds every task's images
-    built unless a newer attempt, such as a rebuild someone else requested, has replaced a build since, sending
-    that member back to `pending`. Submit still applies its other checks, such as the sandbox profile's resource
-    limits. A row whose `unavailable` is null and that showed a build but now shows none, or an older attempt,
+    built unless a build has since been deleted or replaced by a newer attempt, such as a rebuild someone else
+    requested, which sends that member back to `pending`. Submit still applies its other checks, such as the
+    sandbox profile's resource limits. A row whose `unavailable` is null and that showed a build but now shows none, or an older attempt,
     means that build was deleted.
 
     A member whose builds the caller may not read is marked `forbidden`, and one whose task or task revision
