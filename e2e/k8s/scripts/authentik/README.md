@@ -65,8 +65,8 @@ Related helpers outside this folder:
 ### Users
 
 - `nemo-user`: a non-admin editor, the usual submitter.
-- `nemo-setup`: the demo's setup user. To make it the platform admin, which writes to the `system` workspace needs,
-  run `authentik_admin set-email nemo-setup "${PLATFORM_ADMIN_EMAIL}"`.
+- `nemo-setup`: the demo's setup user. The taskset test overlay grants its signed subject the platform admin role
+  so it can provision builder secrets in `system`.
 
 ### Settings
 

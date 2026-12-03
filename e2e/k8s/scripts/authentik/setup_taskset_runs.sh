@@ -98,8 +98,7 @@ for service in evals builder; do
     [[ "${status}" == *"\"${service}\""* ]] || die "${service} is not running: ${status}"
 done
 
-# 7. The platform admin (no demo user has auth.admin_email) and the builder's push secrets in `system`.
-authentik_admin set-email nemo-setup "${PLATFORM_ADMIN_EMAIL}"
+# 7. The setup identity provisions the builder's push secrets in `system`.
 # One token outlasts both tests (up to 84 min within their budgets), not Authentik's 1 h default. Set here, after both
 # blueprint applies (run.sh's and the helm upgrade's), not in the shared demo blueprint, whose reapply keeps it.
 authentik_admin token-validity nemo-helix hours=3

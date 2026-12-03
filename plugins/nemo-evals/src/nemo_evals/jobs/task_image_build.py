@@ -9,8 +9,10 @@ import asyncio
 
 from nemo_evals.image_builds.builder import HttpImageBuilder
 from nemo_evals.image_builds.models import TASK_IMAGE_BUILD_JOB_SOURCE
-from nemo_evals.image_builds.runner import TaskImageBuildSpec, run_task_image_build
+from nemo_evals.image_builds.runner import EntityBuildRecords, TaskImageBuildSpec, run_task_image_build
+from nemo_evals.image_builds.runtime import RuntimeBuildRecords
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.constants import is_workload_identity_token_file_set
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
@@ -47,10 +49,14 @@ class TaskImageBuildJob(NemoJob):
     def run(self, config: dict, *, ctx: JobContext, async_client: AsyncNemoClient) -> dict:
         """Run the build to a ready or failed record."""
         spec = TaskImageBuildSpec.model_validate(config)
+        records = (
+            RuntimeBuildRecords(async_client, spec)
+            if is_workload_identity_token_file_set()
+            else EntityBuildRecords(EntityClient(AsyncEntitiesClient.from_client(async_client)), spec)
+        )
         build = asyncio.run(
             run_task_image_build(
-                spec,
-                entities=EntityClient(AsyncEntitiesClient.from_client(async_client)),
+                records=records,
                 files=AsyncFilesClient.from_client(async_client),
                 builder=HttpImageBuilder(async_client, workspace=spec.workspace),
             )

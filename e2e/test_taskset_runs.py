@@ -32,6 +32,7 @@ token that can create workspaces and outlives the run. Without one the test stop
 - ``E2E_SERVICES_LOG_DIR``: where the evidence goes; default ``.pytest_cache/taskset-runs-e2e/``.
 """
 
+import json
 import os
 import subprocess
 import time
@@ -45,8 +46,12 @@ from nemo_helix_ext.config.config import Config
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import AuthenticationError
 from nemo_helix_plugin.client.oidc import discover_nhx_config
+from nemo_helix_plugin.jobs.api_factory import ContainerSpec, CPUExecutionProviderSpec, HelixJobSpec, HelixJobStep
+from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nhx.testing import NemoRun
+from nhx.testing.e2e import wait_for_platform_job
 
 from e2e.taskset_runs_driver import (
     BUDGET,
@@ -201,6 +206,11 @@ def test_taskset_run_on_kubernetes(
             driver.evidence.record("test_1", submitter=submitter, identity_jobs=sorted(jobs))
             check_workload_identity(pods, exchange=exchange, jobs=jobs, submitter=submitter)
 
+    if exchange:
+        with subtests.test("sibling job cannot access the image build"):
+            build_job = next(build.job for build in before.values() if build.job)
+            _check_sibling_job_denied(driver, build_job)
+
     with subtests.test("task jobs"):
         jobs, attempts = driver.task_jobs(status)
         driver.evidence.record("test_1", task_job_attempts=attempts)
@@ -240,6 +250,84 @@ def test_taskset_run_on_kubernetes(
         after = driver.snapshot(taskset_ref)
         check_snapshot_unchanged(before, after)
         driver.evidence.record("test_2", builds_unchanged=True)
+
+
+_CHECK_SIBLING_JOB = """
+import asyncio
+import sys
+
+from nemo_evals.image_builds.models import TaskImageBuildEntity, build_entity_name
+from nemo_evals.image_builds.runner import TaskImageBuildSpec
+from nemo_evals.image_builds.runtime import RuntimeBuildRecords
+from nemo_helix_plugin.client.constants import is_workload_identity_token_file_set
+from nemo_helix_plugin.client.errors import PermissionDeniedError
+from nemo_helix_plugin.client_provider import get_async_task_nemo_client
+
+
+async def check():
+    assert is_workload_identity_token_file_set()
+    spec = TaskImageBuildSpec.model_validate_json(sys.argv[1])
+    async with get_async_task_nemo_client("evals") as client:
+        records = RuntimeBuildRecords(client, spec)
+        build = TaskImageBuildEntity(
+            name=build_entity_name(spec.revision_digest, spec.attempt),
+            workspace=spec.workspace,
+            task=f"{spec.workspace}/{spec.task}",
+            revision_digest=spec.revision_digest,
+            attempt=spec.attempt,
+            job="sibling",
+            status="failed",
+        )
+        for operation in (records.load, lambda: records.save(build)):
+            try:
+                await operation()
+            except PermissionDeniedError as exc:
+                assert exc.detail == "This job is not assigned to the image build.", str(exc)
+            else:
+                raise AssertionError("The sibling job accessed the image build")
+
+
+asyncio.run(check())
+"""
+
+
+def _check_sibling_job_denied(driver: RunDriver, build_job_name: str) -> None:
+    """Submit the builder's spec under a different Jobs identity in the same workspace."""
+    client = driver.sdk()
+    jobs = JobsClient.from_client(client)
+    build_job = jobs.get_job(workspace=driver.workspace, name=build_job_name).data()
+    executor = build_job.platform_spec.steps[0].executor
+    assert isinstance(executor, CPUExecutionProviderSpec)
+    assert executor.container is not None
+    probe = jobs.create_job(
+        workspace=driver.workspace,
+        body=CreateHelixJobRequest(
+            source=build_job.source,
+            spec=build_job.spec,
+            custom_fields=build_job.custom_fields,
+            platform_spec=HelixJobSpec(
+                steps=[
+                    HelixJobStep(
+                        name="check-image-build-access",
+                        executor=CPUExecutionProviderSpec(
+                            profile=executor.profile,
+                            provider="cpu",
+                            container=ContainerSpec(
+                                image=executor.container.image,
+                                entrypoint=["python", "-c"],
+                                command=[_CHECK_SIBLING_JOB, json.dumps(build_job.spec)],
+                            ),
+                            resources=executor.resources,
+                        ),
+                    ),
+                ]
+            ),
+        ),
+    ).data()
+    result = wait_for_platform_job(
+        client, probe.name, driver.workspace, timeout=driver.sec_left(120), image_pull_timeout=driver.sec_left(120)
+    )
+    assert result.status == "completed", (result.name, result.status, result.error_details)
 
 
 def _created_ref(driver: RunDriver, dataset: Path, tasks: str) -> str:

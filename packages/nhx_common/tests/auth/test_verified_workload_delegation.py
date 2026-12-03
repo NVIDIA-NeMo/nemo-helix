@@ -5,13 +5,15 @@ import json
 
 import httpx
 import pytest
-from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth import AuthContext, verified_workload_delegation_id
 from nhx.common.auth.client import AuthClient
+from nhx.common.auth.dependencies import auth_client_context
 from nhx.common.auth.models import AuthContext as CapturedAuthContext
 from nhx.common.auth.models import Principal
 from nhx.common.auth.token_claims import SUBJECT_ALIASES_CLAIM, ActorClaims, TokenClaims
 from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig
+from starlette.requests import Request
 
 
 @pytest.mark.asyncio
@@ -23,7 +25,10 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
         email="creator@example.test",
         groups=["readers"],
         scopes=[],
-        raw_claims={SUBJECT_ALIASES_CLAIM: ["creator-alias", 7, "creator"]},
+        raw_claims={
+            SUBJECT_ALIASES_CLAIM: ["creator-alias", 7, "creator"],
+            "nhx_service_attributes": {"auth": {"delegation_id": "grant-id"}},
+        },
         actor=ActorClaims(subject="docker-runtime", groups=[]),
     )
     workload = ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
@@ -63,6 +68,12 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
             config=AuthConfig(enabled=True, policy_decision_point_base_url="http://localhost"),
         )
         await auth.authorize_request("GET", "/apis/secrets/v2/workspaces/ws/secrets/key/access")
+        context = auth_client_context.set(auth)
+        try:
+            grant_id = verified_workload_delegation_id(Request({"type": "http"}))
+        finally:
+            auth_client_context.reset(context)
+    assert grant_id == ("grant-id" if credential == "workload_access_token" and substitute == "none" else None)
     assert json.loads(requests[0].content)["input"].get("verified_workload_delegation", False) is (
         credential == "workload_access_token" and substitute == "none"
     )

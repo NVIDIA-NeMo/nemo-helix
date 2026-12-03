@@ -18,6 +18,9 @@ nemo-helix:
     devRegistry:
       enabled: true
   platformConfig:
+    auth:
+      # The setup provider's signed subject is the username. Seed against that identity.
+      admin_email: nemo-setup
     builder:
       repository_prefix: e2e-builds
       sandbox:

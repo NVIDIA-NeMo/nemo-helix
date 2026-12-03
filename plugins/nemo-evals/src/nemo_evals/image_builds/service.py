@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import quote
@@ -88,14 +89,22 @@ class BuildJobs(Protocol):
 
 
 class JobsServiceBuildJobs:
-    """:class:`BuildJobs` over the Jobs service, acting as the request's caller."""
+    """Read Jobs as the caller and submit through the selected client."""
 
-    def __init__(self, jobs: AsyncJobsClient, *, workspace: str) -> None:
+    def __init__(
+        self,
+        jobs: AsyncJobsClient,
+        *,
+        workspace: str,
+        submission_client: Callable[[], AbstractAsyncContextManager[AsyncJobsClient]],
+    ) -> None:
         self._jobs = jobs
         self._workspace = workspace
+        self._submission_client = submission_client
 
     async def create(self, request: CreateHelixJobRequest) -> None:
-        await self._jobs.create_job(workspace=self._workspace, body=request)
+        async with self._submission_client() as jobs:
+            await jobs.create_job(workspace=self._workspace, body=request)
 
     async def get(self, name: str) -> BuildJob | None:
         try:
