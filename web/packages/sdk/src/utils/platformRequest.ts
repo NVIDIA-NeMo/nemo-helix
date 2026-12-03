@@ -36,7 +36,10 @@ const getBrowserStorage = (storage: OidcUserStorage | undefined): OidcUserStorag
   return typeof localStorage === 'undefined' ? undefined : localStorage;
 };
 
-const hasBrowserAuthClientId = (): boolean => Boolean(import.meta.env.VITE_AUTH_CLIENT_ID);
+// A confidential-only deployment has no public client ID, but its issuer is still set; only skip
+// discovery when the build carries no OIDC configuration at all.
+const hasBrowserAuthConfig = (): boolean =>
+  Boolean(import.meta.env.VITE_AUTH_CLIENT_ID || import.meta.env.VITE_AUTH_AUTHORITY);
 
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -47,7 +50,7 @@ const getBrowserAuthentication = async (
   authentication: OidcBrowserAuthentication | undefined
 ): Promise<OidcBrowserAuthentication> => {
   if (authentication) return authentication;
-  if (!hasBrowserAuthClientId()) return { authEnabled: false };
+  if (!hasBrowserAuthConfig()) return { authEnabled: false };
 
   let discoveryError: unknown;
   for (let attempt = 0; attempt <= AUTH_DISCOVERY_RETRY_COUNT; attempt += 1) {
