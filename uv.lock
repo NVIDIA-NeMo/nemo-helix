@@ -6670,10 +6670,10 @@ requires-dist = [
     { name = "nemo-relay", marker = "extra == 'services'", specifier = ">=0.11.0,<0.12" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=0.11.0,<0.12" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=0.11.0,<0.12" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'all'", git = "https://github.com/NVIDIA-NeMo/Safe-Synthesizer?rev=6ee1bf7627dbd221e3b9ee503219d873773879de" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'nemo-safe-synthesizer-plugin'", git = "https://github.com/NVIDIA-NeMo/Safe-Synthesizer?rev=6ee1bf7627dbd221e3b9ee503219d873773879de" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'plugins'", git = "https://github.com/NVIDIA-NeMo/Safe-Synthesizer?rev=6ee1bf7627dbd221e3b9ee503219d873773879de" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'services'", git = "https://github.com/NVIDIA-NeMo/Safe-Synthesizer?rev=6ee1bf7627dbd221e3b9ee503219d873773879de" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'all'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'nemo-safe-synthesizer-plugin'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'plugins'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'services'", specifier = ">=0.2.1" },
     { name = "nemo-sandboxed-gym", marker = "extra == 'harbor'", editable = "packages/sandboxed_gym" },
     { name = "nemo-sandboxed-gym", marker = "extra == 'nhx-evals-sdk'", editable = "packages/sandboxed_gym" },
     { name = "nemo-switchyard", marker = "extra == 'all'", specifier = "==0.3.0" },
@@ -7535,8 +7535,8 @@ dev = [
 
 [[package]]
 name = "nemo-safe-synthesizer"
-version = "0.2.0.post6.dev0+6ee1bf7"
-source = { git = "https://github.com/NVIDIA-NeMo/Safe-Synthesizer?rev=6ee1bf7627dbd221e3b9ee503219d873773879de#6ee1bf7627dbd221e3b9ee503219d873773879de" }
+version = "0.2.1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "colorama" },
     { name = "httpx" },
@@ -7551,6 +7551,9 @@ dependencies = [
     { name = "structlog" },
     { name = "tqdm" },
     { name = "typing-extensions" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e9/7d/593bfa7ff7a7671335ceb5462c3028b019760602bd3c372465b3a563e7f6/nemo_safe_synthesizer-0.2.1-py3-none-any.whl", hash = "sha256:d8c042fed02dc68f8a0397f12091eb7a39c603740dee82f55168c4e704ed7e98", size = 756362, upload-time = "2026-12-03T20:01:42.624Z" },
 ]
 
 [[package]]
@@ -7614,7 +7617,7 @@ requires-dist = [
     { name = "lark", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.1.0" },
     { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
-    { name = "nemo-safe-synthesizer", git = "https://github.com/NVIDIA-NeMo/Safe-Synthesizer?rev=6ee1bf7627dbd221e3b9ee503219d873773879de" },
+    { name = "nemo-safe-synthesizer", specifier = ">=0.2.1" },
     { name = "openai", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.109.1" },
     { name = "pydantic", marker = "extra == 'nemo-helix-plugin'", specifier = ">=2.12.0" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.9.2" },
