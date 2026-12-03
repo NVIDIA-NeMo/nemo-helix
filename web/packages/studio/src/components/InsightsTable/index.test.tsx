@@ -4,11 +4,9 @@
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { getCompassListInsightsQueryKey } from '@nemo/sdk/generated/compass/compass-insights';
 import type { InsightListItem } from '@nemo/sdk/generated/compass/schema';
-import { ROUTES } from '@studio/constants/routes';
+import { InsightsTable } from '@studio/components/InsightsTable';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
-import { OptimizerRoute } from '@studio/routes/optimizer/OptimizerRoute';
-import { getOptimizerRoute } from '@studio/routes/utils';
 import { renderRoute, screen, within } from '@studio/tests/util/render';
 import { http, HttpResponse } from 'msw';
 
@@ -44,11 +42,7 @@ const insightsPage = (data: InsightListItem[]) => ({
   },
 });
 
-const renderList = () =>
-  renderRoute(undefined, {
-    history: getOptimizerRoute(DEFAULT_WORKSPACE),
-    routes: [{ path: ROUTES.workspace.optimizer, element: <OptimizerRoute /> }],
-  });
+const renderList = () => renderRoute(<InsightsTable workspace={DEFAULT_WORKSPACE} />);
 
 const findCell = async (insightTitle: string, columnName: string): Promise<HTMLElement> => {
   const row = await screen.findByRole('row', { name: new RegExp(insightTitle) });
@@ -60,8 +54,8 @@ const findCell = async (insightTitle: string, columnName: string): Promise<HTMLE
   return within(row).getAllByRole('cell')[column];
 };
 
-describe('OptimizerRoute', () => {
-  it('does not declare an empty row actions column for insights', async () => {
+describe('InsightsTable', () => {
+  it('does not declare an empty row actions column', async () => {
     server.use(
       http.get(INSIGHTS_URL, () =>
         HttpResponse.json(insightsPage([makeInsight('insight-1', 'Investigate latency')]))
@@ -103,5 +97,23 @@ describe('OptimizerRoute', () => {
     );
     expect(await findCell('Zero count', 'Last Seen')).toHaveTextContent('—');
     expect(experimentRequest).not.toHaveBeenCalled();
+  });
+
+  it('requests the workspace-wide list without an agent filter', async () => {
+    const agentParams: (string | null)[] = [];
+    server.use(
+      http.get(INSIGHTS_URL, ({ request }) => {
+        agentParams.push(new URL(request.url).searchParams.get('agent'));
+        return HttpResponse.json(
+          insightsPage([makeInsight('insight-1', 'Workspace wide finding')])
+        );
+      })
+    );
+
+    renderList();
+
+    expect(await screen.findByRole('row', { name: /Workspace wide finding/ })).toBeInTheDocument();
+    expect(agentParams.length).toBeGreaterThan(0);
+    expect(agentParams.every((agent) => agent === null)).toBe(true);
   });
 });

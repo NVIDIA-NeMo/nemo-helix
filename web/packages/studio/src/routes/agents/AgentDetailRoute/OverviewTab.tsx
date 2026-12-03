@@ -125,7 +125,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
             hasError={!!insightsError}
             awaitingTelemetry={awaitingTelemetry}
             onOpenInsight={(insight) => navigate(getOptimizerInsightRoute(workspace, insight.id))}
-            onViewAll={() => navigate(getOptimizerRoute(workspace))}
+            onViewAll={() => navigate(getOptimizerRoute(workspace, { agentName: agent?.name }))}
           />
         )}
       </Stack>
