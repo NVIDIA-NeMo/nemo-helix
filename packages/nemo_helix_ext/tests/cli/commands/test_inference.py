@@ -228,6 +228,20 @@ def test_providers_create_from_input_data_with_workspace_key() -> None:
     assert _body(recorder.last) == {"name": "nvidia", "host_url": "https://h", "description": "d"}
 
 
+@pytest.mark.parametrize("command,method", [("create", "POST"), ("update", "PUT")])
+def test_provider_nested_connection_input(command: str, method: str) -> None:
+    recorder = Recorder([httpx.Response(200, json=PROVIDER)])
+    runner, state = make_runner(recorder)
+    payload = {"backend_type": "generic_http", "backend_config": {"host_url": "https://nested.example/v1"}}
+    result = runner.invoke(
+        app, ["inference", "providers", command, "nvidia", "--input-data", json.dumps(payload)], obj=state
+    )
+    assert result.exit_code == 0, result.output
+    assert recorder.last.method == method
+    expected = {"name": "nvidia", **payload} if command == "create" else payload
+    assert _body(recorder.last) == expected
+
+
 def test_providers_create_requires_host_url() -> None:
     recorder = Recorder([])
     runner, state = make_runner(recorder)
@@ -431,7 +445,7 @@ def test_providers_create_code_output_sends_nothing() -> None:
     assert "from nemo_helix_plugin.models.types import CreateModelProviderRequest" in result.stdout
     assert 'client = ModelsClient(base_url="http://test/")' in result.stdout
     assert "client.create_provider(" in result.stdout
-    assert 'CreateModelProviderRequest(name="nvidia", host_url="https://h")' in result.stdout
+    assert 'CreateModelProviderRequest(host_url="https://h", name="nvidia")' in result.stdout
     assert "exist_ok=True" in result.stdout
 
 
