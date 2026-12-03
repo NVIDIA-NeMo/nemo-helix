@@ -105,11 +105,7 @@ const logoutWebSession = async (authentication: OidcBrowserAuthentication): Prom
   }
 };
 
-/**
- * Whether this build was served with any OIDC configuration. A confidential-only deployment has no
- * public client, so `AUTH_CLIENT_ID` is empty there; the issuer is still populated for every OIDC
- * deployment and stays empty when auth is off.
- */
+// Whether this build was served with any OIDC configuration.
 const isBrowserAuthConfigured = (): boolean => Boolean(AUTH_CLIENT_ID || AUTH_AUTHORITY);
 
 const useBrowserAuthentication = () =>

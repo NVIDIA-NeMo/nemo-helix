@@ -36,8 +36,7 @@ const getBrowserStorage = (storage: OidcUserStorage | undefined): OidcUserStorag
   return typeof localStorage === 'undefined' ? undefined : localStorage;
 };
 
-// A confidential-only deployment has no public client ID, but its issuer is still set; only skip
-// discovery when the build carries no OIDC configuration at all.
+// Whether this build was served with any OIDC configuration.
 const hasBrowserAuthConfig = (): boolean =>
   Boolean(import.meta.env.VITE_AUTH_CLIENT_ID || import.meta.env.VITE_AUTH_AUTHORITY);
 
