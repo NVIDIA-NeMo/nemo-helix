@@ -469,3 +469,33 @@ async def test_create_provider_with_long_name(model_provider_service, client_con
     assert created_provider is not None
     assert created_provider.name == long_name
     assert created_provider.api_key_secret_name == "long-name-api-key-secret"
+
+
+@pytest.mark.asyncio
+async def test_bedrock_canonical_storage_list_and_replacement(model_provider_service, client_context):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
+
+    await model_provider_service.create_model_provider(
+        CreateModelProviderRequest.model_validate(
+            {
+                "name": "bedrock",
+                "backend_type": "aws_bedrock_runtime",
+                "backend_config": {"region": "us-east-1", "model_discovery": {"global_profiles": True}},
+            }
+        ),
+        "default",
+    )
+    stored = await client_context.entity_client.get(ModelProviderEntity, name="bedrock", workspace="default")
+    assert isinstance(stored.backend_config, BedrockRuntimeBackendConfig)
+    assert stored.host_url is stored.api_key_secret_name is stored.auth_header_format is None
+    assert stored.backend_config.model_discovery.global_profiles is True
+    read = (await model_provider_service.list_model_providers("default")).data[0]
+    assert read.backend_config == stored.backend_config
+    assert read.host_url is None
+    await model_provider_service.upsert_model_provider(
+        "default", "bedrock", UpsertModelProviderRequest.model_validate({"backend_type": "aws_bedrock_runtime"})
+    )
+    replaced = await client_context.entity_client.get(ModelProviderEntity, name="bedrock", workspace="default")
+    assert isinstance(replaced.backend_config, BedrockRuntimeBackendConfig)
+    assert replaced.backend_config.region is None
+    assert replaced.backend_config.model_discovery.global_profiles is False
