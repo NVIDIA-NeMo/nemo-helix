@@ -31,6 +31,7 @@ uv_path="$(mise which uv)" || {
   echo "Install the pinned uv with mise install --locked uv." >&2
   exit 1
 }
-export UV_MANAGED_PYTHON=1 UV_VENV_SEED=1
+# Reuse compatible venvs even when their Python came from another uv store.
+export UV_PYTHON_PREFERENCE="${UV_PYTHON_PREFERENCE:-managed}" UV_VENV_SEED=1
 # shellcheck disable=SC2016
 exec mise exec -- bash -c 'cd "$1" && shift && exec "$@"' _ "$caller_dir" "$uv_path" "$@"

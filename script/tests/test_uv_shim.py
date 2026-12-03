@@ -7,6 +7,8 @@ import json
 import shutil
 import stat
 import subprocess
+import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -124,3 +126,47 @@ def test_uv_lock_requires_exact_uv(stub_path: dict[str, str]) -> None:
     result = run(stub_path, "bash", str(UV_LOCK_SCRIPT))
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)[:3] == ["managed-uv", str(REPO_ROOT), ["lock"]]
+
+
+def test_existing_venv_stays_synchronized_with_a_different_python_store(
+    stub_path: dict[str, str], tmp_path: Path
+) -> None:
+    mise = shutil.which("mise")
+    if not mise:
+        pytest.skip("mise with the pinned uv installed is required")
+    resolved = subprocess.run([mise, "which", "uv"], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    if resolved.returncode:
+        pytest.skip("the pinned uv is not installed")
+    uv = resolved.stdout.strip()
+    managed_uv = Path(stub_path["PATH"]) / "managed-uv"
+    managed_uv.unlink()
+    managed_uv.symlink_to(uv)
+    project = tmp_path / "checkout"
+    scripts = project / "script"
+    scripts.mkdir(parents=True)
+    shutil.copy2(SHIM, scripts)
+    (project / "mise.toml").touch()
+    python_version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    (project / "pyproject.toml").write_text(
+        f'[project]\nname = "sync-probe"\nversion = "0.1.0"\nrequires-python = ">={python_version}"\n'
+    )
+    env = {
+        **stub_path,
+        "UV_PYTHON": python_version,
+        "UV_PYTHON_INSTALL_DIR": str(tmp_path / "empty-python-store"),
+        "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+        "UV_PYTHON_DOWNLOADS": "never",
+        "UV_NO_CONFIG": "1",
+    }
+    for args in [("lock", "--offline", "--python", sys.executable), ("venv", "--python", sys.executable)]:
+        result = run(env, uv, *args, cwd=project)
+        assert result.returncode == 0, result.stderr
+    pyvenv = project / ".venv" / "pyvenv.cfg"
+    original = pyvenv.stat().st_mtime_ns
+    check = [str(scripts / "uv"), "sync", "--frozen", "--all-packages", "--inexact", "--offline", "--check"]
+    sync_task = tomllib.loads((REPO_ROOT / "mise.toml").read_text())["tasks"]["sync-python"]["run"]
+    for command in [check, ["bash", "-c", sync_task], check]:
+        result = run(env, *command, cwd=project)
+        assert result.returncode == 0, result.stderr
+        assert "Synchronizing" not in result.stdout
+        assert pyvenv.stat().st_mtime_ns == original

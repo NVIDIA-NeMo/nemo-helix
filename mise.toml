@@ -31,7 +31,7 @@ python.uv_venv_auto = "source"
 description = "Synchronize this worktree's Python environment when needed"
 quiet = true
 run = '''
-if [ ! -x .venv/bin/python ] || ! script/uv sync --frozen --all-packages --inexact --check --quiet; then
+if [ ! -x .venv/bin/python ] || ! script/uv sync --frozen --all-packages --inexact --check --quiet 2>/dev/null; then
   echo "Synchronizing the Python environment with uv.lock..."
   script/uv sync --frozen --all-packages --inexact
 fi
