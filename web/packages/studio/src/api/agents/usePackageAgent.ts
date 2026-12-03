@@ -63,7 +63,8 @@ export const usePackageAgent = ({
     enabled: enabled && !jobName,
   });
 
-  const activeJobName = jobName ?? (enabled ? lastJob.data?.name : undefined);
+  const restoredJob = enabled ? lastJob.data : undefined;
+  const activeJobName = jobName ?? restoredJob?.name;
 
   const submit = useMutation({
     mutationFn: (input: Omit<PackageAgentInput, 'agent'> = {}) =>
@@ -109,7 +110,7 @@ export const usePackageAgent = ({
   // The status poll doubles as the clock, so no extra timer is needed. A
   // restored job has no submit time, so it falls back to when it was created —
   // otherwise the stall warning never survives the reload it exists for.
-  const startedAt = submittedAt ?? lastJob.data?.createdAt;
+  const startedAt = submittedAt ?? restoredJob?.createdAt;
 
   return {
     /** Start a build. Extra `PackageAgentInput` fields are optional overrides. */
@@ -122,9 +123,9 @@ export const usePackageAgent = ({
     /** The status poll is failing, so the build can no longer be followed. */
     isUnreachable,
     /** The build predates this page load, so its progress was not watched here. */
-    isRestored: !jobName && Boolean(lastJob.data),
+    isRestored: !jobName && Boolean(restoredJob),
     /** When a restored build ran, so a months-old tag does not read as fresh. */
-    restoredAt: !jobName ? lastJob.data?.createdAt : undefined,
+    restoredAt: !jobName ? restoredJob?.createdAt : undefined,
     isQueued: jobStatus === 'created' && !isUnreachable,
     /** Accepted but never dispatched — nothing is running the job. */
     isStalled: isQueuedTooLong(jobStatus, startedAt, status.dataUpdatedAt),
