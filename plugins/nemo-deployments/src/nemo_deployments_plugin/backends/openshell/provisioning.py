@@ -46,15 +46,23 @@ class ProviderProvisioningError(ValueError):
 
 
 def read_registration_key(path: Path) -> bytes:
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    """Read the key shared with the credential driver, following symlinks like the token-signing key.
+
+    Kubernetes Secret volumes expose each key through a symlink to a root-owned file.
+    """
+    try:
+        # O_NONBLOCK keeps a FIFO from blocking the open; it is refused below.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        raise ProviderProvisioningError(f"Cannot open the registration key file {path}.") from None
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise ProviderProvisioningError("The registration key must be a regular file.")
     with os.fdopen(descriptor, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-            raise ProviderProvisioningError("Registration key must be a private regular file owned by the controller.")
         key = stream.read(65537)
-        if not 32 <= len(key) <= 65536:
-            raise ProviderProvisioningError("Invalid registration key size.")
-        return key
+    if not 32 <= len(key) <= 65536:
+        raise ProviderProvisioningError("Invalid registration key size.")
+    return key
 
 
 def _digest(value: JsonValue) -> str:
