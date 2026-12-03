@@ -14,9 +14,14 @@ def _connection_schema(schema: dict[str, Any], *, write: bool = False, create: b
     properties = schema.get("properties", {})
     for name in ("host_url", "api_key_secret_name", "auth_header_format", "backend_config", "region", "endpoint_url"):
         field = properties.get(name, {})
-        # The platform strips nullable anyOf branches; disjoint oneOf preserves this wire contract.
+        # AWS config shapes overlap; discriminate them below, not with an exclusive union.
+        # The platform strips nullable anyOf branches, so keep null in a disjoint oneOf.
         if "anyOf" in field and {"type": "null"} in field["anyOf"]:
-            field["oneOf"] = field.pop("anyOf")
+            alternatives = [item for item in field.pop("anyOf") if item != {"type": "null"}]
+            field["oneOf"] = [
+                alternatives[0] if len(alternatives) == 1 else {"anyOf": alternatives},
+                {"type": "null"},
+            ]
     if write:
         schema["anyOf"] = [
             {"required": ["host_url"], "properties": {"host_url": {"type": "string", "minLength": 1}}},
@@ -68,21 +73,31 @@ def _connection_schema(schema: dict[str, Any], *, write: bool = False, create: b
         }
 
     if "backend_type" in properties:
-        alternatives = properties["backend_config"].get("oneOf", [])
-        http_config = [item for item in alternatives if "GenericHTTPBackendConfig" in item.get("$ref", "")]
-        aws_config = [item for item in alternatives if "BedrockRuntimeBackendConfig" in item.get("$ref", "")]
-        schema.setdefault("allOf", []).append(
-            {
-                "if": {"properties": {"backend_type": {"const": "generic_http"}}},
-                "then": {"properties": {"backend_config": {"oneOf": [*http_config, {"type": "null"}]}}},
-                "else": {
-                    "properties": {
-                        "backend_config": {"oneOf": [*aws_config, {"type": "null"}]},
-                        **({"calls_back_as_caller": {"enum": [False, None]}} if write else {}),
-                    }
-                },
-            }
-        )
+        alternatives = properties["backend_config"]["oneOf"][0]["anyOf"]
+        for backend_type, config_name in (
+            ("generic_http", "GenericHTTPBackendConfig"),
+            ("aws_bedrock_runtime", "BedrockRuntimeBackendConfig"),
+            ("aws_bedrock_mantle", "BedrockMantleBackendConfig"),
+        ):
+            config = [item for item in alternatives if config_name in item.get("$ref", "")]
+            condition: dict[str, Any] = {"properties": {"backend_type": {"const": backend_type}}}
+            if backend_type != "generic_http":
+                condition["required"] = ["backend_type"]
+            schema.setdefault("allOf", []).append(
+                {
+                    "if": condition,
+                    "then": {
+                        "properties": {
+                            "backend_config": {"oneOf": [*config, {"type": "null"}]},
+                            **(
+                                {"calls_back_as_caller": {"enum": [False, None]}}
+                                if write and backend_type != "generic_http"
+                                else {}
+                            ),
+                        }
+                    },
+                }
+            )
 
 
 def connection_schema(schema: dict[str, Any]) -> None:
@@ -100,6 +115,7 @@ def update_connection_schema(schema: dict[str, Any]) -> None:
 class ModelProviderBackendType(StrEnum):
     GENERIC_HTTP = "generic_http"
     AWS_BEDROCK_RUNTIME = "aws_bedrock_runtime"
+    AWS_BEDROCK_MANTLE = "aws_bedrock_mantle"
 
 
 class GenericHTTPBackendConfig(BaseModel):
@@ -128,7 +144,7 @@ class BedrockRuntimeModelDiscovery(BaseModel):
     global_profiles: StrictBool = False
 
 
-class BedrockRuntimeBackendConfig(BaseModel):
+class _AWSBackendConfig(BaseModel):
     """AWS SDK configuration; credentials come from the gateway process credential chain."""
 
     model_config = ConfigDict(extra="forbid", json_schema_extra=connection_schema)
@@ -137,9 +153,8 @@ class BedrockRuntimeBackendConfig(BaseModel):
     endpoint_url: str | None = Field(
         default=None,
         max_length=2048,
-        description="Optional HTTPS inference endpoint. Discovery uses the normal regional Bedrock control plane.",
+        description="Optional HTTPS endpoint override.",
     )
-    model_discovery: BedrockRuntimeModelDiscovery = Field(default_factory=BedrockRuntimeModelDiscovery)
 
     @field_validator("endpoint_url")
     @classmethod
@@ -157,7 +172,28 @@ class BedrockRuntimeBackendConfig(BaseModel):
         return value
 
 
-ModelProviderBackendConfig = GenericHTTPBackendConfig | BedrockRuntimeBackendConfig
+class BedrockRuntimeBackendConfig(_AWSBackendConfig):
+    """Bedrock Runtime configuration using the gateway's AWS SDK credential chain."""
+
+    endpoint_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="Optional HTTPS inference endpoint. Discovery uses the normal regional Bedrock control plane.",
+    )
+    model_discovery: BedrockRuntimeModelDiscovery = Field(default_factory=BedrockRuntimeModelDiscovery)
+
+
+class BedrockMantleBackendConfig(_AWSBackendConfig):
+    """Bedrock Mantle configuration using the gateway's AWS SDK credential chain."""
+
+    endpoint_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="Optional HTTPS inference endpoint. Discovery uses /v1/models on this endpoint's origin.",
+    )
+
+
+ModelProviderBackendConfig = GenericHTTPBackendConfig | BedrockRuntimeBackendConfig | BedrockMantleBackendConfig
 
 
 class ModelProviderConnection(BaseModel):
@@ -182,11 +218,11 @@ class ModelProviderConnection(BaseModel):
         if value is None:
             return None
         # The sibling discriminator is authoritative, not the overlapping config fields.
-        config_type = (
-            BedrockRuntimeBackendConfig
-            if info.data.get("backend_type") == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
-            else GenericHTTPBackendConfig
-        )
+        config_type = {
+            ModelProviderBackendType.GENERIC_HTTP: GenericHTTPBackendConfig,
+            ModelProviderBackendType.AWS_BEDROCK_RUNTIME: BedrockRuntimeBackendConfig,
+            ModelProviderBackendType.AWS_BEDROCK_MANTLE: BedrockMantleBackendConfig,
+        }.get(info.data.get("backend_type"), GenericHTTPBackendConfig)
         return config_type.model_validate(value)
 
     @property
@@ -197,6 +233,12 @@ class ModelProviderConnection(BaseModel):
                 self.backend_config
                 if isinstance(self.backend_config, BedrockRuntimeBackendConfig)
                 else BedrockRuntimeBackendConfig()
+            )
+        if self.backend_type == ModelProviderBackendType.AWS_BEDROCK_MANTLE:
+            return (
+                self.backend_config
+                if isinstance(self.backend_config, BedrockMantleBackendConfig)
+                else BedrockMantleBackendConfig()
             )
         return self.http_config
 
@@ -221,7 +263,7 @@ class ModelProviderConnection(BaseModel):
 
     def validate_connection(self, *, allow_mirrors: bool = False) -> None:
         """Require a connection; only updates may submit populated compatibility mirrors."""
-        if self.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+        if self.backend_type != ModelProviderBackendType.GENERIC_HTTP:
             if self.has_legacy_connection:
                 raise ValueError("AWS backends do not accept legacy HTTP connection fields; use backend_config")
             if getattr(self, "calls_back_as_caller", False):
@@ -242,7 +284,7 @@ class ModelProviderConnection(BaseModel):
 
     def resolve_update_connection(self, previous: ModelProviderBackendConfig | None) -> ModelProviderBackendConfig:
         """Resolve whole submitted configurations against storage, without filling omitted values."""
-        if self.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+        if self.backend_type != ModelProviderBackendType.GENERIC_HTTP:
             return self.connection_config
         nested = self.backend_config
         if nested is None:

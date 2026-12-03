@@ -3675,7 +3675,7 @@ nemo inference providers create [OPTIONS] [NAME]
 **Options:**
 
 * `--workspace`
-* `--backend-type <CHOICE>`: [possible values: generic_http, aws_bedrock_runtime]
+* `--backend-type <CHOICE>`: [possible values: generic_http, aws_bedrock_runtime, aws_bedrock_mantle]
 * `--backend-config`: Backend connection settings as JSON; replaces legacy connection fields.
 * `--host-url`: Legacy endpoint URL; required unless `--backend-config` is provided
 * `--api-key-secret-name`: Reference to an API key secret stored in the Secrets service. Create the secret first via secrets API, then pass the secret name here.
@@ -3830,7 +3830,7 @@ nemo inference providers update [OPTIONS] NAME
 **Options:**
 
 * `--workspace`
-* `--backend-type <CHOICE>`: [possible values: generic_http, aws_bedrock_runtime]
+* `--backend-type <CHOICE>`: [possible values: generic_http, aws_bedrock_runtime, aws_bedrock_mantle]
 * `--backend-config`: Backend connection settings as JSON; replaces legacy connection fields.
 * `--host-url`: Legacy endpoint URL; required unless `--backend-config` is provided
 * `--api-key-secret-name`: Reference to an API key secret stored in the Secrets service. Create the secret first via secrets API, then pass the secret name here.
