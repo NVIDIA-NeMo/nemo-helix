@@ -8,6 +8,7 @@ import {
   xAxisLabelProps,
   yAxisLabelProps,
 } from '@nemo/common/src/components/charts/frame';
+import type { Projection } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Grid, Stack, Text } from '@nvidia/foundations-react-core';
 import {
   autoBinEdges,
@@ -19,7 +20,6 @@ import {
   type ScatterPoint,
   toPoints,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
-import type { Projection } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { type FC, useMemo } from 'react';
 import {
   Area,

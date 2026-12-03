@@ -5,7 +5,7 @@ import { CheckmarkBadge, Grid, IconDocument, LockClosed } from '@nemo/icons/icon
 import type {
   EvaluationReportData,
   MetricScore,
-} from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
+} from '@nemo/sdk/generated/safe-synthesizer/schema';
 
 export const REPORT_TABS = {
   overview: { label: 'Overview', Icon: IconDocument },

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { MetricScore } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Stack, Text } from '@nvidia/foundations-react-core';
-import type { MetricScore } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import type { FC } from 'react';
 
 interface ComparisonDetails {

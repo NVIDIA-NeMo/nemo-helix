@@ -112,6 +112,25 @@ asyncio.run(main())
   doesn't decide pass/fail, gate a release, or compare runs. Those decisions belong to whatever
   consumes the results.
 
+## Where a job keeps its tasks
+
+An `agent-evaluate` job resolves its tasks when you submit it, and runs exactly those tasks, even if
+the tasks, tasksets or metrics they came from change later. It keeps them in `tasks.json`, in a new
+FileSet of the job's workspace named `job-tasks-` and a random suffix, so the job record stays small
+however many tasks it has. Submitting a job creates that FileSet, so the submitter needs permission to
+create FileSets in the workspace.
+
+- **Replies show `task_count` and `frozen_tasks` in place of `tasks`.** `frozen_tasks.ref` names the
+  file, as `<workspace>/<fileset>#tasks.json`, and `frozen_tasks.digest` is the SHA-256 of its bytes.
+  To see the tasks of a job that hasn't succeeded, download that file. Jobs submitted to earlier
+  releases keep their tasks in the job record, and their replies still show them.
+- **Helix deletes the FileSet once the job succeeds.** The job's result bundle keeps its tasks and
+  trials, in `tasks.jsonl` and `trials.jsonl`. A job that fails or is cancelled keeps the FileSet,
+  because a failed job reruns from it. Delete it yourself once you no longer need such a job; deleting
+  the job doesn't delete it.
+- **A job's definition can't be changed.** Updating an `agent-evaluate` job's `spec` is refused with
+  `422`; its description can still change. Submit a new job instead.
+
 ## Targets
 
 An evaluation target is what performs the tasks:
@@ -123,6 +142,30 @@ An evaluation target is what performs the tasks:
 
 See [Evaluate a Deployed Agent over HTTP](/documentation/evaluate-models/agent-eval/evaluate-deployed-agent)
 for how to describe an HTTP agent target.
+
+## Check a job before submitting
+
+A dry run checks an `agent-evaluate` job the way submit does, then stops before creating it. Send the
+create request with `?dry_run=true`:
+
+```bash
+curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/default/agent-evaluate/jobs?dry_run=true" \
+  -H "Content-Type: application/json" -d @job.json
+```
+
+- **It runs every check submit runs.** It reads and resolves the tasks, metrics, models and
+  registered agent as you, compiles the job, and checks its execution profile. It also checks that
+  you may make the writes submit makes, such as publishing a dataset file's rows as tasks, or copying
+  a registered agent's files.
+- **It writes nothing:** no job, no tasks or taskset revision, and no copy of an agent's files.
+- **When every check passes,** it returns 200 with the job it would create, unsaved: it has no `id`
+  or `status`, and is named as you named it, or `dry-run-job`. Its checks are in
+  `status_details.checks`.
+- **When a check fails,** it returns 422 listing every check. Any other refusal is the error submit
+  returns, such as 403 for a task you may not read, or 422 for a bad dataset row.
+
+Neither a dry run nor submit checks that the secrets a job names exist, or that a built-in Harbor
+agent's name exists unless the agent uses a gateway model. The job reports those when it runs.
 
 ## In this section
 

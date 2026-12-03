@@ -3,6 +3,7 @@
 
 import { chartTooltipProps } from '@nemo/common/src/components/charts/ChartTooltip';
 import { GRID_PROPS, TICK_STYLE } from '@nemo/common/src/components/charts/frame';
+import type { Distribution } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Stack, Text } from '@nvidia/foundations-react-core';
 import {
   binnedRows,
@@ -13,7 +14,6 @@ import {
   formatPercent,
   hasSyntheticValues,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
-import type { Distribution } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { type FC, useMemo } from 'react';
 import {
   Area,

@@ -9,6 +9,7 @@ import {
   yAxisLabelProps,
 } from '@nemo/common/src/components/charts/frame';
 import { REFERENCE_LINE_COLOR } from '@nemo/common/src/components/charts/tokens';
+import type { WindowMembershipInferenceDetails as Details } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Grid } from '@nvidia/foundations-react-core';
 import {
   DATASET_COLORS,
@@ -25,7 +26,6 @@ import {
   ColumnSelect,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/components/charts/ChartFigure';
 import { CHART_TOOLTIPS } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
-import type { WindowMembershipInferenceDetails as Details } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { type FC, useMemo, useState } from 'react';
 import {
   Area,

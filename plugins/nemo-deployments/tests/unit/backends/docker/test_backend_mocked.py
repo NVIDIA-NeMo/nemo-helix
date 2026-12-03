@@ -316,16 +316,15 @@ async def test_create_deployment_uses_workload_identity_token_ttl(
 
 
 @pytest.mark.asyncio
-async def test_create_deployment_mounts_workload_identity_on_auth_proxy_sidecar(
+async def test_create_deployment_automatically_mounts_workload_identity_on_auth_proxy_sidecar(
     docker_backend: DockerDeploymentBackend,
     mock_entities: AsyncMock,
     mock_docker_client: MagicMock,
 ) -> None:
     config = _workload_identity_config().model_copy(
         update={
-            "auth_proxy_sidecar": True,
-            "auth_proxy_sidecar_identity": "agents",
-            "auth_proxy_sidecar_on_behalf_of": "user:alice",
+            "auth_proxy_sidecar": False,
+            "workload_identity": None,
         }
     )
     workload_store = _workload_store()
@@ -337,6 +336,8 @@ async def test_create_deployment_mounts_workload_identity_on_auth_proxy_sidecar(
 
     with (
         patch("nemo_deployments_plugin.auth_proxy.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.is_workload_identity_token_exchange_enabled", return_value=True),
         patch(
             "nemo_deployments_plugin.backends.workload_identity.is_workload_identity_token_exchange_enabled",
             return_value=True,
@@ -904,10 +905,12 @@ def _delivered_files(put_archive: MagicMock) -> dict[str, bytes]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sidecar_count", [0, 1, 2])
 async def test_create_deployment_delivers_config_files_before_start(
     docker_backend: DockerDeploymentBackend,
     mock_entities: AsyncMock,
     mock_docker_client: MagicMock,
+    sidecar_count: int,
 ) -> None:
     """``config_files`` land in the container's filesystem before it starts.
 
@@ -916,10 +919,22 @@ async def test_create_deployment_delivers_config_files_before_start(
     delivery entirely used to be silent, and delivering it late
     fails the same way.
     """
-    mock_entities.get.return_value = config_files_config()
+    config = config_files_config()
+    config = config.model_copy(
+        update={
+            "containers": [
+                *config.containers,
+                *(
+                    config.containers[0].model_copy(update={"name": f"sidecar-{index}"})
+                    for index in range(sidecar_count)
+                ),
+            ]
+        }
+    )
+    mock_entities.get.return_value = config
     mock_docker_client.containers.get.side_effect = NotFound("missing")
-    created = MagicMock(id="abc123")
-    mock_docker_client.containers.create.return_value = created
+    containers = [MagicMock(id=f"container-{index}") for index in range(sidecar_count + 1)]
+    mock_docker_client.containers.create.side_effect = containers
 
     update = await docker_backend.create_deployment(
         workspace="default",
@@ -930,9 +945,11 @@ async def test_create_deployment_delivers_config_files_before_start(
     )
 
     assert update.status == "STARTING"
-    assert _delivered_files(created.put_archive) == {"/tmp/nemo/config.yaml": b"workflow:\n  _type: react_agent\n"}
-    method_order = [name for name, _, _ in created.mock_calls]
-    assert method_order.index("put_archive") < method_order.index("start")
+    assert mock_docker_client.containers.create.call_count == len(containers)
+    for created in containers:
+        assert _delivered_files(created.put_archive) == {"/tmp/nemo/config.yaml": b"workflow:\n  _type: react_agent\n"}
+        method_order = [name for name, _, _ in created.mock_calls]
+        assert method_order.index("put_archive") < method_order.index("start")
 
 
 @pytest.mark.asyncio

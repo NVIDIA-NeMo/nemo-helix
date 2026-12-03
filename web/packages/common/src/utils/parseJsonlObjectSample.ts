@@ -15,53 +15,58 @@ export interface JsonlObjectSampleRow {
   values: Record<string, unknown>;
 }
 
+export interface JsonlObjectSampleRows {
+  rows: JsonlObjectSampleRow[];
+  /** Stable column key list, in first-seen key order across rows. */
+  columnKeys: string[];
+}
+
+/** Plain objects pass through; any other value lands in the synthetic scalar column. */
+const toSampleValues = (record: unknown): Record<string, unknown> =>
+  record !== null && typeof record === 'object' && !Array.isArray(record)
+    ? (record as Record<string, unknown>)
+    : { [JSONL_SAMPLE_SCALAR_KEY]: JSON.stringify(record) };
+
+const buildRows = (valuesList: Record<string, unknown>[]): JsonlObjectSampleRows => {
+  const columnKeys: string[] = [];
+  const keySeen = new Set<string>();
+
+  const rows = valuesList.map((values, i) => {
+    for (const k of Object.keys(values)) {
+      if (!keySeen.has(k)) {
+        keySeen.add(k);
+        columnKeys.push(k);
+      }
+    }
+    return { id: `jsonl-sample-${i}`, rowIndex: i + 1, values };
+  });
+
+  return { rows, columnKeys };
+};
+
 /**
  * Turns a newline-delimited sample (from {@link sampleTextLines}) into rows of objects and a
  * stable column key list (first-seen key order across rows).
  */
-export function buildRowsAndKeysFromJsonlSample(text: string): {
-  rows: JsonlObjectSampleRow[];
-  columnKeys: string[];
-} {
+export function buildRowsAndKeysFromJsonlSample(text: string): JsonlObjectSampleRows {
   const lines = text.split('\n').filter((line) => line.trim().length > 0);
-  const keyOrder: string[] = [];
-  const keySeen = new Set<string>();
-
-  const trackKeys = (obj: Record<string, unknown>) => {
-    for (const k of Object.keys(obj)) {
-      if (!keySeen.has(k)) {
-        keySeen.add(k);
-        keyOrder.push(k);
+  return buildRows(
+    lines.map((line) => {
+      try {
+        return toSampleValues(JSON.parse(line));
+      } catch {
+        return { [JSONL_SAMPLE_RAW_LINE_KEY]: line };
       }
-    }
-  };
+    })
+  );
+}
 
-  const rows: JsonlObjectSampleRow[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    let values: Record<string, unknown>;
-
-    try {
-      const parsed: unknown = JSON.parse(line);
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        values = parsed as Record<string, unknown>;
-      } else {
-        values = { [JSONL_SAMPLE_SCALAR_KEY]: JSON.stringify(parsed) };
-      }
-    } catch {
-      values = { [JSONL_SAMPLE_RAW_LINE_KEY]: line };
-    }
-
-    trackKeys(values);
-    rows.push({
-      id: `jsonl-sample-${i}`,
-      rowIndex: i + 1,
-      values,
-    });
-  }
-
-  return { rows, columnKeys: keyOrder };
+/**
+ * Turns already-parsed records (e.g. CSV rows or a JSON array) into rows and a stable column key
+ * list, the same shape {@link buildRowsAndKeysFromJsonlSample} returns.
+ */
+export function buildRowsAndKeysFromRecords(records: readonly unknown[]): JsonlObjectSampleRows {
+  return buildRows(records.map(toSampleValues));
 }
 
 export function formatJsonlSampleCellValue(value: unknown): string {

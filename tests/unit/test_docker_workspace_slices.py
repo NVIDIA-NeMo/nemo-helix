@@ -60,9 +60,9 @@ CVE_PACKAGE_FLOORS = (
             Path("services/unsloth/pyproject.toml"),
             Path("docker/Dockerfile.nhx-unsloth-training"),
             Path("docker/rl/Dockerfile.nhx-rl-base"),
-            Path("docker/locks/nhx-gym-tasks/pyproject.toml"),
         ),
     ),
+    ("mlflow-skinny", "3.17.2", (Path("docker/locks/nhx-gym-tasks/pyproject.toml"),)),
     # Automodel 0.7.0's `tracking` extra requires mlflow-skinny 3.16.1, above the CVE floor.
     ("mlflow-skinny", "3.16.1", (Path("docker/automodel/Dockerfile.nhx-automodel-base"),)),
     (
@@ -197,13 +197,16 @@ def test_ngc_notebook_is_replaced_before_system_copy_cleanup() -> None:
 
 def test_safe_synthesizer_generation_stack_uses_patched_upstream_release() -> None:
     project = _load_pyproject(ROOT / "plugins/nemo-safe-synthesizer/pyproject.toml")
-    assert "nemo-safe-synthesizer==0.1.17" in project["project"]["dependencies"]
+    assert "nemo-safe-synthesizer>=0.2.1" in project["project"]["dependencies"]
     dockerfile = ROOT / "docker/Dockerfile.nhx-safe-synthesizer-tasks"
-    assert "nemo-safe-synthesizer[engine,cu129]==0.1.17" in dockerfile.read_text()
+    assert "nemo-safe-synthesizer[engine,cu129]==0.2.1" in dockerfile.read_text()
+    assert "--no-install-package nemo-safe-synthesizer " in dockerfile.read_text()
+    constraints = ROOT / "plugins/nemo-safe-synthesizer/constraints.txt"
+    assert _package_specs(constraints, "gliner2") == ["gliner2==2.1.0"]
+    assert _package_specs(constraints, "gliner") == []
     assert "https://wheels.vllm.ai/0.32.0/cu129" in dockerfile.read_text()
     assert _package_specs(dockerfile, "vllm") == ["vllm==0.32.0+cu129"]
     assert _package_specs(dockerfile, "setuptools") == ["setuptools>=83.0.0"]
-    constraints = ROOT / "plugins/nemo-safe-synthesizer/constraints.txt"
     assert _package_specs(constraints, "setuptools") == ["setuptools>=83.0.0"]
     for name in ("flashinfer-python", "flashinfer-cubin"):
         assert _package_specs(dockerfile, name) == [f"{name}==0.7.0.post1"]
@@ -218,7 +221,7 @@ def test_safe_synthesizer_sentence_transformers_security_pin() -> None:
 
 def test_rl_generation_security_upgrade_precedes_prefetch_and_survives_source_copy() -> None:
     text = (ROOT / "docker/rl/Dockerfile.nhx-rl-base").read_text()
-    upgrade = text.index("RUN uv add --optional vllm --no-sync")
+    upgrade = text.index("uv add --optional vllm --no-sync")
     warm_cache = text.index("bash /tmp/warm-uv-cache.sh")
     worker_sync = text.index("bash /tmp/sync-worker-venvs.sh")
     assert upgrade < warm_cache < worker_sync
@@ -229,11 +232,12 @@ def test_rl_generation_security_upgrade_precedes_prefetch_and_survives_source_co
     for worker in ("VllmGenerationWorker", "VllmAsyncGenerationWorker", "SyncRolloutActor"):
         assert re.search(rf"^sync_venv .*\.{worker} --extra vllm(?: --extra nemo_gym)?$", worker_script, re.MULTILINE)
     for requirement in (
-        "vllm==0.30.0",
-        "flashinfer-python==0.6.18.post1",
-        "flashinfer-cubin==0.6.18.post1",
-        "flashinfer-jit-cache==0.6.18.post1",
-        "nvidia-cutlass-dsl[cu13]==4.7.1",
+        "vllm==0.32.0",
+        "transformers==5.16.1",
+        "flashinfer-python==0.7.0.post1",
+        "flashinfer-cubin==0.7.0.post1",
+        "flashinfer-jit-cache==0.7.0.post1",
+        "nvidia-cutlass-dsl[cu13]==4.8.0",
     ):
         assert f"'{requirement}'" in text
     backup = text.index("cp pyproject.toml uv.lock /tmp/nhx-nemo-rl-lock/")

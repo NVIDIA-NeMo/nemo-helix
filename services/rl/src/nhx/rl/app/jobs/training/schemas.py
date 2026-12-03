@@ -68,6 +68,10 @@ class ModelConfig(BaseModel):
     path: str = Field(description="Local path to the downloaded model directory.")
     name: str | None = Field(default=None, description="Model entity identifier.")
     max_seq_length: int = Field(default=2048)
+    processor_kwargs: dict[str, Any] | None = Field(
+        default=None,
+        description="Keyword arguments for AutoProcessor.from_pretrained, such as the keys that bound image size.",
+    )
     precision: Precision | None = Field(default=None, description="Weight dtype; auto-detected when None.")
     chat_template: str | None = Field(default=None, description="Jinja2 chat template override.")
     trust_remote_code: bool = Field(default=False)
@@ -81,6 +85,10 @@ class ModelConfig(BaseModel):
     checkpoint_model_name: str | None = Field(
         default=None,
         description="Architecture class name from the model spec.",
+    )
+    tool_call_parser: str | None = Field(
+        default=None,
+        description="vLLM tool call parser from the model spec's tool_call_config, for GRPO rollouts.",
     )
 
 

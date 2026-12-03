@@ -30,16 +30,23 @@ reusable actions, and supporting docs.
   On successful `main` pushes, it also sends a completion event to an external
   CI consumer.
 
-  Python integration tests run in two duration-balanced, whole-package groups
-  with four xdist workers each. `services` covers services except core secrets;
-  `platform` covers secrets, plugins, packages, and root tests. Both retain normal
-  discovery and `loadgroup` scheduling. Reports and crash dumps are separate per
-  group; the coverage comment combines raw data from both groups.
+  Go tests discover every checked-in `go.mod` and run each module in a parallel
+  matrix job with the race detector and `go vet`. The matrix runs for Go source,
+  module, test-data, toolchain, or Go CI changes and is included in the final
+  `CI status` gate.
+
+  Python integration tests run in four duration-balanced groups, `shard-1` to
+  `shard-4`, with four xdist workers each. Path prefixes assign tests to groups;
+  the names are neutral because a balanced split mixes unrelated paths. A group
+  collects only its own files that can hold integration tests, and runs its
+  slowest tests first. Reports and crash dumps are separate per group; the
+  coverage comment combines raw data from every group and fails when one is
+  missing.
 
   Local `make test-integration` still runs the entire suite. To select a group,
-  use `make test-integration PYTEST_EXTRA=--integration-group=services` (or
-  `platform`). Allocation lives in `tests/integration_groups.py`. Grouping does
-  not change whether integration tests block merges or introduce retries.
+  use `make test-integration PYTEST_EXTRA=--integration-group=shard-1` (through
+  `shard-4`). Allocation lives in `tests/integration_groups.py`. Grouping does not
+  change whether integration tests block merges or introduce retries.
 
   The final `ci-status` job is the merge gate for this workflow. Repository
   branch protection or rulesets should require `CI status`, not the individual
@@ -104,11 +111,11 @@ UI E2E tests. Policy-WASM is built within the E2E workflow, and successful
 published image prerequisites remain enforced. E2E jobs no longer participate
 in the required `CI status` aggregate; auth-IDP static tests remain in CI too.
 
-CI also builds CPU smoke images without E2E opt-in when CPU-smoke, auth-IDP,
-customization-auth, or builder-e2e inputs change (including on PRs and merge
-groups), or on manual dispatch. This build is included in required `CI status` and the
-main-push image failure notification. The CI and E2E build steps are duplicated
-so each workflow runs independently; a static test keeps those steps aligned.
+CI builds the API, task, tooling, and Gym host image families independently
+when their inputs change or on manual dispatch. These jobs feed the required
+`CI status` check and the main-push image failure notification. CI, E2E, and
+nightly taskset runs share the same build workflow and image tags. CI owns
+registry cache writes. E2E and nightly builds import the cache.
 Fork PRs build locally without publishing; same-repository PRs, merge groups,
 and `main` pushes retain publication. Manual CI publication requires
 `publish: true`, and `image_tag` can override the default commit-SHA tag.

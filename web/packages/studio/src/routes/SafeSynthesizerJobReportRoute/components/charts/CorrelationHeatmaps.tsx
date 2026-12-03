@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { CorrelationMatrices } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Flex, Grid, Stack, Text } from '@nvidia/foundations-react-core';
 import { HEAT_COLORS, heatColor } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
-import type { CorrelationMatrices } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import type { FC } from 'react';
 
 const CELL_GAP = 1;

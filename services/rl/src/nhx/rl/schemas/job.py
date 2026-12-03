@@ -334,6 +334,18 @@ class GRPOTraining(_TrainingBase):
 
     model_config = ConfigDict(json_schema_extra=learning_rate_defaults_schema_extra(GRPO_LEARNING_RATE_DEFAULTS))
 
+    processor_arguments: dict[str, Any] | None = Field(
+        default=None,
+        description="Keyword arguments passed as-is to AutoProcessor.from_pretrained for a vision-language "
+        "checkpoint, for the policy and the Gym actor. They set how the processor resizes images, and each "
+        "processor reads different keys: min_num_patches and max_num_patches for Nemotron Omni, size for "
+        "Qwen3-VL. A key the model's processor config does not set is rejected, except use_fast, which "
+        "AutoProcessor itself reads. When the model records no processor config keys, nothing is checked and "
+        "a key the processor does not read is ignored. The vLLM "
+        "rollout engine reads its own settings from vllm_kwargs.mm_processor_kwargs, so set the same bound "
+        "there to keep training and generation at one resolution. Rejected for text checkpoints.",
+    )
+
     # No default: ``TrainingMethod`` is a discriminated union, so the tag has to be
     # present in the submitted JSON (same as DPOTraining.type).
     type: Literal["grpo"]
@@ -657,6 +669,9 @@ class GRPOTraining(_TrainingBase):
         reserved = sorted(self.vllm_kwargs.keys() & _VLLM_KWARGS_RESERVED)
         if reserved:
             raise ValueError(f"vllm_kwargs must not set {', '.join(reserved)}")
+        mm = self.vllm_kwargs.get("mm_processor_kwargs")
+        if mm is not None and not isinstance(mm, dict):
+            raise ValueError("vllm_kwargs.mm_processor_kwargs must be a dict")
         return self
 
     @model_validator(mode="after")

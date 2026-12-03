@@ -41,10 +41,13 @@ from nemo_helix_ext.cli.core.stdin_utils import (
     validate_required_fields,
 )
 from nemo_helix_ext.cli.core.types import (
+    AllPagesOption,
     EntityOutputFormatOption,
     ListOutputFormatOption,
     NoTruncateOption,
     OutputColumnsOption,
+    PageOption,
+    PageSizeOption,
     StreamOutputOption,
 )
 
@@ -230,8 +233,8 @@ def list_virtual_models(
     filter_workspace: Annotated[
         str | None, typer.Option("--filter.workspace", rich_help_panel="Filter Options")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number (1-indexed).")] = None,
-    page_size: Annotated[int | None, typer.Option("--page-size", help="Number of results per page.")] = None,
+    page: PageOption = None,
+    page_size: PageSizeOption = None,
     sort: Annotated[
         str | None, typer.Option("--sort", help="Sort field. Prefix with `-` for descending order.")
     ] = None,
@@ -239,7 +242,7 @@ def list_virtual_models(
     no_truncate: NoTruncateOption = None,
     columns: OutputColumnsOption = None,
     stream: StreamOutputOption = False,
-    all_pages: Annotated[bool, typer.Option("--all-pages", help="Fetch all pages")] = False,
+    all_pages: AllPagesOption = False,
 ) -> None:
     """List VirtualModels for the given workspace.
 

@@ -15,7 +15,7 @@ interface TitledDialProps {
 export const TitledDial: FC<TitledDialProps> = ({ title, score, description }) => (
   <Stack gap="density-sm" data-testid="titled-dial">
     <Flex gap="density-sm">
-      <ScoreGauge score={score ?? undefined} size="lg" />
+      <ScoreGauge score={score} size="lg" />
       <Stack align="start" justify="start" gap="density-lg" padding="density-md">
         <Text kind="body/bold/lg">{title}</Text>
         <GradeBadge score={score} />

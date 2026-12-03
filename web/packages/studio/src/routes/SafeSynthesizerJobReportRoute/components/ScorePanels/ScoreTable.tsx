@@ -44,7 +44,7 @@ export const ScoreTable: FC<ScoreTableProps> = ({ scores }) => {
             ),
           },
           {
-            children: <ScoreGauge score={score.value ?? undefined} size="sm" />,
+            children: <ScoreGauge score={score.value} size="sm" />,
             attributes: {
               TableDataCell: {
                 style: { width: '0px' },

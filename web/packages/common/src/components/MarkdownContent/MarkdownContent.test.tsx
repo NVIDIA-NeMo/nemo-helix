@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { MarkdownContent } from '@nemo/common/src/components/MarkdownContent';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import type { MockInstance } from 'vitest';
 
 describe('MarkdownContent', () => {
   describe('basic rendering', () => {
@@ -26,13 +27,136 @@ describe('MarkdownContent', () => {
   });
 
   describe('links', () => {
-    it('opens links in a new tab with rel="noopener noreferrer"', () => {
+    it('opens external links in a new tab with rel="noopener noreferrer"', () => {
       render(<MarkdownContent content="See [the docs](https://example.com)." />);
       const link = screen.getByRole('link', { name: 'the docs' });
       expect(link).toHaveAttribute('href', 'https://example.com');
       expect(link).toHaveAttribute('target', '_blank');
       expect(link.getAttribute('rel')).toMatch(/noopener/);
       expect(link.getAttribute('rel')).toMatch(/noreferrer/);
+    });
+
+    it('keeps same-page links in the current tab', () => {
+      render(<MarkdownContent content={'[Jump](#usage)\n\n## Usage'} />);
+      const link = screen.getByRole('link', { name: 'Jump' });
+      expect(link).toHaveAttribute('href', '#usage');
+      expect(link).not.toHaveAttribute('target');
+      expect(link).not.toHaveAttribute('rel');
+    });
+  });
+
+  describe('in-page anchors', () => {
+    let scrollIntoView: MockInstance<HTMLElement['scrollIntoView']>;
+
+    beforeEach(() => {
+      scrollIntoView = vi
+        .spyOn(HTMLElement.prototype, 'scrollIntoView')
+        .mockImplementation(() => {});
+      window.history.replaceState(null, '', '/');
+    });
+
+    afterEach(() => {
+      scrollIntoView.mockRestore();
+      window.history.replaceState(null, '', '/');
+    });
+
+    it('gives headings GitHub-style slug ids', () => {
+      render(<MarkdownContent content={'## Getting Started\n\n### API & SDK'} />);
+      expect(screen.getByRole('heading', { name: 'Getting Started' })).toHaveAttribute(
+        'id',
+        'getting-started'
+      );
+      expect(screen.getByRole('heading', { name: 'API & SDK' })).toHaveAttribute('id', 'api--sdk');
+    });
+
+    it('scrolls to the target and updates the hash without navigating', () => {
+      render(<MarkdownContent content={'[Jump](#getting-started)\n\n## Getting Started'} />);
+      const heading = screen.getByRole('heading', { name: 'Getting Started' });
+
+      const notCancelled = fireEvent.click(screen.getByRole('link', { name: 'Jump' }));
+
+      expect(notCancelled).toBe(false); // default navigation was prevented
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.contexts[0]).toBe(heading);
+      expect(window.location.hash).toBe('#getting-started');
+    });
+
+    it('moves keyboard focus to the target without adding it to the tab order', () => {
+      render(<MarkdownContent content={'[Jump](#getting-started)\n\n## Getting Started'} />);
+      const heading = screen.getByRole('heading', { name: 'Getting Started' });
+
+      fireEvent.click(screen.getByRole('link', { name: 'Jump' }));
+
+      expect(heading).toHaveFocus();
+      expect(heading).toHaveAttribute('tabindex', '-1');
+    });
+
+    it('leaves modified clicks to the browser', () => {
+      render(<MarkdownContent content={'[Jump](#getting-started)\n\n## Getting Started'} />);
+      fireEvent.click(screen.getByRole('link', { name: 'Jump' }), { metaKey: true });
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('scrolls to the location hash once content renders', () => {
+      window.history.replaceState(null, '', '/#getting-started');
+      const { rerender } = render(<MarkdownContent content="Loading…" />);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      rerender(<MarkdownContent content={'Intro\n\n## Getting Started'} />);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.contexts[0]).toBe(
+        screen.getByRole('heading', { name: 'Getting Started' })
+      );
+
+      // Unrelated re-renders don't scroll again for the same hash.
+      rerender(<MarkdownContent content={'Intro edited\n\n## Getting Started'} />);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    });
+
+    it('only resolves targets inside its own container', () => {
+      render(
+        <>
+          <h2 id="usage">Studio chrome</h2>
+          <MarkdownContent content="[Jump](#usage)" />
+        </>
+      );
+      const notCancelled = fireEvent.click(screen.getByRole('link', { name: 'Jump' }));
+
+      // The click is still swallowed so the browser can't jump to the outside id.
+      expect(notCancelled).toBe(false);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(window.location.hash).toBe('');
+    });
+
+    it('keeps the hash unchanged for same-page links without a target', () => {
+      render(<MarkdownContent content="[Nowhere](#missing) and [Top](#)" />);
+
+      expect(fireEvent.click(screen.getByRole('link', { name: 'Nowhere' }))).toBe(false);
+      expect(fireEvent.click(screen.getByRole('link', { name: 'Top' }))).toBe(false);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(window.location.hash).toBe('');
+    });
+
+    it('scrolls again when the target is remounted for the same hash', () => {
+      window.history.replaceState(null, '', '/#getting-started');
+      const { rerender } = render(<MarkdownContent content={'Intro\n\n## Getting Started'} />);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      rerender(<MarkdownContent content="Loading…" />);
+      rerender(<MarkdownContent content={'Intro\n\n## Getting Started'} />);
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps footnote ids so footnote links resolve', () => {
+      render(<MarkdownContent content={'Claim.[^1]\n\n[^1]: Source.'} />);
+      const ref = screen.getByRole('link', { name: '1' });
+      const targetId = ref.getAttribute('href')?.slice(1);
+      expect(targetId).toBeTruthy();
+
+      fireEvent.click(ref);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      // The element scrolled to is the footnote definition, i.e. its id survived rendering.
+      expect(scrollIntoView.mock.contexts[0]).toHaveAttribute('id', targetId);
     });
   });
 

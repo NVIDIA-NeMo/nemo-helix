@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Shield } from '@nemo/icons/icons';
+import type {
+  EvaluationReportData,
+  PIIReplacement,
+  PIIReplayMetric,
+} from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { AccordionRoot, Text } from '@nvidia/foundations-react-core';
 import {
   piiColumnGroups,
@@ -29,11 +34,6 @@ import {
   METRIC_GROUPS,
   PII_COPY,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
-import type {
-  EvaluationReportData,
-  PIIReplacement,
-  PIIReplayMetric,
-} from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { windowMembershipSummary } from '@studio/routes/SafeSynthesizerJobReportRoute/timeSeriesSummary';
 import { type FC, useMemo } from 'react';
 

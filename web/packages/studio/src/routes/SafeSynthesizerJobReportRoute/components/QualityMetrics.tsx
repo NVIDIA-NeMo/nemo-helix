@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ChartBar, TextAlignLeft } from '@nemo/icons/icons';
+import type {
+  ColumnResult,
+  EvaluationReportData,
+} from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Grid, Stack, Text } from '@nvidia/foundations-react-core';
 import { AutocorrelationCharts } from '@studio/routes/SafeSynthesizerJobReportRoute/components/charts/AutocorrelationCharts';
 import { CorrelationHeatmaps } from '@studio/routes/SafeSynthesizerJobReportRoute/components/charts/CorrelationHeatmaps';
@@ -23,10 +27,6 @@ import {
   METRIC_COPY,
   METRIC_GROUPS,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
-import type {
-  ColumnResult,
-  EvaluationReportData,
-} from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { autocorrelationSummary } from '@studio/routes/SafeSynthesizerJobReportRoute/timeSeriesSummary';
 import type { FC } from 'react';
 

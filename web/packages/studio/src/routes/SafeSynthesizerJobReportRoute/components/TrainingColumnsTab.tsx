@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import type { ColumnResult } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Badge, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { ReportTable } from '@studio/routes/SafeSynthesizerJobReportRoute/components/ReportTable';
 import { GradeLabel } from '@studio/routes/SafeSynthesizerJobReportRoute/components/ScorePanels/GradeBadge';
 import { TRAINING_COLUMNS_DESCRIPTION } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
-import type { ColumnResult } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { type ComponentProps, type FC, useCallback } from 'react';
 
 const PAGE_SIZE = 10;

@@ -56,8 +56,10 @@ analyzer; MCP servers are declared statically under ``mcp.servers``.
 Job registration: ``agent-optimization.optimize``, discovered as the ``config-tuning`` strategy of
 ``nemo agents optimize run-strategy``.  CLI registration: ``prepare-fileset`` under
 ``nemo.cli.agents.optimize``, which hangs that verb off the same shared group.
-``compile`` selects the ``subprocess`` execution profile when the platform registers
-one and otherwise the ``cpu`` profile with the ``nhx-tasks`` image.
+``compile`` prefers a ``subprocess`` profile with the requested name. A ``cpu``
+profile of the same name uses its configured task image, with ``nhx-tasks`` as
+the fallback. See [the Hermes example](examples/hermes-optimize/README.md#run-on-a-custom-cpu-task-image)
+for a custom task image setup.
 Backend registry: ``nemo.optimization.backends`` (``optuna``, ``ga`` stub).
 
 Trials execute the Agent under Test in the study's own process tree; see

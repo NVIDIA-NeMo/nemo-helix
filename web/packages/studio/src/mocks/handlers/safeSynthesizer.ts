@@ -3,7 +3,7 @@
 
 import {
   getSafeSynthesizerDownloadJobResultEvaluationReportQueryKey,
-  getSafeSynthesizerDownloadJobResultQueryKey,
+  getSafeSynthesizerDownloadJobResultEvaluationReportDataQueryKey,
   getSafeSynthesizerDownloadJobResultSummaryQueryKey,
   getSafeSynthesizerGetJobQueryKey,
 } from '@nemo/sdk/generated/safe-synthesizer/safe-synthesizer';
@@ -14,7 +14,6 @@ import type {
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 // eslint-disable-next-line import/extensions -- library output kept as plain JSON so it can be regenerated as is
 import reportData from '@studio/mocks/safe-synthesizer/evaluation-report-data.json';
-import { EVALUATION_REPORT_DATA_RESULT } from '@studio/routes/SafeSynthesizerJobReportRoute/useEvaluationReportData';
 import { SUCCESSFUL_STATUS } from '@studio/util/safeSynthesizer';
 import { http, HttpResponse } from 'msw';
 
@@ -34,10 +33,9 @@ export const SAFE_SYNTHESIZER_REPORT_URL = mockApiUrl(
   ':job'
 );
 export const SAFE_SYNTHESIZER_REPORT_DATA_URL = mockApiUrl(
-  getSafeSynthesizerDownloadJobResultQueryKey,
+  getSafeSynthesizerDownloadJobResultEvaluationReportDataQueryKey,
   ':workspace',
-  ':job',
-  EVALUATION_REPORT_DATA_RESULT
+  ':job'
 );
 
 export const safeSynthesizerJob = (name: string): GenerateJob => ({

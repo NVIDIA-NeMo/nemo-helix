@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { plural } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
 import type {
   AutocorrelationProfile,
   WindowMembershipInferenceDetails,
-} from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
+} from '@nemo/sdk/generated/safe-synthesizer/schema';
+import { plural } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
 
 export const PAIR_SCORE_MAX_COLUMNS = 8;
 

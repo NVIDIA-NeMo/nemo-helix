@@ -18,6 +18,639 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Healthz Apis Customization V2 Healthz Get
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs:
+    post:
+      tags:
+      - Automodel Merge Jobs
+      summary: Create Job
+      operationId: create_job_apis_customization_v2_workspaces__workspace__automodel_merge_jobs_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: dry_run
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Check the job without creating it. The job is validated, its
+            references resolved and its steps compiled, as create does. The dry run
+            then checks that each step's execution profile exists and runs the job
+            type's own checks, such as reading the first rows of each dataset file.
+            If every check passes, returns 200 with the unsaved job, named as requested
+            or dry-run-job, and the checks in status_details.checks. If a check fails,
+            returns 422 with detail.message naming the failed checks and detail.checks
+            listing all of them. Errors before the checks, such as an invalid spec
+            or a missing reference, are the same as create's.
+          default: false
+          title: Dry Run
+        description: Check the job without creating it. The job is validated, its
+          references resolved and its steps compiled, as create does. The dry run
+          then checks that each step's execution profile exists and runs the job type's
+          own checks, such as reading the first rows of each dataset file. If every
+          check passes, returns 200 with the unsaved job, named as requested or dry-run-job,
+          and the checks in status_details.checks. If a check fails, returns 422 with
+          detail.message naming the failed checks and detail.checks listing all of
+          them. Errors before the checks, such as an invalid spec or a missing reference,
+          are the same as create's.
+      - name: dry_run_full
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: With dry_run=true, run the job type's checks in full rather
+            than on a sample, such as checking every row of each dataset file instead
+            of the first rows. The response comes only after every row is read and
+            checked, so the larger the data, the longer it takes.
+          default: false
+          title: Dry Run Full
+        description: With dry_run=true, run the job type's checks in full rather than
+          on a sample, such as checking every row of each dataset file instead of
+          the first rows. The response comes only after every row is read and checked,
+          so the larger the data, the longer it takes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutomodelMergeJobRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJob'
+        '200':
+          description: 'Dry run passed: the job that would be created, unsaved.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJob'
+        '422':
+          description: Validation error, or a dry run whose checks fail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobDryRunValidationErrorResponse'
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: List Jobs
+      operationId: list_jobs_apis_customization_v2_workspaces__workspace__automodel_merge_jobs_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/AutomodelMergeJobsSortField'
+          description: The field to sort by. To sort in decreasing order, use `-`
+            in front of the field name.
+          default: -created_at
+        description: The field to sort by. To sort in decreasing order, use `-` in
+          front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 10
+          title: Page Size
+        description: Page size.
+      - in: query
+        name: filter
+        style: deepObject
+        required: false
+        explode: true
+        schema:
+          $ref: '#/components/schemas/AutomodelMergeJobsListFilter'
+        description: Filter jobs on various criteria.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJobsPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{job}/results/{name}:
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: Get Job Result
+      operationId: get_job_result_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__job__results__name__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobResultResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{job}/results/{name}/download:
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: Download Job Result
+      operationId: download_job_result_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__job__results__name__download_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{name}:
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: Get Job
+      operationId: get_job_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Automodel Merge Jobs
+      summary: Update Job
+      operationId: update_job_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutomodelMergeJobUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Automodel Merge Jobs
+      summary: Delete Job
+      operationId: delete_job_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '204':
+          description: Successful Response
+        '404':
+          description: Job not Found
+        '409':
+          description: Job is not in a terminal state
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{name}/attempts:
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: List Job Attempts
+      operationId: list_job_attempts_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__attempts_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: sort
+        in: query
+        required: false
+        schema:
+          enum:
+          - seq
+          - -seq
+          type: string
+          default: -seq
+          title: Sort
+      - name: filter
+        in: query
+        required: false
+        schema:
+          title: Filter
+          type: string
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 25
+          title: Page Size
+        description: Page size.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJobAttemptsPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{name}/attempts/{attempt}:
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: Get Job Attempt
+      operationId: get_job_attempt_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__attempts__attempt__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJobAttempt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{name}/cancel:
+    post:
+      tags:
+      - Automodel Merge Jobs
+      summary: Cancel Job
+      operationId: cancel_job_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__cancel_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{name}/logs:
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: Get Job Logs
+      operationId: get_job_logs_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__logs_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: limit
+        in: query
+        required: false
+        schema:
+          title: Limit
+          type: integer
+      - name: page_cursor
+        in: query
+        required: false
+        schema:
+          title: Page Cursor
+          type: string
+      - name: tail
+        in: query
+        required: false
+        schema:
+          title: Tail
+          type: integer
+          maximum: 10000
+          exclusiveMinimum: 0
+      - name: attempt_id
+        in: query
+        required: false
+        schema:
+          title: Attempt Id
+          type: string
+      - name: step_id
+        in: query
+        required: false
+        schema:
+          title: Step Id
+          type: string
+      - name: task_id
+        in: query
+        required: false
+        schema:
+          title: Task Id
+          type: string
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobLogPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{name}/rerun:
+    post:
+      tags:
+      - Automodel Merge Jobs
+      summary: Rerun Job
+      operationId: rerun_job_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__rerun_post
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomodelMergeJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{name}/results:
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: List Job Results
+      operationId: list_job_results_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__results_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: attempt_id
+        in: query
+        required: false
+        schema:
+          title: Attempt Id
+          type: string
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobListResultResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/customization/v2/workspaces/{workspace}/automodel-merge/jobs/{name}/status:
+    get:
+      tags:
+      - Automodel Merge Jobs
+      summary: Get Job Status
+      operationId: get_job_status_apis_customization_v2_workspaces__workspace__automodel_merge_jobs__name__status_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobStatusResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/customization/v2/workspaces/{workspace}/automodel/jobs:
     post:
       tags:
@@ -2593,20 +3226,6 @@ components:
           title: Attn Implementation
           description: Attention backend for tracing. The exporter cannot trace SDPA/GQA.
           default: eager
-        pooling:
-          type: string
-          enum:
-          - avg
-          - cls
-          - last
-          title: Pooling
-          description: Embedding pooling. Ignored for cross_encoder.
-          default: avg
-        normalize:
-          type: boolean
-          title: Normalize
-          description: L2-normalize embeddings. Ignored for cross_encoder.
-          default: true
         dimensions:
           type: boolean
           title: Dimensions
@@ -2842,18 +3461,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -2917,18 +3541,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3062,6 +3691,321 @@ components:
 
         setting, and only the fields that are set reach the model. Support differs
         per model.'
+    AutomodelMergeJob:
+      properties:
+        id:
+          title: Id
+          type: string
+        attempt_id:
+          title: Attempt Id
+          type: string
+        name:
+          type: string
+          title: Name
+        description:
+          title: Description
+          type: string
+        project:
+          title: Project
+          type: string
+        workspace:
+          title: Workspace
+          type: string
+        created_at:
+          title: Created At
+          type: string
+          format: date-time
+        updated_at:
+          title: Updated At
+          type: string
+          format: date-time
+        spec:
+          $ref: '#/components/schemas/AutomodelMergeSpec'
+        status:
+          $ref: '#/components/schemas/HelixJobStatus'
+        status_details:
+          title: Status Details
+          additionalProperties: true
+          type: object
+        error_details:
+          title: Error Details
+          additionalProperties: true
+          type: object
+        ownership:
+          title: Ownership
+          additionalProperties: true
+          type: object
+        custom_fields:
+          title: Custom Fields
+          additionalProperties: true
+          type: object
+        control:
+          $ref: '#/components/schemas/JobControl'
+      type: object
+      required:
+      - name
+      - spec
+      title: AutomodelMergeJob
+    AutomodelMergeJobAttempt:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        job:
+          type: string
+          title: Job
+        workspace:
+          type: string
+          title: Workspace
+        seq:
+          type: integer
+          title: Seq
+        spec:
+          $ref: '#/components/schemas/AutomodelMergeSpec'
+        status:
+          $ref: '#/components/schemas/HelixJobStatus'
+        status_details:
+          additionalProperties: true
+          type: object
+          title: Status Details
+        error_details:
+          title: Error Details
+          additionalProperties: true
+          type: object
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        is_current:
+          type: boolean
+          title: Is Current
+      type: object
+      required:
+      - id
+      - name
+      - job
+      - workspace
+      - seq
+      - spec
+      - status
+      - created_at
+      - updated_at
+      - is_current
+      title: AutomodelMergeJobAttempt
+    AutomodelMergeJobAttemptsPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/AutomodelMergeJobAttempt'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: AutomodelMergeJobAttemptsPage
+    AutomodelMergeJobRequest:
+      properties:
+        name:
+          title: Name
+          type: string
+          maxLength: 63
+          pattern: ^[a-z](?!.*--)[a-z0-9\-@.+_]{1,62}(?<!-)$
+          description: Job name. Name must start with a lowercase letter, be 2-63
+            characters, and use lowercase letters, digits, hyphens, and dots (no consecutive
+            hyphens, cannot end with a hyphen). Auto-generated when omitted.
+        description:
+          title: Description
+          type: string
+        project:
+          title: Project
+          type: string
+        spec:
+          $ref: '#/components/schemas/AutomodelMergeSpec'
+        profile:
+          title: Profile
+          type: string
+        options:
+          title: Options
+          additionalProperties: true
+          type: object
+        ownership:
+          title: Ownership
+          additionalProperties: true
+          type: object
+        custom_fields:
+          title: Custom Fields
+          additionalProperties: true
+          type: object
+        output_location:
+          title: Output Location
+          type: string
+      type: object
+      required:
+      - spec
+      title: AutomodelMergeJobRequest
+    AutomodelMergeJobUpdate:
+      properties:
+        description:
+          title: Description
+          nullable: true
+          type: string
+        spec:
+          $ref: '#/components/schemas/AutomodelMergeSpec'
+      additionalProperties: false
+      type: object
+      title: AutomodelMergeJobUpdate
+    AutomodelMergeJobsListFilter:
+      additionalProperties: false
+      properties:
+        created_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Jobs created at 'gte' datetime or 'lte' datetime.
+        name:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Name of the job.
+          title: Name
+        workspace:
+          description: Workspace of the job.
+          title: Workspace
+          type: string
+        project:
+          description: Project containing the job.
+          title: Project
+          type: string
+        status:
+          allOf:
+          - $ref: '#/components/schemas/HelixJobStatus'
+          description: The current status.
+        spec:
+          description: Filter on a path within the job's spec, e.g. `spec.target.format`.
+          title: Spec
+          additionalProperties: true
+          type: object
+        updated_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Jobs updated at 'gte' datetime or 'lte' datetime.
+      title: AutomodelMergeJobsListFilter
+      type: object
+    AutomodelMergeJobsPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/AutomodelMergeJob'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: AutomodelMergeJobsPage
+    AutomodelMergeJobsSortField:
+      type: string
+      enum:
+      - created_at
+      - -created_at
+      - updated_at
+      - -updated_at
+      title: AutomodelMergeJobsSortField
+    AutomodelMergeSpec:
+      properties:
+        model:
+          type: string
+          title: Model
+          description: Base model entity the adapter was trained on ('name' or 'workspace/name').
+        adapter:
+          type: string
+          title: Adapter
+          description: LoRA adapter entity to merge ('name' or 'workspace/name').
+        output:
+          allOf:
+          - $ref: '#/components/schemas/AutomodelOutputRequest'
+          description: The merged model entity; its fileset has the same name.
+        memory:
+          type: string
+          title: Memory
+          description: 'Memory the merge step requests and is limited to. The default
+            fits any model whose checkpoint shards are a few GiB. An adapter that
+            cannot be merged shard by shard (a module that is not one base tensor,
+            modules_to_save, lora_bias) is merged through PEFT, which loads the whole
+            model in bf16: set this to about 1.5 times the checkpoint''s size, such
+            as ''400Gi'' for a 120B model.'
+          default: 16Gi
+      additionalProperties: false
+      type: object
+      required:
+      - model
+      - adapter
+      - output
+      title: AutomodelMergeSpec
+    AutomodelModuleSelector:
+      oneOf:
+      - required:
+        - path
+      - required:
+        - glob
+      properties:
+        path:
+          title: Path
+          description: Exact module path, e.g. 'model.multi_modal_projector'.
+          type: string
+          minLength: 1
+        glob:
+          title: Glob
+          description: Case-sensitive shell-style pattern over module paths; '*' also
+            crosses '.', e.g. '*.embed_tokens'.
+          type: string
+          minLength: 1
+      additionalProperties: false
+      type: object
+      title: AutomodelModuleSelector
+      description: One module, and everything under it, picked by exact path or by
+        glob.
     AutomodelOptimizerSpec:
       properties:
         learning_rate:
@@ -3118,6 +4062,11 @@ components:
           description: Optimizer algorithm. 'auto' selects Transformer Engine FusedAdam
             for retrieval recipes and torch Adam for SFT.
           default: auto
+        fused_adam:
+          allOf:
+          - $ref: '#/components/schemas/FusedAdamOptions'
+          description: FusedAdam options, such as fp32 master weights for bf16 full-weight
+            training. Requires optimizer 'FusedAdam'.
         lr_decay_style:
           type: string
           enum:
@@ -3269,6 +4218,25 @@ components:
           description: Score each query against every passage in the global batch
             rather than only its own train_n_passages. Ignored for cross_encoder.
           default: false
+        pooling:
+          title: Pooling
+          description: 'How a bi_encoder turns its token vectors into one embedding:
+            ''avg'' (mean of all tokens), ''cls'' (first token), or ''last'' (last
+            token). Omit to keep the pooling the base checkpoint was pretrained with:
+            its Sentence Transformers files, else its config''s ''pooling'', else
+            ''avg''. Ignored for cross_encoder.'
+          type: string
+          enum:
+          - avg
+          - cls
+          - last
+        normalize:
+          title: Normalize
+          description: 'Scale bi_encoder embeddings to unit length, so a dot product
+            equals cosine similarity. Omit to keep the base checkpoint''s choice:
+            normalize unless its Sentence Transformers files leave out Normalize.
+            Ignored for cross_encoder.'
+          type: boolean
         query_max_length:
           type: integer
           minimum: 1.0
@@ -3356,7 +4324,12 @@ components:
           enum:
           - sft
           - distillation
+          - partial_sft
+          - partial_distillation
           title: Training Type
+          description: Training algorithm. 'partial_sft' and 'partial_distillation'
+            train like 'sft' and 'distillation', but only the modules that freeze_modules
+            and unfreeze_modules leave trainable.
           default: sft
         recipe:
           type: string
@@ -3384,6 +4357,18 @@ components:
           exclusiveMinimum: 0.0
           title: Max Seq Length
           default: 2048
+        processor_arguments:
+          title: Processor Arguments
+          description: 'Keyword arguments passed as-is to AutoProcessor.from_pretrained
+            for a vision-language model. They set how the processor resizes images,
+            and each processor reads different keys: min_num_patches and max_num_patches
+            for Nemotron Omni, size for Qwen3-VL. A key the model''s processor config
+            does not set is rejected rather than ignored, except use_fast, which AutoProcessor
+            itself reads. When the model records no processor config keys, nothing
+            is checked and a key the processor does not read is ignored. Rejected
+            for text checkpoints.'
+          additionalProperties: true
+          type: object
         precision:
           title: Precision
           description: Model precision for training. Auto-detected from the checkpoint
@@ -3480,6 +4465,21 @@ components:
             such as ''<think></think>''. The model never generates them. Chat-format
             (messages) datasets only.'
           default: false
+        freeze_modules:
+          title: Freeze Modules
+          description: Modules to freeze, each with everything under it. Partial training
+            types only. A selector that matches no module fails the job.
+          items:
+            $ref: '#/components/schemas/AutomodelModuleSelector'
+          type: array
+        unfreeze_modules:
+          title: Unfreeze Modules
+          description: Modules to make trainable, each with everything under it. Wins
+            over freeze_modules and over the frozen vision tower of vision-language
+            jobs. Partial training types only.
+          items:
+            $ref: '#/components/schemas/AutomodelModuleSelector'
+          type: array
       additionalProperties: false
       type: object
       title: AutomodelTrainingSpec
@@ -3708,6 +4708,33 @@ components:
       enum:
       - fileset
       title: FileStorageType
+    FusedAdamOptions:
+      properties:
+        master_weights:
+          type: boolean
+          title: Master Weights
+          description: Keep fp32 master weights. Updates are applied to the fp32 copy
+            and rounded to the low-precision parameter, so small updates are not lost
+            to bf16 or fp16 rounding.
+          default: false
+        store_param_remainders:
+          type: boolean
+          title: Store Param Remainders
+          description: Store only the 16 bits of each fp32 master weight that a bf16
+            parameter lacks, instead of a full fp32 copy. Requires master_weights
+            and bf16 parameters.
+          default: false
+        adam_w_mode:
+          type: boolean
+          title: Adam W Mode
+          description: Decoupled weight decay (AdamW). False applies weight decay
+            as L2 regularization, like torch Adam.
+          default: true
+      additionalProperties: false
+      type: object
+      title: FusedAdamOptions
+      description: 'Transformer Engine FusedAdam options. Only valid with ``optimizer:
+        FusedAdam``.'
     HTTPValidationError:
       properties:
         detail:
@@ -4569,6 +5596,20 @@ components:
             Falls back to the service default when omitted.
           type: string
           minLength: 1
+        processor_arguments:
+          title: Processor Arguments
+          description: 'Keyword arguments passed as-is to AutoProcessor.from_pretrained
+            for a vision-language checkpoint, for the policy and the Gym actor. They
+            set how the processor resizes images, and each processor reads different
+            keys: min_num_patches and max_num_patches for Nemotron Omni, size for
+            Qwen3-VL. A key the model''s processor config does not set is rejected,
+            except use_fast, which AutoProcessor itself reads. When the model records
+            no processor config keys, nothing is checked and a key the processor does
+            not read is ignored. The vLLM rollout engine reads its own settings from
+            vllm_kwargs.mm_processor_kwargs, so set the same bound there to keep training
+            and generation at one resolution. Rejected for text checkpoints.'
+          additionalProperties: true
+          type: object
         type:
           type: string
           const: grpo
@@ -5163,18 +6204,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5238,18 +6284,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5860,18 +6911,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5935,18 +6991,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -6170,6 +7231,29 @@ components:
         entity, downloads its fileset to a local path, and hands that path
 
         to :func:`train_sft`.'
+    UnslothModuleSelector:
+      oneOf:
+      - required:
+        - path
+      - required:
+        - glob
+      properties:
+        path:
+          title: Path
+          description: Exact module path, e.g. 'model.embed_tokens'.
+          type: string
+          minLength: 1
+        glob:
+          title: Glob
+          description: Case-sensitive shell-style pattern over module paths; '*' also
+            crosses '.', e.g. '*.layers.0.*'.
+          type: string
+          minLength: 1
+      additionalProperties: false
+      type: object
+      title: UnslothModuleSelector
+      description: One module, and everything under it, picked by exact path or by
+        glob.
     UnslothOptimizerSpec:
       properties:
         learning_rate:
@@ -6377,8 +7461,12 @@ components:
       properties:
         training_type:
           type: string
-          const: sft
+          enum:
+          - sft
+          - partial_sft
           title: Training Type
+          description: Training algorithm. 'partial_sft' trains like 'sft', but only
+            the modules that freeze_modules and unfreeze_modules leave trainable.
           default: sft
         finetuning_type:
           type: string
@@ -6400,6 +7488,21 @@ components:
           - 'false'
           title: Use Gradient Checkpointing
           default: unsloth
+        freeze_modules:
+          title: Freeze Modules
+          description: Modules to freeze, each with everything under it. partial_sft
+            only. A selector that matches no module fails the job.
+          items:
+            $ref: '#/components/schemas/UnslothModuleSelector'
+          type: array
+        unfreeze_modules:
+          title: Unfreeze Modules
+          description: Modules to train in full, each with everything under it. Wins
+            over freeze_modules. partial_sft only. With LoRA they become the adapter's
+            modules_to_save.
+          items:
+            $ref: '#/components/schemas/UnslothModuleSelector'
+          type: array
       additionalProperties: false
       type: object
       title: UnslothTrainingSpec

@@ -1,12 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  encodeColumnFiltersParam,
-  FILTERS_SEARCH_PARAM,
-} from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
 import { getPartsFromNamedEntityRef, type NamedEntityRef } from '@nemo/common/src/namedEntity';
-import { AGENT_NAME_FILTER_ID } from '@studio/components/IntakeLists/traceFilterIds';
 import {
   ANONYMIZER_ENABLED,
   ASSISTANT_STUDIO_ENABLED,
@@ -25,7 +20,7 @@ import {
   VIRTUAL_MODELS_ROUTE_ENABLED,
 } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
-import { ACTION_SEARCH_PARAM } from '@studio/routes/agents/AgentDetailRoute/tabs';
+import { ACTION_SEARCH_PARAM, TAB_SEARCH_PARAM } from '@studio/routes/agents/AgentDetailRoute/tabs';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import {
@@ -38,7 +33,7 @@ import {
 } from '@studio/routes/evaluation/tasksets/TasksetDetailRoute/tabs';
 import { FilesetDetailTab } from '@studio/routes/FilesetDetailRoute/constants';
 import type { GuardrailChecksSubTab } from '@studio/routes/guardrails/GuardrailChecksTab/constants';
-import type { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
+import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { createSearchParams, generatePath, type RouteObject } from 'react-router';
 
 const gateRoutes = (enabled: boolean, routes: RouteObject | RouteObject[]) => {
@@ -178,20 +173,38 @@ export const getWorkspaceCustomizationJobDetailsRoute = (
   });
 };
 
+// Details is the page's default, so its URL has no tab segment.
+const toModelTabSegment = (tab?: ModelDetailTab) =>
+  tab === ModelDetailTab.Details ? undefined : tab;
+
 export const getModelDetailRoute = (
   workspace: string,
   modelName: string,
   options?: { adapterName?: string; tab?: ModelDetailTab }
 ) => {
-  const base = options?.adapterName
-    ? generatePath(ROUTES.workspace.modelAdapterDetail, {
-        workspace,
-        modelName,
-        adapterName: options.adapterName,
-      })
-    : generatePath(ROUTES.workspace.modelDetail, { workspace, modelName });
-  return options?.tab ? `${base}?${QUERY_PARAMETERS.tab}=${options.tab}` : base;
+  const modelTab = toModelTabSegment(options?.tab);
+  if (options?.adapterName) {
+    return generatePath(ROUTES.workspace.modelAdapterDetail, {
+      workspace,
+      modelName,
+      adapterName: options.adapterName,
+      modelTab,
+    });
+  }
+  return generatePath(ROUTES.workspace.modelDetail, { workspace, modelName, modelTab });
 };
+
+/** The model detail page of a catalog model. */
+export const getBaseModelDetailRoute = (
+  workspace: string,
+  modelName: string,
+  tab?: ModelDetailTab
+) =>
+  generatePath(ROUTES.workspace.baseModelsModel, {
+    workspace,
+    modelName,
+    modelTab: toModelTabSegment(tab),
+  });
 
 export const getWorkspaceCustomizationJobListRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.customizationJobList, { workspace });
@@ -468,8 +481,8 @@ export const getGuardrailsRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.guardrails, { workspace });
 };
 
-export const getOptimizerRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.optimizer, { workspace });
+export const getOptimizerRoute = (workspace: string, options: { agentName?: string } = {}) => {
+  return getAgentTabRoute(workspace, options.agentName, 'insights');
 };
 
 export const getOptimizerInsightRoute = (workspace: string, insightId: string) => {
@@ -586,18 +599,7 @@ export const getFilesetRoute = (
 ) => getFilesetDetailRoute(workspace, filesetRef.split('/').pop() ?? filesetRef, options);
 
 export const getIntakeTracesRoute = (workspace: string, options: { agentName?: string } = {}) => {
-  const path = generatePath(ROUTES.workspace.intakeTraces, { workspace });
-  if (!options.agentName) return path;
-  const search = createSearchParams({
-    [FILTERS_SEARCH_PARAM]: encodeColumnFiltersParam([
-      { id: AGENT_NAME_FILTER_ID, value: options.agentName },
-    ]),
-  });
-  return `${path}?${search}`;
-};
-
-export const getIntakeSpansRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.intakeSpans, { workspace });
+  return getAgentTabRoute(workspace, options.agentName, 'traces');
 };
 
 export const getIntakeSessionRoute = (workspace: string, sessionId: string) => {
@@ -698,6 +700,12 @@ export const getAssistantChatRoute = (workspace: string) => {
 export const getAgentDetailRoute = (workspace: string, agentName: string) => {
   return generatePath(ROUTES.workspace.agentDetail, { workspace, agentName });
 };
+
+// Traces and Insights live on the agent detail page: link to the agent's tab, or the agents list.
+const getAgentTabRoute = (workspace: string, agentName: string | undefined, tab: string) =>
+  agentName
+    ? `${getAgentDetailRoute(workspace, agentName)}?${TAB_SEARCH_PARAM}=${tab}`
+    : getAgentsListRoute(workspace);
 
 export const getAgentEvaluationsTabRoute = (workspace: string, agentName: string) => {
   return `${getAgentDetailRoute(workspace, agentName)}?tab=evaluations`;

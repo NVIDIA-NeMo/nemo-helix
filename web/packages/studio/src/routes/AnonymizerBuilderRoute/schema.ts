@@ -14,6 +14,7 @@ import type {
   RunJobRequest,
   SelectedModelsOverrides,
 } from '@nemo/sdk/generated/anonymizer/schema';
+import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import {
   activeRolesForStrategy,
   ANNOTATE_DEFAULT_TEMPLATE,
@@ -56,7 +57,7 @@ export const roleModelSchema = z.object({
   modelId: z.string(),
   model: z.string(),
   provider: z.string(),
-  params: z.record(z.string(), z.unknown()).optional(),
+  params: z.custom<Partial<InferenceParams>>().optional(),
 });
 
 export const anonymizerFormSchema = z
@@ -234,7 +235,7 @@ const buildDetectConfig = (
  */
 const buildRoleParams = (
   role: string,
-  overrides: Record<string, unknown> = {}
+  overrides: Partial<InferenceParams> = {}
 ): Record<string, unknown> => {
   if (!supportsSamplingParams(role)) {
     const kept = Object.entries(overrides).filter(

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ScoreGauge } from '@nemo/common/src/components/ScoreGauge';
+import type { MetricScore } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import {
   AccordionContent,
   AccordionItem,
@@ -14,7 +15,6 @@ import {
 } from '@nvidia/foundations-react-core';
 import { InfoTip } from '@studio/routes/SafeSynthesizerJobReportRoute/components/InfoTip';
 import type { MetricCopy } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
-import type { MetricScore } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import type { FC, ReactNode } from 'react';
 
 /** Mounts details only while the card is open, so closed cards never build their charts. */
@@ -54,7 +54,7 @@ export const MetricCard: FC<MetricCardProps> = ({ id, copy, score, stat, childre
           </Stack>
           {score !== undefined ? (
             <span className="shrink-0 [&_svg]:!size-full">
-              <ScoreGauge score={score?.score ?? undefined} size="sm" />
+              <ScoreGauge score={score?.score} size="sm" />
             </span>
           ) : null}
         </Flex>

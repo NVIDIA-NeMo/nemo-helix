@@ -15,20 +15,31 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI, HTTPException
+from filesets import parse_fileset_ref
 from nemo_evals.api.fields import MetadataItem, TaskInputs
 from nemo_evals.api.schemas import EvaluatorTaskDefinition, TaskInput
 from nemo_evals.api.service.task_service import stored_evaluator_task_digest
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, AgentEvalSpec
+from nemo_evals.jobs.attempt_tasks import (
+    FROZEN_TASKS_PATH,
+    TASKS_DIGEST_KEY,
+    TASKS_FROM_KEY,
+    load_attempt_tasks,
+)
 from nemo_evals.jobs.fileset_tasks import gym_reward_metric
+from nemo_evals.sdk.job_resources import AgentEvaluatorJob
 from nemo_evals.sdk.resources import Evaluator
 from nemo_evals.service import EvaluatorPluginService
 from nemo_helix_plugin.dependencies import get_submission_authorizer
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
+from nemo_helix_plugin.job_context import JobContext
+from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nhx.core.entities.service import EntitiesService
 from nhx.core.files.service import FilesService
@@ -98,13 +109,33 @@ def _submit(ctx: ClientContext, tasks: dict[str, Any]) -> AgentEvalSpec:
         "/apis/evals/v2/workspaces/default/agent-evaluate/jobs", json={"spec": _spec(tasks), "profile": "default"}
     )
     assert response.status_code < 300, response.text
-    job = ctx.test_client.get(f"/apis/evals/v2/workspaces/default/agent-evaluate/jobs/{response.json()['name']}")
-    return AgentEvalSpec.model_validate(job.raise_for_status().json()["spec"])
+    return _frozen_spec(ctx, response.json()["name"])
 
 
-def _refused(ctx: ClientContext, tasks: dict[str, Any]) -> str:
+def _frozen_spec(ctx: ClientContext, name: str) -> AgentEvalSpec:
+    """Job ``name``'s settings as its reply shows them, with the tasks and trials from the file that holds them."""
+    job = ctx.test_client.get(f"/apis/evals/v2/workspaces/default/agent-evaluate/jobs/{name}")
+    shown = job.raise_for_status().json()["spec"]
+    assert shown.pop("tasks", None) is None
+    assert shown.pop("task_count") >= 1
+    assert shown.pop("frozen_tasks")["ref"]
+    return AgentEvalSpec.model_validate({**shown, **json.loads(_frozen_file(ctx, name))})
+
+
+def _frozen_file(ctx: ClientContext, name: str) -> bytes:
+    """The bytes of the file job ``name`` keeps its tasks in, checked against the digest its record holds."""
+    pointer = JobsClient.from_client(ctx.client).get_job(name=name, workspace="default").data().spec["frozen_tasks"]
+    workspace, fileset, path = parse_fileset_ref(pointer["ref"], workspace_fallback=None)
+    body = FilesClient.from_client(ctx.client).download_file(workspace=workspace, name=fileset, path=path).read()
+    assert hashlib.sha256(body).hexdigest() == pointer["digest"]
+    return body
+
+
+def _refused(ctx: ClientContext, tasks: dict[str, Any], *, dry_run: bool = False) -> str:
     response = ctx.test_client.post(
-        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs", json={"spec": _spec(tasks), "profile": "default"}
+        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
+        params={"dry_run": "true"} if dry_run else None,
+        json={"spec": _spec(tasks), "profile": "default"},
     )
     assert response.status_code == 422, response.text
     return response.text
@@ -140,6 +171,7 @@ def test_rows_run_inline_and_nothing_is_stored(ctx: ClientContext) -> None:
     assert _writes(ctx, "tasks") == _writes(ctx, "tasksets") == 0
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["submit", "dry run"])
 @pytest.mark.parametrize(
     ("lines", "message"),
     [
@@ -149,15 +181,32 @@ def test_rows_run_inline_and_nothing_is_stored(ctx: ClientContext) -> None:
     ],
 )
 def test_a_bad_row_is_refused_naming_its_line_and_writes_nothing(
-    ctx: ClientContext, lines: list[str], message: str
+    ctx: ClientContext, lines: list[str], message: str, dry_run: bool
 ) -> None:
     _upload(ctx, *lines)
-    assert re.search(message, _refused(ctx, _tasks()))
+    assert re.search(message, _refused(ctx, _tasks(), dry_run=dry_run))
     assert _writes(ctx, "tasks") == _writes(ctx, "tasksets") == 0
 
 
-def test_a_missing_file_is_refused(ctx: ClientContext) -> None:
-    assert "does not exist" in _refused(ctx, _tasks())
+@pytest.mark.parametrize("dry_run", [False, True], ids=["submit", "dry run"])
+def test_a_missing_file_is_refused(ctx: ClientContext, dry_run: bool) -> None:
+    assert "does not exist" in _refused(ctx, _tasks(), dry_run=dry_run)
+
+
+def test_a_dry_run_checks_the_file_like_a_submission_and_writes_nothing(ctx: ClientContext) -> None:
+    _upload(ctx, _row("q1"), _row("q2"))
+
+    response = ctx.test_client.post(
+        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
+        params={"dry_run": "true"},
+        json={"spec": _spec(_tasks()), "profile": "default"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(response.json()["spec"]["tasks"]) == 2
+    assert [check["passed"] for check in response.json()["status_details"]["checks"]] == [True]
+    assert _writes(ctx, "tasks") == _writes(ctx, "tasksets") == 0
+    assert _jobs(ctx) == 0
 
 
 def test_files_past_the_limits_are_refused(ctx: ClientContext, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,6 +236,27 @@ def test_a_snapshot_publishes_the_file_and_the_job_runs_exactly_that(ctx: Client
         assert provenance is not None
         assert f"{provenance.entity_name}#{provenance.revision_digest}" in pins
     assert len(pins) == 2
+
+
+@pytest.mark.parametrize("snapshot", [TASKSET, None], ids=["snapshot", "inline"])
+def test_the_worker_loads_the_tasks_the_job_froze(ctx: ClientContext, snapshot: str | None) -> None:
+    _upload(ctx, _row("q1"), _row("q2"))
+    response = ctx.test_client.post(
+        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
+        json={"spec": _spec(_tasks(snapshot=snapshot)), "profile": "default"},
+    )
+    assert response.status_code < 300, response.text
+    frozen = json.loads(_frozen_file(ctx, response.json()["name"]))["tasks"]
+    [attempt] = JobsClient.from_client(ctx.client).list_job_attempts(job=response.json()["name"]).items()
+    assert attempt.platform_spec is not None
+    assert "frozen_tasks" in attempt.spec and "tasks" not in attempt.spec  # the attempt holds only the pointer
+    [config] = [step.config for step in attempt.platform_spec.steps if TASKS_FROM_KEY in step.config]
+    job_ctx = MagicMock(spec=JobContext, workspace="default", job_id=attempt.job, attempt_id=attempt.id)
+
+    loaded = load_attempt_tasks(config, ctx=job_ctx, client=ctx.client).config
+
+    assert loaded["tasks"] == frozen
+    assert all((task["spec"].get("provenance") is not None) == (snapshot is not None) for task in loaded["tasks"])
 
 
 def test_resubmitting_an_unchanged_file_writes_no_task(ctx: ClientContext) -> None:
@@ -354,7 +424,9 @@ def test_the_route_checks_the_file_read_with_the_callers_scopes(ctx: ClientConte
     assert _jobs(ctx) == 0
 
 
-def test_the_route_checks_every_snapshot_read_and_write_before_any_write(ctx: ClientContext) -> None:
+@pytest.mark.parametrize("dry_run", [False, True], ids=["submit", "dry run"])
+def test_the_route_checks_every_snapshot_read_and_write_before_any_write(ctx: ClientContext, dry_run: bool) -> None:
+    """A dry run publishes nothing, so it must check the publish as the submission would."""
     _upload(ctx, _row("q"))
     checked: list[tuple[str, str]] = []
 
@@ -365,7 +437,9 @@ def test_the_route_checks_every_snapshot_read_and_write_before_any_write(ctx: Cl
 
     _authorize_as(ctx, authorize)
     response = ctx.test_client.post(
-        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs", json={"spec": _spec(_tasks())}
+        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
+        params={"dry_run": "true"} if dry_run else None,
+        json={"spec": _spec(_tasks())},
     )
 
     assert response.status_code == 403, response.text
@@ -436,3 +510,116 @@ def test_invalid_sources_are_refused(tasks: dict[str, Any], message: str) -> Non
 def test_a_fileset_source_needs_a_gym_target() -> None:
     with pytest.raises(ValueError, match="needs a `gym` target, not precomputed `trials`"):
         AgentEvalInputSpec.model_validate({"trials": [], "tasks": {"fileset": FILE}})
+
+
+# --- Stored shape and definition updates ---------------------------------------------------------------
+
+
+def test_a_jobs_spec_cannot_be_replaced_but_its_description_can(ctx: ClientContext) -> None:
+    _upload(ctx, _row("q1"))
+    created = ctx.test_client.post(
+        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
+        json={"spec": _spec(_tasks(snapshot=None)), "profile": "default"},
+    )
+    assert created.status_code < 300, created.text
+    route = f"/apis/evals/v2/workspaces/default/agent-evaluate/jobs/{created.json()['name']}"
+
+    refused = ctx.test_client.patch(route, json={"spec": _spec(_tasks(snapshot=None))})
+    described = ctx.test_client.patch(route, json={"description": "golden run"})
+
+    assert refused.status_code == 422, refused.text
+    assert described.status_code == 200, described.text
+    assert described.json()["description"] == "golden run"
+    assert described.json()["spec"] == created.json()["spec"]
+
+
+# --- Tasks frozen in a file ----------------------------------------------------------------------------
+
+
+def _create(ctx: ClientContext, **fields: Any) -> Any:
+    return ctx.test_client.post(
+        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
+        json={"spec": _spec(_tasks(snapshot=None)), "profile": "default", **fields},
+    )
+
+
+def _tasks_filesets(ctx: ClientContext) -> set[str]:
+    """The workspace's filesets that hold a job's frozen tasks."""
+    filesets = FilesClient.from_client(ctx.client).list_filesets(workspace="default")
+    return {fileset.name for fileset in filesets if fileset.name.startswith("job-tasks-")}
+
+
+def _tasks_file(ctx: ClientContext, name: str) -> dict[str, Any]:
+    return JobsClient.from_client(ctx.client).get_job(name=name, workspace="default").data().spec["frozen_tasks"]
+
+
+def test_a_job_keeps_its_tasks_in_a_file_of_its_own(ctx: ClientContext) -> None:
+    _upload(ctx, _row("q1"), _row("q2"))
+
+    created = _create(ctx, name="golden-run")
+
+    assert created.status_code < 300, created.text
+    job = JobsClient.from_client(ctx.client).get_job(name="golden-run", workspace="default").data()
+    pointer = job.spec["frozen_tasks"]
+    assert re.fullmatch(rf"default/job-tasks-[0-9a-f]{{16}}#{FROZEN_TASKS_PATH}", pointer["ref"])
+    assert "tasks" not in job.spec and job.spec.get("trials") is None
+    assert job.spec["task_count"] == 2
+    assert len(json.loads(_frozen_file(ctx, "golden-run"))["tasks"]) == 2
+    # The step config's digest covers the file's exact bytes, so the worker can check one against the other.
+    assert job.platform_spec is not None
+    [config] = [step.config for step in job.platform_spec.steps if TASKS_FROM_KEY in step.config]
+    assert config[TASKS_DIGEST_KEY] == f"sha256-v1:{pointer['digest']}"
+
+
+def test_replies_show_the_task_count_and_the_file_in_place_of_the_tasks(ctx: ClientContext) -> None:
+    _upload(ctx, _row("q1"), _row("q2"))
+    created = _create(ctx, name="golden-run")
+    assert created.status_code < 300, created.text
+    route = "/apis/evals/v2/workspaces/default/agent-evaluate/jobs"
+
+    one = ctx.test_client.get(f"{route}/golden-run")
+    listed = ctx.test_client.get(route)
+
+    assert one.status_code == 200, one.text
+    assert listed.status_code == 200, listed.text
+    for shown in (created.json()["spec"], one.json()["spec"], *(job["spec"] for job in listed.json()["data"])):
+        assert "tasks" not in shown  # omitted, not null: the schema allows only a list
+        assert shown["task_count"] == 2
+        # The fileset's name is random, so the reply is where a user finds the file.
+        assert shown["frozen_tasks"] == _tasks_file(ctx, "golden-run")
+    # The SDK parses replies with the same model.
+    assert AgentEvaluatorJob.model_validate(one.json()).spec.task_count == 2
+
+
+def test_an_unnamed_job_keeps_its_tasks_in_a_file_too(ctx: ClientContext) -> None:
+    _upload(ctx, _row("q1"))
+
+    created = _create(ctx)
+
+    assert created.status_code < 300, created.text
+    # The Jobs service names it, as it names any job submitted without a name.
+    name = created.json()["name"]
+    assert name.startswith("nemo-evals.agent-eva-")
+    _, fileset, _ = parse_fileset_ref(_tasks_file(ctx, name)["ref"], workspace_fallback=None)
+    assert _tasks_filesets(ctx) == {fileset}
+
+
+def test_each_job_keeps_its_tasks_in_a_fileset_of_its_own(ctx: ClientContext) -> None:
+    _upload(ctx, _row("q1"))
+
+    for name in ("golden-run", "silver-run"):
+        assert _create(ctx, name=name).status_code < 300
+
+    refs = {_tasks_file(ctx, name)["ref"] for name in ("golden-run", "silver-run")}
+    assert len(refs) == 2
+    # The fileset's name doesn't come from the job's, so a name is free again once its job is gone.
+    assert {parse_fileset_ref(ref, workspace_fallback=None)[1] for ref in refs} == _tasks_filesets(ctx)
+
+
+def test_a_job_the_jobs_service_refuses_leaves_no_tasks_fileset(ctx: ClientContext) -> None:
+    _upload(ctx, _row("q1"))
+
+    refused = _create(ctx, name="golden-run", output_location="no-such-fileset")
+
+    assert refused.status_code == 422, refused.text
+    assert _tasks_filesets(ctx) == set()

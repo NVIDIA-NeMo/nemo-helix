@@ -12,6 +12,7 @@ import {
   yAxisLabelProps,
 } from '@nemo/common/src/components/charts/frame';
 import { REFERENCE_LINE_COLOR } from '@nemo/common/src/components/charts/tokens';
+import type { AutocorrelationProfile } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Grid, Text } from '@nvidia/foundations-react-core';
 import {
   autocorrelationSummaryRows,
@@ -29,7 +30,6 @@ import {
   ColumnSelect,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/components/charts/ChartFigure';
 import { CHART_TOOLTIPS } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
-import type { AutocorrelationProfile } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { PAIR_SCORE_MAX_COLUMNS } from '@studio/routes/SafeSynthesizerJobReportRoute/timeSeriesSummary';
 import { type FC, useMemo, useState } from 'react';
 import {

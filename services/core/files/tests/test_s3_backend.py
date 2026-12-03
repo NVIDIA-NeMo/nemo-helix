@@ -59,7 +59,7 @@ class AsyncIteratorMock:
 async def mock_s3_client(impl: S3StorageImpl) -> AsyncIterator[AsyncMock]:
     """Context manager that patches the S3 client for an impl instance."""
     mock_client = AsyncMock()
-    with patch.object(impl._session, "client") as mock_session_client:
+    with patch.object(impl._session, "create_client") as mock_session_client:
         mock_session_client.return_value.__aenter__.return_value = mock_client
         yield mock_client
 
@@ -703,7 +703,7 @@ class TestS3StorageImplDeleteAllPrefixIsolation:
 class TestAiobotocoreCompatibility:
     """Regression tests for aiobotocore/botocore version compatibility.
 
-    All other tests mock impl._session.client(), which bypasses aiobotocore
+    All other tests mock impl._session.create_client(), which bypasses aiobotocore
     entirely. These tests let aiobotocore create a real client to catch cases
     where botocore was upgraded beyond what aiobotocore supports.
 
@@ -733,7 +733,7 @@ class TestAiobotocoreCompatibility:
             pytest.fail(
                 f"aiobotocore/botocore version incompatibility: {e}. "
                 "The botocore upper bound in pyproject.toml likely needs tightening "
-                "to match what aiobotocore (via aioboto3) supports."
+                "to match what aiobotocore  supports."
             )
         except Exception:
             pass  # Network errors, auth errors, etc. are fine — client was created successfully

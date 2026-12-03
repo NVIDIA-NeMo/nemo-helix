@@ -3,10 +3,10 @@
 
 import { ScoreGauge } from '@nemo/common/src/components/ScoreGauge';
 import { ArrowRight, CheckCircle, Warning } from '@nemo/icons/icons';
+import type { DatasetCounts } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Badge, Button, Flex, Grid, Panel, Stack, Text } from '@nvidia/foundations-react-core';
 import { GradeBadge } from '@studio/routes/SafeSynthesizerJobReportRoute/components/ScorePanels/GradeBadge';
 import { REPORT_OVERVIEW_INTRO } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
-import type { DatasetCounts } from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import type { FC } from 'react';
 
 interface ScoreCardProps {
@@ -18,7 +18,7 @@ interface ScoreCardProps {
 const ScoreCard: FC<ScoreCardProps> = ({ title, score, onViewDetails }) => (
   <Panel elevation="high" density="standard" data-testid="overview-score-card">
     <Flex align="center" gap="density-lg">
-      <ScoreGauge score={score ?? undefined} size="lg" />
+      <ScoreGauge score={score} size="lg" />
       <Stack gap="density-md" align="start">
         <GradeBadge score={score} />
         <Text kind="body/bold/lg">{title}</Text>

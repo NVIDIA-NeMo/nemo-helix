@@ -89,7 +89,7 @@ def compile_agent_eval_job(
     if not use_subprocess:
         return _compile_agent_eval_cpu_job(spec, profile=profile).platform_spec
 
-    sandbox_plan = _sandbox_plan(spec)
+    sandbox_plan = _sandbox_plan(spec, profile=profile)
     steps = []
     staged = _staged_fileset(spec)
     if staged is not None:
@@ -114,7 +114,7 @@ def _compile_agent_eval_cpu_job(
     profile: str | None = None,
 ) -> _AgentEvalCPUCompilation:
     """Compile agent evaluation with a CPU executor and return the final step's executor."""
-    sandbox_plan = _sandbox_plan(spec)
+    sandbox_plan = _sandbox_plan(spec, profile=profile)
     steps = []
     staged = _staged_fileset(spec)
     if staged is not None:
@@ -234,7 +234,7 @@ def _agent_eval_cpu_step(
     return _AgentEvalCPUStep(step=step, executor=executor)
 
 
-def _sandbox_plan(spec: AgentEvalSpec) -> SandboxPlan | None:
+def _sandbox_plan(spec: AgentEvalSpec, *, profile: str | None) -> SandboxPlan | None:
     """Resolve the deployment-selected Gym sandbox plan once during compilation."""
     if not isinstance(spec.target, GymRunnerTarget):
         return None
@@ -242,6 +242,7 @@ def _sandbox_plan(spec: AgentEvalSpec) -> SandboxPlan | None:
         config,
         spec.target,
         sandbox_server_protocol=platform_config.sandbox_server_protocol,
+        profile=profile,
     )
 
 
@@ -256,7 +257,7 @@ def _environment(spec: AgentEvalSpec, *, sandbox_plan: SandboxPlan | None) -> li
     environment = add_gateway_key_placeholder(build_task_environment(_secret_refs(spec)), spec.target)
     if sandbox_plan is None:
         return environment
-    environment.append(EnvironmentVariable(name=GYM_SANDBOX_PLAN_ENVVAR, value=sandbox_plan.model_dump_json()))
+    environment.append(EnvironmentVariable(name=GYM_SANDBOX_PLAN_ENVVAR, value=sandbox_plan.serialized()))
     return environment
 
 

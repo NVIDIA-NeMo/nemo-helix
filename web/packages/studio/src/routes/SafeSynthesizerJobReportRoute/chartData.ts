@@ -14,7 +14,7 @@ import type {
   PIIReplacementColumn,
   PIIReplayEntry,
   PIIReplayMetric,
-} from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
+} from '@nemo/sdk/generated/safe-synthesizer/schema';
 
 export const DATASET_COLORS = {
   training: SERIES_COLORS[0],

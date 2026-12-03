@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type {
+  AutocorrelationProfile,
+  PIIReplayMetric,
+} from '@nemo/sdk/generated/safe-synthesizer/schema';
 import {
   autoBinEdges,
   binnedRows,
@@ -14,10 +18,6 @@ import {
   quantile,
   shortenLabel,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
-import type {
-  AutocorrelationProfile,
-  PIIReplayMetric,
-} from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { parseEvaluationReportData } from '@studio/routes/SafeSynthesizerJobReportRoute/useEvaluationReportData';
 import { reportData, timeSeriesReportData } from '@studio/tests/util/mockSafeSynthesizerReport';
 
@@ -47,14 +47,12 @@ const replay = (overrides: Partial<PIIReplayMetric>): PIIReplayMetric => ({
 
 describe('parseEvaluationReportData', () => {
   it('accepts the library fixtures', () => {
-    expect(parseEvaluationReportData(JSON.stringify(reportData))?.scores).toEqual(
-      reportData.scores
-    );
-    expect(parseEvaluationReportData(JSON.stringify(timeSeriesReportData))).not.toBeNull();
+    expect(parseEvaluationReportData(reportData)?.scores).toEqual(reportData.scores);
+    expect(parseEvaluationReportData(timeSeriesReportData)).not.toBeNull();
   });
 
-  it.each(['not json', 'null', '7', '{"schema_version": 1}'])('rejects %s', (text) => {
-    expect(parseEvaluationReportData(text)).toBeNull();
+  it.each(['not json', null, 7, { schema_version: 1 }])('rejects %j', (data) => {
+    expect(parseEvaluationReportData(data)).toBeNull();
   });
 });
 

@@ -3,6 +3,7 @@
 
 import sys
 
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.openshell.launch import run
 
 
@@ -10,7 +11,12 @@ async def test_agent_uses_proxy_identity_and_preserves_exit_status(httpserver, u
     httpserver.expect_request(
         "/apis/inference-gateway/v2/workspaces/team/openai/-/v1/chat/completions",
         method="POST",
-        headers={"X-NHX-Principal-Id": "service:agents", "X-NHX-Principal-On-Behalf-Of": "user-1"},
+        headers={
+            "X-NHX-Principal-Id": "service:agents",
+            "X-NHX-Principal-On-Behalf-Of": "user-1",
+            "X-NHX-Principal-On-Behalf-Of-Groups": "research",
+            "X-NHX-Subject-Account-Id": "account:alice",
+        },
     ).respond_with_json({"ok": True})
     command = [
         sys.executable,
@@ -27,7 +33,14 @@ raise SystemExit(17)
     ]
     assert (
         await run(
-            command, upstream=httpserver.url_for("/"), principal="agents", on_behalf_of="user-1", port=unused_tcp_port
+            command,
+            upstream=httpserver.url_for("/"),
+            principal="agents",
+            on_behalf_of="user-1",
+            port=unused_tcp_port,
+            creator_context=AuthContext(
+                principal_id="user-1", principal_groups=["research"], principal_account_id="account:alice"
+            ),
         )
         == 17
     )

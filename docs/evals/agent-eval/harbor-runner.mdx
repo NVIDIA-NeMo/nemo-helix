@@ -680,7 +680,7 @@ config = HarborRuntimeConfig(
     agent_import_path="nemo_fabric.integrations.harbor:FabricAgent",
     agent_kwargs={
         "fabric_adapter_id": "nvidia.fabric.codex",
-        "fabric_package": "nemo-fabric[codex]==0.6.0",
+        "fabric_package": "nemo-fabric[codex]==0.7.0",
         "fabric_telemetry": "relay",
     },
 )
@@ -701,7 +701,7 @@ source directory:
     "source": {"import_path": "nemo_fabric.integrations.harbor:FabricAgent"},
     "agent_kwargs": {
       "fabric_adapter_id": "nvidia.fabric.codex",
-      "fabric_package": "nemo-fabric[codex]==0.6.0"
+      "fabric_package": "nemo-fabric[codex]==0.7.0"
     },
     "env_secrets": {
       "OPENAI_API_KEY": "my-workspace/openai-key"
@@ -988,6 +988,8 @@ A Kubernetes run reuses installs the same way, through Builder:
 3. If a layer fails, or isn't ready within `evals.runs.harbor.agent_layer_wait_seconds` (30 minutes by default), the task runs on its own image and its trials install the agent during setup.
 
 A task whose `[environment]` network is `no-network` or an allowlist gets no layer, and its trials install the agent during setup. A layer's install runs in a Builder build, which can reach more of the network than that task's setup can.
+
+A layer is built for its task image's platform. A prebuilt image published for one platform only gets a layer for that platform: an amd64-only image on Apple-silicon nodes gets an amd64 layer, which runs under emulation as the image's trials do.
 
 A layer expires after the `timeout_seconds` of the run that started it. A later run then builds a new one, from a Builder build no older than its own `timeout_seconds`.
 

@@ -40,6 +40,11 @@ class SpanAttributeFilter(BaseModel):
     value: Any
 
 
+class RawSpanAttributeFilter(BaseModel):
+    key: str
+    value: str | float | bool
+
+
 class IntakeSpan(BaseModel):
     workspace: str
     session_id: str
@@ -82,6 +87,7 @@ class SpanListFilter(BaseModel):
     started_at_gte: datetime | None = None
     started_at_lte: datetime | None = None
     attribute_filters: list[SpanAttributeFilter] = Field(default_factory=list)
+    raw_attribute_filters: list[RawSpanAttributeFilter] = Field(default_factory=list)
 
 
 class SpanGroup(BaseModel):
@@ -101,6 +107,7 @@ class TraceListFilter(BaseModel):
     evaluation_name: str | None = None
     test_case_name: str | None = None
     agent_name: str | None = None
+    raw_attribute_filters: list[RawSpanAttributeFilter] = Field(default_factory=list)
 
 
 TraceMetricBucket = Literal["total", "hour", "day", "week", "month"]

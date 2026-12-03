@@ -5,15 +5,15 @@ import { ChartLegend } from '@nemo/common/src/components/charts/ChartLegend';
 import { chartTooltipProps } from '@nemo/common/src/components/charts/ChartTooltip';
 import { GRID_PROPS, TICK_STYLE, xAxisLabelProps } from '@nemo/common/src/components/charts/frame';
 import { AXIS_TEXT_COLOR } from '@nemo/common/src/components/charts/tokens';
+import type {
+  AttributeInferenceMetric,
+  MembershipInferenceMetric,
+} from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Stack, Text } from '@nvidia/foundations-react-core';
 import {
   GRADES_BEST_FIRST,
   gradeColor,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
-import type {
-  AttributeInferenceMetric,
-  MembershipInferenceMetric,
-} from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { type FC, useMemo } from 'react';
 import {
   Bar,

@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import type {
+  PIIReplacement,
+  PIIReplacementColumn,
+} from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Badge, Stack, Text } from '@nvidia/foundations-react-core';
 import type { PiiColumnGroup } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
 import { ReportTable } from '@studio/routes/SafeSynthesizerJobReportRoute/components/ReportTable';
 import { PII_COPY } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
-import type {
-  PIIReplacement,
-  PIIReplacementColumn,
-} from '@studio/routes/SafeSynthesizerJobReportRoute/reportDataTypes';
 import { type ComponentProps, type FC, useMemo } from 'react';
 
 const PII_PAGE_SIZE = 50;

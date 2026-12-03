@@ -24,6 +24,7 @@ export const ROUTE_PARAMS = {
   modelNamespace: 'modelNamespace',
   modelName: 'modelName',
   adapterName: 'adapterName',
+  modelTab: 'modelTab',
   evalConfigNamespace: 'configNamespace',
   evalConfigName: 'configName',
   safeSynthesizerJobName: 'safeSynthesizerJobName',
@@ -77,7 +78,7 @@ export const ROUTES = {
     newCustomizationJobScratch: `/workspaces/:${P.workspace}/fine-tune/new/scratch`,
     baseModels: `/workspaces/:${P.workspace}/base-models`,
     /** Model detail page; with model details off, the catalog with that model's panel open */
-    baseModelsModel: `/workspaces/:${P.workspace}/base-models/:${P.modelName}`,
+    baseModelsModel: `/workspaces/:${P.workspace}/base-models/:${P.modelName}/:${P.modelTab}?`,
     evaluation: `/workspaces/:${P.workspace}/evaluation`,
     /** Dataset-driven model evaluation builder. */
     evaluationNew: `/workspaces/:${P.workspace}/evaluation/new`,
@@ -107,8 +108,8 @@ export const ROUTES = {
     customizationJobList: `/workspaces/:${P.workspace}/fine-tune`,
     customizationJobDetails: `/workspaces/:${P.workspace}/fine-tune/:${P.customizationJobName}`,
     /** Nested under fine-tune so the Fine-tuning nav item stays active. */
-    modelDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}`,
-    modelAdapterDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/adapters/:${P.adapterName}`,
+    modelDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/:${P.modelTab}?`,
+    modelAdapterDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/adapters/:${P.adapterName}/:${P.modelTab}?`,
     /** Filesets scoped to `purpose: dataset`. */
     datasets: `/workspaces/:${P.workspace}/datasets`,
     /** The fileset detail page for a dataset, kept under the Datasets section. */
@@ -145,9 +146,6 @@ export const ROUTES = {
     deploymentsNew: `/workspaces/:${P.workspace}/deployments/~new`,
     /** Deployments list with details side panel (deployment name + panel segment, e.g. `details`). */
     deploymentsDeployment: `/workspaces/:${P.workspace}/deployments/:${P.deploymentName}/:${P.deploymentPanelView}`,
-    intake: `/workspaces/:${P.workspace}/intake`,
-    intakeTraces: `/workspaces/:${P.workspace}/intake/traces`,
-    intakeSpans: `/workspaces/:${P.workspace}/intake/spans`,
     intakeSession: `/workspaces/:${P.workspace}/intake/sessions/:${P.sessionId}`,
     safeSynthesizer: `/workspaces/:${P.workspace}/safe-synthesizer`,
     safeSynthesizerNew: `/workspaces/:${P.workspace}/safe-synthesizer/new`,
@@ -164,7 +162,6 @@ export const ROUTES = {
     anonymizerJob: `/workspaces/:${P.workspace}/anonymizer/:${P.anonymizerJobName}`,
     secrets: `/workspaces/:${P.workspace}/secrets`,
     guardrails: `/workspaces/:${P.workspace}/guardrails`,
-    optimizer: `/workspaces/:${P.workspace}/optimizer`,
     optimizerInsight: `/workspaces/:${P.workspace}/optimizer/:${P.insightId}`,
     guardrailDetail: `/workspaces/:${P.workspace}/guardrails/:${P.guardrailConfigName}`,
     guardrailConfig: `/workspaces/:${P.workspace}/guardrails/:${P.guardrailConfigName}/config`,
