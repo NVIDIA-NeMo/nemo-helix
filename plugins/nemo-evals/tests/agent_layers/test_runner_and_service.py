@@ -64,8 +64,9 @@ class _Jobs:
     def __init__(self) -> None:
         self.created: list[CreateHelixJobRequest] = []
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         self.created.append(request)
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         return None
@@ -521,7 +522,7 @@ async def test_a_request_starts_the_layers_job_once(entity_store, store_task) ->
 
 async def test_a_layer_whose_job_cant_be_started_is_failed_so_no_run_waits_for_it(entity_store, store_task) -> None:
     class _BrokenJobs(_Jobs):
-        async def create(self, request: CreateHelixJobRequest) -> None:
+        async def create(self, request: CreateHelixJobRequest) -> str:
             raise RuntimeError("jobs service unavailable")
 
     digest = await store_task(config={})
