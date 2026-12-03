@@ -94,6 +94,11 @@ app.add_typer(steps_app, name="steps")
 app.add_typer(tasks_app, name="tasks")
 app.add_typer(user_limits_app, name="user-limits")
 
+_USER_ID_HELP = (
+    "Principal ID of the user, as set by your identity-provider configuration "
+    "(an email address when principal IDs are emails)."
+)
+
 
 def _jobs_client_from_state(state: CLIContext) -> tuple[NemoClient, JobsClient]:
     platform_client = state.get_client()
@@ -2172,7 +2177,7 @@ def retrieve_tasks(
 @handle_errors
 def create_user_limit(
     ctx: typer.Context,
-    user_id: Annotated[str, typer.Argument(help="User the override applies to.")],
+    user_id: Annotated[str, typer.Argument(help=_USER_ID_HELP)],
     max_concurrent_jobs: Annotated[
         int, typer.Option("--max-concurrent-jobs", min=1, help="Maximum active jobs for this user.")
     ],
@@ -2202,7 +2207,7 @@ def create_user_limit(
 @handle_errors
 def get_user_limit(
     ctx: typer.Context,
-    user_id: Annotated[str, typer.Argument()],
+    user_id: Annotated[str, typer.Argument(help=_USER_ID_HELP)],
     output_format: EntityOutputFormatOption = None,
 ) -> None:
     """Get a user's concurrency limit override."""
@@ -2267,7 +2272,7 @@ def list_user_limits(
 @handle_errors
 def update_user_limit(
     ctx: typer.Context,
-    user_id: Annotated[str, typer.Argument()],
+    user_id: Annotated[str, typer.Argument(help=_USER_ID_HELP)],
     max_concurrent_jobs: Annotated[
         int, typer.Option("--max-concurrent-jobs", min=1, help="Maximum active jobs for this user.")
     ],
@@ -2301,7 +2306,7 @@ def update_user_limit(
 @handle_errors
 def delete_user_limit(
     ctx: typer.Context,
-    user_id: Annotated[str, typer.Argument()],
+    user_id: Annotated[str, typer.Argument(help=_USER_ID_HELP)],
 ) -> None:
     """Remove a user's override so they fall back to the default limit."""
     state: CLIContext = ctx.obj
