@@ -25,6 +25,8 @@ from nhx.core.inference_gateway.backends.aws import AWSBackendSession
 from nhx.core.inference_gateway.backends.bedrock_runtime import BedrockDiscoveryError, discover_served_models
 from nhx.core.inference_gateway.backends.request import NextRequestInfo
 
+pytestmark = pytest.mark.usefixtures("aws_signing_clock")
+
 
 def provider(**config):
     return ModelProvider(
@@ -54,7 +56,8 @@ def aws(monkeypatch):
     aws._close()
 
 
-async def test_sign_final_bytes_url_headers_and_refresh_off_loop(aws, monkeypatch):
+@pytest.mark.parametrize("service", ["bedrock", "bedrock-mantle"])
+async def test_sign_final_bytes_url_headers_and_refresh_off_loop(aws, monkeypatch, service):
     main_thread = threading.get_ident()
     refreshed = []
 
@@ -97,7 +100,7 @@ async def test_sign_final_bytes_url_headers_and_refresh_off_loop(aws, monkeypatc
             }
         ),
     )
-    signed = await aws.sign(request, "us-west-2")
+    signed = await aws.sign(request, "us-west-2", service)
     assert refreshed and all(thread != main_thread for thread in refreshed)
     assert signed.signed and signed.query_params == {}
     assert signed.url.endswith("?q=one%20two&q=%2F%2B")
@@ -105,16 +108,17 @@ async def test_sign_final_bytes_url_headers_and_refresh_off_loop(aws, monkeypatc
     assert signed.headers["Host"] == "private.example"
     assert signed.headers["Content-Length"] == str(len(signed.body))
     assert signed.headers["X-Amz-Security-Token"] == "refreshed-token"
+    assert signed.headers["X-Amz-Date"] == "20260101T000000Z"
     assert "x-nemo-caller-context" not in signed.headers
     assert "REFRESHEDKEY/" in signed.headers["Authorization"]
-    assert "/us-west-2/bedrock/aws4_request" in signed.headers["Authorization"]
+    assert f"/us-west-2/{service}/aws4_request" in signed.headers["Authorization"]
     # Recompute from the exact outgoing representation, independently of preparation.
     expected = AWSRequest(method=signed.method, url=signed.url, data=signed.body, headers=dict(signed.headers))
-    SigV4Auth(Credentials("REFRESHEDKEY", "refreshed-secret", "refreshed-token"), "bedrock", "us-west-2").add_auth(
+    SigV4Auth(Credentials("REFRESHEDKEY", "refreshed-secret", "refreshed-token"), service, "us-west-2").add_auth(
         expected
     )
     assert expected.headers["Authorization"] == signed.headers["Authorization"]
-    second = await aws.sign(request, "us-west-2")
+    second = await aws.sign(request, "us-west-2", service)
     assert "REFRESHEDKEY" in second.headers["Authorization"]
     assert len(refreshed) == 1
 

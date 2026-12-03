@@ -26,6 +26,7 @@ from nhx.core.inference_gateway.api.dependencies import (
 )
 from nhx.core.inference_gateway.api.errors import raise_unresolved_provider_secret
 from nhx.core.inference_gateway.api.images import FILESET_URL_PREFIX, resolve_fileset_images
+from nhx.core.inference_gateway.api.metrics import record_upstream_request
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry, execute_access_checks
 from nhx.core.inference_gateway.api.mock_provider import (
     handle_mock_request,
@@ -37,10 +38,13 @@ from nhx.core.inference_gateway.api.proxy import (
     PROXY_OPENAPI_EXTRA,
     UpstreamProviderContext,
     _dependency_failure_detail,
+    _upstream_request_labels,
+    fetch_proxy_response,
     proxy_request,
 )
 from nhx.core.inference_gateway.api.request_metrics_middleware import RAW_PROVIDER_PASSTHROUGH
 from nhx.core.inference_gateway.api.validation import validate_workspace_and_name
+from nhx.core.inference_gateway.backends import bedrock_mantle
 from nhx.core.inference_gateway.backends.bedrock_runtime import BedrockDiscoveryError, discover_served_models
 from nhx.core.inference_gateway.backends.provider import aws_session, build_provider_request
 
@@ -206,6 +210,35 @@ async def provider_proxy(
                 "data": [{"id": model_id, "object": "model", "owned_by": "amazon-bedrock"} for model_id in catalog],
             }
         )
+
+    if (
+        provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_MANTLE
+        and request.method == "GET"
+        and trailing_uri.strip("/") == "v1/models"
+    ):
+        prepared = await bedrock_mantle.build_discovery_request(request, provider, aws_session)
+        upstream_context = UpstreamProviderContext(
+            model_provider_name=name,
+            provider_host_url=provider.configured_endpoint_url,
+            workspace=workspace,
+            purpose="discovering models",
+        )
+        # Transport failures are already counted by fetch_proxy_response. Finalize only
+        # returned responses here, after catalog validation determines the client status.
+        catalog_response, _, upstream_status = await fetch_proxy_response(
+            http_client, prepared, upstream_context=upstream_context, allow_streaming=False
+        )
+        metric_labels = _upstream_request_labels(upstream_context)
+        try:
+            response = JSONResponse(bedrock_mantle.validate_catalog(catalog_response))
+        except HTTPException as exc:
+            record_upstream_request(metric_labels, upstream_status, exc.status_code)
+            raise
+        except Exception:
+            record_upstream_request(metric_labels, upstream_status, 500)
+            raise
+        record_upstream_request(metric_labels, upstream_status, response.status_code)
+        return response
 
     # The body is forwarded as sent, except that fileset image references are inlined, as on the
     # model routes. Only bodies that mention one are parsed.

@@ -277,6 +277,12 @@ class _ModelsUrlMixin:
             and provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
         ):
             return f"{route}/openai/v1"
+        if (
+            isinstance(provider, ModelProviderConnection)
+            and provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_MANTLE
+        ):
+            # The helper selects /v1 explicitly; callers needing /openai/v1 must supply that path.
+            return f"{route}/v1"
         host_url = provider.http_config.host_url if isinstance(provider, ModelProviderConnection) else provider.host_url
         if not host_url.rstrip("/").endswith("/v1"):
             route = f"{route}/v1"

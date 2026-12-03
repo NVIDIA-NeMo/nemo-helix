@@ -974,7 +974,7 @@ class ModelProviderReconciler:
                     logger.warning(f"Non-OpenAI compliant response format from {provider_id}")
                     return (
                         DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
-                        if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                        if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP
                         else DiscoveryNonCompliant()
                     )
 
@@ -982,7 +982,7 @@ class ModelProviderReconciler:
                 logger.warning(f"Non-OpenAI compliant response format from {provider_id}")
                 return (
                     DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
-                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                    if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP
                     else DiscoveryNonCompliant()
                 )
 
@@ -991,7 +991,7 @@ class ModelProviderReconciler:
                 logger.warning(f"Non-OpenAI compliant data field from {provider_id}")
                 return (
                     DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
-                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                    if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP
                     else DiscoveryNonCompliant()
                 )
             # AWS backends return their complete catalog through the gateway; only
@@ -1006,15 +1006,15 @@ class ModelProviderReconciler:
             models: list[DiscoveredModel] = []
             for model in discovered_models:
                 if not isinstance(model, Mapping):
-                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                    if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP:
                         return DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
                     logger.warning(f"Skipping invalid model entry in {provider_id}: {model}")
                     continue
                 model_id = model.get("id")
                 if not isinstance(model_id, str) or (
-                    not model_id and provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                    not model_id and provider.backend_type != ModelProviderBackendType.GENERIC_HTTP
                 ):
-                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                    if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP:
                         return DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
                     logger.warning(f"Skipping invalid model entry in {provider_id}: {model}")
                     continue
@@ -1060,10 +1060,10 @@ class ModelProviderReconciler:
                     return DiscoveryAuthError(
                         status_code=upstream_status,
                         message=e.detail
-                        if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                        if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP
                         else f"upstream rejected credentials (HTTP {upstream_status})",
                     )
-                if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP:
                     return DiscoveryTransientError("Invalid Bedrock discovery rejection from gateway")
                 # Not an auth rejection. Two sub-cases, both non-compliant (stays READY, model
                 # entity routing disabled), but logged distinctly so an operator can tell a real
@@ -1087,7 +1087,7 @@ class ModelProviderReconciler:
             )
             return DiscoveryTransientError(
                 e.detail
-                if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP
                 else f"Gateway error (HTTP {e.status_code})"
             )
         except Exception as e:

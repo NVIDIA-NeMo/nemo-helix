@@ -59,3 +59,37 @@ def test_published_connection_schema_discriminates_aws_without_host_url(request_
     schema = request_type.model_json_schema()
     _walk_spec(schema, _anyof_null_visitor)
     assert Draft202012Validator(schema).is_valid({"name": "provider", **connection}) is valid
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize(
+    "connection,valid",
+    [
+        ({"backend_type": "aws_bedrock_mantle"}, True),
+        ({"backend_type": "aws_bedrock_mantle", "backend_config": None, "host_url": None}, True),
+        ({"backend_type": "aws_bedrock_mantle", "backend_config": {}}, True),
+        ({"backend_type": "aws_bedrock_runtime", "backend_config": {}}, True),
+        (
+            {
+                "backend_type": "aws_bedrock_mantle",
+                "backend_config": {"region": "us-east-1", "endpoint_url": "https://private.example"},
+            },
+            True,
+        ),
+        (
+            {"backend_type": "aws_bedrock_mantle", "backend_config": {"model_discovery": {"global_profiles": True}}},
+            False,
+        ),
+        ({"backend_type": "aws_bedrock_mantle", "backend_config": {"host_url": "https://example.com"}}, False),
+        ({"backend_type": "aws_bedrock_mantle", "host_url": "https://example.com"}, False),
+        ({"backend_type": "aws_bedrock_mantle", "calls_back_as_caller": True}, False),
+        ({"backend_config": {}}, False),
+        ({"backend_config": {"region": "us-east-1"}}, False),
+    ],
+)
+def test_published_mantle_schema_uses_sibling_discriminator_not_overlapping_config_shape(
+    request_type, connection, valid
+):
+    schema = request_type.model_json_schema()
+    _walk_spec(schema, _anyof_null_visitor)
+    assert Draft202012Validator(schema).is_valid({"name": "provider", **connection}) is valid
