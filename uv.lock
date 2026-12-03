@@ -5262,6 +5262,8 @@ core-service = [
     { name = "anyio" },
     { name = "asyncpg" },
     { name = "base58" },
+    { name = "boto3" },
+    { name = "botocore" },
     { name = "cryptography" },
     { name = "docker" },
     { name = "duckdb" },
@@ -5399,6 +5401,8 @@ hello-world-service = [
 ]
 inference-gateway-service = [
     { name = "aiohttp" },
+    { name = "boto3" },
+    { name = "botocore" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "nemo-helix-plugin" },
@@ -6204,6 +6208,8 @@ requires-dist = [
     { name = "base58", marker = "extra == 'services'", specifier = ">=2.1.0" },
     { name = "base58", marker = "extra == 'services'", specifier = ">=2.1.1" },
     { name = "boto3", marker = "extra == 'all'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'core-service'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'inference-gateway-service'", specifier = ">=1.43.3,<1.44" },
     { name = "boto3", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.43.3,<1.44" },
     { name = "boto3", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.43.3,<1.44" },
     { name = "boto3", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.43.3,<1.44" },
@@ -6213,6 +6219,8 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'plugins'", specifier = ">=1.43.3,<1.44" },
     { name = "boto3", marker = "extra == 'services'", specifier = ">=1.43.3,<1.44" },
     { name = "botocore", marker = "extra == 'all'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'core-service'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'inference-gateway-service'", specifier = ">=1.43.3,<1.44" },
     { name = "botocore", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.43.3,<1.44" },
     { name = "botocore", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.43.3,<1.44" },
     { name = "botocore", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.43.3,<1.44" },
@@ -9069,6 +9077,8 @@ version = "0.0.0"
 source = { editable = "services/core/inference-gateway" }
 dependencies = [
     { name = "aiohttp" },
+    { name = "boto3" },
+    { name = "botocore" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "nemo-helix-plugin" },
@@ -9093,6 +9103,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", extras = ["speedups"], specifier = ">=3.14.1" },
+    { name = "boto3", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", specifier = ">=1.43.3,<1.44" },
     { name = "cryptography", specifier = ">=42.0.0" },
     { name = "fastapi", specifier = ">=0.115.8" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },

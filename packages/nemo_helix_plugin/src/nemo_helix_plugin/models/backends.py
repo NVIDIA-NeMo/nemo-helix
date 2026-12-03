@@ -6,7 +6,7 @@
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, TypeAdapter, ValidationInfo, field_validator
 
 
 def _preserve_nullable_fields(schema: dict[str, Any]) -> None:
@@ -16,9 +16,12 @@ def _preserve_nullable_fields(schema: dict[str, Any]) -> None:
         "api_key_secret_name",
         "auth_header_format",
         "backend_config",
+        "region",
+        "endpoint_url",
     ):
         field = properties.get(name, {})
-        # The platform strips nullable anyOf branches. Keep null in a disjoint oneOf.
+        # The platform strips nullable anyOf branches. Keep null in a disjoint oneOf,
+        # without making the overlapping AWS config shapes mutually exclusive.
         if "anyOf" in field and {"type": "null"} in field["anyOf"]:
             alternatives = [item for item in field.pop("anyOf") if item != {"type": "null"}]
             field["oneOf"] = [
@@ -57,6 +60,24 @@ def _require_host_for_legacy_fields(schema: dict[str, Any]) -> None:
     )
 
 
+def _scope_connection_requirements_to_http(schema: dict[str, Any]) -> None:
+    # HTTP requires a URL; AWS derives its endpoint from SDK region configuration
+    # and cannot use HTTP credentials or delegate the caller's Helix identity.
+    http_constraints = {key: schema.pop(key) for key in ("anyOf", "allOf") if key in schema}
+    schema["allOf"] = [
+        {
+            "if": {"properties": {"backend_type": {"const": "generic_http"}}},
+            "then": http_constraints,
+            "else": {
+                "properties": {
+                    **{name: {"type": "null"} for name in ("host_url", "api_key_secret_name", "auth_header_format")},
+                    "calls_back_as_caller": {"enum": [False, None]},
+                }
+            },
+        }
+    ]
+
+
 def _reject_duplicate_connection_forms(schema: dict[str, Any]) -> None:
     schema["not"] = {
         "required": ["backend_config"],
@@ -68,24 +89,51 @@ def _reject_duplicate_connection_forms(schema: dict[str, Any]) -> None:
     }
 
 
+def _discriminate_backend_config(schema: dict[str, Any]) -> None:
+    properties = schema.get("properties", {})
+    if "backend_type" not in properties:
+        return
+    alternatives = properties["backend_config"]["oneOf"][0]["anyOf"]
+    for backend_type, config_name in (
+        ("generic_http", "GenericHTTPBackendConfig"),
+        ("aws_bedrock_runtime", "BedrockRuntimeBackendConfig"),
+    ):
+        config = [item for item in alternatives if config_name in item.get("$ref", "")]
+        condition: dict[str, Any] = {"properties": {"backend_type": {"const": backend_type}}}
+        if backend_type != "generic_http":
+            condition["required"] = ["backend_type"]
+        schema.setdefault("allOf", []).append(
+            {
+                "if": condition,
+                "then": {"properties": {"backend_config": {"oneOf": [*config, {"type": "null"}]}}},
+            }
+        )
+
+
 def connection_schema(schema: dict[str, Any]) -> None:
     _preserve_nullable_fields(schema)
+    _discriminate_backend_config(schema)
 
 
 def create_connection_schema(schema: dict[str, Any]) -> None:
     _preserve_nullable_fields(schema)
     _require_connection(schema)
+    _scope_connection_requirements_to_http(schema)
     _reject_duplicate_connection_forms(schema)
+    _discriminate_backend_config(schema)
 
 
 def update_connection_schema(schema: dict[str, Any]) -> None:
     _preserve_nullable_fields(schema)
     _require_connection(schema)
     _require_host_for_legacy_fields(schema)
+    _scope_connection_requirements_to_http(schema)
+    _discriminate_backend_config(schema)
 
 
 class ModelProviderBackendType(StrEnum):
     GENERIC_HTTP = "generic_http"
+    AWS_BEDROCK_RUNTIME = "aws_bedrock_runtime"
 
 
 class GenericHTTPBackendConfig(BaseModel):
@@ -104,6 +152,48 @@ class GenericHTTPBackendConfig(BaseModel):
     )
 
 
+class BedrockRuntimeModelDiscovery(BaseModel):
+    """Catalog categories. Cross-region system profiles are opt-in."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    direct_models: StrictBool = True
+    geographic_profiles: StrictBool = False
+    global_profiles: StrictBool = False
+
+
+class BedrockRuntimeBackendConfig(BaseModel):
+    """AWS SDK configuration; credentials come from the gateway process credential chain."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra=connection_schema)
+
+    region: str | None = Field(default=None, min_length=1, max_length=255)
+    endpoint_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="Optional HTTPS inference endpoint. Discovery uses the normal regional Bedrock control plane.",
+    )
+    model_discovery: BedrockRuntimeModelDiscovery = Field(default_factory=BedrockRuntimeModelDiscovery)
+
+    @field_validator("endpoint_url")
+    @classmethod
+    def validate_endpoint_url(cls, value: str | None) -> str | None:
+        if value is not None:
+            url = TypeAdapter(HttpUrl).validate_python(value)
+            if (
+                url.scheme != "https"
+                or url.username
+                or url.password
+                or url.query is not None
+                or url.fragment is not None
+            ):
+                raise ValueError("endpoint_url must be HTTPS without credentials, query parameters, or a fragment")
+        return value
+
+
+ModelProviderBackendConfig = GenericHTTPBackendConfig | BedrockRuntimeBackendConfig
+
+
 class ModelProviderConnection(BaseModel):
     """Preserve the wire representation while resolving legacy HTTP settings internally."""
 
@@ -112,7 +202,7 @@ class ModelProviderConnection(BaseModel):
     backend_type: ModelProviderBackendType = Field(
         default=ModelProviderBackendType.GENERIC_HTTP, description="Upstream backend integration."
     )
-    backend_config: GenericHTTPBackendConfig | None = Field(
+    backend_config: ModelProviderBackendConfig | None = Field(
         default=None,
         description="Canonical backend connection settings. Reads also expose legacy HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.",
     )
@@ -120,10 +210,42 @@ class ModelProviderConnection(BaseModel):
     api_key_secret_name: str | None = Field(default=None, max_length=255)
     auth_header_format: str | None = Field(default=None, max_length=1024)
 
+    @field_validator("backend_config", mode="before")
+    @classmethod
+    def parse_backend_config(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        # The sibling discriminator is authoritative, not the overlapping config fields.
+        config_type = (
+            BedrockRuntimeBackendConfig
+            if info.data.get("backend_type") == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+            else GenericHTTPBackendConfig
+        )
+        return config_type.model_validate(value)
+
+    @property
+    def connection_config(self) -> ModelProviderBackendConfig:
+        """Effective configuration, without migrating legacy storage or inferring AWS region."""
+        if self.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+            return (
+                self.backend_config
+                if isinstance(self.backend_config, BedrockRuntimeBackendConfig)
+                else BedrockRuntimeBackendConfig()
+            )
+        return self.http_config
+
+    @property
+    def configured_endpoint_url(self) -> str | None:
+        """Configured endpoint for display only; AWS's inferred endpoint remains gateway-owned."""
+        config = self.connection_config
+        return config.host_url if isinstance(config, GenericHTTPBackendConfig) else config.endpoint_url
+
     @property
     def http_config(self) -> GenericHTTPBackendConfig:
         """Effective HTTP settings; does not migrate or revalidate persisted legacy values."""
-        if self.backend_config is not None:
+        if self.backend_type != ModelProviderBackendType.GENERIC_HTTP:
+            raise ValueError("http_config is only available for generic_http providers")
+        if isinstance(self.backend_config, GenericHTTPBackendConfig):
             return self.backend_config
         return GenericHTTPBackendConfig.model_construct(
             host_url=self.host_url or "",
@@ -133,6 +255,12 @@ class ModelProviderConnection(BaseModel):
 
     def validate_connection(self, *, allow_mirrors: bool = False) -> None:
         """Require a connection; only updates may submit populated compatibility mirrors."""
+        if self.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+            if self.has_legacy_connection:
+                raise ValueError("AWS backends do not accept legacy HTTP connection fields; use backend_config")
+            if getattr(self, "calls_back_as_caller", False):
+                raise ValueError("AWS backends do not support calls_back_as_caller")
+            return
         if self.backend_config is not None:
             if not allow_mirrors and self.has_legacy_connection:
                 raise ValueError(
@@ -146,8 +274,10 @@ class ModelProviderConnection(BaseModel):
     def has_legacy_connection(self) -> bool:
         return any(value is not None for value in (self.host_url, self.api_key_secret_name, self.auth_header_format))
 
-    def resolve_update_connection(self) -> GenericHTTPBackendConfig:
+    def resolve_update_connection(self) -> ModelProviderBackendConfig:
         """Resolve one complete PUT connection without consulting storage or inheriting omitted values."""
+        if self.backend_type != ModelProviderBackendType.GENERIC_HTTP:
+            return self.connection_config
         nested = self.backend_config
         if nested is None:
             return self.http_config

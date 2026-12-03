@@ -598,3 +598,40 @@ def test_delete_provider_conflict_returns_409(client, mock_model_provider_servic
     response = client.delete("/apis/models/v2/workspaces/default/providers/test-provider")
 
     assert response.status_code == 409
+
+
+@pytest.mark.parametrize(
+    "method,path,payload",
+    [
+        (
+            "post",
+            "/apis/models/v2/workspaces/default/providers",
+            {"name": "bedrock", "backend_type": "aws_bedrock_runtime"},
+        ),
+        ("put", "/apis/models/v2/workspaces/default/providers/bedrock", {"backend_type": "aws_bedrock_runtime"}),
+    ],
+)
+def test_aws_provider_write_does_not_read_http_secrets(
+    client, mock_model_provider_service, mock_secrets_client, method, path, payload
+):
+    response_provider = ModelProvider.model_validate(
+        {
+            "name": "bedrock",
+            "workspace": "default",
+            "backend_type": "aws_bedrock_runtime",
+            "backend_config": {},
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+    )
+    mock_model_provider_service.create_model_provider.return_value = response_provider
+
+    async def upsert(*args, authorize_connection, **kwargs):
+        await authorize_connection(response_provider.connection_config)
+        return response_provider
+
+    mock_model_provider_service.upsert_model_provider.side_effect = upsert
+    response = getattr(client, method)(path, json=payload)
+    assert response.status_code in (200, 201), response.text
+    assert response.json()["host_url"] is None
+    mock_secrets_client.access_secret.assert_not_awaited()

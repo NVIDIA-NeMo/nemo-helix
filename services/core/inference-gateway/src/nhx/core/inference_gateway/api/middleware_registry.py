@@ -38,6 +38,7 @@ from nemo_helix_plugin.inference_middleware_models import (
 from nemo_helix_plugin.inference_middleware_models import (
     VirtualModel as PluginVirtualModel,
 )
+from nemo_helix_plugin.models.backends import ModelProviderBackendType
 from nhx.common.config import get_platform_config
 from nhx.common.entities.utils import parse_entity_ref, parse_model_entity_ref
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
@@ -155,6 +156,10 @@ class InferenceMiddlewareCacheAccessorImpl:
 
         served_name, provider_info = entity_info.model_providers[0]
         provider = provider_info.model_provider
+        if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP:
+            raise ValueError(
+                "AWS providers require an authenticated gateway request; static direct inference targets cannot sign AWS requests"
+            )
         http_config = provider.http_config
         base_url = http_config.host_url.rstrip("/")
         if append_v1_suffix and not base_url.endswith("/v1"):

@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from nemo_helix_plugin.inference_middleware import BackendFormat
 from nemo_helix_plugin.models.backends import (
+    GenericHTTPBackendConfig,
     ModelProviderConnection,
     connection_schema,
     create_connection_schema,
@@ -611,8 +612,9 @@ class CreateModelProviderRequest(ModelProviderConnection):
     @model_validator(mode="after")
     def validate_backend_connection(self) -> Self:
         self.validate_connection()
-        _validate_host_url(self.http_config.host_url)
-        _validate_auth_header_format(self.http_config.auth_header_format)
+        if isinstance(self.connection_config, GenericHTTPBackendConfig):
+            _validate_host_url(self.http_config.host_url)
+            _validate_auth_header_format(self.http_config.auth_header_format)
         return self
 
     name: str = Field(
@@ -706,7 +708,9 @@ class UpsertModelProviderRequest(ModelProviderConnection):
     @model_validator(mode="after")
     def validate_backend_connection(self) -> Self:
         self.validate_connection(allow_mirrors=True)
-        if not (self.backend_config is not None and self.has_legacy_connection):
+        if isinstance(self.connection_config, GenericHTTPBackendConfig) and not (
+            self.backend_config is not None and self.has_legacy_connection
+        ):
             _validate_host_url(self.http_config.host_url)
             _validate_auth_header_format(self.http_config.auth_header_format)
         return self

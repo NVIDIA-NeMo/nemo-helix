@@ -38,3 +38,42 @@ def test_published_schema_allows_equal_mirrors_only_for_put(request_type):
             "backend_config": {"host_url": "https://example.com"},
         }
     ) is (request_type is UpsertModelProviderRequest)
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize(
+    "connection,valid",
+    [
+        ({"backend_type": "aws_bedrock_runtime"}, True),
+        ({"backend_type": "aws_bedrock_runtime", "backend_config": None, "host_url": None}, True),
+        (
+            {"backend_type": "aws_bedrock_runtime", "backend_config": {"model_discovery": {"global_profiles": True}}},
+            True,
+        ),
+        ({"backend_type": "aws_bedrock_runtime", "backend_config": {"host_url": "https://example.com"}}, False),
+        ({"backend_type": "aws_bedrock_runtime", "host_url": "https://example.com"}, False),
+        ({"backend_type": "aws_bedrock_runtime", "calls_back_as_caller": True}, False),
+        ({"backend_type": "generic_http", "backend_config": {"region": "us-east-1"}}, False),
+        ({"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": None, "region": None}}, True),
+    ],
+)
+def test_published_connection_schema_discriminates_aws_without_host_url(request_type, connection, valid):
+    schema = request_type.model_json_schema()
+    _walk_spec(schema, _anyof_null_visitor)
+    assert Draft202012Validator(schema).is_valid({"name": "provider", **connection}) is valid
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize("backend_type", ["generic_http", "aws_bedrock_runtime"])
+@pytest.mark.parametrize("calls_back_as_caller", [False, True])
+def test_composed_write_schema_keeps_backend_caller_delegation_constraints(
+    request_type, backend_type, calls_back_as_caller
+):
+    payload = {"name": "provider", "backend_type": backend_type, "calls_back_as_caller": calls_back_as_caller}
+    if backend_type == "generic_http":
+        payload["host_url"] = "https://example.com"
+    schema = request_type.model_json_schema()
+    _walk_spec(schema, _anyof_null_visitor)
+    assert Draft202012Validator(schema).is_valid(payload) is (
+        backend_type == "generic_http" or not calls_back_as_caller
+    )

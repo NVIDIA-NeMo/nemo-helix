@@ -9,7 +9,7 @@ from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.response_policy import PolicyRoutes
 from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
 from nemo_helix_plugin.entities import CLIENT_ERRORS
-from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, ModelProviderBackendConfig
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
@@ -125,7 +125,8 @@ async def create_provider(
     auth_context = AuthContext.from_principal(auth_client.principal)
 
     try:
-        secret_name = request.http_config.api_key_secret_name
+        connection = request.connection_config
+        secret_name = connection.api_key_secret_name if isinstance(connection, GenericHTTPBackendConfig) else None
         if secret_name:
             await check_secret_access(secrets, secret_name, workspace)
         if request.model_deployment_id:
@@ -208,8 +209,8 @@ async def upsert_provider(
     logger.debug(f"Upserting model provider: {workspace}/{name}")
     auth_context = AuthContext.from_principal(auth_client.principal)
 
-    async def authorize_connection(connection: GenericHTTPBackendConfig) -> None:
-        if connection.api_key_secret_name:
+    async def authorize_connection(connection: ModelProviderBackendConfig) -> None:
+        if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name:
             await check_secret_access(secrets, connection.api_key_secret_name, workspace)
 
     try:

@@ -1203,3 +1203,26 @@ async def test_refresh_secret_success_honors_ttl(mock_client):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
 
     assert ok.await_count == 1
+
+
+async def test_switch_to_aws_clears_cached_http_secret_without_resolving_credentials(monkeypatch):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig, ModelProviderBackendType
+
+    cache = ModelCache()
+    old = new_model_infos()[0]
+    old.model_provider.api_key_secret_name = "old-key"
+    old.secret_value = "old-secret"
+    cache.update_model_info(old)
+    updated = old.model_provider.model_copy(
+        update={
+            "backend_type": ModelProviderBackendType.AWS_BEDROCK_RUNTIME,
+            "backend_config": BedrockRuntimeBackendConfig(),
+            "host_url": None,
+            "api_key_secret_name": None,
+        }
+    )
+    fetch = AsyncMock()
+    monkeypatch.setattr(model_cache_module, "retrieve_secret_value", fetch)
+    await refresh_model_cache(cache, AsyncMock(return_value=[updated]), Mock())
+    assert cache.get_from_provider("default", "new").secret_value is None
+    fetch.assert_not_called()
