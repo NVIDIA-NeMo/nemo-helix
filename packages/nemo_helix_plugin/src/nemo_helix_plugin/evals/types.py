@@ -355,6 +355,30 @@ class TaskImageBuild(BaseModel):
 TaskImageBuildPage = Page[TaskImageBuild]
 
 
+class TaskImageBuildSummary(BaseModel):
+    """The attempt number, status and error of one container image build, without its per-image details."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str = Field(pattern=r"^[1-9][0-9]*$")
+    status: str
+    error: str | None = None
+
+
+class TasksetMemberImageBuild(BaseModel):
+    """The newest container image build of one taskset member, for the deployment's default platform."""
+
+    model_config = ConfigDict(extra="allow")
+
+    task: str = Field(pattern=r"^[\w\-\.]+/[\w\-\.]+$")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    build: TaskImageBuildSummary | None = None
+    unavailable: str | None = Field(default=None, description="`forbidden` or `missing` when `build` can't be read.")
+
+
+TasksetMemberImageBuildPage = Page[TasksetMemberImageBuild]
+
+
 class CreateTaskImageBuildRequest(BaseModel):
     """Request body for building a task revision's container images."""
 
@@ -567,6 +591,11 @@ class ListRevisionsQueryParams(TypedDict, total=False):
 
 
 class ListTaskImageBuildsQueryParams(TypedDict, total=False):
+    page: NotRequired[int]
+    page_size: NotRequired[int]
+
+
+class ListTasksetImageBuildsQueryParams(TypedDict, total=False):
     page: NotRequired[int]
     page_size: NotRequired[int]
 
