@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Annotated, Literal, cast
 
 import typer
@@ -48,6 +49,7 @@ from nemo_helix_plugin.intake.types import (
     ANNOTATION_INPUT_ADAPTER,
     AtifCreateRequest,
     ChatCompletionsIngestRequest,
+    CompareEvaluationsQueryParams,
     DirectSpansIngestRequest,
     EvaluatorResultCreateRequest,
     ListAnnotationsQueryParams,
@@ -69,6 +71,7 @@ from nhx.intake.cli_commands.transcript import (
 
 app = create_typer_app(name="intake", help="Intake operations")
 annotations_app = create_typer_app(name="annotations", help="Manage annotations")
+evaluations_app = create_typer_app(name="evaluations", help="Manage evaluations")
 evaluator_results_app = create_typer_app(name="evaluator_results", help="Manage evaluator_results")
 ingest_app = create_typer_app(name="ingest", help="Ingest operations")
 ingest_atif_app = create_typer_app(name="atif", help="Manage atif")
@@ -81,6 +84,7 @@ spans_groups_app = create_typer_app(name="groups", help="Manage groups")
 traces_app = create_typer_app(name="traces", help="Manage traces")
 
 app.add_typer(annotations_app, name="annotations")
+app.add_typer(evaluations_app, name="evaluations")
 app.add_typer(evaluator_results_app, name="evaluator-results")
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(sessions_app, name="sessions")
@@ -762,6 +766,50 @@ def list_span_evaluator_results(
     )
 
 
+@evaluations_app.command("compare")
+@collect_warnings
+@handle_errors
+def compare_evaluations(
+    ctx: typer.Context,
+    baseline: Annotated[str, typer.Argument(help="Name of the baseline Evaluation.")],
+    candidate: Annotated[str, typer.Argument(help="Name of the candidate Evaluation.")],
+    workspace: Annotated[str | None, typer.Option("--workspace")] = None,
+    metric: Annotated[
+        str,
+        typer.Option(
+            "--metric",
+            help=(
+                "Metric to compare: an evaluator as 'evaluators.<name>', or one of 'cost_usd', "
+                "'latency_ms', 'tokens'. Evaluator scores are higher-is-better; the rollup "
+                "metrics are lower-is-better."
+            ),
+        ),
+    ] = ...,  # ty: ignore[invalid-parameter-default]
+    output_format: EntityOutputFormatOption = None,
+) -> None:
+    """Compare two evaluations per test case on one metric.
+
+    Both runs' attempts are averaged per test case (a failed evaluator result scores 0;
+    an unscored attempt is omitted), the shared test cases are paired, and the result
+    reports the better/same/worse counts, the mean paired difference, a 95% bootstrap
+    interval over the paired mean differences, and P(candidate better).
+    """
+    state = cli_state(ctx)
+    resolved_output_format = state.get_output_format(output_format)
+
+    query_params: CompareEvaluationsQueryParams = {
+        "baseline": baseline,
+        "candidate": candidate,
+        "metric": metric,
+    }
+    kwargs = build_kwargs(workspace=workspace, query_params=query_params)
+    if handle_code_generation(IntakeClient, "compare_evaluations", kwargs, resolved_output_format, state):
+        return
+
+    result = state.typed_client(IntakeClient).compare_evaluations(workspace=workspace, query_params=query_params)
+    _format_entity(state, result, resolved_output_format)
+
+
 # ---------------------------------------------------------------------------
 # annotations
 # ---------------------------------------------------------------------------
@@ -831,6 +879,18 @@ def create_annotations(
         input_payload["name"] = name
     if exist_ok is not None:
         input_payload["exist_ok"] = exist_ok
+    # --value arrives as a string; numeric labels need a finite JSON number. --input-data
+    # (JSON/YAML) can also carry non-finite floats such as `.inf`, so check those too.
+    if input_payload.get("value_type") == "numeric" and isinstance(input_payload.get("value"), (str, float)):
+        error = typer.BadParameter("must be a finite number when --value-type is numeric", param_hint="--value")
+        try:
+            numeric_value = float(input_payload["value"])
+        except ValueError:
+            raise error from None
+        # float() accepts "nan" and "inf", which are not valid JSON numbers.
+        if not math.isfinite(numeric_value):
+            raise error
+        input_payload["value"] = numeric_value
     # Validate required fields are present after merging
     validate_required_fields(
         input_payload,

@@ -131,7 +131,7 @@ which openshell                    # prints nothing
 Install (CLI and gateway service; `uv tool install openshell` installs only the CLI):
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/NVIDIA/OpenShell/v0.1.6/install.sh | OPENSHELL_VERSION=v0.1.6 sh
+curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.6/install.sh | OPENSHELL_VERSION=v0.1.6 sh
 openshell --version                # 0.1.6 or newer
 openshell status                   # Status: Connected
 ```

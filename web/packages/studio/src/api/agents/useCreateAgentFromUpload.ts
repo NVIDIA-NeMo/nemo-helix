@@ -7,7 +7,6 @@ import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { filesCreateFileset } from '@nemo/sdk/generated/platform/files';
 import { claimFileset, rollbackFileset } from '@studio/api/agents/agentSpecFileset';
 import { uploadFilesetEntries } from '@studio/api/files/uploadFilesetEntries';
-import { AGENT_CONFIG_FILENAME } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import type { UploadAgentEntry } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
 import {
   agentSpecFilesetName,
@@ -20,6 +19,8 @@ export interface CreateAgentFromUploadParams {
   workspace: string;
   name: string;
   entries: UploadAgentEntry[];
+  /** The entry holding the agent config, which may have any name. */
+  configPath: string;
   defaultModel?: string;
   replaceOrphanedFileset?: boolean;
 }
@@ -31,14 +32,18 @@ export const createAgentFromUpload = async ({
   workspace,
   name,
   entries,
+  configPath,
   defaultModel,
   replaceOrphanedFileset = false,
 }: CreateAgentFromUploadParams): Promise<Agent> => {
   const filesetName = agentSpecFilesetName(name);
 
-  const configEntry = entries.find((entry) => entry.path === AGENT_CONFIG_FILENAME);
-  if (!configEntry) throw new Error(`No ${AGENT_CONFIG_FILENAME} in the selected directory.`);
-  const config = bindDefaultModel(parseAgentConfig(await configEntry.file.text()), defaultModel);
+  const configEntry = entries.find((entry) => entry.path === configPath);
+  if (!configEntry) throw new Error(`No ${configPath} in the selected files.`);
+  const config = bindDefaultModel(
+    parseAgentConfig(await configEntry.file.text(), configPath),
+    defaultModel
+  );
 
   await claimFileset(workspace, name, filesetName, replaceOrphanedFileset);
 

@@ -130,8 +130,9 @@ at `nemo agents register` time.
 ## Studio
 
 **Agent Hardening is missing from the Studio side nav.**
-The UI ships with the plugin, so a missing entry means Studio did not load its
-bundle. Confirm the plugin is registered and the bundle is served:
+A missing entry means Studio did not load the plugin's bundle. In a source checkout, build it with
+`make build-plugin-web`, then restart the platform: Studio looks for plugin bundles only at
+startup. Confirm the plugin is registered and the bundle is served:
 
 ```bash
 curl -s "${NHX_BASE_URL:-http://localhost:8080}/apis/plugins"

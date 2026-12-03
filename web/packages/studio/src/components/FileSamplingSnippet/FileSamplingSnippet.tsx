@@ -9,9 +9,15 @@ import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
 import {
   type JsonlObjectSampleRow,
   buildRowsAndKeysFromJsonlSample,
+  buildRowsAndKeysFromRecords,
   formatJsonlSampleCellValue,
   labelForJsonlSampleColumnKey,
 } from '@nemo/common/src/utils/parseJsonlObjectSample';
+import {
+  parseSampleRecords,
+  sampleRecords,
+  type SampleRecordFormat,
+} from '@nemo/common/src/utils/parseSampleRecords';
 import {
   DEFAULT_MAX_FILE_SAMPLE_ROWS,
   type FileSampleMethod,
@@ -65,6 +71,12 @@ export interface FileSamplingSnippetProps {
   onSampledContentChange: (text: string) => void;
   /** Render JSONL in a code editor (default) or as rows in {@link StudioDataView}. */
   displayMode?: FileSamplingDisplayMode;
+  /**
+   * Parse the file as this format and sample whole records instead of lines, so a CSV keeps its
+   * header and multi-line cells, and a pretty-printed JSON array keeps its objects. The sampled
+   * content is then reported as JSONL. Omit it to sample lines (the default, right for JSONL).
+   */
+  recordFormat?: SampleRecordFormat;
   attributes?: FileSamplingSnippetAttributes;
   /** Optional content shown under the editor (e.g. live evaluation limits). */
   slotFooter?: ReactNode;
@@ -78,6 +90,7 @@ export const FileSamplingSnippet: FC<FileSamplingSnippetProps> = ({
   sampleMethod,
   onSampledContentChange,
   displayMode = 'code',
+  recordFormat,
   attributes,
   slotFooter,
 }) => {
@@ -112,16 +125,27 @@ export const FileSamplingSnippet: FC<FileSamplingSnippetProps> = ({
     enabled,
   });
 
-  const sampledText = useMemo(() => {
+  // Records, when `recordFormat` parses the file; otherwise lines (also the fallback when a
+  // `.json` file turns out to hold JSONL rather than one JSON document).
+  const sample = useMemo((): { text: string; records?: unknown[] } => {
     if (!enabled || isFileContentError || fileContent === undefined) {
-      return '';
+      return { text: '' };
     }
-    return sampleTextLines(fileContent, sampleMethod, maxSampleRows);
-  }, [enabled, isFileContentError, fileContent, sampleMethod, maxSampleRows]);
+    const allRecords = recordFormat ? parseSampleRecords(fileContent, recordFormat) : undefined;
+    if (allRecords) {
+      const records = sampleRecords(allRecords, sampleMethod, maxSampleRows);
+      return { text: records.map((record) => JSON.stringify(record)).join('\n'), records };
+    }
+    return { text: sampleTextLines(fileContent, sampleMethod, maxSampleRows) };
+  }, [enabled, isFileContentError, fileContent, recordFormat, sampleMethod, maxSampleRows]);
+  const sampledText = sample.text;
 
   const { rows: tableRows, columnKeys } = useMemo(
-    () => buildRowsAndKeysFromJsonlSample(sampledText),
-    [sampledText]
+    () =>
+      sample.records
+        ? buildRowsAndKeysFromRecords(sample.records)
+        : buildRowsAndKeysFromJsonlSample(sample.text),
+    [sample]
   );
 
   const makeColumns = useMemo<
@@ -178,7 +202,11 @@ export const FileSamplingSnippet: FC<FileSamplingSnippetProps> = ({
         <TableEmptyState
           className="py-8"
           header="No sample rows"
-          emptyMessage="Adjust sampling or pick another file. Each line should be a JSON object for column headers."
+          emptyMessage={
+            recordFormat === 'csv'
+              ? 'Adjust sampling or pick another file. The first line should be a header row.'
+              : 'Adjust sampling or pick another file. Each line should be a JSON object for column headers.'
+          }
         />
       ),
     };
@@ -202,7 +230,7 @@ export const FileSamplingSnippet: FC<FileSamplingSnippetProps> = ({
         className: classnames(internalTableContent.className, user.DataViewTableContent?.className),
       },
     };
-  }, [attributes?.studioDataView, attributes?.table, tableRows]);
+  }, [attributes?.studioDataView, attributes?.table, tableRows, recordFormat]);
 
   useEffect(() => {
     if (!enabled) {

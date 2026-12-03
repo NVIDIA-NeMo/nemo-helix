@@ -16,8 +16,8 @@ export interface ChatTabProps {
 }
 
 /**
- * The Playground's compare view, with this model locked in as the baseline. Until it can be
- * chatted with, explains what has to be deployed instead.
+ * The Playground's compare view, with this model locked in as the baseline. While it can't be
+ * chatted with, the baseline panel stays mounted, disabled, and explains why.
  */
 export const ChatTab: FC<ChatTabProps> = ({ model, adapter }) => {
   const { modelChatStatus, isLoading, isAdapterUnserved } = useModelChatAvailability(model, {
@@ -36,14 +36,13 @@ export const ChatTab: FC<ChatTabProps> = ({ model, adapter }) => {
     return <Loading />;
   }
 
-  if (isAdapterUnserved || modelChatStatus !== 'enabled') {
+  if (isAdapterUnserved) {
     return (
       <Stack justify="center" align="center" className="w-full flex-1">
         <ChatUnavailable
           status={modelChatStatus}
-          isAdapterUnserved={isAdapterUnserved}
+          isAdapterUnserved
           deployModelRef={`${model.workspace}/${model.name}`}
-          deployModelLabel={adapter ? 'Deploy base model' : undefined}
         />
       </Stack>
     );

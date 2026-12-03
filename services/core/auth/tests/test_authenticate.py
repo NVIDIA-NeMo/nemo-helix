@@ -40,6 +40,7 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
 )
 from nhx.core.auth.app.access_keys import get_access_key_registry
 from nhx.core.auth.oidc_broker.routes import get_credential_store
+from nhx.core.auth.oidc_broker.web_session import _principal_from_record
 from nhx.core.entities.app.repository import AccountCredentialRecord, AccountCredentialStore
 
 
@@ -259,7 +260,9 @@ def test_authenticate_rejects_revoked_access_key(tmp_path):
     assert response.json()["detail"] == "Invalid bearer token"
 
 
-def test_ext_authz_accepts_original_request_methods_and_returns_principal_headers(tmp_path):
+@pytest.mark.parametrize("method", ["DELETE", "HEAD"])
+@pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
+def test_ext_authz_accepts_original_request_methods_and_returns_principal_headers(tmp_path, method: str, path: str):
     config = AuthConfig(
         enabled=True,
         token_signing=TokenSigningConfig(private_key_file=str(tmp_path / "private.pem")),
@@ -281,8 +284,9 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
             new=AsyncMock(return_value=resolved),
         ) as resolver,
     ):
-        response = client.delete(
-            "/ext-authz/apis/entities/v2/workspaces/default",
+        response = client.request(
+            method,
+            path,
             headers={"Authorization": "Bearer signed.jwt.token"},
         )
 
@@ -375,6 +379,7 @@ def _web_session_record() -> AccountCredentialRecord:
         public_metadata={
             "principal_id": "user-1",
             "email": "user@example.com",
+            "session_version": 1,
             "groups": ["users"],
             "authz_aliases": ["user-1", "user@example.com"],
         },
@@ -383,15 +388,25 @@ def _web_session_record() -> AccountCredentialRecord:
     )
 
 
-def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path):
+def test_web_session_without_session_version_is_rejected():
+    record = _web_session_record()
+    del record.public_metadata["session_version"]
+
+    assert _principal_from_record(record) is None
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
+def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path, method: str, path: str):
     config = _web_session_config(tmp_path)
     (tmp_path / "private.pem").write_bytes(_private_key_pem())
     credential_store = AsyncMock(spec=AccountCredentialStore)
     credential_store.get_active.return_value = _web_session_record()
 
     with _test_client(config, credential_store=credential_store) as client:
-        response = client.get(
-            "/ext-authz/apis/entities/v2/workspaces/default",
+        response = client.request(
+            method,
+            path,
             cookies={"nhx_session": "session-handle"},
         )
 
@@ -432,20 +447,25 @@ def test_ext_authz_web_session_requires_studio_source_for_mutations(tmp_path):
     assert accepted.status_code == 200
 
 
-def test_ext_authz_rejects_invalid_web_session(tmp_path):
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
+def test_ext_authz_rejects_invalid_web_session(tmp_path, method: str, path: str):
     config = _web_session_config(tmp_path)
     (tmp_path / "private.pem").write_bytes(_private_key_pem())
     credential_store = AsyncMock(spec=AccountCredentialStore)
     credential_store.get_active.return_value = None
 
     with _test_client(config, credential_store=credential_store) as client:
-        response = client.get(
-            "/ext-authz/apis/entities/v2/workspaces/default",
+        response = client.request(
+            method,
+            path,
             cookies={"nhx_session": "invalid-session"},
         )
 
     assert response.status_code == 401
-    assert response.json()["detail"] == "Invalid session"
+    _assert_no_principal_response_headers(response)
+    if method == "GET":
+        assert response.json()["detail"] == "Invalid session"
 
 
 def test_internal_ext_authz_mints_token_for_web_session_in_workload_mode(tmp_path):

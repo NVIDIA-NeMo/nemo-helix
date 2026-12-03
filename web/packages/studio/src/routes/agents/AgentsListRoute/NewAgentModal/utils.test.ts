@@ -21,6 +21,7 @@ import {
   isIgnoredPath,
   parseAgentConfig,
   pickedFromDataTransfer,
+  resolveAgentConfig,
   selectionRootName,
   tooManyPickedFiles,
   validateAgentEntries,
@@ -44,23 +45,6 @@ describe('collectAgentEntries', () => {
     ]);
 
     expect(entries.map((item) => item.path)).toEqual(['agent.yaml', 'mcps/calculator.py']);
-  });
-
-  it('stores a top-level agent.yml as agent.yaml', () => {
-    const entries = collectAgentEntries([
-      makeFile('calc/agent.yml'),
-      makeFile('calc/mcps/agent.yml'),
-    ]);
-
-    expect(entries.map((item) => item.path)).toEqual(['agent.yaml', 'mcps/agent.yml']);
-    expect(validateAgentEntries(entries)).toBeUndefined();
-  });
-
-  it('keeps agent.yml as is when agent.yaml is also present', () => {
-    const entries = collectAgentEntries([makeFile('calc/agent.yaml'), makeFile('calc/agent.yml')]);
-
-    expect(entries.map((item) => item.path)).toEqual(['agent.yaml', 'agent.yml']);
-    expect(validateAgentEntries(entries)).toBeUndefined();
   });
 
   it('drops build artifacts that the container path cannot stage', () => {
@@ -126,22 +110,8 @@ describe('isIgnoredPath', () => {
 });
 
 describe('validateAgentEntries', () => {
-  it('requires agent.yaml at the top level', () => {
-    expect(validateAgentEntries([entry('mcps/calculator.py')])).toMatch(/No agent\.yaml/);
-    expect(validateAgentEntries([entry('nested/agent.yaml')])).toMatch(/No agent\.yaml/);
-  });
-
   it('rejects an empty directory', () => {
     expect(validateAgentEntries([])).toMatch(/no uploadable files/);
-  });
-
-  it('rejects two agent directories dropped at once', () => {
-    const entries = collectAgentEntries([
-      makeFile('calc-agent/agent.yaml'),
-      makeFile('other-agent/agent.yaml'),
-    ]);
-
-    expect(validateAgentEntries(entries)).toMatch(/No agent\.yaml/);
   });
 
   it('rejects a selection that contributes the same path twice', () => {
@@ -193,6 +163,112 @@ describe('parseAgentConfig', () => {
 
   it('rejects malformed YAML', () => {
     expect(() => parseAgentConfig('a:\n  - b\n c: broken\n')).toThrow(/not valid YAML/);
+  });
+});
+
+describe('resolveAgentConfig', () => {
+  const FABRIC = 'config_format: nemo-agents-spec-v1\nname: calc\n';
+  const yamlEntry = (path: string, contents = FABRIC): UploadAgentEntry => ({
+    path,
+    file: new File([contents], path.split('/').pop() ?? path),
+  });
+  const resolvedPath = (resolution: Awaited<ReturnType<typeof resolveAgentConfig>>) =>
+    resolution.ok ? resolution.path : resolution.error;
+
+  it('uses agent.yaml when present', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('agent.yaml'),
+      yamlEntry('other.yaml', 'foo: bar\n'),
+    ]);
+
+    expect(resolvedPath(resolution)).toBe('agent.yaml');
+    expect(resolution.ok && resolution.config.name).toBe('calc');
+  });
+
+  it('uses a lone agent.yml', async () => {
+    const entries = collectAgentEntries([
+      makeFile('calc/agent.yml', FABRIC),
+      makeFile('calc/mcps/agent.yml', 'foo: bar\n'),
+    ]);
+
+    expect(resolvedPath(await resolveAgentConfig(entries))).toBe('agent.yml');
+  });
+
+  it('prefers agent.yaml over agent.yml', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('agent.yaml'),
+      yamlEntry('agent.yml', 'foo: bar\n'),
+    ]);
+
+    expect(resolvedPath(resolution)).toBe('agent.yaml');
+  });
+
+  it('looks past an agent.yml that is not a config', async () => {
+    const entries = collectAgentEntries([
+      makeFile('calc/agent.yml', 'foo: bar\n'),
+      makeFile('calc/my-agent.yaml', FABRIC),
+    ]);
+
+    expect(resolvedPath(await resolveAgentConfig(entries))).toBe('my-agent.yaml');
+  });
+
+  it('uses a lone top-level config with any name', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('agent-mini-swe-agent.yaml'),
+      yamlEntry('mcps/calculator.py', 'print(1)\n'),
+    ]);
+
+    expect(resolvedPath(resolution)).toBe('agent-mini-swe-agent.yaml');
+  });
+
+  it('reports the parse error of a lone YAML file by its own name', async () => {
+    const resolution = await resolveAgentConfig([yamlEntry('my-agent.yml', 'name: calc\n')]);
+
+    expect(resolvedPath(resolution)).toMatch(/^my-agent\.yml must set config_format/);
+  });
+
+  it('picks the one Fabric config among several top-level YAML files', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('settings.yaml', 'foo: bar\n'),
+      yamlEntry('calc.yaml'),
+    ]);
+
+    expect(resolvedPath(resolution)).toBe('calc.yaml');
+  });
+
+  it('rejects several top-level YAML files when none is a config', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('a.yaml', 'foo: bar\n'),
+      yamlEntry('b.yaml', 'foo: baz\n'),
+    ]);
+
+    expect(resolvedPath(resolution)).toMatch(
+      /None of the top-level YAML files \(a\.yaml, b\.yaml\)/
+    );
+  });
+
+  it('rejects more than one config', async () => {
+    const resolution = await resolveAgentConfig([yamlEntry('a.yaml'), yamlEntry('b.yaml')]);
+
+    expect(resolvedPath(resolution)).toMatch(/more than one agent config \(a\.yaml, b\.yaml\)/);
+  });
+
+  it('rejects a selection with no top-level YAML file', async () => {
+    const resolution = await resolveAgentConfig([
+      yamlEntry('mcps/calculator.py', 'print(1)\n'),
+      yamlEntry('nested/agent.yaml'),
+    ]);
+
+    expect(resolvedPath(resolution)).toMatch(/has no agent config/);
+  });
+
+  it('rejects two agent directories dropped at once', async () => {
+    const entries = collectAgentEntries([
+      makeFile('calc-agent/agent.yaml', FABRIC),
+      makeFile('other-agent/agent.yaml', FABRIC),
+    ]);
+
+    expect(resolvedPath(await resolveAgentConfig(entries))).toMatch(/has no agent config/);
   });
 });
 

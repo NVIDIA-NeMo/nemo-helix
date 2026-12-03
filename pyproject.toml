@@ -217,7 +217,7 @@ enabled-plugins = [
   "nemo-optimization-plugin",
   "nemo-unsloth-plugin",
   "nemo-rl-plugin",
-  "nemo-builder-plugin[service]",
+  "nemo-builder-plugin",
 ]
 
 # Legacy runtime needed specifically for task images that still invoke

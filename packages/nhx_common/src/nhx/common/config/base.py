@@ -338,6 +338,14 @@ class OIDCConfig(BaseSettings):
         "Set explicitly for your IdP.",
     )
 
+    require_verified_email: bool = Field(
+        default=True,
+        description="Trust the email claim (principal email and role-binding alias) only when the token also "
+        "carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the "
+        "email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not "
+        "emit `email_verified`.",
+    )
+
     groups_claim: str = Field(
         default="groups",
         description="JWT claim containing user groups. "
@@ -680,6 +688,19 @@ class DatabaseConfig(EnvironmentFirstSettings):
     connect_timeout_seconds: int = Field(
         default=30,
         description="Connection timeout in seconds. For PostgreSQL (asyncpg) and SQLite, how long to wait when connecting or acquiring a lock.",
+    )
+    pool_pre_ping: bool = Field(
+        default=False,
+        description="Test each pooled connection with a round trip before handing it out. Costs about three "
+        "database round trips per checkout; leave off unless connections are dropped without the pool noticing. "
+        "With it off, the first query on a connection the server closed fails once and the pool replaces it.",
+    )
+    pool_recycle_seconds: int = Field(
+        default=300,
+        ge=0,
+        description="Close and replace pooled PostgreSQL connections this many seconds after they were opened. "
+        "Keep it below the idle timeout of any proxy or load balancer in front of the database, so a connection "
+        "the proxy has dropped is never reused. 0 disables recycling.",
     )
     echo: bool = Field(default=False, description="Enable SQLAlchemy echo for the database connection")
 

@@ -7,7 +7,7 @@
 
 ## Key Concepts
 
-- **One install, everything included**: `nemo-helix-plugin` depends on `nhx-common` (the platform library) transitively. Plugin authors also need `nemo-helix` for `get_entity_client` and SDK features.
+- **One install, everything included**: plugins declare `nemo-helix-plugin` as their only NeMo Helix dependency. It carries the typed clients and `get_entity_client`. Do not add `nemo-helix` as a runtime dependency.
 - **Four primary surfaces**: `NemoService` (HTTP routes), `NemoCLI` (CLI commands), `NemoJob` (schedulable jobs), `NemoController` (background reconcile loop).
 - **Discovery via entry-points**: Plugins register surfaces under entry-point groups (`nemo.services`, `nemo.cli`, `nemo.jobs`, `nemo.controllers`) in `pyproject.toml`. The platform scans these at startup — no code registration needed.
 - **Entities for persistent state**: Use `NemoEntity` + `NemoEntitiesClient` to store plugin data in the NeMo Helix entity store. Entity types are global — use plugin-scoped names (`"my_plugin_widget"` not `"widget"`).

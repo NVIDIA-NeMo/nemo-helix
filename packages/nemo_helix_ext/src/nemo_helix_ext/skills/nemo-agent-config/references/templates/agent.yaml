@@ -25,10 +25,16 @@ harnesses:
       api_key_env: replace-or-remove-credential-env-var
       base_url: replace-or-remove-provider-base-url
       temperature: 0.0
-      max_tokens: 512
     settings:
+      # The Hermes adapter declares max_tokens and reasoning_config as settings, and
+      # rejects anything it does not declare. 1024 is the measured floor for a
+      # reasoning model on tool work; at 512 the thinking pass consumes the budget
+      # before the answer is written.
+      max_tokens: 1024
       reasoning_config:
-        effort: none
+        # The adapter default is "none", which disables thinking and, with it, most
+        # tool selection. Enable it explicitly.
+        effort: medium
   deepagents:
     kind: deepagents
     settings:

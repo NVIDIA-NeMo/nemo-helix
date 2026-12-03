@@ -224,6 +224,7 @@ Example: 1 node, 2 GPUs, TP=1 → DP=2 → GBS must be a multiple of `2 × micro
 | `adam_beta2` | `0.999` | Adam optimizer beta2 |
 | `adam_eps` | `1e-8` | Adam/AdamW epsilon for numerical stability |
 | `optimizer` | `auto` | `auto` \| `Adam` \| `AdamW` \| `FusedAdam`; `auto` picks FusedAdam for retrieval recipes, Adam for SFT |
+| `fused_adam` | `null` | `{master_weights, store_param_remainders, adam_w_mode}`; requires `optimizer: FusedAdam`. `{"master_weights": true, "store_param_remainders": true}` keeps fp32 master weights with bf16 weights, so low-LR full-weight SFT does not lose updates. Alternative: `training.precision: fp32` (more memory) |
 | `lr_decay_style` | `cosine` | `cosine` \| `linear` \| `constant` |
 | `warmup_steps` | `0` | Encoder recipes rewrite unset values (`5` bi-encoder, `100` cross-encoder). Linear warmup; try ~10% of total steps for long SFT runs |
 

@@ -68,6 +68,9 @@ jobs:
       docs: ${{ steps.changes.outputs.docs }}
       web-studio: ${{ steps.changes.outputs.web-studio }}
       customizer-skill-references: ${{ steps.changes.outputs.customizer-skill-references }}
+      web-plugins: ${{ steps.changes.outputs.web-plugins }}
+      web-plugins-shared: ${{ steps.changes.outputs.web-plugins-shared }}
+      web-plugins-files: ${{ steps.changes.outputs.web-plugins-files }}
       github-scripts: ${{ steps.changes.outputs.github-scripts }}
       tools: ${{ steps.changes.outputs.tools }}
       docker: ${{ steps.changes.outputs.docker }}
@@ -1235,6 +1238,19 @@ jobs:
           docker pull nginx:1.29.4-alpine-slim
           docker pull alpine:3.23
         shell: bash
+      # Intake's ClickHouse tests pull the ~1 GB image when it is missing and then create the container
+      # while other workers keep the daemon busy; that create has timed out. Pull it before the tests.
+      # The reference comes from Intake's config, so a version bump needs no edit here. `uv run` syncs
+      # the same environment the tests use, so this moves the sync instead of adding one.
+      # Best effort and bounded: if the lookup or pull fails or stalls, the tests still run, and the ones
+      # that need ClickHouse pull the image themselves.
+      - name: Pull Intake ClickHouse image
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
+          docker pull "${image}"
+        shell: bash
       - name: Run integration tests
         run: make test-integration-ci
         env:
@@ -1325,6 +1341,16 @@ jobs:
           prune-cache: false
           save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
+      # test_publish_to_intake starts ClickHouse; pull its image first, as python-integration-test does.
+      # Best effort and bounded: if the lookup or pull fails or stalls, the tests still run, and the ones
+      # that need ClickHouse pull the image themselves.
+      - name: Pull Intake ClickHouse image
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
+          docker pull "${image}"
+        shell: bash
       - name: Run evaluator integration tests
         run: >-
           uv run --frozen pytest plugins/nemo-evals/tests/integration
@@ -1502,11 +1528,24 @@ jobs:
       - name: Run auth-idp static tests
         run: |
           set -euo pipefail
+          # The authentik and zitadel charts download from GitHub Releases, which intermittently
+          # fails to serve an asset, so retry those builds instead of failing the job.
+          retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              if [ "${attempt}" -lt 3 ]; then
+                echo "::warning::'$*' failed on attempt ${attempt} of 3; retrying"
+                sleep $((attempt * 15))
+              fi
+            done
+            return 1
+          }
           docker pull docker.io/envoyproxy/envoy:v1.37.0
           docker pull envoyproxy/envoy:v1.36.2
           helm dependency build k8s/helm
-          helm dependency build contrib/auth/authentik/helm
-          helm dependency build contrib/auth/zitadel/helm
+          retry helm dependency build contrib/auth/authentik/helm
+          retry helm dependency build contrib/auth/zitadel/helm
           uv run --frozen --group auth-idp-e2e pytest tests/auth_idp/static -v
         env:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
@@ -1765,6 +1804,45 @@ jobs:
           pnpm --filter @nemo/common types:plugin
           # Out-of-tree plugins vendor this artifact; it must stay current.
           git diff --exit-code -- packages/common/plugin-types
+
+  web-plugins:
+    name: Plugin web UIs
+    needs: [changes]
+    if: >
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.web-plugins == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      # Plugin tsconfigs resolve @nemo/common and @nemo/sdk from web/, so it needs installing too.
+      - name: Set up web dependencies
+        uses: ./.github/actions/setup-web
+      - name: Check and build plugin web UIs
+        shell: bash
+        env:
+          CHECK_ALL: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.web-plugins-shared == 'true' }}
+          CHANGED_FILES: ${{ needs.changes.outputs.web-plugins-files }}
+        run: |
+          plugins=()
+          if [ "${CHECK_ALL}" != "true" ]; then
+            mapfile -t plugins < <(jq -r '.[]' <<< "${CHANGED_FILES:-[]}" | sed -nE 's#^(plugins/[^/]+)/web/.*#\1#p' | sort -u)
+            existing=()
+            for plugin in "${plugins[@]}"; do
+              if [ -f "${plugin}/web/package.json" ]; then
+                existing+=("${plugin}")
+              fi
+            done
+            if [ "${#existing[@]}" -eq 0 ]; then
+              echo "No remaining plugin web UIs changed"
+              exit 0
+            fi
+            plugins=("${existing[@]}")
+          fi
+          bash script/build-plugin-web.sh --check "${plugins[@]}"
 
   agents-mini-swe-agent-tests:
     name: Mini-SWE-Agent adapter integration tests
@@ -2281,6 +2359,7 @@ jobs:
       - web-typecheck
       - web-test
       - web-static
+      - web-plugins
       - go-test
       - openshell-tests
       - guardrails-benchmark

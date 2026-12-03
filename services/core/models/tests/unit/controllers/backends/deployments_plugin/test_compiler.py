@@ -60,6 +60,7 @@ def test_vllm_weighted_chain_has_on_failure_puller_and_always_server() -> None:
     assert compiled.server_config.restart_policy == "Always"
     assert compiled.puller_prerequisite is True
     assert compiled.server_config.containers[0].volume_mounts[0].read_only is True
+    assert "nhx.nvidia.com/lora-adapters" not in compiled.server_config.labels
 
 
 def test_docker_weights_volume_requests_init_chmod() -> None:
@@ -725,6 +726,8 @@ def test_lora_uses_native_sidecar_on_k8s_and_container_on_docker() -> None:
         docker = compile_model_deployment(_resolved("vllm", lora=True, runtime=Runtime.DOCKER), config)
 
     assert k8s.scratch_volume is not None
+    assert k8s.server_config.labels["nhx.nvidia.com/lora-adapters"] == "true"
+    assert docker.server_config.labels["nhx.nvidia.com/lora-adapters"] == "true"
     # The server accepts adapters up to the configured rank, not vLLM's default of 16.
     server_args = k8s.server_config.containers[0].args
     assert server_args[server_args.index("--max-lora-rank") + 1] == str(config.default_vllm_max_lora_rank) == "32"
@@ -967,12 +970,22 @@ def test_weight_puller_refuses_missing_creator(monkeypatch: pytest.MonkeyPatch, 
         compile_model_deployment(_resolved("vllm"), DeploymentsPluginConfig())
 
 
+def test_vllm_multi_gpu_without_model_spec_is_not_compiled() -> None:
+    # Model registered a moment ago, spec not populated: do not start an engine on TP=1 across 2 GPUs.
+    resolved = _resolved("vllm")
+    resolved.view.gpu = 2
+    with pytest.raises(ValueError, match="--tensor-parallel-size"):
+        compile_model_deployment(resolved, DeploymentsPluginConfig())
+
+
 @pytest.mark.parametrize("engine", ["vllm", "nim"])
 @pytest.mark.parametrize(("gpu", "expected"), [(4, "32Gi"), (1, "8Gi"), (0, None)])
 def test_gpu_server_gets_shared_memory_per_gpu(engine: str, gpu: int, expected: str | None) -> None:
     # Multi-GPU servers fail at startup on the 64Mi runtime default for /dev/shm.
     resolved = _resolved(engine)
     resolved.view.gpu = gpu
+    # No model spec, so vLLM needs an explicit tensor parallel size on more than one GPU.
+    resolved.view.additional_args = ["--tensor-parallel-size", str(gpu)] if gpu > 1 else None
     compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
     assert compiled.server_config.shm_size == expected
     # The controller sends the plugin a request DTO, which must carry the field. Unset takes the

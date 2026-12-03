@@ -1128,6 +1128,19 @@ authz:
         scopes:
         - files:read
         - platform:read
+    # Does everything creating a git fileset does except store it, or fetches the host's keys to trust first.
+    /apis/files/v2/workspaces/{workspace}/git-repositories/find-files:
+      post:
+        direct:
+          actor_perms:
+          - filesets.create
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - filesets.create
+        scopes:
+        - files:write
+        - platform:write
     /apis/guardrails/v2/workspaces/{workspace}/checks:
       post:
         direct:
@@ -1527,6 +1540,18 @@ authz:
         scopes:
         - intake:write
         - platform:write
+    /apis/intake/v2/workspaces/{workspace}/evaluations/compare:
+      get:
+        direct:
+          actor_perms:
+          - intake.evaluations.read
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - intake.evaluations.read
+        scopes:
+        - intake:read
+        - platform:read
     /apis/intake/v2/workspaces/{workspace}/evaluations/{name}:
       delete:
         direct:
