@@ -290,7 +290,8 @@ class _RunState:
     missing: set[str] = field(default_factory=set)  # intents whose Job read 404 this cycle: granting retries them
     matched: set[str] = field(default_factory=set)  # members whose running Job read as theirs (job_id) this pass
     action: str = "waiting"
-    # A write failed or lost a race this cycle, so ``members`` may not be what is stored: no snapshot from them.
+    # A step failed or lost a race this cycle, so ``members`` may not be what is stored: the snapshot is counted
+    # from a fresh listing instead.
     stale: bool = False
 
     def tally(self) -> RunTally:
@@ -1124,29 +1125,28 @@ class TasksetRunReconciler:
 
         Counted from the members the cycle already holds, as the settle and grant phases last wrote them: no
         member is read for it, and a run whose counts didn't change gets no write. Skipped for a run that ended
-        this cycle (its final snapshot went with its phase), one without members, and one whose member or run
-        write failed this cycle (``stale``). A write that fails or loses to a cancel request is only logged:
-        the next cycle re-reads the run and its members and stores the snapshot then, so a snapshot is at most
-        one cycle behind the members while the controller runs. A stored snapshot's ``changed_at`` is this
+        this cycle (its final snapshot went with its phase) and one without members. A run whose settling or
+        registration raised this cycle (``stale``) may hold members that differ from what is stored, so its
+        members are listed again first: one extra list for that run, so a run whose finalization keeps failing
+        still shows the tasks that settled. A write that fails or loses to a cancel request is only logged: the
+        next cycle re-reads the run and its members and stores the snapshot then, so a snapshot is at most one
+        cycle behind the members while the controller runs. A stored snapshot's ``changed_at`` is this
         cycle's time, and stays until its counts change again. A shutdown requested meanwhile sends no further
         write: the next process stores the rest in its first cycle.
         """
         now = self._clock()
-        due = [
-            (state, progress)
-            for state in states
-            if not state.stale
-            and state.run.phase not in TERMINAL_RUN_PHASES
-            and (progress := progress_snapshot(state.members, stored=state.run.progress, now=now)) is not None
-            and progress != state.run.progress
-        ]
         limit = asyncio.Semaphore(self.config.settle_concurrency)
 
-        async def write(state: _RunState, progress: TasksetRunProgress) -> bool:
+        async def write(state: _RunState) -> bool:
             async with limit:
                 if self._stop_requested():
                     return False
                 try:
+                    if state.stale:
+                        state.members = await self.store.list_all_members(state.run)
+                    progress = progress_snapshot(state.members, stored=state.run.progress, now=now)
+                    if progress is None or progress == state.run.progress:
+                        return False
                     state.run = await self.store.write_progress(state.run, progress)
                 except NemoEntityConflictError:
                     logger.debug("Run %s changed before its progress was stored; next cycle stores it", state.run.name)
@@ -1161,7 +1161,8 @@ class TasksetRunReconciler:
                     return False
             return True
 
-        return sum(await asyncio.gather(*(write(state, progress) for state, progress in due)))
+        open_runs = [state for state in states if state.run.phase not in TERMINAL_RUN_PHASES]
+        return sum(await asyncio.gather(*(write(state) for state in open_runs)))
 
     def _report(
         self,

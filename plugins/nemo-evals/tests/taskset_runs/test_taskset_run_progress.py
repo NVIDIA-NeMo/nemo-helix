@@ -114,13 +114,21 @@ def test_a_snapshot_of_no_members_is_none():
 
 
 def test_a_snapshot_is_stamped_when_its_counts_change_and_kept_while_they_dont():
-    members = [member(0, MemberPhase.IMAGE_READY), member(1, MemberPhase.REGISTERED, job=True)]
+    members = [
+        member(0, MemberPhase.IMAGE_READY, trial_counts=_counted(3, 0.1)),
+        member(1, MemberPhase.REGISTERED, job=True, job_status=HelixJobStatus.ACTIVE, trial_counts=_counted(7, 0.7)),
+    ]
     first = progress_snapshot(members, stored=None, now=NOW)
     assert first == build_progress(members).model_copy(update={"changed_at": NOW})
 
     later = NOW + timedelta(minutes=5)
     assert progress_snapshot(members, stored=first, now=later) is first  # same counts: the stored one, unstamped
+    # As the Entity Store hands it back: through JSON, its timestamp read back naive or aware.
+    for stamp in (NOW, NOW.replace(tzinfo=None)):
+        assert first is not None
+        read_back = type(first).model_validate_json(first.model_copy(update={"changed_at": stamp}).model_dump_json())
+        assert progress_snapshot(members, stored=read_back, now=later) is read_back
 
-    members[0] = member(0, MemberPhase.REGISTERED, job=True)
+    members[0] = member(0, MemberPhase.REGISTERED, job=True, trial_counts=_counted(3, 0.1))
     changed = progress_snapshot(members, stored=first, now=later)
     assert changed is not None and changed.changed_at == later and changed.members == {MemberPhase.REGISTERED: 2}

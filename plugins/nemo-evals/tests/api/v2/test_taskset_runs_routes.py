@@ -22,7 +22,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunPhase,
     TasksetRunProgress,
 )
-from nemo_evals.taskset_runs.progress import build_progress
+from nemo_evals.taskset_runs.progress import build_progress, progress_snapshot
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.client.errors import AuthenticationError, InternalServerError, PermissionDeniedError
@@ -64,9 +64,13 @@ async def add_members(entity_store, run: TasksetRunEntity, members: list[Taskset
         await entity_store.create(member)
 
 
+SNAPSHOT_AT = datetime(2026, 10, 14, 12, 5, tzinfo=timezone.utc)
+
+
 async def store_snapshot(run_store, run: TasksetRunEntity) -> TasksetRunEntity:
-    """Store the run's progress snapshot, counted from its members as the run controller does each cycle."""
-    return await run_store.write_progress(run, build_progress(await run_store.list_all_members(run)))
+    """Store the run's progress snapshot, counted and stamped as the run controller does at the end of a cycle."""
+    snapshot = progress_snapshot(await run_store.list_all_members(run), stored=run.progress, now=SNAPSHOT_AT)
+    return await run_store.write_progress(run, snapshot)
 
 
 async def test_get_run_returns_all_stored_status_fields(read_client, seed_run, files_service, authorizer):
@@ -314,6 +318,7 @@ async def test_a_populated_get_is_one_run_read_and_no_member_or_jobs_read(
         "members": {"registered": 1000},
         "queued": 0,
         "task_jobs": {},
+        "changed_at": "2026-10-14T12:05:00Z",
     }
     assert get.await_count == 1 and not files_service.calls
     list_.assert_not_awaited()
@@ -376,6 +381,7 @@ async def test_run_state_comes_from_stored_records_without_jobs(
         "members": {"registered": 2, "image_ready": 2, "failed": 1},
         "queued": 1,
         "task_jobs": {"active": 1, "pending": 1},
+        "changed_at": "2026-10-14T12:05:00Z",
     }
     listed = await read_client.get(PATH)
     assert listed.status_code == 200 and "progress" not in listed.json()["data"][0]
@@ -520,6 +526,7 @@ async def test_run_lists_include_progress_only_when_asked(read_client, seed_run,
             "reward": 1.0,
             "errors": {},
         },
+        "changed_at": "2026-10-14T12:05:00Z",
     }
 
 
