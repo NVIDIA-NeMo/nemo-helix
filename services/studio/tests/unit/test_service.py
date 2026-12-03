@@ -450,11 +450,11 @@ class TestStaticFilesPath:
         assert "/studio/agents" in response.text
 
 
-class TestStudioConfigEnvReplacements:
-    """Tests for StudioConfig.env_replacements property."""
+class TestStudioConfigRuntimeConfig:
+    """Tests for StudioConfig.runtime_config property."""
 
     @pytest.mark.parametrize("enabled", [False, True, "preview"])
-    def test_evals_flags_reach_runtime_markers(self, monkeypatch: pytest.MonkeyPatch, enabled: bool | str):
+    def test_evals_flags_reach_runtime_config(self, monkeypatch: pytest.MonkeyPatch, enabled: bool | str):
         from nhx.common import config as common_config
 
         monkeypatch.setattr(
@@ -462,45 +462,45 @@ class TestStudioConfigEnvReplacements:
             "get_global_settings_from_env",
             lambda: {"studio": {"feature_flags": {"evals_enabled": enabled, "evals_benchmarks_enabled": enabled}}},
         )
-        replacements = StudioConfig().env_replacements
+        settings = StudioConfig().runtime_config
         expected = str(enabled)
-        assert replacements["STUDIO_UI_VITE_FF_EVALS_ENABLED"] == expected
-        assert replacements["STUDIO_UI_VITE_FF_EVALS_BENCHMARKS_ENABLED"] == expected
-        assert not any("FF_EVALUATOR_" in marker for marker in replacements)
+        assert settings["VITE_FF_EVALS_ENABLED"] == expected
+        assert settings["VITE_FF_EVALS_BENCHMARKS_ENABLED"] == expected
+        assert not any("FF_EVALUATOR_" in key for key in settings)
 
-    def test_default_model_env_reaches_the_runtime_marker(self, monkeypatch: pytest.MonkeyPatch):
+    def test_default_model_env_reaches_the_runtime_config(self, monkeypatch: pytest.MonkeyPatch):
         from nhx.common import config as common_config
 
         monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: {})
         monkeypatch.setenv("NEMO_DEFAULT_MODEL", "default/my-model")
 
-        assert StudioConfig().env_replacements["STUDIO_UI_VITE_DEFAULT_MODEL"] == "default/my-model"
+        assert StudioConfig().runtime_config["VITE_DEFAULT_MODEL"] == "default/my-model"
 
-    def test_default_model_marker_is_empty_without_one(self, monkeypatch: pytest.MonkeyPatch):
+    def test_default_model_setting_is_empty_without_one(self, monkeypatch: pytest.MonkeyPatch):
         from nhx.common import config as common_config
 
         monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: {})
         monkeypatch.delenv("NEMO_DEFAULT_MODEL", raising=False)
 
-        assert StudioConfig().env_replacements["STUDIO_UI_VITE_DEFAULT_MODEL"] == ""
+        assert StudioConfig().runtime_config["VITE_DEFAULT_MODEL"] == ""
 
-    def test_code_revision_reaches_the_version_marker(self, monkeypatch: pytest.MonkeyPatch):
+    def test_code_revision_reaches_the_version_setting(self, monkeypatch: pytest.MonkeyPatch):
         from nhx.common import config as common_config
 
         monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: {})
         monkeypatch.setenv("NHX_CODE_REVISION", " 0123abcd \n")
 
-        assert StudioConfig().env_replacements["STUDIO_UI_VITE_VERSION_SHA"] == "0123abcd"
+        assert StudioConfig().runtime_config["VITE_VERSION_SHA"] == "0123abcd"
 
-    def test_version_marker_is_empty_without_a_code_revision(self, monkeypatch: pytest.MonkeyPatch):
+    def test_version_setting_is_empty_without_a_code_revision(self, monkeypatch: pytest.MonkeyPatch):
         from nhx.common import config as common_config
 
         monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: {})
         monkeypatch.delenv("NHX_CODE_REVISION", raising=False)
 
-        assert StudioConfig().env_replacements["STUDIO_UI_VITE_VERSION_SHA"] == ""
+        assert StudioConfig().runtime_config["VITE_VERSION_SHA"] == ""
 
-    def test_version_marker_ignores_a_same_named_global_setting(self, monkeypatch: pytest.MonkeyPatch):
+    def test_version_setting_ignores_a_same_named_global_setting(self, monkeypatch: pytest.MonkeyPatch):
         """An env_var mapping reads only the process environment, never global settings."""
         from nhx.common import config as common_config
 
@@ -509,7 +509,7 @@ class TestStudioConfigEnvReplacements:
         )
         monkeypatch.delenv("NHX_CODE_REVISION", raising=False)
 
-        assert StudioConfig().env_replacements["STUDIO_UI_VITE_VERSION_SHA"] == ""
+        assert StudioConfig().runtime_config["VITE_VERSION_SHA"] == ""
 
     @pytest.mark.parametrize(
         "kwargs",
@@ -520,15 +520,15 @@ class TestStudioConfigEnvReplacements:
         from nhx.studio.env_mappings import EnvMapping
 
         with pytest.raises(ValueError, match="exactly one of config_path and env_var"):
-            EnvMapping(marker="STUDIO_UI_VITE_EXAMPLE", **kwargs)
+            EnvMapping(key="VITE_EXAMPLE", **kwargs)
 
-    def test_env_replacements_returns_dict(self):
-        """Test that env_replacements returns a dict."""
+    def test_runtime_config_returns_dict(self):
+        """Test that runtime_config returns a dict."""
         config = StudioConfig()
-        replacements = config.env_replacements
-        assert isinstance(replacements, dict)
+        settings = config.runtime_config
+        assert isinstance(settings, dict)
 
-    def test_env_replacements_uses_defaults_when_no_global_settings(self, monkeypatch: pytest.MonkeyPatch):
+    def test_runtime_config_uses_defaults_when_no_global_settings(self, monkeypatch: pytest.MonkeyPatch):
         """Test that defaults from ENV_MAPPINGS are used when config paths can't be resolved."""
         # Mock get_global_settings_from_env to return empty dict
         from nhx.common import config as common_config
@@ -538,15 +538,15 @@ class TestStudioConfigEnvReplacements:
 
         # Create a fresh config after mocking
         config = StudioConfig()
-        replacements = config.env_replacements
+        settings = config.runtime_config
 
         # Check that mappings with defaults have their default values
         for mapping in ENV_MAPPINGS:
             if mapping.default:
-                assert mapping.marker in replacements
-                assert replacements[mapping.marker] == mapping.default
+                assert mapping.key in settings
+                assert settings[mapping.key] == mapping.default
 
-    def test_env_replacements_resolves_config_paths(self, monkeypatch: pytest.MonkeyPatch):
+    def test_runtime_config_resolves_config_paths(self, monkeypatch: pytest.MonkeyPatch):
         """Test that config paths are correctly resolved from global settings."""
         # Mock get_global_settings_from_env to return known values
         mock_settings = {
@@ -561,17 +561,17 @@ class TestStudioConfigEnvReplacements:
 
         # Create a fresh config after mocking
         config = StudioConfig()
-        replacements = config.env_replacements
+        settings = config.runtime_config
 
         # Verify the studio.platform_base_url was resolved
-        assert "STUDIO_UI_VITE_PLATFORM_BASE_URL" in replacements
-        assert replacements["STUDIO_UI_VITE_PLATFORM_BASE_URL"] == "http://test.example.com"
+        assert "VITE_PLATFORM_BASE_URL" in settings
+        assert settings["VITE_PLATFORM_BASE_URL"] == "http://test.example.com"
 
         # Verify the studio.telemetry_enabled was resolved
-        assert "STUDIO_UI_VITE_TELEMETRY_ENABLED" in replacements
-        assert replacements["STUDIO_UI_VITE_TELEMETRY_ENABLED"] == "true"
+        assert "VITE_TELEMETRY_ENABLED" in settings
+        assert settings["VITE_TELEMETRY_ENABLED"] == "true"
 
-    def test_env_replacements_publishes_oidc_bearer_token_source(self, monkeypatch: pytest.MonkeyPatch):
+    def test_runtime_config_publishes_oidc_bearer_token_source(self, monkeypatch: pytest.MonkeyPatch):
         """Test that Studio receives the configured OIDC bearer token source."""
         from nhx.common import config as common_config
 
@@ -581,11 +581,11 @@ class TestStudioConfigEnvReplacements:
             lambda: {"auth": {"oidc": {"public_client": {"bearer_token_source": "access_token"}}}},
         )
 
-        replacements = StudioConfig().env_replacements
+        settings = StudioConfig().runtime_config
 
-        assert replacements["STUDIO_UI_VITE_AUTH_BEARER_TOKEN_SOURCE"] == "access_token"
+        assert settings["VITE_AUTH_BEARER_TOKEN_SOURCE"] == "access_token"
 
-    def test_env_replacements_empty_global_setting_falls_back_to_config_field(self, monkeypatch: pytest.MonkeyPatch):
+    def test_runtime_config_empty_global_setting_falls_back_to_config_field(self, monkeypatch: pytest.MonkeyPatch):
         """Empty global settings do not block an explicit StudioConfig field override."""
         mock_settings = {"studio": {"platform_base_url": ""}}
         from nhx.common import config as common_config
@@ -593,11 +593,11 @@ class TestStudioConfigEnvReplacements:
         monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: mock_settings)
 
         config = StudioConfig(platform_base_url="http://fallback.example.com")
-        replacements = config.env_replacements
+        settings = config.runtime_config
 
-        assert replacements["STUDIO_UI_VITE_PLATFORM_BASE_URL"] == "http://fallback.example.com"
+        assert settings["VITE_PLATFORM_BASE_URL"] == "http://fallback.example.com"
 
-    def test_env_replacements_empty_platform_base_url_stays_empty(self, monkeypatch: pytest.MonkeyPatch):
+    def test_runtime_config_empty_platform_base_url_stays_empty(self, monkeypatch: pytest.MonkeyPatch):
         """An explicit empty studio.platform_base_url is published as same-origin."""
         mock_settings = {"studio": {"platform_base_url": ""}}
         from nhx.common import config as common_config
@@ -605,12 +605,12 @@ class TestStudioConfigEnvReplacements:
         monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: mock_settings)
 
         config = StudioConfig()
-        replacements = config.env_replacements
+        settings = config.runtime_config
 
-        assert replacements["STUDIO_UI_VITE_PLATFORM_BASE_URL"] == ""
+        assert settings["VITE_PLATFORM_BASE_URL"] == ""
 
-    def test_env_replacements_is_cached(self, monkeypatch: pytest.MonkeyPatch):
-        """Test that env_replacements is cached and not recomputed."""
+    def test_runtime_config_is_cached(self, monkeypatch: pytest.MonkeyPatch):
+        """Test that runtime_config is cached and not recomputed."""
         call_count = 0
 
         def mock_get_settings():
@@ -624,10 +624,10 @@ class TestStudioConfigEnvReplacements:
 
         config = StudioConfig()
 
-        # Access env_replacements multiple times
-        _ = config.env_replacements
-        _ = config.env_replacements
-        _ = config.env_replacements
+        # Access runtime_config multiple times
+        _ = config.runtime_config
+        _ = config.runtime_config
+        _ = config.runtime_config
 
         # Should only have called get_global_settings_from_env once (during first access)
         assert call_count == 1
@@ -643,9 +643,9 @@ class TestStudioConfigEnvReplacements:
         monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: mock_settings)
 
         config = StudioConfig()
-        replacements = config.env_replacements
+        settings = config.runtime_config
 
-        assert replacements["STUDIO_UI_VITE_PLATFORM_BASE_URL"] == ""
+        assert settings["VITE_PLATFORM_BASE_URL"] == ""
 
     def test_platform_base_url_studio_value_takes_precedence(self, monkeypatch: pytest.MonkeyPatch):
         """An explicit Studio browser URL is still supported."""
@@ -658,9 +658,9 @@ class TestStudioConfigEnvReplacements:
         monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: mock_settings)
 
         config = StudioConfig()
-        replacements = config.env_replacements
+        settings = config.runtime_config
 
-        assert replacements["STUDIO_UI_VITE_PLATFORM_BASE_URL"] == "https://studio.example.com"
+        assert settings["VITE_PLATFORM_BASE_URL"] == "https://studio.example.com"
 
     def test_resolve_config_path_nested(self):
         """Test that _resolve_config_path handles nested paths."""
@@ -762,7 +762,7 @@ class TestConfigureAppPluginRouter:
 
 
 class TestBuildCSPHeader:
-    """_build_csp_header wires configured STUDIO_UI_* endpoints into CSP directives."""
+    """_build_csp_header wires configured runtime-config endpoints into CSP directives."""
 
     @staticmethod
     def _directive(csp: str, name: str) -> str:
@@ -772,32 +772,32 @@ class TestBuildCSPHeader:
                 return part[len(name) + 1 :]
         raise AssertionError(f"directive {name!r} not found in {csp!r}")
 
-    def _csp_for(self, replacements: dict[str, str]) -> str:
+    def _csp_for(self, settings: dict[str, str]) -> str:
         service = StudioService()
-        with patch.object(service, "_get_config", return_value=SimpleNamespace(env_replacements=replacements)):
+        with patch.object(service, "_get_config", return_value=SimpleNamespace(runtime_config=settings)):
             return service._build_csp_header()
 
-    def test_empty_replacements_is_same_origin(self):
+    def test_empty_runtime_config_is_same_origin(self):
         csp = self._csp_for({})
         assert self._directive(csp, "connect-src") == "'self'"
         assert self._directive(csp, "script-src") == "'self'"
         assert self._directive(csp, "frame-src") == "'none'"
 
     def test_issuer_reaches_connect_and_frame_src(self):
-        csp = self._csp_for({"STUDIO_UI_VITE_AUTH_AUTHORITY": "https://issuer.example.com/realms/nhx"})
+        csp = self._csp_for({"VITE_AUTH_AUTHORITY": "https://issuer.example.com/realms/nhx"})
         assert self._directive(csp, "connect-src") == "'self' https://issuer.example.com"
         assert self._directive(csp, "frame-src") == "'self' https://issuer.example.com"
 
     def test_platform_base_url_reaches_connect_and_script_src(self):
-        csp = self._csp_for({"STUDIO_UI_VITE_PLATFORM_BASE_URL": "https://api.example.com"})
+        csp = self._csp_for({"VITE_PLATFORM_BASE_URL": "https://api.example.com"})
         assert self._directive(csp, "connect-src") == "'self' https://api.example.com"
         assert self._directive(csp, "script-src") == "'self' https://api.example.com"
 
     def test_microservice_urls_reach_connect_src_only(self):
         csp = self._csp_for(
             {
-                "STUDIO_UI_VITE_DATA_STORE_MICROSERVICE_URL": "https://ds.example.com",
-                "STUDIO_UI_VITE_NIM_PROXY_MICROSERVICE_URL": "https://nim.example.com",
+                "VITE_DATA_STORE_MICROSERVICE_URL": "https://ds.example.com",
+                "VITE_NIM_PROXY_MICROSERVICE_URL": "https://nim.example.com",
             }
         )
         assert self._directive(csp, "connect-src") == "'self' https://ds.example.com https://nim.example.com"

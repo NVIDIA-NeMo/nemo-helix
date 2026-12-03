@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * Deployment settings for the Studio UI.
+ *
+ * The Studio service writes them into index.html at startup as
+ * `<script type="application/json" id="studio-runtime-config">`, keyed by the
+ * same `VITE_*` names the build env uses (see
+ * services/studio/src/nhx/studio/env_mappings.py). A setting present there
+ * wins; otherwise the value comes from the build env (`import.meta.env`),
+ * which is how local development and tests configure the app.
+ *
+ * Read settings through `readEnv`, never `import.meta.env.VITE_*` directly: a
+ * direct read only ever sees the build env, so it ignores the deployment.
+ */
+
+/** id of the element the Studio service writes the runtime config into. */
+export const RUNTIME_CONFIG_ELEMENT_ID = 'studio-runtime-config';
+
+export type EnvValues = Record<string, string | undefined>;
+
+/** Parses the runtime config element's text; anything but a JSON object of strings is ignored. */
+export const parseRuntimeConfig = (text: string | null | undefined): Record<string, string> => {
+  if (!text) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    console.warn(`Ignoring malformed #${RUNTIME_CONFIG_ELEMENT_ID} element`);
+    return {};
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+  return Object.fromEntries(
+    Object.entries(parsed).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string'
+    )
+  );
+};
+
+let runtimeConfig: Record<string, string> | undefined;
+
+/** The deployment's settings, read from the page once. Empty outside a Studio-served page. */
+export const getRuntimeConfig = (): Readonly<Record<string, string>> => {
+  runtimeConfig ??=
+    typeof document === 'undefined'
+      ? {}
+      : parseRuntimeConfig(document.getElementById(RUNTIME_CONFIG_ELEMENT_ID)?.textContent);
+  return runtimeConfig;
+};
+
+/** Forgets the cached runtime config so the next read sees the current page. For tests. */
+export const resetRuntimeConfig = (): void => {
+  runtimeConfig = undefined;
+};
+
+/** A setting's value: the deployment's when it sets one, else the build env's. */
+export const readEnv = (key: string): string | undefined => {
+  const config = getRuntimeConfig();
+  if (Object.hasOwn(config, key)) return config[key];
+  return (import.meta.env as EnvValues)[key];
+};
+
+/** Every setting at once, for code that parses many (such as feature flags). */
+export const readAllEnv = (): EnvValues => ({
+  ...(import.meta.env as EnvValues),
+  ...getRuntimeConfig(),
+});

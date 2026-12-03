@@ -3,12 +3,21 @@
 
 """Unit tests for the SPAStaticFiles handler."""
 
+import json
+import re
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from nhx.studio.static_files import DEFAULT_CSP, SPAStaticFiles, build_csp
+from nhx.studio.static_files import (
+    DEFAULT_CSP,
+    RUNTIME_CONFIG_ELEMENT_ID,
+    SPAStaticFiles,
+    build_csp,
+    inject_runtime_config,
+    render_runtime_config,
+)
 
 
 @pytest.fixture()
@@ -194,3 +203,91 @@ class TestHasFileExtension:
 
     def test_root_path(self):
         assert SPAStaticFiles._has_file_extension("/") is False
+
+
+def _runtime_config_from(html: str) -> dict[str, str]:
+    """Parse the runtime config element back out of a served page, as the browser would."""
+    match = re.search(
+        rf'<script type="application/json" id="{RUNTIME_CONFIG_ELEMENT_ID}">(.*?)</script>', html, re.DOTALL
+    )
+    assert match is not None, f"no runtime config element in {html!r}"
+    return json.loads(match.group(1))
+
+
+class TestRuntimeConfig:
+    """The runtime config reaches the UI as a JSON block in its HTML; JS is served as built."""
+
+    SETTINGS = {"VITE_PLATFORM_BASE_URL": "https://api.example.com", "VITE_FF_EVALS_ENABLED": "true"}
+
+    @pytest.fixture()
+    def config_dir(self, tmp_path: Path) -> Path:
+        (tmp_path / "index.html").write_text(
+            '<html><head><script type="module" src="/studio/assets/main.js"></script></head><body></body></html>',
+            encoding="utf-8",
+        )
+        assets = tmp_path / "assets"
+        assets.mkdir()
+        (assets / "main.js").write_text("const env = {VITE_PLATFORM_BASE_URL: ''};", encoding="utf-8")
+        return tmp_path
+
+    @pytest.fixture()
+    def config_client(self, config_dir: Path) -> TestClient:
+        app = FastAPI()
+        app.mount(
+            "/studio",
+            SPAStaticFiles(directory=str(config_dir), html=True, runtime_config=self.SETTINGS),
+            name="studio-static",
+        )
+        return TestClient(app)
+
+    @pytest.mark.parametrize("path", ["/studio/", "/studio/index.html", "/studio/workspaces/default/jobs"])
+    def test_every_page_carries_the_config(self, config_client: TestClient, path: str):
+        response = config_client.get(path)
+        assert response.status_code == 200
+        assert _runtime_config_from(response.text) == self.SETTINGS
+
+    def test_config_precedes_the_closing_head_tag(self, config_client: TestClient):
+        html = config_client.get("/studio/").text
+        assert html.index(RUNTIME_CONFIG_ELEMENT_ID) < html.index("</head>")
+
+    def test_javascript_is_served_unmodified(self, config_client: TestClient, config_dir: Path):
+        response = config_client.get("/studio/assets/main.js")
+        assert response.status_code == 200
+        assert response.text == (config_dir / "assets" / "main.js").read_text(encoding="utf-8")
+
+    def test_without_runtime_config_html_is_served_as_built(self, client: TestClient):
+        assert client.get("/studio/").text == "<html><body>hello</body></html>"
+
+    def test_json_data_block_needs_no_csp_allowance(self, config_dir: Path):
+        app = FastAPI()
+        app.mount(
+            "/studio",
+            SPAStaticFiles(directory=str(config_dir), html=True, runtime_config=self.SETTINGS),
+            name="studio-static",
+        )
+        response = TestClient(app).get("/studio/")
+        assert response.headers["content-security-policy"] == DEFAULT_CSP
+
+
+class TestRenderRuntimeConfig:
+    def test_values_cannot_close_the_element(self):
+        hostile = {"VITE_DEFAULT_MODEL": "</script><script>alert(1)</script><!--"}
+        element = render_runtime_config(hostile)
+        inner = element.removeprefix(f'<script type="application/json" id="{RUNTIME_CONFIG_ELEMENT_ID}">')
+        inner = inner.removesuffix("</script>")
+        assert "<" not in inner and ">" not in inner
+        assert json.loads(inner) == hostile
+
+    def test_ampersands_round_trip(self):
+        settings = {"VITE_AUTH_SCOPES": "a&b"}
+        assert _runtime_config_from(render_runtime_config(settings)) == settings
+
+    def test_injects_before_head_close_case_insensitively(self):
+        html = inject_runtime_config("<HTML><HEAD><title>x</title></HEAD><body></body></HTML>", {"A": "1"})
+        assert html.index(RUNTIME_CONFIG_ELEMENT_ID) < html.index("</HEAD>")
+        assert html.count(RUNTIME_CONFIG_ELEMENT_ID) == 1
+
+    def test_prepends_when_there_is_no_head(self):
+        html = inject_runtime_config("<p>bare</p>", {"A": "1"})
+        assert html.startswith('<script type="application/json"')
+        assert html.endswith("<p>bare</p>")

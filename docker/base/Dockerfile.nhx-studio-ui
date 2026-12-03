@@ -69,8 +69,9 @@ COPY plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/referenc
 # --------------- BUILD --------------- #
 FROM base AS build
 
-# Uses a single env file across all envs. FastAPI handles find/replace for values,
-# including the version (STUDIO_UI_VITE_VERSION_SHA), so the build is independent of the commit.
+# Uses a single env file across all envs. The Studio service supplies every deployment
+# setting at runtime, including the version (VITE_VERSION_SHA), by writing them into
+# index.html, so the build is independent of the commit and of any deployment.
 ARG ENV_FILE=".env.fastapi"
 ARG NODE_ENV=production
 RUN echo "Building Studio using env file ${ENV_FILE}"
