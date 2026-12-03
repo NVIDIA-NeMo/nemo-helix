@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
+import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { getModelsListModelsQueryKey } from '@nemo/sdk/generated/platform/models';
 import { InferenceProvidersDataView } from '@studio/components/dataViews/InferenceProvidersDataView';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { bedrockProvider } from '@studio/mocks/modelProviders';
 import { server } from '@studio/mocks/node';
 import { renderRoute, screen } from '@studio/tests/util/render';
 import { QueryClient } from '@tanstack/react-query';
-import { waitFor } from '@testing-library/react';
+import { waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
@@ -161,3 +163,46 @@ describe('InferenceProvidersDataView', () => {
     });
   });
 });
+
+it.each(['aws_bedrock_runtime', 'aws_bedrock_mantle'] as const)(
+  'lists HTTP providers alongside %s while disabling only non-HTTP edit',
+  async (backend_type) => {
+    const aws = bedrockProvider({ backend_type });
+    server.use(
+      http.get(PROVIDERS_URL, () =>
+        HttpResponse.json({
+          ...providersPage,
+          data: [
+            provider,
+            {
+              ...provider,
+              name: 'nested',
+              host_url: null,
+              backend_type: 'generic_http',
+              backend_config: { host_url: 'https://nested.example' },
+            },
+            aws,
+          ],
+          pagination: { ...providersPage.pagination, current_page_size: 3, total_results: 3 },
+        })
+      )
+    );
+    renderDataView(`/workspaces/${DEFAULT_WORKSPACE}/inference-providers`);
+    expect(await screen.findByText(aws.name)).toBeInTheDocument();
+    expect(screen.getByText('https://api.example.com')).toBeInTheDocument();
+    expect(screen.getByText('https://nested.example')).toBeInTheDocument();
+    const user = userEvent.setup();
+    const row = screen.getByRole('row', { name: /bedrock/ });
+    expect(within(row).getAllByRole('cell')[1]).toHaveTextContent('-');
+    await user.click(within(row).getByRole('button', { name: 'Open quick actions menu' }));
+    expect(await within(row).findByRole('menuitem', { name: 'Edit' })).toBeDisabled();
+    expect(within(row).getByRole('menuitem', { name: 'Delete' })).not.toBeDisabled();
+    await user.keyboard('{Escape}');
+    for (const name of ['test-provider', 'nested']) {
+      const httpRow = screen.getByRole('row', { name: new RegExp(name) });
+      await user.click(within(httpRow).getByRole('button', { name: 'Open quick actions menu' }));
+      expect(await within(httpRow).findByRole('menuitem', { name: 'Edit' })).toBeEnabled();
+      await user.keyboard('{Escape}');
+    }
+  }
+);
