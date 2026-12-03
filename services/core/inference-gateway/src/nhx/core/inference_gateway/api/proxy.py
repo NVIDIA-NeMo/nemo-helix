@@ -1115,9 +1115,13 @@ async def virtual_model_proxy(
             request_id=request_id,
             workspace=workspace,
             path=trailing_uri,
+            method=request.method,
             headers=dict(request.headers),
             virtual_model_id=f"{workspace}/{vm_name}",
             requested_model=json_body["model"] if isinstance(json_body.get("model"), str) else None,
+            middleware_names=frozenset(
+                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
+            ),
         ),
     )
     if (workspace, vm_name) in registry.broken_vms:
@@ -1193,6 +1197,7 @@ async def virtual_model_proxy(
         virtual_model_name=vm_name,
         workspace=workspace,
         original_request=original_request,
+        method=request.method,
         request_nemo_client=request_nemo_client,
     )
     initial_request = build_inference_request(

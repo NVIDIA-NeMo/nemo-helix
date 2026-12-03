@@ -10,6 +10,7 @@ dependencies (sqlalchemy, etc.) or internal platform logic.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self
 
@@ -36,7 +37,7 @@ from nemo_helix_plugin.config import get_service_config_prefix as get_service_co
 from nemo_helix_plugin.config import internal_field as internal_field
 from nemo_helix_plugin.config import register_platform_config_class as register_platform_config_class
 from nhx.common.config.paths import nhx_user_data_dir
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -128,7 +129,22 @@ class OIDCWorkloadConfig(BaseSettings):
     subject_jwks_uri: str | None = None
     subject_issuers: list[str] = Field(default_factory=list)
     subject_jwks_cache_ttl_seconds: int = Field(default=3600, ge=0)
-    kubernetes_token_review_enabled: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_deprecated_token_review_toggle(cls, values: object) -> object:
+        if not isinstance(values, dict) or "kubernetes_token_review_enabled" not in values:
+            return values
+        values = dict(values)
+        TypeAdapter(bool).validate_python(values.pop("kubernetes_token_review_enabled"))
+        warnings.warn(
+            "auth.oidc.workload.kubernetes_token_review_enabled is deprecated and ignored. "
+            "Delete this key. Kubernetes TokenReview and its Helm RBAC are automatic when workload auth "
+            "is configured; false no longer disables TokenReview.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return values
 
 
 class OIDCConfig(BaseSettings):
@@ -164,7 +180,7 @@ class OIDCConfig(BaseSettings):
         "workload_subject_jwks_uri": "workload.subject_jwks_uri",
         "workload_subject_issuers": "workload.subject_issuers",
         "workload_subject_jwks_cache_ttl_seconds": "workload.subject_jwks_cache_ttl_seconds",
-        "workload_kubernetes_token_review_enabled": "workload.kubernetes_token_review_enabled",
+        "workload_kubernetes_token_review_enabled": "workload (Kubernetes TokenReview is automatic)",
     }
 
     enabled: bool = Field(
@@ -320,6 +336,14 @@ class OIDCConfig(BaseSettings):
         default="email",
         description="JWT claim containing the principal email (maps to X-NHX-Principal-Email). "
         "Set explicitly for your IdP.",
+    )
+
+    require_verified_email: bool = Field(
+        default=True,
+        description="Trust the email claim (principal email and role-binding alias) only when the token also "
+        "carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the "
+        "email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not "
+        "emit `email_verified`.",
     )
 
     groups_claim: str = Field(
@@ -664,6 +688,19 @@ class DatabaseConfig(EnvironmentFirstSettings):
     connect_timeout_seconds: int = Field(
         default=30,
         description="Connection timeout in seconds. For PostgreSQL (asyncpg) and SQLite, how long to wait when connecting or acquiring a lock.",
+    )
+    pool_pre_ping: bool = Field(
+        default=False,
+        description="Test each pooled connection with a round trip before handing it out. Costs about three "
+        "database round trips per checkout; leave off unless connections are dropped without the pool noticing. "
+        "With it off, the first query on a connection the server closed fails once and the pool replaces it.",
+    )
+    pool_recycle_seconds: int = Field(
+        default=300,
+        ge=0,
+        description="Close and replace pooled PostgreSQL connections this many seconds after they were opened. "
+        "Keep it below the idle timeout of any proxy or load balancer in front of the database, so a connection "
+        "the proxy has dropped is never reused. 0 disables recycling.",
     )
     echo: bool = Field(default=False, description="Enable SQLAlchemy echo for the database connection")
 

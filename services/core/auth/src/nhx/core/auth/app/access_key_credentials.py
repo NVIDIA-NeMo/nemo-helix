@@ -49,6 +49,8 @@ class AccessKeyCredentialAdapter:
                 claims_snapshot={"principal_id": subject_principal},
                 linked_via="access_key_issuance",
                 linked_by=owner_account_id,
+                # A key outlives the cache entry, so issuing it needs the identity's current status.
+                use_cache=False,
             )
             subject_account_id = identity.account_id
         stored = await self.credential_store.create(

@@ -36,7 +36,7 @@ variable "NHX_COLLECT_SOURCES" {
 }
 
 variable "NHX_PYTHON_IMAGE" {
-  default = "python:3.13.16-slim-trixie"
+  default = "python:3.13.18-slim-trixie"
 }
 
 variable "DISTROLESS_BASE_3_13" {
@@ -105,7 +105,7 @@ variable "BAKE_TAG" {
 }
 
 # Tag for a published nhx-python-base image. Bake builds that target from
-# NHX_PYTHON_IMAGE (currently python:3.13.16-slim-trixie); this SHA is not
+# NHX_PYTHON_IMAGE (currently python:3.13.18-slim-trixie); this SHA is not
 # wired as a FROM pin. Rebuild the target in CI after changing NHX_PYTHON_IMAGE.
 variable "BASE_TAG_PYTHON" {
   default = "658a648b8d821fbac9236bafad5c177b9af8789e"
@@ -373,41 +373,69 @@ group "docker" {
 # =============================================================================
 # Consolidated container images for Python services and task runners.
 
-# Build groups for consolidated containers
 group "docker-cpu" {
+  targets = ["docker-api", "docker-tasks", "docker-build-tools"]
+}
+
+group "docker-cpu-ci" {
+  targets = ["docker-api-ci", "docker-tasks-ci", "docker-build-tools-ci", "docker-gym-host-ci"]
+}
+
+group "docker-api" {
+  targets = ["nhx-api-docker"]
+}
+
+group "docker-api-ci" {
+  targets = ["docker-api", "nhx-agents-deepagents-e2e-docker"]
+}
+
+group "docker-tasks" {
   targets = [
-    "nhx-api-docker",
     "nhx-tasks-docker",
     "nhx-tasks-openshell-docker",
     "nhx-gym-tasks-docker",
     "nhx-agent-hardener-tasks-docker",
+  ]
+}
+
+group "docker-build-tools" {
+  targets = [
     "nhx-builder-tasks-docker",
     "nhx-kaniko-docker",
     "nhx-agent-installer-docker",
   ]
 }
 
-# CI extension that adds the colocated Gym task smoke-test stage to docker-cpu.
-# The sandboxed Gym host is published here, not in docker-cpu, so local and
-# unpublished PR builds do not load it.
-group "docker-cpu-ci" {
+group "docker-tasks-ci" {
   targets = [
-    "docker-cpu",
-    "nhx-agents-deepagents-e2e-docker",
+    "docker-tasks",
     "nhx-tasks-smoke-test",
     "nhx-tasks-openshell-smoke-test",
     "nhx-gym-tasks-smoke-test",
-    "nhx-gym-host-docker",
+    "nhx-agent-hardener-tasks-smoke-test",
+  ]
+}
+
+group "docker-build-tools-ci" {
+  targets = [
+    "docker-build-tools",
+    "nhx-builder-tasks-smoke-test",
+    "nhx-kaniko-smoke-test",
+    "nhx-agent-installer-smoke-test",
+  ]
+}
+
+# The Gym host is published separately from the general CPU runtimes.
+group "docker-gym-host" {
+  targets = ["nhx-gym-host-docker"]
+}
+
+group "docker-gym-host-ci" {
+  targets = [
+    "docker-gym-host",
     "nhx-gym-host-smoke-test",
     "nhx-gym-host-podman-docker",
     "nhx-gym-host-podman-smoke-test",
-    "nhx-agent-hardener-tasks-smoke-test",
-    "nhx-builder-tasks-docker",
-    "nhx-builder-tasks-smoke-test",
-    "nhx-kaniko-docker",
-    "nhx-kaniko-smoke-test",
-    "nhx-agent-installer-docker",
-    "nhx-agent-installer-smoke-test",
   ]
 }
 
@@ -576,6 +604,8 @@ target "nhx-rl-training-smoke-test" {
 }
 
 # Base images for consolidated containers
+# Bake builds a target used as a context as its own build, so only its own cache settings apply:
+# without cache-to here, its OS package install re-runs in every image job.
 target "nhx-python-base" {
   target     = "nhx-python-base-builder"
   context    = "."
@@ -583,6 +613,21 @@ target "nhx-python-base" {
   args = {
     NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
   }
+  cache-to   = maybe_registry_cache_to("nhx-python-base")
+  cache-from = maybe_registry_cache_from("nhx-python-base")
+  platforms  = get_platforms()
+}
+
+# Python, OS packages, uv and the base image's venv, with no input from the build context. The tasks
+# and API images install locked third-party packages on it so a registry-cache read can reuse them.
+target "nhx-python-deps-base" {
+  target     = "nhx-python-deps-base"
+  context    = "."
+  dockerfile = "docker/base/Dockerfile.nhx-python-base"
+  args = {
+    NHX_PYTHON_IMAGE = "${NHX_PYTHON_IMAGE}"
+  }
+  # Shares nhx-python-toolchain with nhx-python-base, so that target's cache covers the slow steps.
   cache-from = maybe_registry_cache_from("nhx-python-base")
   platforms  = get_platforms()
 }
@@ -630,6 +675,8 @@ target "nhx-jobs-launcher" {
   target     = "artifacts"
   context    = "."
   dockerfile = "docker/base/Dockerfile.nhx-jobs-launcher"
+  cache-to   = maybe_registry_cache_to("nhx-jobs-launcher")
+  cache-from = maybe_registry_cache_from("nhx-jobs-launcher")
   platforms  = get_platforms()
 }
 
@@ -639,9 +686,17 @@ target "nhx-studio-ui" {
   dockerfile = "docker/base/Dockerfile.nhx-studio-ui"
   platforms  = get_platforms()
   args = {
-    VITE_VERSION_SHA = CI_COMMIT_SHA
     DOCKERHUB_MIRROR = DOCKERHUB_MIRROR
   }
+  cache-to   = maybe_registry_cache_to("nhx-studio-ui")
+  cache-from = maybe_registry_cache_from("nhx-studio-ui")
+}
+
+target "nhx-plugin-ui" {
+  inherits   = ["nhx-studio-ui"]
+  target     = "plugin-artifacts"
+  cache-to   = maybe_registry_cache_to("nhx-plugin-ui")
+  cache-from = maybe_registry_cache_from("nhx-plugin-ui")
 }
 
 target "nhx-gpu-base" {
@@ -708,9 +763,11 @@ target "nhx-api-docker" {
   dockerfile = "docker/Dockerfile.nhx-api"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
+    nhx-plugin-ui             = "target:nhx-plugin-ui"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
@@ -735,9 +792,11 @@ target "nhx-agents-deepagents-e2e-docker" {
   dockerfile = "docker/Dockerfile.nhx-api"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
+    nhx-plugin-ui             = "target:nhx-plugin-ui"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
@@ -786,6 +845,7 @@ target "nhx-tasks-docker" {
   dockerfile = "docker/Dockerfile.nhx-tasks"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     root-busybox              = "target:root-busybox"
   }
@@ -807,6 +867,7 @@ target "nhx-tasks-smoke-test" {
   dockerfile = "docker/Dockerfile.nhx-tasks"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     root-busybox              = "target:root-busybox"
   }
@@ -829,6 +890,7 @@ target "nhx-tasks-openshell-docker" {
   dockerfile = "docker/Dockerfile.nhx-tasks"
   contexts = {
     nhx-python-base           = "target:nhx-python-base"
+    nhx-python-deps-base      = "target:nhx-python-deps-base"
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     root-busybox              = "target:root-busybox"
@@ -837,7 +899,8 @@ target "nhx-tasks-openshell-docker" {
     NHX_COLLECT_SOURCES        = NHX_COLLECT_SOURCES
     NHX_CPU_TASKS_RUNTIME_BASE = NHX_CPU_TASKS_RUNTIME_BASE
   }
-  cache-from = maybe_registry_cache_from("nhx-tasks")
+  cache-from = concat(maybe_registry_cache_from("nhx-tasks-openshell"), maybe_registry_cache_from("nhx-tasks"))
+  cache-to   = maybe_registry_cache_to("nhx-tasks-openshell")
   tags       = sha_and_maybe_latest_tags("nhx-tasks-openshell")
   output     = image_output()
   platforms  = get_platforms()
@@ -847,6 +910,7 @@ target "nhx-tasks-openshell-docker" {
 target "nhx-tasks-openshell-smoke-test" {
   inherits = ["nhx-tasks-openshell-docker"]
   target   = "openshell-smoke-test"
+  cache-to = []
   tags     = []
   output   = ["type=cacheonly"]
 }
@@ -1060,16 +1124,15 @@ target "nhx-kaniko-smoke-test" {
   platforms  = get_platforms()
 }
 
-# The self-contained agent installer an agent layer's build mounts (nemo-evals agent layers).
+# The self-contained agent installer an agent layer's build mounts (nemo-evals agent layers). No nhx-python-base
+# context: a target's platforms follow `*.platform` overrides, and every variant must build an installer per platform.
 target "nhx-agent-installer-docker" {
   target     = "runtime"
   context    = "."
   dockerfile = "docker/Dockerfile.nhx-agent-installer"
-  contexts = {
-    nhx-python-base = "target:nhx-python-base"
-  }
   args = {
     NHX_COLLECT_SOURCES = NHX_COLLECT_SOURCES
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   cache-to   = maybe_registry_cache_to("nhx-agent-installer")
   cache-from = maybe_registry_cache_from("nhx-agent-installer")
@@ -1082,11 +1145,9 @@ target "nhx-agent-installer-smoke-test" {
   target     = "smoke-test"
   context    = "."
   dockerfile = "docker/Dockerfile.nhx-agent-installer"
-  contexts = {
-    nhx-python-base = "target:nhx-python-base"
-  }
   args = {
     NHX_COLLECT_SOURCES = NHX_COLLECT_SOURCES
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   cache-from = maybe_registry_cache_from("nhx-agent-installer")
   output     = ["type=cacheonly"]

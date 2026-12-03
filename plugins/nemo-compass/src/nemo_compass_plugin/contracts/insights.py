@@ -13,7 +13,7 @@ class InsightsFileError(ValueError):
     """A shared Insights file is unreadable or structurally invalid."""
 
 
-def _read_and_validate(path: Path) -> dict[str, Any]:
+def _read_and_validate(path: Path, *, allow_list_root: bool = False) -> dict[str, Any]:
     """Read, parse, and shape-check one Insights YAML document.
 
     The read is the single existence boundary: a missing file surfaces as a
@@ -34,8 +34,11 @@ def _read_and_validate(path: Path) -> dict[str, Any]:
     except yaml.YAMLError as exc:
         detail = " ".join(str(exc).split())
         raise InsightsFileError(f"insights file {path} must contain valid YAML: {detail}") from None
+    if allow_list_root and isinstance(payload, list):
+        payload = {"insights": payload}
     if not isinstance(payload, dict):
-        raise InsightsFileError(f"insights file {path} must contain a YAML mapping at its root")
+        shape = "list or mapping" if allow_list_root else "mapping"
+        raise InsightsFileError(f"insights file {path} must contain a YAML {shape} at its root")
     if "insights" in payload:
         records = payload["insights"]
         if not isinstance(records, list):
@@ -46,10 +49,10 @@ def _read_and_validate(path: Path) -> dict[str, Any]:
     return dict(payload)
 
 
-def load_insights_document(path: Path) -> dict[str, Any]:
-    """Read and validate one existing UTF-8 Insights YAML document."""
+def load_insights_document(path: Path, *, allow_list_root: bool = False) -> dict[str, Any]:
+    """Read a UTF-8 document, optionally normalizing standalone Compass's list root."""
     try:
-        return _read_and_validate(path)
+        return _read_and_validate(path, allow_list_root=allow_list_root)
     except FileNotFoundError as exc:
         raise InsightsFileError(f"insights file {path} could not be read: {exc}") from None
 

@@ -43,13 +43,12 @@ import asyncio
 import json
 import logging
 import os
-import re
 import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Generator, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +56,7 @@ from pkgutil import resolve_name
 from subprocess import run as run_command
 from time import monotonic, sleep
 from typing import Annotated, Any, ClassVar, Optional, TypeVar, cast
+from uuid import uuid4
 
 import click
 import httpx
@@ -64,6 +64,7 @@ import typer
 import yaml
 from nemo_agents_plugin.agent_config import AgentRegistration
 from nemo_agents_plugin.cli_context_defaults import fill_context_defaults_on_submit
+from nemo_agents_plugin.cli_redeploy_lock import RedeployLease, RedeployLockLost, lease_timestamp
 from nemo_agents_plugin.deployment_routing import is_deployment_routable
 from nemo_agents_plugin.entities import (
     AGENT_SPEC_FILENAME,
@@ -86,11 +87,12 @@ from nemo_agents_plugin.session_protocol import SESSION_ID_HEADER
 from nemo_helix_ext.cli.chat_tui import ExitAction, StreamingResponse, run_chat_tui
 from nemo_helix_ext.cli.core.help_formatter import NhxGroup
 from nemo_helix_ext.ui.prompts import is_interactive
-from nemo_helix_plugin.agents.client import AgentsClient
+from nemo_helix_plugin.agents.client import AgentsClient, AsyncAgentsClient
 from nemo_helix_plugin.agents.types import (
     AgentDeployment as ClientAgentDeployment,
 )
 from nemo_helix_plugin.agents.types import (
+    AgentEnvironmentInline,
     CreateComputeSpecRequest,
     CreateDeploymentRequest,
     CreateEnvironmentRequest,
@@ -102,6 +104,7 @@ from nemo_helix_plugin.agents.types import (
     ListSessionsQueryParams,
     PluginManagedAgentSpec,
     PluginManagedAgentTypeInfo,
+    RedeployLockQueryParams,
     RegisterAgentRequest,
 )
 from nemo_helix_plugin.cli import NemoCLI
@@ -157,6 +160,7 @@ from nemo_helix_plugin.client.errors import (
     NotFoundError as PluginNotFoundError,
 )
 from nemo_helix_plugin.client.response import NemoPaginatedResponse, NemoResponse
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.discovery import AGENT_CLI_GROUP, discover_entry_points
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.job import NemoJob
@@ -170,6 +174,13 @@ _DEFAULT_WORKSPACE = "default"
 _DEPLOYMENT_RESOLUTION_PAGE_SIZE = 100
 _LABELS_ADAPTER: TypeAdapter[dict[str, str]] = TypeAdapter(Labels)
 _T = TypeVar("_T")
+
+GatewayReadTimeoutOption = Annotated[
+    int | None,
+    typer.Option(
+        "--gateway-read-timeout-seconds", min=1, help="Maximum seconds the gateway waits between reads from the agent."
+    ),
+]
 
 _AGENT_LIST_COLUMNS = [
     Column("name"),
@@ -551,12 +562,23 @@ def _register_local_commands(app: typer.Typer) -> None:
             None,
             "--registry",
             "-r",
-            help="Remote registry URL (required when --publish is set).",
+            help="Registry to push to, without a URL scheme, e.g. nvcr.io/my-org (required when --publish is set).",
         ),
         push_tag: Optional[str] = typer.Option(
             None,
             "--push-tag",
-            help="Fully-qualified remote tag.  Defaults to '<registry>/<tag>'.",
+            help=(
+                "Fully-qualified remote tag.  Defaults to '<registry>/<tag>', with a UTC timestamp "
+                "to the second appended to the tag when --tag is also omitted."
+            ),
+        ),
+        nemo_version: Optional[str] = typer.Option(
+            None,
+            "--nemo-version",
+            help=(
+                "Published nemo-helix release the image pins, e.g. the one the target platform runs "
+                "(shown by `nemo cluster-info`). Defaults to this CLI's installed version. Fabric agents only."
+            ),
         ),
         output: Optional[Path] = typer.Option(
             None,
@@ -646,6 +668,16 @@ def _register_local_commands(app: typer.Typer) -> None:
                 err=True,
             )
             raise typer.Exit(code=1)
+        if config_format == NAT_WORKFLOW_CONFIG_FORMAT and nemo_version is not None:
+            typer.echo("Error: --nemo-version is only valid for Fabric agent packaging.", err=True)
+            raise typer.Exit(code=1)
+        if dockerfile is not None and nemo_version is not None:
+            typer.echo(
+                "Error: --nemo-version pins the generated Dockerfile; a custom --dockerfile installs its own nemo-helix.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        contract_version = nemo_version.removeprefix("v") if nemo_version else None
 
         if no_build:
             _package_render_only(
@@ -665,8 +697,24 @@ def _register_local_commands(app: typer.Typer) -> None:
                 python_version=python_version,
                 nat_version=nat_version,
                 uv_version=uv_version,
+                contract_version=contract_version,
             )
             return
+
+        if publish:
+            from nemo_agents_plugin.container.registry import registry_has_credentials, registry_login_hint
+
+            assert registry is not None  # guaranteed by _validate_package_flags
+            destination = push_tag or registry
+            has_credentials = registry_has_credentials(destination)
+            if has_credentials is False:
+                typer.echo(
+                    f"Warning: Docker has no credentials for {destination}; the push will fail unless the "
+                    f"registry accepts anonymous pushes. {registry_login_hint(destination)}",
+                    err=True,
+                )
+            elif has_credentials is None:
+                typer.echo(f"Warning: could not read Docker's credential store to check {destination}.", err=True)
 
         from nemo_agents_plugin.container.builder import build_fabric_agent_image, build_nat_agent_image
         from nemo_agents_plugin.container.errors import AgentPackagingError
@@ -691,6 +739,7 @@ def _register_local_commands(app: typer.Typer) -> None:
                     generate_ignore=generate_ignore,
                     platforms=platform,
                     on_progress=typer.echo,
+                    contract_version=contract_version,
                 )
             else:
                 result_tag = build_nat_agent_image(
@@ -723,12 +772,19 @@ def _register_local_commands(app: typer.Typer) -> None:
             return
 
         from nemo_agents_plugin.container.publisher import docker_push
+        from nemo_agents_plugin.container.registry import registry_login_hint
 
         assert registry is not None  # guaranteed by _validate_package_flags
+        if push_tag is None and tag is None:
+            repository, _, version_tag = result_tag.rpartition(":")
+            if not repository or "/" in version_tag:
+                repository, version_tag = result_tag, "latest"
+            suffix = f"-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
+            push_tag = f"{registry.rstrip('/')}/{repository}:{version_tag[: 128 - len(suffix)]}{suffix}"
         try:
             remote = docker_push(local_tag=result_tag, registry=registry, push_tag=push_tag, on_progress=typer.echo)
         except AgentPackagingError as exc:
-            typer.echo(f"Error: {exc}", err=True)
+            typer.echo(f"Error: {exc}\n{registry_login_hint(push_tag or registry)}", err=True)
             raise typer.Exit(code=1)
         typer.echo(f"Published: {remote}")
 
@@ -762,6 +818,14 @@ def _validate_package_flags(
             err=True,
         )
         raise typer.Exit(code=1)
+
+    if registry:
+        from nemo_agents_plugin.container.registry import registry_scheme_error
+
+        scheme_error = registry_scheme_error(registry)
+        if scheme_error:
+            typer.echo(f"Error: {scheme_error}", err=True)
+            raise typer.Exit(code=1)
 
     if format not in {"docker", "whl"}:
         typer.echo(f"Error: --format must be 'docker' or 'whl' (got '{format}').", err=True)
@@ -837,6 +901,7 @@ def _package_render_only(
     python_version: Optional[str],
     nat_version: Optional[str],
     uv_version: Optional[str],
+    contract_version: Optional[str] = None,
 ) -> None:
     """Implements the ``--no-build`` path: render files and exit."""
     # ``--format whl`` is rejected globally by ``_validate_package_flags``
@@ -863,6 +928,7 @@ def _package_render_only(
                 agent_version=agent_version,
                 agent_author=agent_author,
                 template_path=template,
+                contract_version=contract_version,
             )
         else:
             content = render_nat_dockerfile(
@@ -1137,7 +1203,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             registration=registration,
             agent_config=agent_config,
             workspace=workspace,
-            base_url=base_url,
+            client=_agents_client(base_url, workspace),
         )
         typer.echo(json.dumps(resp, indent=2))
 
@@ -1200,7 +1266,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
         workspace = resolve_cli_workspace(typer_ctx, workspace)
         base_url = _resolve_base_url()
         confirm_destructive(f"Delete agent '{name}'?", yes=yes)
-        _delete_agent_entity(agent_name=name, workspace=workspace, base_url=base_url)
+        _delete_agent_entity(agent_name=name, workspace=workspace, client=_agents_client(base_url, workspace))
         typer.echo(f"Agent '{name}' deleted.")
 
     @app.command(rich_help_panel="Agent Resources")
@@ -1244,6 +1310,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 "snapshotted onto the deployment at create time."
             ),
         ),
+        gateway_read_timeout_seconds: GatewayReadTimeoutOption = None,
         wait: bool = typer.Option(
             True,
             "--wait/--no-wait",
@@ -1307,6 +1374,8 @@ def _register_platform_commands(app: typer.Typer) -> None:
             payload["use_image_entrypoint"] = True
         if environment is not None:
             payload["environment"] = environment
+        if gateway_read_timeout_seconds is not None:
+            payload["gateway_read_timeout_seconds"] = gateway_read_timeout_seconds
         resp = _run_sdk(
             "POST agent API",
             lambda: _json_from_response(
@@ -1389,11 +1458,11 @@ def _register_platform_commands(app: typer.Typer) -> None:
             "--environment",
             "-e",
             help=(
-                "AgentEnvironment to deploy under, as a 'workspace/name' ref. "
-                "Auto-detected from the existing deployment when omitted; pass "
-                "an empty string to deploy with no environment."
+                "Environment as a 'workspace/name' ref or inline JSON object. "
+                "Omit to keep the existing environment or pass an empty string to clear it."
             ),
         ),
+        gateway_read_timeout_seconds: GatewayReadTimeoutOption = None,
         wait: bool = typer.Option(
             True,
             "--wait/--no-wait",
@@ -1408,7 +1477,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             300,
             "--timeout",
             "-t",
-            help="Maximum seconds to wait for a terminal status (only with --wait).",
+            help="Maximum seconds to wait for deletion of a reused name and, separately, for startup with --wait.",
         ),
         yes: YesOption = False,
         workspace: WorkspaceOption = None,
@@ -1447,174 +1516,257 @@ def _register_platform_commands(app: typer.Typer) -> None:
 
         client = _agents_client(base_url, workspace)
 
-        # Recreating the agent would otherwise drop its labels, so carry them over
-        # unless the caller passed --label, which replaces them, or --clear-labels.
-        if not label and not clear_labels:
-            labels = _run_sdk("GET agent API", lambda: _existing_agent_labels(client, agent, workspace))
+        available_modes = _list_deployment_modes(client, workspace)
+        with _redeploy_lock(client, workspace, agent, supported=available_modes.supports_redeploy_locks) as lock_params:
+            # Recreating the agent would otherwise drop its labels, so carry them over
+            # unless the caller passed --label, which replaces them, or --clear-labels.
+            if not label and not clear_labels:
+                labels = _run_sdk("GET agent API", lambda: _existing_agent_labels(client, agent, workspace))
 
-        # 2. Auto-detect runtime args from the agent's existing deployment(s).
-        #    Explicit flags always win; omitted flags are filled from the
-        #    existing deployment, erroring if multiple deployments disagree.
-        existing = [
-            dep
-            for dep in _run_sdk(
-                "GET agent API",
-                lambda: _list_deployment_maps(client, workspace),
+            # 2. Auto-detect runtime args from the agent's existing deployment(s).
+            #    Explicit flags always win; omitted flags are filled from the
+            #    existing deployment, erroring if multiple deployments disagree.
+            deployments = _run_sdk("GET agent API", lambda: _list_deployment_maps(client, workspace))
+            named_deployment = next((dep for dep in deployments if dep["name"] == name), None)
+            if named_deployment is not None and named_deployment["agent"] != agent:
+                raise click.ClickException(
+                    f"Deployment {name!r} belongs to another agent, {named_deployment['agent']!r}."
+                )
+            existing = [dep for dep in deployments if dep["agent"] == agent]
+
+            def _detect(field: str, explicit: Any, *, default: Any) -> Any:
+                if explicit is not None:
+                    return explicit
+                # De-dupe existing deployments' values for this field. Values are not
+                # necessarily hashable — ``environment`` can be an inline dict — so key
+                # the de-dupe on a stable JSON serialization rather than putting raw
+                # values in a set. Treat an unset value (None / "") as a distinct
+                # "absent" state so an absent-vs-named disagreement is not silently
+                # collapsed onto the named value.
+                by_key: dict[str, Any] = {}
+                for dep in existing:
+                    raw = dep.get(field)
+                    key = "\0absent" if raw in (None, "") else json.dumps(raw, sort_keys=True, default=str)
+                    by_key.setdefault(key, raw)
+                if len(by_key) > 1:
+                    typer.echo(
+                        f"Error: agent {agent!r} has multiple deployments that disagree on "
+                        f"{field!r}; pass the corresponding flag explicitly to disambiguate.",
+                        err=True,
+                    )
+                    raise typer.Exit(code=2)
+                if by_key:
+                    only = next(iter(by_key.values()))
+                    if only not in (None, ""):
+                        return only
+                return default
+
+            resolved_mode = _detect("deployment_mode", mode, default=None)
+            if resolved_mode is None:
+                resolved_mode = _default_deployment_mode(available_modes)
+            resolved_image = _detect("image", image, default=None)
+            resolved_use_entrypoint = bool(_detect("use_image_entrypoint", use_image_entrypoint, default=False))
+            explicit_environment = (
+                _run_sdk("Validate --environment", lambda: AgentEnvironmentInline.model_validate_json(environment))
+                if environment and environment.lstrip().startswith("{")
+                else environment
             )
-            if dep.get("agent") == agent
-        ]
+            resolved_environment = _detect("environment", explicit_environment, default=None)
+            resolved_read_timeout = _detect("gateway_read_timeout_seconds", gateway_read_timeout_seconds, default=None)
 
-        def _detect(field: str, explicit: Any, *, default: Any) -> Any:
-            if explicit is not None:
-                return explicit
-            # De-dupe existing deployments' values for this field. Values are not
-            # necessarily hashable — ``environment`` can be an inline dict — so key
-            # the de-dupe on a stable JSON serialization rather than putting raw
-            # values in a set. Treat an unset value (None / "") as a distinct
-            # "absent" state so an absent-vs-named disagreement is not silently
-            # collapsed onto the named value.
-            by_key: dict[str, Any] = {}
-            for dep in existing:
-                raw = dep.get(field)
-                key = "\0absent" if raw in (None, "") else json.dumps(raw, sort_keys=True, default=str)
-                by_key.setdefault(key, raw)
-            if len(by_key) > 1:
+            valid_modes: tuple[str, ...] = ("subprocess", *sorted(CONTAINER_DEPLOYMENT_MODES))
+            if resolved_mode not in valid_modes:
+                typer.echo(f"Invalid --mode {resolved_mode!r}; expected {', '.join(valid_modes)}.", err=True)
+                raise typer.Exit(code=2)
+            enabled_modes = [availability.mode for availability in available_modes.data if availability.enabled]
+            if resolved_mode not in enabled_modes:
                 typer.echo(
-                    f"Error: agent {agent!r} has multiple deployments that disagree on "
-                    f"{field!r}; pass the corresponding flag explicitly to disambiguate.",
+                    f"Error: deployment mode {resolved_mode!r} is disabled on this platform; "
+                    f"pass --mode with one of: {', '.join(enabled_modes)}.",
                     err=True,
                 )
                 raise typer.Exit(code=2)
-            if by_key:
-                only = next(iter(by_key.values()))
-                if only not in (None, ""):
-                    return only
-            return default
-
-        available_modes = _list_deployment_modes(client, workspace)
-        resolved_mode = _detect("deployment_mode", mode, default=None)
-        if resolved_mode is None:
-            resolved_mode = _default_deployment_mode(available_modes)
-        resolved_image = _detect("image", image, default=None)
-        resolved_use_entrypoint = bool(_detect("use_image_entrypoint", use_image_entrypoint, default=False))
-        resolved_environment = _detect("environment", environment, default=None)
-
-        valid_modes: tuple[str, ...] = ("subprocess", *sorted(CONTAINER_DEPLOYMENT_MODES))
-        if resolved_mode not in valid_modes:
-            typer.echo(f"Invalid --mode {resolved_mode!r}; expected {', '.join(valid_modes)}.", err=True)
-            raise typer.Exit(code=2)
-        enabled_modes = [availability.mode for availability in available_modes.data if availability.enabled]
-        if resolved_mode not in enabled_modes:
-            typer.echo(
-                f"Error: deployment mode {resolved_mode!r} is disabled on this platform; "
-                f"pass --mode with one of: {', '.join(enabled_modes)}.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        resolved_availability = next(a for a in available_modes.data if a.mode == resolved_mode)
-        if resolved_availability.requires_image and not resolved_image:
-            typer.echo(
-                f"Error: deployment mode {resolved_mode!r} has no default image on this platform; pass --image.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-        if resolved_image and resolved_mode == "subprocess":
-            typer.echo("--image requires --mode docker, k8s, openshell, or opensandbox.", err=True)
-            raise typer.Exit(code=2)
-        if resolved_use_entrypoint and not supports_image_entrypoint(resolved_mode):
-            typer.echo(_USE_IMAGE_ENTRYPOINT_MODE_ERROR, err=True)
-            raise typer.Exit(code=2)
-        if resolved_environment is not None and not str(resolved_environment).strip():
-            resolved_environment = None
-
-        live = [dep for dep in existing if dep.get("status") in _LIVE_DEPLOYMENT_STATUSES]
-
-        # 3. Confirm once, before any destructive step (unless --yes).
-        summary = f"Redeploy agent '{agent}' from '{agent_config}'? This tears down and recreates it"
-        if live:
-            summary += f" (undeploying {len(live)} live deployment(s))"
-        confirm_destructive(f"{summary}.", yes=yes)
-
-        # 4. Undeploy every live deployment (idempotent: skip if none).
-        #    ``delete_deployment`` synchronously marks each deployment ``deleting``
-        #    before returning, and the entity delete in step 5 does not treat
-        #    ``deleting`` as a blocking status — so the immediately-following
-        #    delete is not rejected. ``.data()`` forces that to complete here.
-        if live:
-            for dep in live:
-                dep_name = dep["name"]
-                _run_sdk(
-                    "DELETE agent API",
-                    lambda dep_name=dep_name: client.delete_deployment(workspace=workspace, name=dep_name).data(),
+            resolved_availability = next(a for a in available_modes.data if a.mode == resolved_mode)
+            if resolved_availability.requires_image and not resolved_image:
+                typer.echo(
+                    f"Error: deployment mode {resolved_mode!r} has no default image on this platform; pass --image.",
+                    err=True,
                 )
-            typer.echo(f"Undeployed {len(live)} deployment(s) for agent '{agent}'.")
-        else:
-            typer.echo(f"No live deployments to undeploy for agent '{agent}'.")
+                raise typer.Exit(code=2)
+            if resolved_image and resolved_mode == "subprocess":
+                typer.echo("--image requires --mode docker, k8s, openshell, or opensandbox.", err=True)
+                raise typer.Exit(code=2)
+            if resolved_use_entrypoint and not supports_image_entrypoint(resolved_mode):
+                typer.echo(_USE_IMAGE_ENTRYPOINT_MODE_ERROR, err=True)
+                raise typer.Exit(code=2)
+            if resolved_environment is not None and not str(resolved_environment).strip():
+                resolved_environment = None
 
-        # 5. Delete the agent entity (idempotent: a 404 means already gone).
-        #    Preserves the {agent}-ethos fileset. Only a not-found is swallowed;
-        #    any other failure (403/409/500) propagates rather than being masked
-        #    as "already absent" and marching on to a misleading recreate.
-        if _delete_agent_entity_if_present(client, agent_name=agent, workspace=workspace):
-            typer.echo(f"Deleted agent entity '{agent}'.")
-        else:
-            typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
-
-        # 6. Recreate the agent from the new config (re-uploads the ethos fileset).
-        try:
-            _register_agent_from_validated_config(
-                name=agent,
-                description=description,
-                labels=labels,
-                config_dict=config_dict,
-                config_format=config_format,
-                registration=registration,
-                agent_config=agent_config,
-                workspace=workspace,
-                base_url=base_url,
+            payload: dict[str, Any] = {"agent": agent, "deployment_mode": resolved_mode}
+            if name:
+                payload["name"] = name
+            if resolved_image:
+                payload["image"] = resolved_image
+            if resolved_use_entrypoint:
+                payload["use_image_entrypoint"] = True
+            if resolved_environment is not None:
+                payload["environment"] = resolved_environment
+            if resolved_read_timeout is not None:
+                payload["gateway_read_timeout_seconds"] = resolved_read_timeout
+            deployment_request = _run_sdk(
+                "Validate deployment", lambda: CreateDeploymentRequest.model_validate(payload)
             )
-            typer.echo(f"Recreated agent '{agent}'.")
-        except typer.Exit:
-            _redeploy_recovery_hint(agent, agent_config, stage="recreate", workspace=workspace, labels=labels)
-            raise
 
-        # 7. Deploy the recreated agent.
-        payload: dict[str, Any] = {"agent": agent, "deployment_mode": resolved_mode}
-        if name:
-            payload["name"] = name
-        if resolved_image:
-            payload["image"] = resolved_image
-        if resolved_use_entrypoint:
-            payload["use_image_entrypoint"] = True
-        if resolved_environment is not None:
-            payload["environment"] = resolved_environment
-        try:
-            resp = _run_sdk(
-                "POST agent API",
-                lambda: _json_from_response(
-                    client.create_deployment(workspace=workspace, body=CreateDeploymentRequest.model_validate(payload))
-                ),
-            )
-        except typer.Exit:
-            _redeploy_recovery_hint(agent, agent_config, stage="deploy", workspace=workspace, labels=labels)
-            raise
+            agents_command = ["nemo"]
+            if context_name := typer_ctx.find_root().params.get("context_name"):
+                agents_command += ["--context", context_name]
+            agents_command += ["--base-url", base_url, "agents"]
 
-        if not wait:
-            typer.echo(json.dumps(resp, indent=2))
-            return
+            def recovery_command() -> str:
+                args = [*agents_command, "redeploy", "--agent", agent, "--agent-config", str(agent_config)]
+                args += ["--workspace", workspace, "--mode", deployment_request.deployment_mode]
+                if name:
+                    args += ["--name", name]
+                if deployment_request.image or image is not None:
+                    args += ["--image", deployment_request.image]
+                if deployment_request.use_image_entrypoint:
+                    args.append("--use-image-entrypoint")
+                elif use_image_entrypoint is False:
+                    args.append("--no-use-image-entrypoint")
+                env = deployment_request.environment
+                if isinstance(env, AgentEnvironmentInline):
+                    env = env.model_dump_json(exclude_unset=True)
+                if env is not None or environment is not None:
+                    args += ["--environment", env or ""]
+                if deployment_request.gateway_read_timeout_seconds is not None:
+                    args += ["--gateway-read-timeout-seconds", str(deployment_request.gateway_read_timeout_seconds)]
+                if description:
+                    args += ["--description", description]
+                for key, value in labels.items():
+                    args += ["--label", f"{key}={value}"]
+                if clear_labels:
+                    args.append("--clear-labels")
+                if not wait:
+                    args.append("--no-wait")
+                args += ["--timeout", str(timeout)]
+                return shlex.join(args)
 
-        deployment_name = resp.get("name") if isinstance(resp, dict) else None
-        if not deployment_name:
-            typer.echo(json.dumps(resp, indent=2))
-            typer.echo(
-                "Warning: deployment created but its name was missing from the response; "
-                "skipping --wait. Use `nemo agents deployments list` to find it.",
-                err=True,
-            )
-            return
+            if named_deployment is not None and named_deployment["status"] == "failed":
+                hint = _failed_deployment_hint(agents_command, workspace, named_deployment["name"])
+                typer.echo(f"Error: {hint}\n  {recovery_command()}", err=True)
+                raise typer.Exit(code=1)
 
-        success = _wait_for_deployment(client, workspace, deployment_name, timeout=timeout)
-        raise typer.Exit(code=0 if success else 1)
+            live = [dep for dep in existing if dep.get("status") in _LIVE_DEPLOYMENT_STATUSES]
+
+            # 3. Confirm once, before any destructive step (unless --yes).
+            summary = f"Redeploy agent '{agent}' from '{agent_config}'? This tears down and recreates it"
+            if live:
+                summary += f" (undeploying {len(live)} live deployment(s))"
+            confirm_destructive(f"{summary}.", yes=yes)
+
+            # 4. Mark live deployments for deletion and wait if reusing a name.
+            try:
+                if live:
+                    if named_deployment is not None:
+                        # The deletion poll needs deployment READ, which LIST and DELETE do not grant.
+                        _run_sdk(
+                            "GET agent API",
+                            lambda: client.get_deployment(workspace=workspace, name=named_deployment["name"]).data(),
+                        )
+                    for dep in live:
+                        dep_name = dep["name"]
+                        _run_sdk(
+                            "DELETE agent API",
+                            lambda dep_name=dep_name: client.delete_deployment(
+                                workspace=workspace, name=dep_name, query_params=lock_params
+                            ).data(),
+                        )
+                    typer.echo(f"Undeployed {len(live)} deployment(s) for agent '{agent}'.")
+                else:
+                    typer.echo(f"No live deployments to undeploy for agent '{agent}'.")
+
+                if named_deployment is not None:
+                    async_client = cli_state(typer_ctx).async_typed_client(AsyncAgentsClient)
+                    _run_sdk(
+                        "GET agent API",
+                        lambda: asyncio.run(
+                            _wait_for_deployment_deletion(
+                                async_client,
+                                workspace,
+                                named_deployment["name"],
+                                timeout=timeout,
+                                agents_command=agents_command,
+                            )
+                        ),
+                    )
+            except (typer.Exit, RedeployLockLost):
+                typer.echo(
+                    f"Redeploy stopped before deleting the agent. Check deployment status before retrying:\n  {recovery_command()}",
+                    err=True,
+                )
+                raise
+
+            stage = "delete"
+            try:
+                # 5. Delete the agent entity, preserving its ethos fileset.
+                if _run_sdk(
+                    "DELETE agent API",
+                    lambda: _delete_agent_entity_if_present(
+                        client, agent_name=agent, workspace=workspace, lock_params=lock_params
+                    ),
+                ):
+                    typer.echo(f"Deleted agent entity '{agent}'.")
+                else:
+                    typer.echo(f"Agent entity '{agent}' already absent; skipping delete.")
+
+                # 6. Recreate the agent from the new config.
+                stage = "recreate"
+                _register_agent_from_validated_config(
+                    name=agent,
+                    description=description,
+                    labels=labels,
+                    config_dict=config_dict,
+                    config_format=config_format,
+                    registration=registration,
+                    agent_config=agent_config,
+                    workspace=workspace,
+                    client=client,
+                    lock_params=lock_params,
+                )
+                typer.echo(f"Recreated agent '{agent}'.")
+
+                # 7. Deploy the recreated agent.
+                stage = "deploy"
+                resp = _run_sdk(
+                    "POST agent API",
+                    lambda: _json_from_response(
+                        client.create_deployment(workspace=workspace, body=deployment_request, query_params=lock_params)
+                    ),
+                )
+            except (typer.Exit, RedeployLockLost):
+                typer.echo(
+                    f"Redeploy of agent {agent!r} failed during {stage}. "
+                    f"Check whether another redeploy finished before retrying:\n  {recovery_command()}",
+                    err=True,
+                )
+                raise
+
+            if not wait:
+                typer.echo(json.dumps(resp, indent=2))
+                return
+
+            deployment_name = resp.get("name") if isinstance(resp, dict) else None
+            if not deployment_name:
+                typer.echo(json.dumps(resp, indent=2))
+                typer.echo(
+                    "Warning: deployment created but its name was missing from the response; "
+                    "skipping --wait. Use `nemo agents deployments list` to find it.",
+                    err=True,
+                )
+                return
+
+            if not _wait_for_deployment(client, workspace, deployment_name, timeout=timeout):
+                raise typer.Exit(code=1)
 
     @app.command(rich_help_panel="Agent Resources")
     def logs(
@@ -2488,6 +2640,80 @@ def _project_deployment_display_endpoints(response: Any) -> None:
             address = _deployment_address(item.model_dump(mode="json"))
             if address:
                 item.endpoint = address
+
+
+def _failed_deployment_hint(agents_command: list[str], workspace: str, name: str) -> str:
+    command = shlex.join([*agents_command, "undeploy", name, "--workspace", workspace])
+    return f"Deployment {name!r} has failed. Run `{command}` before retrying redeploy."
+
+
+@contextmanager
+def _redeploy_lock(
+    client: AgentsClient, workspace: str, agent: str, *, supported: bool
+) -> Generator[RedeployLockQueryParams | None, None, None]:
+    """Release the lease before Click closes the command context so cleanup errors can propagate."""
+    if not supported:
+        typer.echo(
+            "Warning: this server cannot prevent concurrent redeploys. Run one redeploy per agent at a time.",
+            err=True,
+        )
+        yield None
+        return
+
+    lock_id = str(uuid4())
+    started = lease_timestamp()
+    _run_sdk(
+        "Acquire redeploy lock",
+        lambda: client.acquire_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
+    )
+    lease = RedeployLease(client, workspace, agent, lock_id, started)
+
+    def stop_and_release() -> None:
+        lease.stop()
+        _run_sdk(
+            "Release redeploy lock",
+            lambda: client.release_redeploy_lock(workspace=workspace, name=agent, lock_id=lock_id).data(),
+        )
+
+    try:
+        yield {"redeploy_lock_id": lock_id}
+        lease.check()
+    except BaseException:
+        # A failed release must not replace the error that stopped the command.
+        with suppress(Exception):
+            stop_and_release()
+        raise
+    else:
+        stop_and_release()
+
+
+async def _wait_for_deployment_deletion(
+    client: AsyncAgentsClient, workspace: str, name: str, *, timeout: int, agents_command: list[str]
+) -> None:
+    """Wait at most timeout seconds for the controller to release the name."""
+    typer.echo(f"Waiting for deployment '{name}' to be deleted...")
+    deadline = monotonic() + timeout
+    try:
+        async with asyncio.timeout(timeout):
+            while (remaining := deadline - monotonic()) > 0:
+                poll = client.with_options(timeout=remaining, retry=RetryPolicy(max_retries=0))
+                try:
+                    deployment = (await poll.get_deployment(workspace=workspace, name=name)).data()
+                except PluginNotFoundError:
+                    if monotonic() < deadline:
+                        return
+                    break
+                if deployment.status == "failed":
+                    typer.echo(_failed_deployment_hint(agents_command, workspace, name), err=True)
+                    raise typer.Exit(code=1)
+                await asyncio.sleep(2)
+    except TimeoutError:
+        pass
+    except NemoTransportError as exc:
+        if not isinstance(exc.error, httpx.TimeoutException):
+            raise
+    typer.echo(f"Timed out waiting for deployment {name!r} to be deleted.", err=True)
+    raise typer.Exit(code=1)
 
 
 def _wait_for_deployment(
@@ -3364,31 +3590,6 @@ _USE_IMAGE_ENTRYPOINT_MODE_ERROR = (
 )
 
 
-def _redeploy_recovery_hint(
-    agent: str, agent_config: Path, *, stage: str, workspace: str, labels: Mapping[str, str]
-) -> None:
-    """Print an actionable recovery hint when redeploy fails after teardown.
-
-    Once the old agent has been deleted, a failed recreate/deploy leaves the
-    agent torn down. The config file is untouched, so the operation is safe to
-    re-run — tell the user exactly how, preserving the non-default workspace so
-    the printed command targets the same place the failed run did, and the
-    labels, which a re-run can no longer read from the deleted agent.
-    """
-    args = ["nemo", "agents", "redeploy", "--agent", agent, "--agent-config", str(agent_config)]
-    if workspace != _DEFAULT_WORKSPACE:
-        args += ["--workspace", workspace]
-    for key, value in labels.items():
-        args += ["--label", f"{key}={value}"]
-    rerun = shlex.join(args)
-    typer.echo(
-        f"Error: redeploy failed during {stage} for agent {agent!r} after the old "
-        f"agent was torn down; it may currently be undeployed. Your config at "
-        f"'{agent_config}' is unchanged — re-run to finish:\n  {rerun}",
-        err=True,
-    )
-
-
 def _validate_agent_config_for_register(
     agent_config: Path | None, *, name: str
 ) -> tuple[dict[str, Any], str, AgentRegistration]:
@@ -3399,7 +3600,7 @@ def _validate_agent_config_for_register(
     command runs before it touches the API; ``redeploy`` reuses it as a
     fail-fast gate so a bad config aborts before any destructive teardown.
     """
-    from nemo_agents_plugin.utils import inject_default_model
+    from nemo_agents_plugin.utils import contains_default_model_placeholder, inject_default_model
 
     if agent_config is None:
         return {}, NEMO_AGENTS_SPEC_CONFIG_FORMAT, AgentRegistration()
@@ -3433,7 +3634,7 @@ def _validate_agent_config_for_register(
     # Resolve ${NEMO_DEFAULT_MODEL} client-side — the agents service has
     # no user context at deploy time.
     config_dict = inject_default_model(config_dict)
-    if _contains_default_model_placeholder(config_dict):
+    if contains_default_model_placeholder(config_dict):
         typer.echo(
             "Error: agent config references ${NEMO_DEFAULT_MODEL} but no "
             "default model is selected. Run `nemo setup` to pick one, or "
@@ -3479,7 +3680,8 @@ def _register_agent_from_validated_config(
     registration: AgentRegistration,
     agent_config: Path | None,
     workspace: str,
-    base_url: str,
+    client: AgentsClient,
+    lock_params: RedeployLockQueryParams | None = None,
 ) -> Any:
     """Register the agent entity and (for spec agents) upload its Ethos fileset.
 
@@ -3495,11 +3697,12 @@ def _register_agent_from_validated_config(
         payload["labels"] = labels
     if agent_config is not None:
         payload.update(config=config_dict, config_format=config_format)
-    client = _agents_client(base_url, workspace)
     resp = _run_sdk(
         "POST agent API",
         lambda: _json_from_response(
-            client.register_agent(workspace=workspace, body=RegisterAgentRequest.model_validate(payload))
+            client.register_agent(
+                workspace=workspace, body=RegisterAgentRequest.model_validate(payload), query_params=lock_params
+            )
         ),
     )
     if agent_config is not None and config_dict and config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT:
@@ -3509,6 +3712,8 @@ def _register_agent_from_validated_config(
                 workspace=workspace,
                 agent_root=agent_config.parent,
             )
+        except RedeployLockLost:
+            raise
         except Exception as exc:
             typer.echo(
                 f"Error: failed to upload Ethos fileset for {name!r}: {exc}",
@@ -3518,10 +3723,13 @@ def _register_agent_from_validated_config(
                 _delete_agent_entity(
                     agent_name=name,
                     workspace=workspace,
-                    base_url=base_url,
+                    client=client,
+                    lock_params=lock_params,
                 )
             # ``typer.Exit`` subclasses ``Exception``, so this also covers
             # the exit raised by ``_run_sdk`` on an HTTP error.
+            except RedeployLockLost:
+                raise
             except Exception:
                 logger.exception(
                     "Failed to roll back agent %r after fileset upload failure",
@@ -3605,7 +3813,9 @@ def _upload_ethos_fileset(
         )
 
 
-def _delete_agent_entity(*, agent_name: str, workspace: str, base_url: str) -> None:
+def _delete_agent_entity(
+    *, agent_name: str, workspace: str, client: AgentsClient, lock_params: RedeployLockQueryParams | None = None
+) -> None:
     """Delete the agent entity, leaving the ``{agent}-ethos`` fileset in place.
 
     The fileset outlives the agent on purpose: it is the canonical home of
@@ -3614,14 +3824,15 @@ def _delete_agent_entity(*, agent_name: str, workspace: str, base_url: str) -> N
     Deleting the fileset here would destroy that durable contract, so the
     executable artifacts it also carries are left behind instead.
     """
-    client = _agents_client(base_url, workspace)
     _run_sdk(
         "DELETE agent API",
-        lambda: client.delete_agent(workspace=workspace, name=agent_name).data(),
+        lambda: client.delete_agent(workspace=workspace, name=agent_name, query_params=lock_params).data(),
     )
 
 
-def _delete_agent_entity_if_present(client: AgentsClient, *, agent_name: str, workspace: str) -> bool:
+def _delete_agent_entity_if_present(
+    client: AgentsClient, *, agent_name: str, workspace: str, lock_params: RedeployLockQueryParams | None = None
+) -> bool:
     """Delete the agent entity, treating an already-absent entity as success.
 
     Idempotent by catching ONLY a not-found (404) — every other failure
@@ -3633,7 +3844,7 @@ def _delete_agent_entity_if_present(client: AgentsClient, *, agent_name: str, wo
     the entity was already absent.
     """
     try:
-        client.delete_agent(workspace=workspace, name=agent_name).data()
+        client.delete_agent(workspace=workspace, name=agent_name, query_params=lock_params).data()
     except PluginNotFoundError:
         return False
     return True
@@ -3660,25 +3871,6 @@ def _load_yaml(path: Path) -> Any:
             location = f" at line {mark.line + 1}, column {mark.column + 1}"
         typer.echo(f"Error: invalid YAML in agent config {path}{location}: {problem}", err=True)
         raise typer.Exit(code=1) from error
-
-
-# Mirrors ``nemo_agents_plugin.utils._ENV_VAR_PATTERN`` semantics: matches
-# ``${NEMO_DEFAULT_MODEL}`` and bare ``$NEMO_DEFAULT_MODEL`` (with an
-# identifier-boundary lookahead so ``$NEMO_DEFAULT_MODELX`` is not matched).
-_DEFAULT_MODEL_PLACEHOLDER = re.compile(r"\$(?:\{NEMO_DEFAULT_MODEL\}|NEMO_DEFAULT_MODEL(?![A-Za-z0-9_]))")
-
-
-def _contains_default_model_placeholder(value: Any) -> bool:
-    """Return True if *value* still contains an unresolved ``NEMO_DEFAULT_MODEL`` reference."""
-    if isinstance(value, str):
-        # Honor ``$$`` escape the same way ``expand_env_vars`` does.
-        protected = value.replace("$$", "\0DOLLAR\0")
-        return _DEFAULT_MODEL_PLACEHOLDER.search(protected) is not None
-    if isinstance(value, dict):
-        return any(_contains_default_model_placeholder(v) for v in value.values())
-    if isinstance(value, list):
-        return any(_contains_default_model_placeholder(v) for v in value)
-    return False
 
 
 def _validate_platform_agent_config_for_cli(config: dict[str, Any], *, base_dir: Path) -> dict[str, Any]:

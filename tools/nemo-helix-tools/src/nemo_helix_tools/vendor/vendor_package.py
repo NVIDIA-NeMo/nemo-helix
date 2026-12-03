@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import functools
 import logging
+import tomllib
 from datetime import datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -13,7 +15,7 @@ import typer
 from nemo_helix_tools.common import get_project_dir
 from nemo_helix_tools.vendor.dependency_utils import merge_dependencies
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import NormalizedName, canonicalize_name
 
 # Logger for verbose output - writes to file only
 logger = logging.getLogger(__name__)
@@ -92,28 +94,36 @@ def _refresh_bundle_metadata() -> None:
 
 
 def _find_workspace_package_dir(package_name: str) -> Path | None:
-    """Find a workspace package's directory by reading its pyproject.toml name.
+    """Find a workspace package's directory by its pyproject.toml name."""
+    return _workspace_package_dirs(NHX_ROOT_PATH).get(canonicalize_name(package_name))
 
-    Scans all workspace members declared in the root pyproject.toml.
+
+@functools.cache
+def _workspace_package_dirs(root: Path) -> dict[NormalizedName, Path]:
+    """Map each workspace member's canonical project name to its directory.
+
+    Reads the members declared in the root pyproject.toml once per root. The vendor
+    flow looks up every bundled package, so re-reading ~60 pyproject files on each
+    lookup made it quadratic. When two members share a name, the first one wins.
     """
-    root_pyproject_path = NHX_ROOT_PATH / "pyproject.toml"
+    root_pyproject_path = root / "pyproject.toml"
     if not root_pyproject_path.exists():
-        return None
+        return {}
 
-    root_config = tomlkit.loads(root_pyproject_path.read_text(encoding="utf-8"))
+    root_config = tomllib.loads(root_pyproject_path.read_text(encoding="utf-8"))
     members = root_config.get("tool", {}).get("uv", {}).get("workspace", {}).get("members", [])
 
+    package_dirs: dict[NormalizedName, Path] = {}
     for member in members:
-        member_dir = NHX_ROOT_PATH / member
+        member_dir = root / member
         member_pyproject = member_dir / "pyproject.toml"
         if not member_pyproject.exists():
             continue
-        config = tomlkit.loads(member_pyproject.read_text(encoding="utf-8"))
+        config = tomllib.loads(member_pyproject.read_text(encoding="utf-8"))
         name = config.get("project", {}).get("name")
-        if name and canonicalize_name(name) == canonicalize_name(package_name):
-            return member_dir
-
-    return None
+        if name:
+            package_dirs.setdefault(canonicalize_name(name), member_dir)
+    return package_dirs
 
 
 def _find_package_dir(package_name: str, package_config: dict, parent_dir: Path) -> Path | None:

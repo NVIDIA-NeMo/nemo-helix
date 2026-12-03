@@ -27,9 +27,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Generic, Protocol, cast, get_args, get_origin
 
-from nemo_helix_plugin.agents.client import AsyncAgentsClient
-from nemo_helix_plugin.agents.types import NEMO_AGENTS_SPEC_CONFIG_FORMAT, Agent
-from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.agents.client import AgentsClient, AsyncAgentsClient
+from nemo_helix_plugin.agents.types import NEMO_AGENTS_SPEC_CONFIG_FORMAT, Agent, ListAgentsQueryParams
+from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from pydantic import BaseModel
 from typing_extensions import TypeVar
 
@@ -238,14 +238,25 @@ class PluginManagedAgent(Generic[ContextT, PreparedContextT]):
         Should the workspace hold more than one, this is the oldest, the same
         agent the plugin-managed agent types route reports.
         """
-        agents_client = AsyncAgentsClient.from_client(client)
-        response = await agents_client.list_agents(
-            workspace=workspace,
-            query_params={
-                "filter": json.dumps({"plugin_managed_agent.type": cls.type_id}),
-                "sort": "created_at",
-                "page_size": 1,
-            },
+        response = await AsyncAgentsClient.from_client(client).list_agents(
+            workspace=workspace, query_params=cls._find_agent_query()
         )
         items = response.page().items
         return items[0] if items else None
+
+    @classmethod
+    def find_agent_sync(cls, *, workspace: str, client: NemoClient) -> Agent | None:
+        """Synchronous :meth:`find_agent`."""
+        response = AgentsClient.from_client(client).list_agents(
+            workspace=workspace, query_params=cls._find_agent_query()
+        )
+        items = response.page().items
+        return items[0] if items else None
+
+    @classmethod
+    def _find_agent_query(cls) -> ListAgentsQueryParams:
+        return {
+            "filter": json.dumps({"plugin_managed_agent.type": cls.type_id}),
+            "sort": "created_at",
+            "page_size": 1,
+        }

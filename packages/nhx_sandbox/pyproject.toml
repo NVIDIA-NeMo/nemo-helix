@@ -5,7 +5,7 @@
 name = "nhx-sandbox"
 description = "Shared sandbox semantics for NeMo Helix: egress policy, OpenSandbox rendering, applied-policy verification"
 readme = "README.md"
-requires-python = ">=3.11,<3.15"
+requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"
 # Installed into third-party runner environments (such as Harbor's), so the base install stays at
 # Pydantic alone.

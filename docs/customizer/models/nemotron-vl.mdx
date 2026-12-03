@@ -31,21 +31,21 @@ Customizing this model is supported on NVIDIA Hopper or Blackwell GPUs, such as 
 | Max model length, as served | 114,688 |
 | Default Name | nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 |
 | Hugging Face | [BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16), [NVFP4](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4) |
-| NIM | [Nemotron 3.5 Super VL NIM](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/nemotron-3.5-super-vl-120b-a12b), base model only |
+| NIM | [Nemotron 3.5 Super VL NIM](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/nemotron-3.5-super-vl-120b-a12b), BF16 LoRA profile loads adapters; NVFP4 profiles serve the base model only |
 
 <Note>
 
-Train on the BF16 checkpoint. Automodel cannot dequantize the ModelOpt NVFP4 checkpoint. NVFP4 and the NIM serve the released base model only. Adapters and fine-tuned checkpoints are served on BF16.
+Train on the BF16 checkpoint. Automodel cannot dequantize the ModelOpt NVFP4 checkpoint. NVFP4 serves the released base model only. Adapters and fine-tuned checkpoints are served on BF16.
 
 </Note>
 
 ### Training Options
 
-Upstream recipes. None of these GPU counts are measured on the platform yet.
+Upstream recipes. Only the CORD-v2 LoRA is measured on the platform. The other GPU counts are upstream's.
 
-- **CORD-v2 LoRA.** Rank 64, alpha 128, expert parallel 8, 8x 80 GB (about 39 GiB per GPU), global batch 8, 4 epochs. Recipe: [`nemotron_3_5_super_vl_cord_v2_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/main/docs/model-coverage/omni/nvidia/nemotron-3-5-super-vl.mdx). Walkthrough: [Vision LoRA on CORD-v2](/documentation/customizer-reference/tutorials/cord-v2-vision-lora).
+- **CORD-v2 LoRA.** Rank 64, alpha 128, expert parallel 8, one node of 8 GPUs, global batch 8, 4 epochs. Upstream reports about 39 GiB per GPU on 80 GB GPUs. On 8x B200 the platform job log shows 47 to 56 GiB per GPU and 18 minutes of training for 400 steps. [Compute Profiles](#compute-profiles) has the exact job spec. Recipe: [`nemotron_3_5_super_vl_cord_v2_peft.yaml`](https://github.com/NVIDIA-NeMo/Automodel/blob/main/docs/model-coverage/omni/nvidia/nemotron-3-5-super-vl.mdx). Walkthrough: [Vision LoRA on CORD-v2](/documentation/customizer-reference/tutorials/cord-v2-vision-lora).
 - **Full SFT.** 4 nodes, text recipe `nemotron_3_5_super_vl_tulu3_text_100steps.yaml` on that page. No published scores.
-- **Merged LoRA.** Deploy the merged checkpoint as a full BF16 model. These recipes set `num_nextn_predict_layers` to 0, so the checkpoint has no MTP layer.
+- **Merged LoRA.** Train with `lora_merged`, or merge an adapter you already trained with `nemo customization automodel merge`. Deploy the merged checkpoint as a full BF16 model. The `lora_merged` recipe sets `num_nextn_predict_layers` to 0, so its checkpoint has no MTP layer. A standalone merge does not set it, so its checkpoint keeps the base model's MTP configuration.
 - **Finance LoRA.** One adapter each for `finance-ocr`, `finance-reasoning`, and `finance-code`, on 8x H100 or 4x GB200. Train/validation/test rows: 7283/679/1062 (OCR, plus 9024 images), 5393/532/804 (reasoning), 6235/710/1083 (code). Cookbook: [lora-finance](https://github.com/NVIDIA-NeMo/Nemotron/tree/main/usage-cookbook/Nemotron-3.5-Super-VL/lora-finance).
 - **GRPO on CLEVR-CoGenT.** 16 nodes of 4x GB200. Do not scale it to 8 GPUs. Job: [Vision-language models](/documentation/customizer-reference/grpo-and-reward-environments#vision-language-models).
 
@@ -54,11 +54,11 @@ Upstream recipes. None of these GPU counts are measured on the platform yet.
 - Register with `trust_remote_code`, and wait until `spec.has_vision_tower` is true before a dry run.
 - Image rows: supervised fine-tuning and GRPO only. No distillation, sequence packing, or Unsloth.
 - With `expert_parallel_size` greater than 1, set `tensor_parallel_size` to 1. Expert parallel must divide the GPU count and stay on one node.
-- Leave `lora.exclude_modules` unset. The compiler freezes the vision tower and excludes fused Mamba `*.out_proj`.
+- `lora.target_modules` and `lora.exclude_modules` cannot be combined. Left unset, the compiler freezes the vision tower and excludes the Mamba `*.out_proj`, which adapts 232 of the upstream recipe's 272 modules. To adapt all 272, list the patterns in the profile below as `target_modules`. A job that sets `target_modules` does not get the compiler's vision excludes, so the patterns must not match the vision tower. These ten do not.
 
 ### Compute Profiles
 
-**8 GPUs, one node: Super VL CORD-v2 LoRA.** 4 epochs is the recipe's 400 steps: 800 training rows at global batch 8. Leave `max_steps` unset.
+**8 GPUs, one node: Super VL CORD-v2 LoRA.** 4 epochs is the recipe's 400 steps: 800 training rows at global batch 8. Leave `max_steps` unset. This is the job that produced the scores in [Measured Uplift](#measured-uplift). It matches the upstream recipe except for `backend.dispatcher`: upstream uses `hybridep`, which the training image does not include, so the spec leaves it unset and the compiler uses `torch`. The job reports 177,012,736 trainable parameters, the same count as upstream.
 
 ```json
 {
@@ -67,12 +67,44 @@ Upstream recipes. None of these GPU counts are measured on the platform yet.
   "training": {
     "training_type": "sft",
     "finetuning_type": "lora",
-    "lora": {"rank": 64, "alpha": 128},
-    "max_seq_length": 8192
+    "lora": {
+      "rank": 64,
+      "alpha": 128,
+      "target_modules": [
+        "*.mixer.in_proj",
+        "*.mixer.out_proj",
+        "*.mixer.q_proj",
+        "*.mixer.k_proj",
+        "*.mixer.v_proj",
+        "*.mixer.o_proj",
+        "*.mixer.fc1_latent_proj",
+        "*.mixer.fc2_latent_proj",
+        "*.mixer.shared_experts.up_proj",
+        "*.mixer.shared_experts.down_proj"
+      ]
+    },
+    "max_seq_length": 4096,
+    "activation_checkpointing": true,
+    "backend": {
+      "attn": "te",
+      "linear": "te",
+      "rms_norm": "torch_fp32",
+      "rope_fusion": false,
+      "fake_balanced_gate": false,
+      "enable_hf_state_dict_adapter": true
+    }
   },
-  "schedule": {"epochs": 4},
+  "schedule": {"epochs": 4, "val_check_interval": 100, "checkpoint_selection": "best", "seed": 42},
   "batch": {"global_batch_size": 8, "micro_batch_size": 1},
-  "optimizer": {"learning_rate": 2e-4},
+  "optimizer": {
+    "optimizer": "FusedAdam",
+    "learning_rate": 2e-4,
+    "weight_decay": 0.01,
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.95,
+    "warmup_steps": 0,
+    "lr_decay_style": "constant"
+  },
   "parallelism": {
     "num_nodes": 1,
     "num_gpus_per_node": 8,
@@ -99,15 +131,20 @@ Upstream recipes. None of these GPU counts are measured on the platform yet.
 
 ### Deployment Configuration
 
-Flags, LoRA hot-reload, merged checkpoints, and the weights volume: [Deploy Nemotron 3.5 Super VL](/documentation/models-and-inference/deploy-models#deploy-nemotron-super-vl). The [NIM](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/nemotron-3.5-super-vl-120b-a12b) serves the released base model only.
+Flags, LoRA hot-reload, merged checkpoints, and the weights volume: [Deploy Nemotron 3.5 Super VL](/documentation/models-and-inference/deploy-models#deploy-nemotron-super-vl). The [NIM](https://catalog.ngc.nvidia.com/orgs/nim/nvidia/containers/nemotron-3.5-super-vl-120b-a12b) loads adapters with its BF16 LoRA profile, and the recipe adapter scores the same on it as on vLLM.
 
 <a id="measured-uplift"></a>
 ### Measured Uplift
 
 Evaluator's ExactMatch and F1 strip punctuation, which removes the CORD `json2token` tags. Score CORD with `StringCheckMetric` (`equals`) and `SequenceSimilarityMetric`. Finance uses the cookbook metrics, not those built-ins.
 
+Platform CORD scores come from the [Vision LoRA on CORD-v2](/documentation/customizer-reference/tutorials/cord-v2-vision-lora) tutorial with the `super-vl` profile, on 8x B200 for training and 4 GPUs for vLLM. They use the checkpoint training kept as best (step 299, validation loss 0.0211), greedy decoding, thinking off, and `max_tokens` 2048. Earlier adapters trained with the platform's default module set (232 modules), sequence length 8192 and a cosine learning rate did not produce CORD tags on the same server and rows. The profile changes those settings together, so the scores are for the whole profile, not for any one setting.
+
 | Run | Upstream reference | Platform |
 | --- | --- | --- |
-| CORD-v2 LoRA, first 20 validation receipts, merged, step 199 | 8/20 exact, mean similarity 0.954, median 0.997 | Not yet measured |
+| CORD-v2 LoRA, first 20 validation receipts, merged, step 199 | 8/20 exact, mean similarity 0.954, median 0.997 | 13/20 exact, mean similarity 0.986, median 1.0. Adapter not merged, step 299, hot-loaded on vLLM |
+| CORD-v2 LoRA, first 100 validation receipts, base model, served with vLLM | | 0 exact, mean similarity 0.071. None of the outputs use the CORD tags |
+| CORD-v2 LoRA, first 100 validation receipts, adapter, served with vLLM (4 GPUs) | | 47 exact (0.47), mean similarity 0.969, median 0.998. All 100 outputs use the CORD tags |
+| CORD-v2 LoRA, first 100 validation receipts, adapter, served with the NIM (2 GPUs, BF16 LoRA profile) | | 47 exact (0.47), mean similarity 0.967, median 0.998. All 100 outputs use the CORD tags |
 | Finance adapters | Headline numbers are in the [lora-finance cookbook](https://github.com/NVIDIA-NeMo/Nemotron/tree/main/usage-cookbook/Nemotron-3.5-Super-VL/lora-finance) | Not yet measured |
 | CLEVR-CoGenT GRPO, valA, 256 samples | 0.57 / 0.77 / 0.84 at steps 0 / 10 / 20. `gen_kl_error` about 0.006 to 0.009 | Not yet measured |

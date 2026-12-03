@@ -9,19 +9,61 @@ from unittest.mock import patch
 
 import pytest
 from nemo_deployments_plugin.auth_proxy import AUTH_PROXY_CONTAINER_NAME, build_auth_proxy_container
-from nemo_deployments_plugin.entities import DeploymentConfig
-from pydantic import ValidationError
+from nemo_deployments_plugin.entities import Container, DeploymentConfig, EnvVar, WorkloadIdentitySpec
+from nemo_helix_plugin.auth import AuthContext
 
 _MOD = "nemo_deployments_plugin.auth_proxy"
+
+
+@pytest.mark.parametrize("exchange", [False, True])
+@pytest.mark.parametrize(
+    "ca_envvar,supported",
+    [("NHX_CLIENT_SSL_CERT_FILE", True), ("SSL_CERT_FILE", True), ("REQUESTS_CA_BUNDLE", False)],
+)
+def test_sidecar_shares_only_supported_workload_ca_paths_for_token_exchange(
+    exchange: bool, ca_envvar: str, supported: bool
+) -> None:
+    config = _config(
+        workload_identity=WorkloadIdentitySpec(enabled=exchange),
+        containers=[
+            Container(
+                name="client",
+                image="example.test/client:v2",
+                env=[
+                    EnvVar(name=ca_envvar, value="/custom/trust/roots.pem"),
+                    EnvVar(name="API_KEY", value="private"),
+                    EnvVar(name="NHX_BASE_URL", value="https://attacker.invalid"),
+                    EnvVar(name="NHX_AUTH_PROXY_PRINCIPAL", value="admin"),
+                ],
+            )
+        ],
+    )
+    with (
+        patch(f"{_MOD}.platform_auth_enabled", return_value=True),
+        patch(f"{_MOD}._upstream_base_url", return_value="https://gateway.example.test"),
+    ):
+        container = build_auth_proxy_container(config, auth_context=AuthContext(principal_id="user:alice"))
+    assert container is not None
+    env = {item.name: item.value for item in container.env}
+    assert env.get(ca_envvar) == ("/custom/trust/roots.pem" if exchange and supported else None)
+    assert "API_KEY" not in env
+    assert env["NHX_BASE_URL"] == "https://gateway.example.test"
+    assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "deployments"
 
 
 def _config(**kwargs) -> DeploymentConfig:
     return DeploymentConfig(name="dep", workspace="default", **kwargs)
 
 
-def test_no_sidecar_when_not_requested() -> None:
+@pytest.mark.parametrize("legacy_flag", [False, True])
+def test_sidecar_is_automatic_when_auth_enabled(legacy_flag: bool) -> None:
+    config = _config(auth_proxy_sidecar=legacy_flag)
     with patch(f"{_MOD}.platform_auth_enabled", return_value=True):
-        assert build_auth_proxy_container(_config(auth_proxy_sidecar=False)) is None
+        container = build_auth_proxy_container(config, auth_context=AuthContext(principal_id="user:alice"))
+    assert container is not None
+    env = {item.name: item.value for item in container.env}
+    assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "deployments"
+    assert env["NHX_AUTH_PROXY_ON_BEHALF_OF"] == "user:alice"
 
 
 def test_no_sidecar_when_auth_disabled() -> None:
@@ -38,7 +80,10 @@ def test_builds_sidecar_when_requested_and_auth_on() -> None:
         patch(f"{_MOD}.get_qualified_image", return_value="my-registry/nhx-api:local"),
         patch(f"{_MOD}._upstream_base_url", return_value="http://nemo-helix-api:8080"),
     ):
-        container = build_auth_proxy_container(_config(auth_proxy_sidecar=True, auth_proxy_sidecar_identity="agents"))
+        container = build_auth_proxy_container(
+            _config(auth_proxy_sidecar=True, auth_proxy_sidecar_identity="agents"),
+            auth_context=AuthContext(principal_id="user:alice"),
+        )
     assert container is not None
     assert container.name == AUTH_PROXY_CONTAINER_NAME
     assert container.image == "my-registry/nhx-api:local"
@@ -66,28 +111,60 @@ def test_sidecar_stamps_on_behalf_of_when_set() -> None:
                 auth_proxy_sidecar=True,
                 auth_proxy_sidecar_identity="agents",
                 auth_proxy_sidecar_on_behalf_of="user:alice",
-            )
+            ),
+            auth_context=AuthContext(principal_id="user:alice", principal_groups=["research"]),
         )
     assert container is not None
     env = {e.name: e.value for e in container.env}
     assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "agents"
     assert env["NHX_AUTH_PROXY_ON_BEHALF_OF"] == "user:alice"
+    raw_context = env["NHX_AUTH_PROXY_AUTH_CONTEXT"]
+    assert raw_context is not None
+    assert AuthContext.model_validate_json(raw_context).principal_groups == ["research"]
 
 
-def test_sidecar_omits_on_behalf_of_when_unset() -> None:
+@pytest.mark.parametrize("creator_id", [None, "user:mallory"])
+def test_sidecar_delegation_requires_matching_captured_creator(creator_id: str | None) -> None:
+    with (
+        patch(f"{_MOD}.platform_auth_enabled", return_value=True),
+        patch(f"{_MOD}.get_qualified_image", return_value="my-registry/nhx-api:local"),
+        patch(f"{_MOD}._upstream_base_url", return_value="http://nemo-helix-api:8080"),
+        pytest.raises(ValueError, match="creator"),
+    ):
+        build_auth_proxy_container(
+            _config(
+                auth_proxy_sidecar=True,
+                auth_proxy_sidecar_identity="models",
+                auth_proxy_sidecar_on_behalf_of="user:alice",
+            ),
+            auth_context=AuthContext(principal_id=creator_id) if creator_id else None,
+        )
+
+
+def test_sidecar_derives_delegation_when_config_omits_it() -> None:
     with (
         patch(f"{_MOD}.platform_auth_enabled", return_value=True),
         patch(f"{_MOD}.get_qualified_image", return_value="my-registry/nhx-api:local"),
         patch(f"{_MOD}._upstream_base_url", return_value="http://nemo-helix-api:8080"),
     ):
-        container = build_auth_proxy_container(_config(auth_proxy_sidecar=True, auth_proxy_sidecar_identity="agents"))
+        container = build_auth_proxy_container(
+            _config(auth_proxy_sidecar=True, auth_proxy_sidecar_identity="agents"),
+            auth_context=AuthContext(principal_id="user:alice", principal_groups=["research"]),
+        )
     assert container is not None
     env = {e.name: e.value for e in container.env}
-    assert "NHX_AUTH_PROXY_ON_BEHALF_OF" not in env
+    assert env["NHX_AUTH_PROXY_ON_BEHALF_OF"] == "user:alice"
+    raw_context = env["NHX_AUTH_PROXY_AUTH_CONTEXT"]
+    assert raw_context is not None
+    assert AuthContext.model_validate_json(raw_context).principal_groups == ["research"]
 
 
-def test_sidecar_without_identity_is_rejected() -> None:
-    # No default identity: a config requesting the sidecar without an identity
-    # is invalid and fails validation (surfaced as a 4xx at the create endpoint).
-    with pytest.raises(ValidationError, match="auth_proxy_sidecar_identity is required"):
-        _config(auth_proxy_sidecar=True)
+@pytest.mark.parametrize("creator", [None, AuthContext(principal_id="")])
+def test_sidecar_without_delegation_cannot_bypass_creator_check(creator: AuthContext | None) -> None:
+    with (
+        patch(f"{_MOD}.platform_auth_enabled", return_value=True),
+        pytest.raises(ValueError, match="creator"),
+    ):
+        build_auth_proxy_container(
+            _config(auth_proxy_sidecar=True, auth_proxy_sidecar_identity="agents"), auth_context=creator
+        )

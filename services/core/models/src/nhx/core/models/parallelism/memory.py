@@ -72,6 +72,26 @@ def param_size_bytes(
     return params * FP32_BYTES
 
 
+def _moe_block_params(d_model: int, d_ff: int, ffn_multiplier: int, moe_config: dict) -> int:
+    """Parameters of one MoE feed-forward block: router, routed experts, shared experts.
+
+    A latent MoE (``expert_latent_size``) projects tokens down before the routed experts and back up after,
+    so they are sized in the latent width. Shared experts stay at ``d_model``.
+    """
+    num_experts = moe_config["num_experts"]  # Routed experts (sharded by EP)
+    num_shared_experts = moe_config.get("num_shared_experts", 0)  # Shared experts (replicated)
+    # Use expert-specific FFN size if available (e.g., DeepSeek V3), otherwise use main FFN size
+    expert_d_ff = moe_config.get("expert_ffn_size") or d_ff
+    shared_d_ff = moe_config.get("shared_expert_ffn_size") or expert_d_ff
+    latent = moe_config.get("expert_latent_size")
+
+    router = d_model * num_experts
+    routed = num_experts * ffn_multiplier * (latent or d_model) * expert_d_ff
+    latent_projections = 2 * d_model * latent if latent else 0
+    shared = num_shared_experts * ffn_multiplier * d_model * shared_d_ff
+    return router + routed + latent_projections + shared
+
+
 def param_count(
     n_layers: int,
     d_model: int,
@@ -114,17 +134,30 @@ def param_count(
         num_mlp_layers = mamba_config.get("num_mlp_layers", 0)
         state_size = mamba_config.get("state_size", 16)
 
-        if num_mlp_layers > 0:
-            # Interleaved architecture (e.g., Nemotron-9B): layers are separate
+        # MoE blocks are separate layers only when they fill the stack together with the other block types.
+        num_moe_layers = 0
+        if moe_config and moe_config.get("num_experts", 0) > 0:
+            candidate = moe_config.get("num_expert_layers", 0)
+            if num_mamba_layers + num_attn_layers + num_mlp_layers + candidate == n_layers:
+                num_moe_layers = candidate
+
+        if num_mlp_layers > 0 or num_moe_layers > 0:
+            # Interleaved architecture (e.g., Nemotron-9B, Nemotron-H Super): layers are separate
             # - Pure Mamba layers (SSM only, no FFN)
             # - Pure MLP layers (FFN only)
             # - Pure Attention layers (attention only, no FFN)
+            # - Pure MoE layers (router + experts, no attention)
             # Each block type has its own layer norm
             mamba_layer = mamba_layer_params(d_model, state_size)
             mamba_params = num_mamba_layers * (mamba_layer + d_model)  # +norm
             attn_params = num_attn_layers * (attn_per_layer + d_model)  # +norm
             mlp_params = num_mlp_layers * (ffn_multiplier * d_model * d_ff + d_model)  # +norm
-            total_layers = mamba_params + attn_params + mlp_params
+            moe_params = (
+                num_moe_layers * (_moe_block_params(d_model, d_ff, ffn_multiplier, moe_config) + d_model)
+                if num_moe_layers
+                else 0
+            )
+            total_layers = mamba_params + attn_params + mlp_params + moe_params
         else:
             # Combined architecture: Mamba/Attention + FFN in each layer
             # Attention layers (with full FFN + 2 layer norms)
@@ -136,24 +169,13 @@ def param_count(
 
             total_layers = attn_params + mamba_params
     elif moe_config and moe_config.get("num_experts", 0) > 0:
-        num_experts = moe_config["num_experts"]  # Routed experts (sharded by EP)
         num_expert_layers = moe_config.get("num_expert_layers", n_layers)
-        num_shared_experts = moe_config.get("num_shared_experts", 0)  # Shared experts (replicated)
-
-        # Use expert-specific FFN size if available (e.g., DeepSeek V3), otherwise use main FFN size
-        expert_d_ff = moe_config.get("expert_ffn_size") or d_ff
 
         non_expert_layers = n_layers - num_expert_layers
         standard_ffn = non_expert_layers * (attn_per_layer + ffn_multiplier * d_model * d_ff + 2 * d_model)
 
-        router_params_per_layer = d_model * num_experts
-        # Routed experts + shared experts
-        routed_expert_ffn = num_experts * ffn_multiplier * d_model * expert_d_ff
-        shared_expert_ffn = num_shared_experts * ffn_multiplier * d_model * expert_d_ff
-        total_expert_ffn_per_layer = routed_expert_ffn + shared_expert_ffn
-
         expert_layer_params = num_expert_layers * (
-            attn_per_layer + router_params_per_layer + total_expert_ffn_per_layer + 2 * d_model
+            attn_per_layer + _moe_block_params(d_model, d_ff, ffn_multiplier, moe_config) + 2 * d_model
         )
 
         total_layers = standard_ffn + expert_layer_params
@@ -186,8 +208,9 @@ def expert_params_count(n_layers: int, d_model: int, d_ff: int, moe_config: dict
     # FFN multiplier: 3x for gated, 2x for standard
     ffn_multiplier = 3 if gated_mlp else 2
 
-    # Routed expert FFN params: num_expert_layers * num_routed_experts * FFN
-    routed_expert_ffn_per_layer = num_experts * ffn_multiplier * d_model * expert_d_ff
+    # Routed expert FFN params: num_expert_layers * num_routed_experts * FFN. A latent MoE runs them narrower.
+    expert_width = moe_config.get("expert_latent_size") or d_model
+    routed_expert_ffn_per_layer = num_experts * ffn_multiplier * expert_width * expert_d_ff
     return num_expert_layers * routed_expert_ffn_per_layer
 
 

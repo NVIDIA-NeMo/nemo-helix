@@ -568,6 +568,9 @@ importers:
       '@nemo/sdk':
         specifier: workspace:*
         version: link:../sdk
+      '@nvidia/foundations-react-core':
+        specifier: 'catalog:'
+        version: 1.21.0(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.90.21(react@19.2.7)

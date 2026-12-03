@@ -12,7 +12,6 @@ dependencies = [
   "nemo-compass==0.2.0; python_version < '3.14'",
   "nemo-fabric-adapter-contract>=0.7.0,<0.8.0",
   "nemo-fabric-adapters-common>=0.7.0,<0.8.0",
-  "nemo-helix",
   "nemo-helix-plugin",
   "nemo-relay>=0.11.0,<0.12",
   "nooa>=0.0.10,<0.0.11",

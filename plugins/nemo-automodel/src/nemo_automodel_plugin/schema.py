@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from nemo_helix_plugin.deployment import (
     DEPLOYMENT_CONFIG_DESCRIPTION,
@@ -14,7 +14,8 @@ from nemo_helix_plugin.deployment import (
     reject_lora_without_lora_enabled,
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.customization_common.image_size import check_image_size_edges, check_max_pixels_or_image_size
+from nhx.automodel.entities.validators import require_fused_adam
+from nhx.automodel.entities.values import FusedAdamOptions, TrainingType
 from nhx.customization_common.schema import (
     LearningRateDefault,
     NamespacedModel,
@@ -32,9 +33,9 @@ __all__ = [
     "DatasetSpec",
     "DeploymentParams",
     "ExportSpec",
-    "ImageSize",
     "LoRAParams",
     "MTPSpec",
+    "ModuleSelector",
     "OptimizerSpec",
     "OutputRequest",
     "OutputResponse",
@@ -88,6 +89,28 @@ class LoRAParams(AutomodelSchema):
                 "lora.target_modules and lora.exclude_modules are mutually exclusive; "
                 "name the modules to adapt, or the ones to skip, but not both."
             )
+        return self
+
+
+class ModuleSelector(AutomodelSchema):
+    """One module, and everything under it, picked by exact path or by glob."""
+
+    # Mirrors ``_exactly_one`` into the OpenAPI schema.
+    model_config = ConfigDict(json_schema_extra={"oneOf": [{"required": ["path"]}, {"required": ["glob"]}]})
+
+    path: str | None = Field(
+        default=None, min_length=1, description="Exact module path, e.g. 'model.multi_modal_projector'."
+    )
+    glob: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Case-sensitive shell-style pattern over module paths; '*' also crosses '.', e.g. '*.embed_tokens'.",
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.path is None) == (self.glob is None):
+            raise ValueError("A module selector takes exactly one of 'path' or 'glob'.")
         return self
 
 
@@ -288,33 +311,16 @@ class PipelineSpec(AutomodelSchema):
     )
 
 
-class ImageSize(AutomodelSchema):
-    """Pixel-area bounds passed to the vision processor as ``size``.
-
-    Both edges are required. ``longest_edge`` is the maximum pixel count and matches ``max_pixels``.
-    """
-
-    longest_edge: int | None = Field(
-        default=None,
-        gt=0,
-        description="Maximum pixels (an area, not a side length) in a resized image. Larger images are scaled down, which loses fine detail. The same ceiling as max_pixels.",
-    )
-    shortest_edge: int | None = Field(
-        default=None,
-        gt=0,
-        description="Minimum pixels (an area, not a side length) in a resized image. Smaller images are scaled up, which adds no detail.",
-    )
-
-    @model_validator(mode="after")
-    def _has_both_edges(self) -> Self:
-        check_image_size_edges(self.longest_edge, self.shortest_edge)
-        return self
-
-
 class TrainingSpec(AutomodelSchema):
     model_config = AutomodelSchema.model_config | {"populate_by_name": True}
 
-    training_type: Literal["sft", "distillation"] = "sft"
+    training_type: Literal["sft", "distillation", "partial_sft", "partial_distillation"] = Field(
+        default="sft",
+        description=(
+            "Training algorithm. 'partial_sft' and 'partial_distillation' train like 'sft' and 'distillation', "
+            "but only the modules that freeze_modules and unfreeze_modules leave trainable."
+        ),
+    )
     recipe: Literal["auto", "sft", "bi_encoder", "cross_encoder"] = Field(
         default="auto",
         description=(
@@ -325,20 +331,16 @@ class TrainingSpec(AutomodelSchema):
     finetuning_type: Literal["lora", "all_weights", "lora_merged"] = "lora"
     lora: LoRAParams | None = None
     max_seq_length: int = Field(default=2048, gt=0)
-    max_pixels: int | None = Field(
-        default=None,
-        gt=0,
-        description=(
-            "Shorthand for image_size.longest_edge. The compiler writes it as the processor size and does not "
-            "pass this name to transformers. Unset keeps the checkpoint ceiling. Rejected for text checkpoints."
-        ),
-    )
-    image_size: ImageSize | None = Field(
+    processor_arguments: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Pixel-area bounds for a vision-language processor, as size.longest_edge and size.shortest_edge. "
-            "Both edges are required, and shortest_edge must be less than longest_edge. Set this or max_pixels, "
-            "not both. Rejected for text checkpoints."
+            "Keyword arguments passed as-is to AutoProcessor.from_pretrained for a vision-language model. "
+            "They set how the processor resizes images, and each processor reads different keys: "
+            "min_num_patches and max_num_patches for Nemotron Omni, size for Qwen3-VL. "
+            "A key the model's processor config does not set is rejected rather than ignored, except "
+            "use_fast, which AutoProcessor itself reads. When the model records no processor config keys, "
+            "nothing is checked and a key the processor does not read is ignored. "
+            "Rejected for text checkpoints."
         ),
     )
     precision: Literal["bf16", "fp16", "fp32", "fp8"] | None = Field(
@@ -393,16 +395,38 @@ class TrainingSpec(AutomodelSchema):
             "Chat-format (messages) datasets only."
         ),
     )
+    freeze_modules: list[ModuleSelector] | None = Field(
+        default=None,
+        description=(
+            "Modules to freeze, each with everything under it. Partial training types only. A selector that "
+            "matches no module fails the job."
+        ),
+    )
+    unfreeze_modules: list[ModuleSelector] | None = Field(
+        default=None,
+        description=(
+            "Modules to make trainable, each with everything under it. Wins over freeze_modules and over the "
+            "frozen vision tower of vision-language jobs. Partial training types only."
+        ),
+    )
 
     @model_validator(mode="after")
     def _training_type_fields(self) -> Self:
-        if self.training_type == "distillation" and not self.teacher_model:
-            raise ValueError("teacher_model is required when training_type is distillation")
-        if self.training_type == "distillation" and self.recipe not in ("auto", "sft"):
+        training_type = TrainingType(self.training_type)
+        if training_type.is_distillation and not self.teacher_model:
+            raise ValueError(f"teacher_model is required when training_type is {self.training_type}")
+        if training_type.is_distillation and self.recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
         if self.finetuning_type.startswith("lora") and self.lora is None:
             self.lora = LoRAParams()
-        check_max_pixels_or_image_size(self.max_pixels, self.image_size is not None)
+        has_selectors = bool(self.freeze_modules or self.unfreeze_modules)
+        if training_type.is_partial and not has_selectors:
+            raise ValueError(f"training_type {self.training_type} needs freeze_modules or unfreeze_modules")
+        if has_selectors and not training_type.is_partial:
+            raise ValueError(
+                "freeze_modules and unfreeze_modules need training_type partial_sft or partial_distillation, "
+                f"not {self.training_type}"
+            )
         return self
 
 
@@ -493,9 +517,21 @@ class OptimizerSpec(AutomodelSchema):
             "and torch Adam for SFT."
         ),
     )
+    fused_adam: FusedAdamOptions | None = Field(
+        default=None,
+        description=(
+            "FusedAdam options, such as fp32 master weights for bf16 full-weight training. "
+            "Requires optimizer 'FusedAdam'."
+        ),
+    )
     lr_decay_style: Literal["cosine", "linear", "constant"] = Field(
         default="cosine", description="Learning-rate decay schedule."
     )
+
+    @model_validator(mode="after")
+    def _fused_adam_needs_fused_adam(self) -> Self:
+        require_fused_adam(self.optimizer, self.fused_adam)
+        return self
 
 
 class ParallelismSpec(AutomodelSchema):
@@ -578,7 +614,7 @@ class AutomodelJobInput(AutomodelSchema):
         recipe = self.training.recipe
         if recipe == "auto" and checkpoint_head_type in ("embedding", "cross_encoder"):
             recipe = "bi_encoder" if checkpoint_head_type == "embedding" else "cross_encoder"
-        if self.training.training_type == "distillation" and recipe not in ("auto", "sft"):
+        if TrainingType(self.training.training_type).is_distillation and recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
 
         training = self.training.model_copy(update={"recipe": recipe})

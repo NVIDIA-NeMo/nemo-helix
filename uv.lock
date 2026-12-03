@@ -80,7 +80,7 @@ members = [
 ]
 constraints = [
     { name = "aiohttp", specifier = ">=3.14.5" },
-    { name = "authlib", specifier = ">=1.6.11" },
+    { name = "authlib", specifier = ">=1.9.1" },
     { name = "black", specifier = ">=26.3.1" },
     { name = "bleach", specifier = ">=6.4.0" },
     { name = "certifi", specifier = ">=2026.10.19" },
@@ -100,7 +100,7 @@ constraints = [
     { name = "langchain-openai", specifier = ">=1.3.5" },
     { name = "langgraph", specifier = ">=1.2.6" },
     { name = "langsmith", specifier = ">=0.9.7" },
-    { name = "litellm", specifier = "==1.95.1" },
+    { name = "litellm", specifier = "==1.100.4" },
     { name = "lxml", specifier = ">=6.1.0" },
     { name = "mako", specifier = ">=1.3.12" },
     { name = "mcp", specifier = ">=1.28.1" },
@@ -136,14 +136,13 @@ constraints = [
     { name = "starlette", specifier = ">=1.3.1" },
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "uv", specifier = ">=0.13.4" },
-    { name = "wandb", specifier = ">=0.31.0" },
+    { name = "wandb", specifier = ">=0.31.2" },
 ]
 overrides = [
     { name = "accelerate", specifier = ">=1.15.0" },
     { name = "aiodns", specifier = "==3.5.0" },
     { name = "aiohttp", specifier = ">=3.14.5" },
-    { name = "authlib", specifier = ">=1.6.9" },
-    { name = "botocore", specifier = ">=1.40.46,<1.40.62" },
+    { name = "authlib", specifier = ">=1.9.1" },
     { name = "cbor2", specifier = ">=5.9.0" },
     { name = "click", specifier = ">=8.2.0" },
     { name = "cryptography", specifier = ">=50.0.0,<51" },
@@ -157,7 +156,7 @@ overrides = [
     { name = "jaraco-context", specifier = ">=6.1.0" },
     { name = "joserfc", specifier = ">=1.8.0" },
     { name = "jsonpath-ng", specifier = ">=1.6.1" },
-    { name = "litellm", specifier = "==1.95.1" },
+    { name = "litellm", specifier = "==1.100.4" },
     { name = "nltk", specifier = ">=3.10.4" },
     { name = "openai", specifier = ">=2.26.0" },
     { name = "pyasn2", specifier = ">=0.6.5" },
@@ -168,7 +167,7 @@ overrides = [
     { name = "simpleeval", specifier = ">=1.0.5" },
     { name = "ujson", specifier = ">=5.12.0" },
     { name = "urllib3", specifier = ">=2.8.0" },
-    { name = "wandb", specifier = ">=0.31.0" },
+    { name = "wandb", specifier = ">=0.31.2" },
     { name = "wheel", specifier = ">=0.46.2" },
     { name = "xgrammar", specifier = ">=0.1.32" },
 ]
@@ -207,21 +206,8 @@ wheels = [
 ]
 
 [[package]]
-name = "aioboto3"
-version = "15.5.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "aiobotocore", extra = ["boto3"] },
-    { name = "aiofiles" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a2/01/92e9ab00f36e2899315f49eefcd5b4685fbb19016c7f19a9edf06da80bb0/aioboto3-15.5.0.tar.gz", hash = "sha256:ea8d8787d315594842fbfcf2c4dce3bac2ad61be275bc8584b2ce9a3402a6979", size = 255069, upload-time = "2025-10-30T13:37:16.122Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e5/3e/e8f5b665bca646d43b916763c901e00a07e40f7746c9128bdc912a089424/aioboto3-15.5.0-py3-none-any.whl", hash = "sha256:cc880c4d6a8481dd7e05da89f41c384dbd841454fc1998ae25ca9c39201437a6", size = 35913, upload-time = "2025-10-30T13:37:14.549Z" },
-]
-
-[[package]]
 name = "aiobotocore"
-version = "2.25.1"
+version = "3.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -232,14 +218,9 @@ dependencies = [
     { name = "python-dateutil" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/62/94/2e4ec48cf1abb89971cb2612d86f979a6240520f0a659b53a43116d344dc/aiobotocore-2.25.1.tar.gz", hash = "sha256:ea9be739bfd7ece8864f072ec99bb9ed5c7e78ebb2b0b15f29781fbe02daedbc", size = 120560, upload-time = "2025-10-28T22:33:21.787Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/73/c0/18abcb7e4e504a68714c280853fd180afe376a4a55e5511fb04ba76702e4/aiobotocore-3.9.0.tar.gz", hash = "sha256:5d344e97c518b010bea167c7f7ba4f9e785f9d2b8ac7af4fd00846c62f2c0a10", size = 514972, upload-time = "2026-08-01T11:54:07.673Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/2a/d275ec4ce5cd0096665043995a7d76f5d0524853c76a3d04656de49f8808/aiobotocore-2.25.1-py3-none-any.whl", hash = "sha256:eb6daebe3cbef5b39a0bb2a97cffbe9c7cb46b2fcc399ad141f369f3c2134b1f", size = 86039, upload-time = "2025-10-28T22:33:19.949Z" },
-]
-
-[package.optional-dependencies]
-boto3 = [
-    { name = "boto3" },
+    { url = "https://files.pythonhosted.org/packages/30/c5/6290519dec32f3cdf6827e3bbcbf7a9f4fb29a55a9204199901fed69957b/aiobotocore-3.9.0-py3-none-any.whl", hash = "sha256:7354659eac9ba6034675b3ea178330b7de97c45989d6fda1bf01d3da167b6135", size = 100764, upload-time = "2026-08-01T11:54:06.128Z" },
 ]
 
 [[package]]
@@ -582,15 +563,15 @@ wheels = [
 
 [[package]]
 name = "authlib"
-version = "1.7.2"
+version = "1.9.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "joserfc" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/36/98/7d93f30d029643c0275dbc0bd6d5a6f670661ee6c9a94d93af7ab4887600/authlib-1.7.2.tar.gz", hash = "sha256:2cea25fefcd4e7173bdf1372c0afc265c8034b23a8cd5dcb6a9164b826c64231", size = 176511, upload-time = "2026-05-06T08:10:23.116Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a9/7c/e1963d10d1d7203ca913a20e377893ec27489db27f5115f25ff50ef7b5bd/authlib-1.9.10.tar.gz", hash = "sha256:f7453c4a3f5975f94cc55223c4d48ff9c7d8d3b4e3d727ed2549edaeb9b85d50", size = 184323, upload-time = "2026-11-20T09:31:59.097Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fb/95/adcb68e20c34162e9135f370d6e31737719c2b6f94bc953fe7ed1f10fe21/authlib-1.7.2-py2.py3-none-any.whl", hash = "sha256:3e1faedc9d87e7d56a164eca3ccb6ace0d61b94abe83e92242f8dc8bba9b4a9f", size = 259548, upload-time = "2026-05-06T08:10:21.436Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/93/a93953ac475b32552eed564d40632ff0ce1db4241a52d9cdcb16ae0480b7/authlib-1.9.10-py2.py3-none-any.whl", hash = "sha256:c62d10e1b23945c6d4c578a16170bfefe4879bd23d4be62edea494993dce70aa", size = 267693, upload-time = "2026-11-20T09:31:57.716Z" },
 ]
 
 [[package]]
@@ -733,30 +714,30 @@ wheels = [
 
 [[package]]
 name = "boto3"
-version = "1.40.61"
+version = "1.43.46"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "botocore" },
     { name = "jmespath" },
     { name = "s3transfer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ed/f9/6ef8feb52c3cce5ec3967a535a6114b57ac7949fd166b0f3090c2b06e4e5/boto3-1.40.61.tar.gz", hash = "sha256:d6c56277251adf6c2bdd25249feae625abe4966831676689ff23b4694dea5b12", size = 111535, upload-time = "2025-10-28T19:26:57.247Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f2/e7/976bf3dfe0aa5d7f31bec2f2cf57c79641620c910a39bc843a237aa9592d/boto3-1.43.46.tar.gz", hash = "sha256:66c0d943b049a46a492ec4ec2ebe73c930b1842c7137bee83aad6d93e95d4d96", size = 112654, upload-time = "2026-07-10T19:32:12.498Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/24/3bf865b07d15fea85b63504856e137029b6acbc73762496064219cdb265d/boto3-1.40.61-py3-none-any.whl", hash = "sha256:6b9c57b2a922b5d8c17766e29ed792586a818098efe84def27c8f582b33f898c", size = 139321, upload-time = "2025-10-28T19:26:55.007Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/1d/c52e66ff32ba7911664e6c4c2ac62e1c6d2d1e7550c7ac185d3f4b70a8a4/boto3-1.43.46-py3-none-any.whl", hash = "sha256:69453e2c1bcb9fd9806527ab99950cacfc2826cb0dce9a3a0414d19270c06c3c", size = 140031, upload-time = "2026-07-10T19:32:11.129Z" },
 ]
 
 [[package]]
 name = "botocore"
-version = "1.40.61"
+version = "1.43.46"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jmespath" },
     { name = "python-dateutil" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/28/a3/81d3a47c2dbfd76f185d3b894f2ad01a75096c006a2dd91f237dca182188/botocore-1.40.61.tar.gz", hash = "sha256:a2487ad69b090f9cccd64cf07c7021cd80ee9c0655ad974f87045b02f3ef52cd", size = 14393956, upload-time = "2025-10-28T19:26:46.108Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7d/f1/1917891851ac5ac09bb9f4862b8fc9252a009d7c24e8688bb67e4383d9e7/botocore-1.43.46.tar.gz", hash = "sha256:59f2e1ac3cdc66d191cae91c0804bc41847ce817dc8147cf43eaada8f76a5533", size = 15694635, upload-time = "2026-07-10T19:32:00.437Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/c5/f6ce561004db45f0b847c2cd9b19c67c6bf348a82018a48cb718be6b58b0/botocore-1.40.61-py3-none-any.whl", hash = "sha256:17ebae412692fd4824f99cde0f08d50126dc97954008e5ba2b522eb049238aa7", size = 14055973, upload-time = "2025-10-28T19:26:42.15Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/f2/4bd8f2f419088feb3ce55f0ca91040ff902f402edfd197450b20a2e1d533/botocore-1.43.46-py3-none-any.whl", hash = "sha256:cb673891e623ae6e6a1bf24d94ef169504f3eb02584adb5d5bee2f6aae819b60", size = 15380350, upload-time = "2026-07-10T19:31:57.616Z" },
 ]
 
 [[package]]
@@ -1238,7 +1219,7 @@ wheels = [
 
 [[package]]
 name = "cwevals"
-version = "0.0.1b1"
+version = "0.0.1b3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1248,9 +1229,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/91/82/d176b1832e6632c5ebdabbbb943655902f3ff867a18262a0b6cb0e9bf560/cwevals-0.0.1b1.tar.gz", hash = "sha256:2ae997369ff44941925e4db1bd07eb4e13c05de412e615636fd12881d63f8a13", size = 258563, upload-time = "2026-09-28T18:21:23.442Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d9/c3/f55a9932e883c768ff8abc1e9bf61d946caa30a5a5e2d580176614cd072a/cwevals-0.0.1b3.tar.gz", hash = "sha256:2647ffa8338634db70e9cbd1d9232f0a62f2b7d7b2c5d8a2f0bb750d4aeced45", size = 289503, upload-time = "2026-10-28T19:00:06.105Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b5/96/b3b348954f88915e60e2f1fbe6d09250584e53a20d949e55786f31dbaeb0/cwevals-0.0.1b1-py3-none-any.whl", hash = "sha256:6936baf0ccdc5d9092abd5c2ab628cedcdae9bb72edfdf730f7aaac19118855a", size = 176544, upload-time = "2026-09-28T18:21:21.957Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/d0/89df787a28354209df959267b24a56cd6ade8709098e146f286f1ac320e6/cwevals-0.0.1b3-py3-none-any.whl", hash = "sha256:3ff43ebab38a553877da8951305924a39a6f30809aae7f567de9ed1104d7ef15", size = 261626, upload-time = "2026-10-28T19:00:04.613Z" },
 ]
 
 [[package]]
@@ -1398,7 +1379,7 @@ provides-extras = ["test"]
 [[package]]
 name = "data-designer-retrieval-sdg"
 version = "0.2.1"
-source = { registry = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/" }
+source = { path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" }
 dependencies = [
     { name = "data-designer" },
     { name = "mcp" },
@@ -1408,9 +1389,19 @@ dependencies = [
     { name = "pyyaml" },
     { name = "starlette" },
 ]
-sdist = { url = "https://github.com/NVIDIA-NeMo/DataDesignerPlugins/releases/download/ddp-package-assets/data_designer_retrieval_sdg-0.2.1.tar.gz", hash = "sha256:cde3f8143b862eb38a01899ab2b6f7181a5ebac79c2db4f4e5c5495e5f6b076e" }
 wheels = [
-    { url = "https://github.com/NVIDIA-NeMo/DataDesignerPlugins/releases/download/ddp-package-assets/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl", hash = "sha256:5c2b5d7da3340ed730d03bc0163318fae96656e4e414e8907b295ab72ea6fffd" },
+    { filename = "data_designer_retrieval_sdg-0.2.1-py3-none-any.whl", hash = "sha256:5c2b5d7da3340ed730d03bc0163318fae96656e4e414e8907b295ab72ea6fffd" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "data-designer", specifier = ">=0.9.1" },
+    { name = "mcp", specifier = ">=1.29.0,<2" },
+    { name = "nltk", specifier = ">=3.10.2,<3.11" },
+    { name = "pyarrow", specifier = ">=24.0.0,<25" },
+    { name = "pydantic-settings", specifier = ">=2.14,<3" },
+    { name = "pyyaml", specifier = ">=6.0" },
+    { name = "starlette", specifier = ">=1.4.1,<2" },
 ]
 
 [[package]]
@@ -3543,10 +3534,11 @@ wheels = [
 
 [[package]]
 name = "litellm"
-version = "1.95.1"
+version = "1.100.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
+    { name = "boto3" },
     { name = "click" },
     { name = "fastuuid" },
     { name = "httpx" },
@@ -3555,27 +3547,18 @@ dependencies = [
     { name = "jsonschema" },
     { name = "openai" },
     { name = "pydantic" },
+    { name = "pydantic-settings" },
     { name = "python-dotenv" },
     { name = "tiktoken" },
     { name = "tokenizers" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ae/64/3604383a6cae547d86f0f6efc7b3cd24a12f71d1ee5f0a416c9b830fcbe6/litellm-1.95.1.tar.gz", hash = "sha256:fc53333a5378e639b13558d0efbc0119510f32c422b9304788e88bc09f5daaf0", size = 17515255, upload-time = "2026-08-09T02:32:35.827Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/71/63/28fb5696e52f40f4bafd096a3d0ed2c8679a24311ed89c200a280ee3b68a/litellm-1.100.4.tar.gz", hash = "sha256:c031cbc63848be16403725594f6060fe002dc2e65f0866878285d72923ac27ab", size = 17338625, upload-time = "2026-09-29T23:04:57.065Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/38/edf065a49a26105746a3d8273e0acddb6a06d4346b0c42ee6db191bf88e4/litellm-1.95.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:884476f661c389b4fe2a70ee8c962d7e899c7495b246c8f903171ceb37ca531e", size = 25488078, upload-time = "2026-08-09T02:31:39.736Z" },
-    { url = "https://files.pythonhosted.org/packages/ff/f8/7c08aeb423d49b29662b0a21b5f8d6a69876b2cbdb4d4b82e320e7fea3e6/litellm-1.95.1-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:122c406b0dbe3c4c0a10933fe6d2f39a847982479f2ec59da23769c607858d39", size = 26421410, upload-time = "2026-08-09T02:31:42.406Z" },
-    { url = "https://files.pythonhosted.org/packages/e7/1c/4178c4428bf777df37e9a7df306cc1292cab426489a76323191004f6b307/litellm-1.95.1-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:9d387672c00573d516795134f664e8cbd89849e9acd7a65c90e49f4e8dfa96ad", size = 26300094, upload-time = "2026-08-09T02:31:45.053Z" },
-    { url = "https://files.pythonhosted.org/packages/c1/05/4d7860b7a64261fda522c5c1d5fd5c1cfaa5ea192616e5e3a0b98b6daa32/litellm-1.95.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:def055e7cb3c5aaee6755c8f6dba90a5a4151847fe8deb026132ff05ac1dee6a", size = 26495826, upload-time = "2026-08-09T02:31:47.628Z" },
-    { url = "https://files.pythonhosted.org/packages/fe/13/ebdecfe1cbc20c03df5e905e78aa7bc4e6f7d18534848a79876428a3c7c7/litellm-1.95.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:ce63278ad967a7dcbd68a8fb43f2462b0e7766dc720ddf21f03ad5dcb91397a2", size = 26708217, upload-time = "2026-08-09T02:31:50.549Z" },
-    { url = "https://files.pythonhosted.org/packages/77/0e/337689f90ac54d495904f4e9b041d0aac2db38375730cd0c6da152c91319/litellm-1.95.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:7697a426405064a18832b645c4d3dc37677ad984fd6d57ebd4558cfa513db7f7", size = 25488617, upload-time = "2026-08-09T02:31:59.148Z" },
-    { url = "https://files.pythonhosted.org/packages/09/88/9b81636f87ce1f1b73b473ca2033c52efd6a7e3b797d687625ee0858ba8b/litellm-1.95.1-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:57d567000b72bf6ed0d6b3f3510a2e36e9ce89de5a6676189a156c59597aa4e8", size = 26422361, upload-time = "2026-08-09T02:32:01.666Z" },
-    { url = "https://files.pythonhosted.org/packages/f8/5e/7ca75d611ec581ebb537c613d3dbd21a6999fe04c508fb9558f1b92955c8/litellm-1.95.1-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:ee4946db0a13da8095b7ee2142f63017a34aabaa25c90d879e3b107216d8c709", size = 26300628, upload-time = "2026-08-09T02:32:04.128Z" },
-    { url = "https://files.pythonhosted.org/packages/71/e6/97ab93136a4262dbf1231827ca3907b0a67cf1bee2a9a814b0c1a5fdbae6/litellm-1.95.1-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:bbacb7bbb36770b67694f09c185e1d56d3002213beb21e7669f1e81b0e4b4a39", size = 26496011, upload-time = "2026-08-09T02:32:06.798Z" },
-    { url = "https://files.pythonhosted.org/packages/55/6c/b575e84bb699896eecd4c4c6ca51fe913c5d8ed02dcfb4291a601f83fb0e/litellm-1.95.1-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:14c3d019fabf2293c43aa95a590c35b55aae3ebb018c63fb598b45bd1ec623fc", size = 26708083, upload-time = "2026-08-09T02:32:09.836Z" },
-    { url = "https://files.pythonhosted.org/packages/e9/fa/87761dc114c1e9fe7335bd9f3346e19838745ca1391e5ce3b7acb859ad95/litellm-1.95.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:01aa7139f437df6c20676fbc0f5156a3c86b445d57ca6b81627e0feb60cafdde", size = 25497334, upload-time = "2026-08-09T02:32:18.347Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/b7/97884154e937c96b1ccd6f831a67d950521a6b1b54f99d986b57aca929bc/litellm-1.95.1-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:2d0290d912a17d57066c896d0ab9155fca219108b3dcc284ca9bd70bff9f3d17", size = 26423369, upload-time = "2026-08-09T02:32:20.934Z" },
-    { url = "https://files.pythonhosted.org/packages/4d/76/f4019a026d4772e3594eee62525930e5a880e6d0ea0d7a702eb79fe9c1fa/litellm-1.95.1-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:5825a7edf65e1bd37874b9731d382ad77946ad0e290d5bdf9829d50c88dfa41f", size = 26299658, upload-time = "2026-08-09T02:32:24.193Z" },
-    { url = "https://files.pythonhosted.org/packages/99/ed/1b330df46b7a914639841e48449e6e1972f5fd14f5d50a18e4d5c801c189/litellm-1.95.1-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:9f9ca909d36409de064956c9411c044fcb771b75ec8a8f99f44f627bcc3ec87c", size = 26496554, upload-time = "2026-08-09T02:32:27.163Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/14/93ae7cd8a974741c80f819cef21b641fc13bc2bef83df7ccb907afee1a85/litellm-1.95.1-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:6e4e75df75200c5f8d733d0531981d0b9d604fdf077abff87edabc7a5a919990", size = 26709858, upload-time = "2026-08-09T02:32:29.919Z" },
+    { url = "https://files.pythonhosted.org/packages/db/71/a284cce63fa6c37dab677415d146c968d9d802e1eed2778efcdddba49010/litellm-1.100.4-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:737c99748f9a37e74d4927ad9fe311e3f531a5379ea423eb0d1412d3310f1643", size = 23553194, upload-time = "2026-09-29T23:04:43.133Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/55/c16164e6cbae93437f50aaf550c5dcacc7a1ca4f1af80ece2c116fbeb01e/litellm-1.100.4-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:7228d4d12eb332e5e7b7dbfeb41a4182784ad2acf86f6b7eb806565e04912ada", size = 23696180, upload-time = "2026-09-29T23:04:45.734Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/09/d99612074d3e114c449fc928d7374f09d8e87cc74dc36fdbb466fc1b9f5a/litellm-1.100.4-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:ded14b15466163c76c9a7da0cd091663b4bebbff9aa56724a5905386a9d12532", size = 24066201, upload-time = "2026-09-29T23:04:48.071Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/a0/cc57f435963705f6baeaa717a870a616dd83981217daa81c9de2c2456a0d/litellm-1.100.4-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:eb12645456c19dd56f1fa5d7e165a2a76effb1501ace5d0a4df18efc0ac5c39a", size = 23769546, upload-time = "2026-09-29T23:04:50.353Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/dd/b7b458120100e47fa17718fa7aa7f1953cc01b34ce0439cc9f681cc746a0/litellm-1.100.4-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:aa8e8507678451b18c4369b69506d8948154b2ab4af211454dd062380597c1ce", size = 24166511, upload-time = "2026-09-29T23:04:52.583Z" },
 ]
 
 [[package]]
@@ -4191,7 +4174,6 @@ source = { editable = "plugins/nemo-agent-hardener" }
 dependencies = [
     { name = "httpx" },
     { name = "nemo-agents-plugin" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -4209,7 +4191,6 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "nemo-agents-plugin", editable = "plugins/nemo-agents" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pyyaml", specifier = ">=6.0.2" },
@@ -4229,7 +4210,6 @@ version = "0.1.0"
 source = { editable = "plugins/nemo-agent-optimization" }
 dependencies = [
     { name = "fastapi" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pydantic" },
     { name = "typer" },
@@ -4238,7 +4218,6 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.12.0" },
     { name = "typer", specifier = ">=0.20.0" },
@@ -4249,6 +4228,7 @@ name = "nemo-agents-plugin"
 version = "0.0.0"
 source = { editable = "plugins/nemo-agents" }
 dependencies = [
+    { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
     { name = "httpx" },
@@ -4267,7 +4247,7 @@ dependencies = [
     { name = "nemo-fabric-adapters-mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
-    { name = "nemo-helix" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nvidia-nat-atif" },
@@ -4310,8 +4290,9 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "boto3", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", specifier = ">=1.40.46,<1.40.62" },
+    { name = "base58", specifier = ">=2.1.1" },
+    { name = "boto3", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", specifier = ">=1.43.3,<1.44" },
     { name = "fastapi", marker = "extra == 'test'", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
@@ -4336,7 +4317,7 @@ requires-dist = [
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version >= '3.12' and python_full_version < '3.14'", specifier = ">=0.7.0,<0.8.0" },
     { name = "nemo-fabric-adapters-nooa", extras = ["harness"], marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'nooa'", specifier = ">=0.7.0,<0.8.0" },
     { name = "nemo-fabric-adapters-remote-agent", specifier = ">=0.7.0,<0.8.0" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
+    { name = "nemo-helix-ext", editable = "packages/nemo_helix_ext" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nemo-relay", specifier = "==0.11.0" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'claude'", specifier = ">=0.11.0,<0.12" },
@@ -4384,7 +4365,6 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "nemo-anonymizer" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pandas" },
     { name = "pyyaml" },
@@ -4407,7 +4387,6 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
     { name = "nemo-anonymizer", specifier = "==0.4.0" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pandas" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
@@ -4488,21 +4467,14 @@ dependencies = [
     { name = "pydantic" },
 ]
 
-[package.optional-dependencies]
-service = [
-    { name = "nemo-helix" },
-]
-
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=42.0.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "kubernetes", specifier = ">=29.0.0" },
-    { name = "nemo-helix", marker = "extra == 'service'", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.0.0" },
 ]
-provides-extras = ["service"]
 
 [[package]]
 name = "nemo-compass"
@@ -4538,7 +4510,6 @@ dependencies = [
     { name = "nemo-compass", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapter-contract" },
     { name = "nemo-fabric-adapters-common" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nooa" },
@@ -4557,7 +4528,6 @@ requires-dist = [
     { name = "nemo-compass", marker = "python_full_version < '3.14'", specifier = "==0.2.0" },
     { name = "nemo-fabric-adapter-contract", specifier = ">=0.7.0,<0.8.0" },
     { name = "nemo-fabric-adapters-common", specifier = ">=0.7.0,<0.8.0" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nemo-relay", specifier = ">=0.11.0,<0.12" },
     { name = "nooa", specifier = ">=0.0.10,<0.0.11" },
@@ -4639,6 +4609,7 @@ nemo-helix-plugin = [
     { name = "pyjwt" },
     { name = "pyyaml" },
     { name = "typer" },
+    { name = "uvicorn" },
 ]
 retrieval-sdg = [
     { name = "data-designer-retrieval-sdg" },
@@ -4660,7 +4631,7 @@ requires-dist = [
     { name = "data-designer", specifier = "==0.9.7" },
     { name = "data-designer", marker = "extra == 'data-designer-nemo'", specifier = "==0.9.7" },
     { name = "data-designer-nemo", editable = "packages/data_designer_nemo" },
-    { name = "data-designer-retrieval-sdg", marker = "extra == 'retrieval-sdg'", specifier = "==0.2.1", index = "https://nvidia-nemo.github.io/DataDesignerPlugins/simple/" },
+    { name = "data-designer-retrieval-sdg", marker = "extra == 'retrieval-sdg'", path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" },
     { name = "duckdb", marker = "extra == 'data-designer-nemo'" },
     { name = "duckdb", marker = "extra == 'test'" },
     { name = "fastapi" },
@@ -4685,6 +4656,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
     { name = "pyyaml", marker = "extra == 'nemo-helix-plugin'", specifier = ">=6.0.2" },
     { name = "typer", marker = "extra == 'nemo-helix-plugin'", specifier = ">=0.20.0,<0.26" },
+    { name = "uvicorn", marker = "extra == 'nemo-helix-plugin'", specifier = ">=0.32.1" },
 ]
 provides-extras = ["retrieval-sdg", "test", "data-designer-nemo", "nemo-helix-plugin"]
 
@@ -4736,7 +4708,7 @@ requires-dist = [
     { name = "kubernetes", marker = "extra == 'k8s'", specifier = ">=30.1.0" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "opensandbox", marker = "extra == 'opensandbox'", specifier = ">=1.2.0" },
-    { name = "openshell", marker = "extra == 'openshell'", url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" },
+    { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.6" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pyyaml", specifier = ">=6.0" },
@@ -5043,7 +5015,6 @@ source = { editable = "plugins/nemo-garak" }
 dependencies = [
     { name = "garak-api" },
     { name = "httpx" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -5061,7 +5032,6 @@ dev = [
 requires-dist = [
     { name = "garak-api", editable = "packages/garak_api" },
     { name = "httpx", specifier = ">=0.27" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pyyaml", specifier = ">=6.0.2" },
@@ -5084,7 +5054,6 @@ dependencies = [
     { name = "langchain-community" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nemoguardrails", extra = ["tracing"] },
 ]
@@ -5097,6 +5066,7 @@ bench = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "nemo-helix-ext" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-mock" },
@@ -5110,7 +5080,6 @@ requires-dist = [
     { name = "langchain-community", specifier = ">=0.3.31,<0.4" },
     { name = "langchain-core", specifier = ">=1.4.9" },
     { name = "langchain-openai", specifier = ">=1.3.5" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nemoguardrails", extras = ["tracing"], specifier = "==0.24.1" },
     { name = "pyyaml", marker = "extra == 'bench'", specifier = ">=6.0" },
@@ -5119,6 +5088,7 @@ provides-extras = ["bench"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "nemo-helix-ext", editable = "packages/nemo_helix_ext" },
     { name = "pytest", specifier = ">=8.3.4" },
     { name = "pytest-asyncio", specifier = ">=0.25.3" },
     { name = "pytest-mock", specifier = ">=3.14.1" },
@@ -5137,7 +5107,7 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
-    { name = "aioboto3" },
+    { name = "aiobotocore" },
     { name = "aiofiles" },
     { name = "aiohttp" },
     { name = "aiosqlite" },
@@ -5196,6 +5166,7 @@ all = [
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
     { name = "nemo-garak-plugin" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nemo-safe-synthesizer" },
@@ -5246,7 +5217,7 @@ all = [
     { name = "streaming-form-data" },
     { name = "tenacity" },
     { name = "typer" },
-    { name = "types-aioboto3", extra = ["s3"] },
+    { name = "types-aiobotocore", extra = ["s3"] },
     { name = "tzdata" },
     { name = "urllib3" },
     { name = "uvicorn", extra = ["standard"] },
@@ -5276,7 +5247,7 @@ automodel-service = [
     { name = "tenacity" },
 ]
 core-service = [
-    { name = "aioboto3" },
+    { name = "aiobotocore" },
     { name = "aiohttp" },
     { name = "aiosqlite" },
     { name = "alembic" },
@@ -5309,7 +5280,7 @@ core-service = [
     { name = "sqlmodel" },
     { name = "streaming-form-data" },
     { name = "tenacity" },
-    { name = "types-aioboto3", extra = ["s3"] },
+    { name = "types-aiobotocore", extra = ["s3"] },
     { name = "urllib3" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "wasmtime" },
@@ -5338,7 +5309,7 @@ entities-service = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 files-service = [
-    { name = "aioboto3" },
+    { name = "aiobotocore" },
     { name = "aiohttp" },
     { name = "anyio" },
     { name = "duckdb" },
@@ -5353,7 +5324,7 @@ files-service = [
     { name = "pydantic-settings" },
     { name = "pyyaml" },
     { name = "streaming-form-data" },
-    { name = "types-aioboto3", extra = ["s3"] },
+    { name = "types-aiobotocore", extra = ["s3"] },
     { name = "uvicorn" },
 ]
 filesets = [
@@ -5477,6 +5448,7 @@ nemo-agent-optimization-plugin = [
     { name = "typer" },
 ]
 nemo-agents-plugin = [
+    { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
     { name = "httpx" },
@@ -5495,6 +5467,7 @@ nemo-agents-plugin = [
     { name = "nemo-fabric-adapters-mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nvidia-nat-atif" },
@@ -5508,6 +5481,7 @@ nemo-agents-plugin = [
     { name = "referencing" },
 ]
 nemo-agents-plugin-claude = [
+    { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
     { name = "httpx" },
@@ -5526,6 +5500,7 @@ nemo-agents-plugin-claude = [
     { name = "nemo-fabric-adapters-mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nemo-relay-cli-bin" },
@@ -5540,6 +5515,7 @@ nemo-agents-plugin-claude = [
     { name = "referencing" },
 ]
 nemo-agents-plugin-codex = [
+    { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
     { name = "httpx" },
@@ -5558,6 +5534,7 @@ nemo-agents-plugin-codex = [
     { name = "nemo-fabric-adapters-mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nemo-relay-cli-bin" },
@@ -5572,6 +5549,7 @@ nemo-agents-plugin-codex = [
     { name = "referencing" },
 ]
 nemo-agents-plugin-deepagents = [
+    { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
     { name = "httpx" },
@@ -5590,6 +5568,7 @@ nemo-agents-plugin-deepagents = [
     { name = "nemo-fabric-adapters-mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nvidia-nat-atif" },
@@ -5603,6 +5582,7 @@ nemo-agents-plugin-deepagents = [
     { name = "referencing" },
 ]
 nemo-agents-plugin-mini-swe-agent = [
+    { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
     { name = "httpx" },
@@ -5621,6 +5601,7 @@ nemo-agents-plugin-mini-swe-agent = [
     { name = "nemo-fabric-adapters-mini-swe-agent", extra = ["harness"] },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nvidia-nat-atif" },
@@ -5634,6 +5615,7 @@ nemo-agents-plugin-mini-swe-agent = [
     { name = "referencing" },
 ]
 nemo-agents-plugin-nooa = [
+    { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
     { name = "httpx" },
@@ -5652,6 +5634,7 @@ nemo-agents-plugin-nooa = [
     { name = "nemo-fabric-adapters-mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", extra = ["harness"], marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nvidia-nat-atif" },
@@ -5788,6 +5771,7 @@ nemo-helix-plugin = [
     { name = "pyjwt" },
     { name = "pyyaml" },
     { name = "typer" },
+    { name = "uvicorn" },
 ]
 nemo-ngc-plugin = [
     { name = "httpx" },
@@ -5915,6 +5899,7 @@ platform-seed-service = [
     { name = "nhx-guardrails" },
 ]
 plugins = [
+    { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
     { name = "cloudpickle" },
@@ -5956,6 +5941,7 @@ plugins = [
     { name = "nemo-fabric-adapters-mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nemo-safe-synthesizer" },
@@ -6008,7 +5994,7 @@ secrets-service = [
     { name = "uvicorn" },
 ]
 services = [
-    { name = "aioboto3" },
+    { name = "aiobotocore" },
     { name = "aiofiles" },
     { name = "aiohttp" },
     { name = "aiosqlite" },
@@ -6067,6 +6053,7 @@ services = [
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version < '3.14'" },
     { name = "nemo-fabric-adapters-remote-agent" },
     { name = "nemo-garak-plugin" },
+    { name = "nemo-helix-ext" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-relay" },
     { name = "nemo-safe-synthesizer" },
@@ -6117,7 +6104,7 @@ services = [
     { name = "streaming-form-data" },
     { name = "tenacity" },
     { name = "typer" },
-    { name = "types-aioboto3", extra = ["s3"] },
+    { name = "types-aiobotocore", extra = ["s3"] },
     { name = "tzdata" },
     { name = "urllib3" },
     { name = "uvicorn", extra = ["standard"] },
@@ -6141,10 +6128,10 @@ unsloth-service = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aioboto3", marker = "extra == 'all'", specifier = ">=15.5.0" },
-    { name = "aioboto3", marker = "extra == 'core-service'", specifier = ">=15.5.0" },
-    { name = "aioboto3", marker = "extra == 'files-service'", specifier = ">=15.5.0" },
-    { name = "aioboto3", marker = "extra == 'services'", specifier = ">=15.5.0" },
+    { name = "aiobotocore", marker = "extra == 'all'", specifier = ">=3.8.0,<4" },
+    { name = "aiobotocore", marker = "extra == 'core-service'", specifier = ">=3.8.0,<4" },
+    { name = "aiobotocore", marker = "extra == 'files-service'", specifier = ">=3.8.0,<4" },
+    { name = "aiobotocore", marker = "extra == 'services'", specifier = ">=3.8.0,<4" },
     { name = "aiofiles", marker = "extra == 'all'", specifier = ">=24.1.0" },
     { name = "aiofiles", marker = "extra == 'automodel-service'", specifier = ">=24.1.0" },
     { name = "aiofiles", marker = "extra == 'nhx-common'", specifier = ">=24.1.0" },
@@ -6187,27 +6174,34 @@ requires-dist = [
     { name = "base58", marker = "extra == 'core-service'", specifier = ">=2.1.1" },
     { name = "base58", marker = "extra == 'entities-service'", specifier = ">=2.1.0" },
     { name = "base58", marker = "extra == 'jobs-service'", specifier = ">=2.1.1" },
+    { name = "base58", marker = "extra == 'nemo-agents-plugin'", specifier = ">=2.1.1" },
+    { name = "base58", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=2.1.1" },
+    { name = "base58", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=2.1.1" },
+    { name = "base58", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=2.1.1" },
+    { name = "base58", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=2.1.1" },
+    { name = "base58", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=2.1.1" },
     { name = "base58", marker = "extra == 'nhx-common'", specifier = ">=2.1.1" },
+    { name = "base58", marker = "extra == 'plugins'", specifier = ">=2.1.1" },
     { name = "base58", marker = "extra == 'services'", specifier = ">=2.1.0" },
     { name = "base58", marker = "extra == 'services'", specifier = ">=2.1.1" },
-    { name = "boto3", marker = "extra == 'all'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "boto3", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "boto3", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "boto3", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "boto3", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "boto3", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "boto3", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "boto3", marker = "extra == 'plugins'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "boto3", marker = "extra == 'services'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'all'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'plugins'", specifier = ">=1.40.46,<1.40.62" },
-    { name = "botocore", marker = "extra == 'services'", specifier = ">=1.40.46,<1.40.62" },
+    { name = "boto3", marker = "extra == 'all'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'plugins'", specifier = ">=1.43.3,<1.44" },
+    { name = "boto3", marker = "extra == 'services'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'all'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'plugins'", specifier = ">=1.43.3,<1.44" },
+    { name = "botocore", marker = "extra == 'services'", specifier = ">=1.43.3,<1.44" },
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "certifi", marker = "extra == 'nemo-helix-plugin'", specifier = ">=2026.10.19" },
     { name = "clickhouse-connect", extras = ["async"], marker = "extra == 'all'", specifier = ">=1.10.0,<2" },
@@ -6612,7 +6606,16 @@ requires-dist = [
     { name = "nemo-garak-plugin", marker = "extra == 'platform-seed-service'", editable = "plugins/nemo-garak" },
     { name = "nemo-garak-plugin", marker = "extra == 'services'", editable = "plugins/nemo-garak" },
     { name = "nemo-helix-ext", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'all'", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'nemo-agents-plugin'", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'nemo-agents-plugin-claude'", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'nemo-agents-plugin-codex'", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'nemo-agents-plugin-deepagents'", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'nemo-agents-plugin-nooa'", editable = "packages/nemo_helix_ext" },
     { name = "nemo-helix-ext", marker = "extra == 'nhx-common'", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'plugins'", editable = "packages/nemo_helix_ext" },
+    { name = "nemo-helix-ext", marker = "extra == 'services'", editable = "packages/nemo_helix_ext" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nemo-helix-plugin", marker = "extra == 'all'", editable = "packages/nemo_helix_plugin" },
     { name = "nemo-helix-plugin", marker = "extra == 'automodel-service'", editable = "packages/nemo_helix_plugin" },
@@ -7109,10 +7112,10 @@ requires-dist = [
     { name = "typer", marker = "extra == 'services'", specifier = ">=0.9.0" },
     { name = "typer", marker = "extra == 'services'", specifier = ">=0.12.5" },
     { name = "typer", marker = "extra == 'services'", specifier = ">=0.20.0" },
-    { name = "types-aioboto3", extras = ["s3"], marker = "extra == 'all'", specifier = ">=15.5.0" },
-    { name = "types-aioboto3", extras = ["s3"], marker = "extra == 'core-service'", specifier = ">=15.5.0" },
-    { name = "types-aioboto3", extras = ["s3"], marker = "extra == 'files-service'", specifier = ">=15.5.0" },
-    { name = "types-aioboto3", extras = ["s3"], marker = "extra == 'services'", specifier = ">=15.5.0" },
+    { name = "types-aiobotocore", extras = ["s3"], marker = "extra == 'all'", specifier = ">=3.8.0" },
+    { name = "types-aiobotocore", extras = ["s3"], marker = "extra == 'core-service'", specifier = ">=3.8.0" },
+    { name = "types-aiobotocore", extras = ["s3"], marker = "extra == 'files-service'", specifier = ">=3.8.0" },
+    { name = "types-aiobotocore", extras = ["s3"], marker = "extra == 'services'", specifier = ">=3.8.0" },
     { name = "tzdata", marker = "extra == 'all'", specifier = "==2026.2" },
     { name = "tzdata", marker = "extra == 'nemo-compass-plugin'", specifier = "==2026.2" },
     { name = "tzdata", marker = "extra == 'plugins'", specifier = "==2026.2" },
@@ -7131,6 +7134,7 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'intake-service'", specifier = ">=0.22.0,<1.0.0" },
     { name = "uvicorn", marker = "extra == 'jobs-service'", specifier = ">=0.34.0" },
     { name = "uvicorn", marker = "extra == 'models-service'", specifier = ">=0.34.0" },
+    { name = "uvicorn", marker = "extra == 'nemo-helix-plugin'", specifier = ">=0.32.1" },
     { name = "uvicorn", marker = "extra == 'nemo-safe-synthesizer-plugin'", specifier = ">=0.32.1" },
     { name = "uvicorn", marker = "extra == 'plugins'", specifier = ">=0.32.1" },
     { name = "uvicorn", marker = "extra == 'secrets-service'", specifier = ">=0.34.0" },
@@ -7230,6 +7234,7 @@ dependencies = [
     { name = "pyjwt" },
     { name = "pyyaml" },
     { name = "typer" },
+    { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
@@ -7317,6 +7322,7 @@ requires-dist = [
     { name = "sacrebleu", marker = "extra == 'nhx-evals-sdk'", specifier = ">=2.5.1" },
     { name = "typer", specifier = ">=0.20.0,<0.26" },
     { name = "typer", marker = "extra == 'nemo-helix-ext'", specifier = ">=0.20.0" },
+    { name = "uvicorn", specifier = ">=0.32.1" },
 ]
 provides-extras = ["filesets", "nemo-helix-ext", "nhx-evals-sdk"]
 
@@ -7422,7 +7428,6 @@ dependencies = [
     { name = "matplotlib" },
     { name = "nemo-agent-optimization-plugin" },
     { name = "nemo-agents-plugin" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nhx-evals-sdk" },
     { name = "numpy" },
@@ -7445,7 +7450,6 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.8.0" },
     { name = "nemo-agent-optimization-plugin", editable = "plugins/nemo-agent-optimization" },
     { name = "nemo-agents-plugin", editable = "plugins/nemo-agents" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nhx-evals-sdk", editable = "packages/nhx_evals_sdk" },
     { name = "numpy", specifier = ">=1.26.0" },
@@ -7565,7 +7569,6 @@ dependencies = [
     { name = "fsspec" },
     { name = "gunicorn" },
     { name = "httpx" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nemo-safe-synthesizer" },
     { name = "pydantic", extra = ["email"] },
@@ -7590,6 +7593,7 @@ nemo-helix-plugin = [
     { name = "pyjwt" },
     { name = "pyyaml" },
     { name = "typer" },
+    { name = "uvicorn" },
 ]
 test = [
     { name = "fastapi" },
@@ -7613,7 +7617,6 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
     { name = "jsonschema", marker = "extra == 'nemo-helix-plugin'", specifier = ">=4.0.0" },
     { name = "lark", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.1.0" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nemo-safe-synthesizer", specifier = "==0.1.17" },
     { name = "openai", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.109.1" },
@@ -7630,6 +7633,7 @@ requires-dist = [
     { name = "typer", specifier = ">=0.9.0" },
     { name = "typer", marker = "extra == 'nemo-helix-plugin'", specifier = ">=0.20.0,<0.26" },
     { name = "uvicorn", specifier = ">=0.32.1" },
+    { name = "uvicorn", marker = "extra == 'nemo-helix-plugin'", specifier = ">=0.32.1" },
 ]
 provides-extras = ["test", "nemo-helix-plugin"]
 
@@ -7682,46 +7686,6 @@ requires-dist = [
 provides-extras = ["dev", "opensandbox", "ray", "runtime", "server"]
 
 [[package]]
-name = "nemo-scaled-evals-plugin"
-version = "0.98.1"
-source = { editable = "plugins/_temporary-scaled-evals" }
-dependencies = [
-    { name = "boto3" },
-    { name = "click" },
-    { name = "docker" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "nemo-helix" },
-    { name = "nemo-helix-plugin" },
-    { name = "nhx-sandbox" },
-    { name = "pydantic-settings" },
-    { name = "python-multipart" },
-    { name = "pyyaml" },
-    { name = "tomlkit" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "boto3", specifier = ">=1.35.0" },
-    { name = "click", specifier = ">=8.1.0" },
-    { name = "docker", specifier = ">=7.0.0" },
-    { name = "fastapi", specifier = ">=0.115.0" },
-    { name = "httpx", specifier = ">=0.28.0" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
-    { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
-    { name = "nhx-sandbox", editable = "packages/nhx_sandbox" },
-    { name = "pydantic-settings", specifier = ">=2.6.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
-    { name = "python-multipart", specifier = ">=0.0.9" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.9.0" },
-    { name = "tomlkit", specifier = ">=0.15.0,<0.15.1" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
-]
-provides-extras = ["dev"]
-
-[[package]]
 name = "nemo-switchyard"
 version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -7758,7 +7722,6 @@ name = "nemo-unsloth-plugin"
 version = "0.0.0"
 source = { editable = "plugins/nemo-unsloth" }
 dependencies = [
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "nhx-customization-common" },
     { name = "nhx-unsloth" },
@@ -7779,7 +7742,6 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nhx-customization-common", editable = "packages/nhx_customization_common" },
     { name = "nhx-unsloth", editable = "services/unsloth" },
@@ -7881,7 +7843,7 @@ agents-deepagents-e2e-services = [
     { name = "nemo-anonymizer-plugin" },
     { name = "nemo-automodel-plugin" },
     { name = "nemo-bedrock-plugin" },
-    { name = "nemo-builder-plugin", extra = ["service"] },
+    { name = "nemo-builder-plugin" },
     { name = "nemo-compass-plugin" },
     { name = "nemo-customizer-plugin" },
     { name = "nemo-data-designer-plugin", extra = ["retrieval-sdg"] },
@@ -7935,7 +7897,7 @@ core-services = [
     { name = "nemo-anonymizer-plugin" },
     { name = "nemo-automodel-plugin" },
     { name = "nemo-bedrock-plugin" },
-    { name = "nemo-builder-plugin", extra = ["service"] },
+    { name = "nemo-builder-plugin" },
     { name = "nemo-compass-plugin" },
     { name = "nemo-customizer-plugin" },
     { name = "nemo-data-designer-plugin", extra = ["retrieval-sdg"] },
@@ -8050,7 +8012,7 @@ enabled-plugins = [
     { name = "nemo-anonymizer-plugin" },
     { name = "nemo-automodel-plugin" },
     { name = "nemo-bedrock-plugin" },
-    { name = "nemo-builder-plugin", extra = ["service"] },
+    { name = "nemo-builder-plugin" },
     { name = "nemo-compass-plugin" },
     { name = "nemo-customizer-plugin" },
     { name = "nemo-data-designer-plugin", extra = ["retrieval-sdg"] },
@@ -8073,7 +8035,7 @@ functional-services = [
     { name = "nemo-anonymizer-plugin" },
     { name = "nemo-automodel-plugin" },
     { name = "nemo-bedrock-plugin" },
-    { name = "nemo-builder-plugin", extra = ["service"] },
+    { name = "nemo-builder-plugin" },
     { name = "nemo-compass-plugin" },
     { name = "nemo-customizer-plugin" },
     { name = "nemo-data-designer-plugin", extra = ["retrieval-sdg"] },
@@ -8126,9 +8088,6 @@ nhx-task-runtime = [
 ]
 opensandbox-ext = [
     { name = "opensandbox-server" },
-]
-scaled-evals = [
-    { name = "nemo-scaled-evals-plugin" },
 ]
 tavily = [
     { name = "nemo-helix-tavily-plugin" },
@@ -8183,7 +8142,7 @@ agents-deepagents-e2e-services = [
     { name = "nemo-anonymizer-plugin", editable = "plugins/nemo-anonymizer" },
     { name = "nemo-automodel-plugin", editable = "plugins/nemo-automodel" },
     { name = "nemo-bedrock-plugin", editable = "plugins/nemo-bedrock" },
-    { name = "nemo-builder-plugin", extras = ["service"], editable = "plugins/nemo-builder" },
+    { name = "nemo-builder-plugin", editable = "plugins/nemo-builder" },
     { name = "nemo-compass-plugin", editable = "plugins/nemo-compass" },
     { name = "nemo-customizer-plugin", editable = "plugins/nemo-customizer" },
     { name = "nemo-data-designer-plugin", extras = ["retrieval-sdg"], editable = "plugins/nemo-data-designer" },
@@ -8233,7 +8192,7 @@ core-services = [
     { name = "nemo-anonymizer-plugin", editable = "plugins/nemo-anonymizer" },
     { name = "nemo-automodel-plugin", editable = "plugins/nemo-automodel" },
     { name = "nemo-bedrock-plugin", editable = "plugins/nemo-bedrock" },
-    { name = "nemo-builder-plugin", extras = ["service"], editable = "plugins/nemo-builder" },
+    { name = "nemo-builder-plugin", editable = "plugins/nemo-builder" },
     { name = "nemo-compass-plugin", editable = "plugins/nemo-compass" },
     { name = "nemo-customizer-plugin", editable = "plugins/nemo-customizer" },
     { name = "nemo-data-designer-plugin", extras = ["retrieval-sdg"], editable = "plugins/nemo-data-designer" },
@@ -8352,7 +8311,7 @@ enabled-plugins = [
     { name = "nemo-anonymizer-plugin", editable = "plugins/nemo-anonymizer" },
     { name = "nemo-automodel-plugin", editable = "plugins/nemo-automodel" },
     { name = "nemo-bedrock-plugin", editable = "plugins/nemo-bedrock" },
-    { name = "nemo-builder-plugin", extras = ["service"], editable = "plugins/nemo-builder" },
+    { name = "nemo-builder-plugin", editable = "plugins/nemo-builder" },
     { name = "nemo-compass-plugin", editable = "plugins/nemo-compass" },
     { name = "nemo-customizer-plugin", editable = "plugins/nemo-customizer" },
     { name = "nemo-data-designer-plugin", extras = ["retrieval-sdg"], editable = "plugins/nemo-data-designer" },
@@ -8375,7 +8334,7 @@ functional-services = [
     { name = "nemo-anonymizer-plugin", editable = "plugins/nemo-anonymizer" },
     { name = "nemo-automodel-plugin", editable = "plugins/nemo-automodel" },
     { name = "nemo-bedrock-plugin", editable = "plugins/nemo-bedrock" },
-    { name = "nemo-builder-plugin", extras = ["service"], editable = "plugins/nemo-builder" },
+    { name = "nemo-builder-plugin", editable = "plugins/nemo-builder" },
     { name = "nemo-compass-plugin", editable = "plugins/nemo-compass" },
     { name = "nemo-customizer-plugin", editable = "plugins/nemo-customizer" },
     { name = "nemo-data-designer-plugin", extras = ["retrieval-sdg"], editable = "plugins/nemo-data-designer" },
@@ -8425,7 +8384,6 @@ nhx-base = [
 nhx-services-runtime = [{ name = "nemo-helix", extras = ["services"], editable = "packages/nemo_helix" }]
 nhx-task-runtime = [{ name = "nhx-platform", editable = "packages/nhx_platform" }]
 opensandbox-ext = [{ name = "opensandbox-server", specifier = "==0.2.1" }]
-scaled-evals = [{ name = "nemo-scaled-evals-plugin", editable = "plugins/_temporary-scaled-evals" }]
 tavily = [{ name = "nemo-helix-tavily-plugin" }]
 typecheck = [{ name = "transformers", specifier = ">=5.5.0,<5.9.0" }]
 
@@ -8893,7 +8851,7 @@ name = "nhx-files"
 version = "0.0.0"
 source = { editable = "services/core/files" }
 dependencies = [
-    { name = "aioboto3" },
+    { name = "aiobotocore" },
     { name = "aiohttp" },
     { name = "anyio" },
     { name = "duckdb" },
@@ -8908,7 +8866,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyyaml" },
     { name = "streaming-form-data" },
-    { name = "types-aioboto3", extra = ["s3"] },
+    { name = "types-aiobotocore", extra = ["s3"] },
     { name = "uvicorn" },
 ]
 
@@ -8926,7 +8884,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aioboto3", specifier = ">=15.5.0" },
+    { name = "aiobotocore", specifier = ">=3.8.0,<4" },
     { name = "aiohttp", specifier = ">=3.14.1" },
     { name = "anyio", specifier = ">=4.0.0" },
     { name = "duckdb", specifier = ">=1.1.3" },
@@ -8941,7 +8899,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.8.1" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "streaming-form-data", specifier = ">=1.19.1" },
-    { name = "types-aioboto3", extras = ["s3"], specifier = ">=15.5.0" },
+    { name = "types-aiobotocore", extras = ["s3"], specifier = ">=3.8.0" },
     { name = "uvicorn", specifier = ">=0.34.0" },
 ]
 
@@ -9236,7 +9194,7 @@ requires-dist = [
     { name = "kubernetes", specifier = ">=30.1.0,<37" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nhx-common", editable = "packages/nhx_common" },
-    { name = "openshell", marker = "extra == 'openshell'", url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" },
+    { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.6" },
     { name = "pandas", specifier = ">=1.5.3" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
     { name = "pydantic", specifier = ">=2.10.6" },
@@ -9471,7 +9429,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.6.1" },
     { name = "tenacity", specifier = ">=8.5.0" },
     { name = "verifiers", marker = "extra == 'conversion'", git = "https://github.com/PrimeIntellect-ai/verifiers.git?rev=v0.1.14" },
-    { name = "wandb", marker = "extra == 'integrations'", specifier = ">=0.31.0" },
+    { name = "wandb", marker = "extra == 'integrations'", specifier = ">=0.31.2" },
 ]
 provides-extras = ["integrations", "conversion"]
 
@@ -9636,7 +9594,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.6.1" },
     { name = "tenacity", specifier = ">=8.5.0" },
     { name = "unsloth", extras = ["huggingface"], marker = "extra == 'unsloth'" },
-    { name = "wandb", marker = "extra == 'integrations'", specifier = ">=0.31.0" },
+    { name = "wandb", marker = "extra == 'integrations'", specifier = ">=0.31.2" },
 ]
 provides-extras = ["integrations", "unsloth"]
 
@@ -10234,7 +10192,7 @@ wheels = [
 [[package]]
 name = "openshell"
 version = "0.1.6"
-source = { url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cloudpickle" },
     { name = "googleapis-common-protos" },
@@ -10243,16 +10201,7 @@ dependencies = [
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.6/openshell-0.1.6-py3-none-any.whl", hash = "sha256:a0c5b0e9954ffdbdb4d34110d4a9d0d2dc57579a53e4a67372e0f8dd3b75cd81" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "cloudpickle", specifier = ">=3.0" },
-    { name = "googleapis-common-protos", specifier = ">=1.63" },
-    { name = "grpcio", specifier = ">=1.60" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "protobuf", specifier = ">=4.25" },
+    { url = "https://files.pythonhosted.org/packages/f5/04/d563f51ae4cb5c2439340b8af7e64674bdcc335f55e945b36f57221bb841/openshell-0.1.6-py3-none-any.whl", hash = "sha256:a0c5b0e9954ffdbdb4d34110d4a9d0d2dc57579a53e4a67372e0f8dd3b75cd81", size = 150773, upload-time = "2026-10-28T00:21:48.415Z" },
 ]
 
 [[package]]
@@ -12115,14 +12064,14 @@ wheels = [
 
 [[package]]
 name = "s3transfer"
-version = "0.14.0"
+version = "0.19.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "botocore" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/62/74/8d69dcb7a9efe8baa2046891735e5dfe433ad558ae23d9e3c14c633d1d58/s3transfer-0.14.0.tar.gz", hash = "sha256:eff12264e7c8b4985074ccce27a3b38a485bb7f7422cc8046fee9be4983e4125", size = 151547, upload-time = "2025-09-09T19:23:31.089Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/49/c5/0a5ce655109cb96b8dfad36908a4e108d15f5dc2eff8fbc3146c4312e704/s3transfer-0.19.3.tar.gz", hash = "sha256:8326acc3d056d7f7b8a37110c7d2aea41f67e83f6ae79cd3b5fbcca34c726406", size = 166087, upload-time = "2026-10-19T19:19:49.751Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/f0/ae7ca09223a81a1d890b2557186ea015f6e0502e9b8cb8e1813f1d8cfa4e/s3transfer-0.14.0-py3-none-any.whl", hash = "sha256:ea3b790c7077558ed1f02a3072fb3cb992bbbd253392f4b6e9e8976941c7d456", size = 85712, upload-time = "2025-09-09T19:23:30.041Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/a4/88f9e10498759121060b8050a1554753dfc04df39bbbcc7aad9ecc8d9440/s3transfer-0.19.3-py3-none-any.whl", hash = "sha256:24eb7535804306355e31c952a90022bf5b2f9d760f9a11062c7493a217c08553", size = 90252, upload-time = "2026-10-19T19:19:48.309Z" },
 ]
 
 [[package]]
@@ -12263,11 +12212,11 @@ wheels = [
 
 [[package]]
 name = "semver"
-version = "3.1.0"
+version = "3.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/92/f5/e1dfe8e1d91c54ce212fd93916eb01fd1c590f413be0a0978c39a97aa1bb/semver-3.1.0.tar.gz", hash = "sha256:14bc073439513d7773662a338f4db9829cf16c12b74b9568e2d2689975fbd7fc", size = 304162, upload-time = "2026-09-12T18:38:14.045Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/00/72/8b815ec1af19017aa9eacebb242715017d9950490a43319087af7758b19d/semver-3.2.0.tar.gz", hash = "sha256:adf2c822d2d8908a1dce0121da7da6511851fbd33080e61da8d2ba1e0677e8f3", size = 294641, upload-time = "2026-11-26T14:57:42.028Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/be/02/bce7a1d70e9d0f6ea8623c16386138c251b5855af6cd3a11433d3fba4e66/semver-3.1.0-py3-none-any.whl", hash = "sha256:6e4998f8b4762acdfea85f9bfd5b4032e0bb50038dc04bf82011b42d5d1145c5", size = 18783, upload-time = "2026-09-12T18:38:12.457Z" },
+    { url = "https://files.pythonhosted.org/packages/04/6b/3d136df12e661b573a66aa322b85361c13ddd6e37351dea4676612bb2a4e/semver-3.2.0-py3-none-any.whl", hash = "sha256:7a90434311f2d9914b1902490439d2c37b9477cd27958ff5f67021afa3e5db0b", size = 19834, upload-time = "2026-11-26T14:57:40.743Z" },
 ]
 
 [[package]]
@@ -12806,7 +12755,6 @@ source = { editable = "plugins/strands-harness-optimizer" }
 dependencies = [
     { name = "nemo-agent-optimization-plugin" },
     { name = "nemo-agents-plugin" },
-    { name = "nemo-helix" },
     { name = "nemo-helix-plugin" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -12818,7 +12766,6 @@ dependencies = [
 requires-dist = [
     { name = "nemo-agent-optimization-plugin", editable = "plugins/nemo-agent-optimization" },
     { name = "nemo-agents-plugin", editable = "plugins/nemo-agents" },
-    { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "pydantic", specifier = ">=2.12.0" },
     { name = "pyyaml", specifier = ">=6.0.2" },
@@ -13317,25 +13264,6 @@ wheels = [
 ]
 
 [[package]]
-name = "types-aioboto3"
-version = "15.5.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "botocore-stubs" },
-    { name = "types-aiobotocore" },
-    { name = "types-s3transfer" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/56/76/e162ea2ef8d414d4f36f28a6e0b6078ccef3f2f9d5f957859f303995c528/types_aioboto3-15.5.0.tar.gz", hash = "sha256:5769a1c3df7ca1abedf3656ddf0b970c9b0436d0f88cf4686040b55cd2a02925", size = 81059, upload-time = "2025-10-31T01:11:54.445Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/1d/e187fbe9771dffb5f0801e315ac23a6c383c14d1cbb90da6ca3ad1ea9b06/types_aioboto3-15.5.0-py3-none-any.whl", hash = "sha256:8aed7c9b6fe9b59e6ce74f7a6db7b8a9912a34c8f80ed639fac1fa59d6b20aa1", size = 42521, upload-time = "2025-10-31T01:11:47.832Z" },
-]
-
-[package.optional-dependencies]
-s3 = [
-    { name = "types-aiobotocore-s3" },
-]
-
-[[package]]
 name = "types-aiobotocore"
 version = "3.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -13347,13 +13275,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/25/0e/d8af0ba644968d6183e04e9ab9c3e1c6b5b10f25f5389ec825abf65c11c7/types_aiobotocore-3.9.0-py3-none-any.whl", hash = "sha256:614862ac387098964805325751f8ab3b74d52e3e6ec7f37b7585fd971fabe476", size = 54999, upload-time = "2026-08-02T03:05:22.581Z" },
 ]
 
+[package.optional-dependencies]
+s3 = [
+    { name = "types-aiobotocore-s3" },
+]
+
 [[package]]
 name = "types-aiobotocore-s3"
-version = "2.25.2"
+version = "3.9.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a7/c6/9bb91a44eed1114690edb15d8251f32392e355dfa0a5b8e1c190b4cf89a4/types_aiobotocore_s3-2.25.2.tar.gz", hash = "sha256:678aa425491af19bd6d011d59ecdbbb7ae7e95800efddcf4fd559ab72c94e194", size = 75955, upload-time = "2025-11-12T01:52:06.536Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/cd/5631df53041edf8322ad9c2a4a1e4c1ecd14b781010574f7cdf9ece72c95/types_aiobotocore_s3-3.9.2.tar.gz", hash = "sha256:10709325d2acc792ad9fa12d0fff93103d0685a36e4e08c1e8252ba80ca86570", size = 80064, upload-time = "2026-10-01T04:44:39.402Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b4/0a/d0d9faefd7caa8536eb97647c38c711e73ab83341a65119d08c2cb20957d/types_aiobotocore_s3-2.25.2-py3-none-any.whl", hash = "sha256:151301e84bb2f1cbf30f0d1ef791bb75c141cfbfe47b93fd317b7f1ba3eb35e4", size = 83626, upload-time = "2025-11-12T01:52:04.763Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/ee/b3d3d915902f55d2edb4c02f16f6e73ed16a8051207d027c99104af7bdcb/types_aiobotocore_s3-3.9.2-py3-none-any.whl", hash = "sha256:1f50994fb362aa6e466b48957742415c838f153657129edb444565091a0d73b3", size = 87965, upload-time = "2026-10-01T04:44:38.039Z" },
 ]
 
 [[package]]
@@ -13363,15 +13296,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/3e/59/44409a8fc06b444ab1a6f71dcb29d49a6e17e02424345eb51b051bebb345/types_awscrt-0.34.1.tar.gz", hash = "sha256:559aa04250f6a419a617dfb788f3e10903aaf74700ef23e521b64a411b83b803", size = 19062, upload-time = "2026-06-05T04:40:10.689Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e4/b1/214b12162b452ed6acd230065e6c587cde6b96871e3ce6d653f40888f8df/types_awscrt-0.34.1-py3-none-any.whl", hash = "sha256:20c752b6031544d8f694803c35174aee129f1be5ddf886ae46d22f7ffd9b7d75", size = 45688, upload-time = "2026-06-05T04:40:09.198Z" },
-]
-
-[[package]]
-name = "types-s3transfer"
-version = "0.16.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/fe/64/42689150509eb3e6e82b33ee3d89045de1592488842ddf23c56957786d05/types_s3transfer-0.16.0.tar.gz", hash = "sha256:b4636472024c5e2b62278c5b759661efeb52a81851cde5f092f24100b1ecb443", size = 13557, upload-time = "2025-12-08T08:13:09.928Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/98/27/e88220fe6274eccd3bdf95d9382918716d312f6f6cef6a46332d1ee2feff/types_s3transfer-0.16.0-py3-none-any.whl", hash = "sha256:1c0cd111ecf6e21437cb410f5cddb631bfb2263b77ad973e79b9c6d0cb24e0ef", size = 19247, upload-time = "2025-12-08T08:13:08.426Z" },
 ]
 
 [[package]]
@@ -13835,13 +13759,13 @@ wheels = [
 
 [[package]]
 name = "wandb"
-version = "0.31.0"
+version = "0.31.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "cwevals" },
     { name = "opentelemetry-api" },
-    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-exporter-otlp-proto-common" },
     { name = "opentelemetry-sdk" },
     { name = "packaging" },
     { name = "platformdirs" },
@@ -13852,13 +13776,13 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "xxhash" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/07/a5/8fc1c319f2db9be5a707c25a76ecba1b2b9450a44a05b295ff5aa379bbfa/wandb-0.31.0.tar.gz", hash = "sha256:dcdaa635576ff17b18a757b39fc22b0db3d1c6e01d5ce090fe80f6adc776028d", size = 40420416, upload-time = "2026-10-16T18:56:13.817Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/14/07/20b18fd0d9045373b9c4302cab690508b59345940f0ac58e045d858a253c/wandb-0.31.2.tar.gz", hash = "sha256:27b093559e0d46600df5f06416d4b2491ae35eae5f9a60bc5d8f8df1284a882a", size = 40820665, upload-time = "2026-11-21T01:10:09.274Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f2/62/ee7f6e5133b68a5b3e389ee9684079b018af56fc2a20200c03b66c1dc226/wandb-0.31.0-py3-none-macosx_13_0_arm64.whl", hash = "sha256:28389f1c932b5d3fc11293fd50c24f308c6a1e1dd952783b96d9703062302bb5", size = 18355517, upload-time = "2026-10-16T18:55:55.879Z" },
-    { url = "https://files.pythonhosted.org/packages/e3/c8/aa5e7ab3d947928d8a41e676d519e3fd37e7bf467ae72261fcb0823199db/wandb-0.31.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:0cbd8986ca56115897defcfd8ad8def1a871b99d1e8bde4f106633dc9969b7a3", size = 18532675, upload-time = "2026-10-16T18:56:00.827Z" },
-    { url = "https://files.pythonhosted.org/packages/2a/07/5594faeaea9440be2ea01cee692573416b3997879df67f0e940bfbfc2d26/wandb-0.31.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:009bcf370598d5e7a3d3bb66e33510f78c17fcc0505f8aa7ecf51dbc4378f979", size = 20337507, upload-time = "2026-10-16T18:56:02.937Z" },
-    { url = "https://files.pythonhosted.org/packages/58/06/680fce9a6857a1376cab5fecf357409c27ae4a98908e3936a256487eaa39/wandb-0.31.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:cb20ed655fb6e301b27f9974ae639176ec3a0e81aa9135d107491d618206ad5f", size = 18637167, upload-time = "2026-10-16T18:56:05.129Z" },
-    { url = "https://files.pythonhosted.org/packages/b6/0a/278fdc0edd079d01d52f4bb7cf9620ca6ec86c5b80d22fb41a8421d6bc05/wandb-0.31.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:df16a46cd6468e6580783b02560c79991c181f63a4691949020fff1b4ac87072", size = 20520389, upload-time = "2026-10-16T18:56:07.402Z" },
+    { url = "https://files.pythonhosted.org/packages/62/1f/f45fc807353ab88894b0bc5f6b9f06e6136a9e7624945ca7ea2024f6dc7f/wandb-0.31.2-py3-none-macosx_13_0_arm64.whl", hash = "sha256:8e4afd2684847f747a3b4b745191659d5bd9fa0ba478cde9f45e165cb1e3dcdf", size = 18869486, upload-time = "2026-11-21T01:09:45.003Z" },
+    { url = "https://files.pythonhosted.org/packages/32/3e/737202c4143fe2bb4de6b53dd7775c7a1b8415fb4f3358d0c4075777debb/wandb-0.31.2-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:809f513214589958fddc3e86b98694009ff1222f16445c6b1509aa10ef84931c", size = 19007073, upload-time = "2026-11-21T01:09:51.176Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/de/3e273dd52abdcdf6f3f42587624c3af4a5aa5874a4ad7484b33ef51eefdf/wandb-0.31.2-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:d47d0c5ebcb5f91e4acb5e1546a8f553fa9e5590629c2fe24e666b98dc5ca3fb", size = 20852411, upload-time = "2026-11-21T01:09:53.949Z" },
+    { url = "https://files.pythonhosted.org/packages/86/3e/b64dd7430511eea8d8f4550d57171c861dd4a0e9452fed26417d0cd32efe/wandb-0.31.2-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:0a0227581a6f412430ce2b70d4932259f1423fa5034ca4a6789a8904a1142ab4", size = 19111796, upload-time = "2026-11-21T01:09:57.325Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/bb/02b0b2e6d69829c12dbc58dcabc89e525f88cc7936cdcee8ae89c76ca3fb/wandb-0.31.2-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:ba2bc69e062c1b4d7898cd8ff7b579bf261d2895ebced84e95467958dab1c122", size = 21029315, upload-time = "2026-11-21T01:10:00.091Z" },
 ]
 
 [[package]]
