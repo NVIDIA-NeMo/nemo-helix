@@ -44,8 +44,9 @@ export type DownloadFilesetFile = (
   signal?: AbortSignal
 ) => Promise<Blob>;
 
-export const getFilesetFileContentQueryKey = (workspace: string, name: string, path?: string) =>
-  path ? ['fileset-content', workspace, name, path] : ['fileset-content', workspace, name];
+// Mirrors Studio's `getDatasetFileContentQueryKey`, so its content invalidations reach previews.
+export const getFilesetFileContentQueryKey = (workspace: string, name: string, path: string) =>
+  ['fileset-content', workspace, name, path] as const;
 
 // Mirror the SDK keys so Studio's invalidations reach these queries, without bundling the SDK
 // fetch client into the plugin surface.

@@ -8,14 +8,30 @@ export interface RowEstimate {
   isEstimate: boolean;
 }
 
+function countLines(text: string): number {
+  return text.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
+}
+
+/** Records in a whole `.json` file: an array's length, or its lines when it holds JSON lines. */
+function rowsInJson(text: string): number {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (Array.isArray(parsed)) {
+      return parsed.length;
+    }
+    return 1;
+  } catch {
+    return countLines(text);
+  }
+}
+
 function rowsInText(text: string, path: string): number | undefined {
-  const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
   const name = path.toLowerCase();
-  if (name.endsWith('.jsonl') || name.endsWith('.json')) {
-    return lines;
+  if (name.endsWith('.jsonl')) {
+    return countLines(text);
   }
   if (name.endsWith('.csv')) {
-    return Math.max(lines - 1, 0);
+    return Math.max(countLines(text) - 1, 0);
   }
   return undefined;
 }
@@ -32,12 +48,19 @@ export function estimateFileRows(
   if (preview.totalRows !== undefined) {
     return { count: preview.totalRows, isEstimate: false };
   }
+  const bytesRead = new TextEncoder().encode(preview.text).length;
+  const whole = bytesRead === 0 || bytesRead >= size;
+  if (path.toLowerCase().endsWith('.json')) {
+    if (!whole) {
+      return undefined;
+    }
+    return { count: rowsInJson(preview.text), isEstimate: false };
+  }
   const rows = rowsInText(preview.text, path);
   if (rows === undefined) {
     return undefined;
   }
-  const bytesRead = new TextEncoder().encode(preview.text).length;
-  if (bytesRead === 0 || bytesRead >= size) {
+  if (whole) {
     return { count: rows, isEstimate: false };
   }
   return { count: Math.round((rows * size) / bytesRead), isEstimate: true };

@@ -3,7 +3,6 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import {
-  getFilesetFileContentQueryKey,
   getFilesetFilesQueryKey,
   type UploadFilesetFile,
 } from '@nemo/common/src/api/filesets/filesetPages';
@@ -96,9 +95,6 @@ export const FilesetFileUpload: FC<FilesetFileUploadProps> = ({
         item.file.slice(0, item.file.size, 'application/octet-stream'),
         controller.signal
       );
-      void queryClient.invalidateQueries({
-        queryKey: getFilesetFileContentQueryKey(workspace, filesetName, uploaded.path),
-      });
       await queryClient.invalidateQueries({
         queryKey: getFilesetFilesQueryKey(workspace, filesetName),
       });

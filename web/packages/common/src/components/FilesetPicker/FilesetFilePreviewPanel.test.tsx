@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { DownloadFilesetFile } from '@nemo/common/src/api/filesets/filesetPages';
-import { FilesetFilePreview } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreview';
-import { FilesetFilePreviewCore } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewCore';
+import { FilesetFilePreviewPanel } from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewPanel';
+import { loadStudioFilePreview } from '@nemo/common/src/components/FilesetPicker/loadStudioFilePreview';
 import {
   capPreviewText,
+  loadPreviewFromDownload,
   PARQUET_PREVIEW_MAX_ROWS,
   readFilePreview,
 } from '@nemo/common/src/components/FilesetPicker/readFilePreview';
@@ -13,9 +14,8 @@ import { FILE_PREVIEW_MAX_BYTES, fetchFileContent } from '@nemo/common/src/utils
 import { parquetRowCount, readParquetObjects } from '@nemo/common/src/utils/parseRecords';
 import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
 
 vi.mock('@nemo/common/src/utils/parseRecords', () => ({
   readParquetObjects: vi.fn(),
@@ -30,33 +30,27 @@ vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
   filesDownloadFile: vi.fn(),
 }));
 
-const renderWithQueryClient = (ui: ReactNode) => {
-  render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
-      {ui}
-    </QueryClientProvider>
-  );
-};
-
 const renderPreview = (
   filePath: string | null,
   downloadFile: DownloadFilesetFile,
   onClose = vi.fn()
 ) => {
-  renderWithQueryClient(
-    <FilesetFilePreviewCore
-      workspace="default"
-      filesetName="chat"
-      filePath={filePath}
-      onClose={onClose}
-      downloadFile={downloadFile}
-    />
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <FilesetFilePreviewPanel
+        workspace="default"
+        filesetName="chat"
+        filePath={filePath}
+        onClose={onClose}
+        loadContent={loadPreviewFromDownload(downloadFile)}
+      />
+    </QueryClientProvider>
   );
 };
 
-describe('FilesetFilePreviewCore', () => {
+describe('FilesetFilePreviewPanel', () => {
   it('stays closed without a file', () => {
     const downloadFile = vi.fn<DownloadFilesetFile>();
     renderPreview(null, downloadFile);
@@ -146,15 +140,6 @@ describe('readFilePreview', () => {
     });
   });
 
-  it('caps text with capPreviewText the same way', () => {
-    const line = `${'x'.repeat(99)}\n`;
-
-    expect(capPreviewText(line)).toBe(line);
-    expect(capPreviewText(line.repeat(FILE_PREVIEW_MAX_BYTES / 100 + 10))).toBe(
-      line.repeat(Math.floor(FILE_PREVIEW_MAX_BYTES / 100))
-    );
-  });
-
   it('caps text by UTF-8 bytes, not characters', () => {
     const line = `${'é'.repeat(99)}\n`;
     const text = line.repeat(FILE_PREVIEW_MAX_BYTES / 100);
@@ -171,62 +156,57 @@ describe('readFilePreview', () => {
     );
   });
 
+  it('keeps the cap when invalid UTF-8 grows on decoding', async () => {
+    const preview = await readFilePreview(
+      new Blob([new Uint8Array(FILE_PREVIEW_MAX_BYTES).fill(0xff)]),
+      'one-line.txt'
+    );
+
+    expect(new TextEncoder().encode(preview?.text).length).toBeLessThanOrEqual(
+      FILE_PREVIEW_MAX_BYTES
+    );
+  });
+
   it('returns null for binary content behind a text extension', async () => {
     expect(await readFilePreview(new Blob(['GGUF\0\0\0']), 'model.gguf')).toBeNull();
   });
 });
 
-describe('FilesetFilePreview', () => {
+describe('loadStudioFilePreview', () => {
+  const signal = new AbortController().signal;
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  const renderStudioPreview = (filePath: string) => {
-    renderWithQueryClient(
-      <FilesetFilePreview
-        workspace="default"
-        filesetName="chat"
-        filePath={filePath}
-        onClose={vi.fn()}
-      />
-    );
-  };
+  it('loads text through the shared file loader', async () => {
+    vi.mocked(fetchFileContent).mockResolvedValue('hello\n');
 
-  it('loads text files through the shared file loader', async () => {
-    vi.mocked(fetchFileContent).mockReturnValue(new Promise(() => {}));
-    renderStudioPreview('notes.txt');
-
-    await waitFor(() =>
-      expect(fetchFileContent).toHaveBeenCalledWith({
-        workspace: 'default',
-        name: 'chat',
-        path: 'notes.txt',
-      })
-    );
+    expect(await loadStudioFilePreview('default', 'chat', 'notes.txt', signal)).toEqual({
+      text: 'hello\n',
+    });
+    expect(fetchFileContent).toHaveBeenCalledWith({
+      workspace: 'default',
+      name: 'chat',
+      path: 'notes.txt',
+    });
     expect(filesDownloadFile).not.toHaveBeenCalled();
   });
 
   it('downloads parquet whole for its row count', async () => {
-    vi.mocked(filesDownloadFile).mockReturnValue(new Promise(() => {}));
-    renderStudioPreview('train.parquet');
+    vi.mocked(filesDownloadFile).mockResolvedValue(new Blob(['PAR1']));
+    vi.mocked(readParquetObjects).mockResolvedValue([]);
+    vi.mocked(parquetRowCount).mockResolvedValue(0);
 
-    await waitFor(() =>
-      expect(filesDownloadFile).toHaveBeenCalledWith(
-        'default',
-        'chat',
-        'train.parquet',
-        expect.any(AbortSignal)
-      )
-    );
+    await loadStudioFilePreview('default', 'chat', 'train.parquet', signal);
+
+    expect(filesDownloadFile).toHaveBeenCalledWith('default', 'chat', 'train.parquet', signal);
     expect(fetchFileContent).not.toHaveBeenCalled();
   });
 
-  it('shows the binary message when the content is binary', async () => {
+  it('returns null for binary content', async () => {
     vi.mocked(fetchFileContent).mockResolvedValue('GGUF\0\0');
-    renderStudioPreview('model.gguf');
 
-    expect(
-      await screen.findByText("Preview isn't available for binary files.")
-    ).toBeInTheDocument();
+    expect(await loadStudioFilePreview('default', 'chat', 'model.gguf', signal)).toBeNull();
   });
 });

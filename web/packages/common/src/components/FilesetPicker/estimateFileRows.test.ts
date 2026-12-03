@@ -37,6 +37,27 @@ describe('estimateFileRows', () => {
     });
   });
 
+  it('counts the records of a JSON array, not its lines', () => {
+    const text = '[\n  {"a": 1},\n  {"a": 2}\n]\n';
+
+    expect(estimateFileRows({ text }, 'train.json', sizeOf(text))).toEqual({
+      count: 2,
+      isEstimate: false,
+    });
+  });
+
+  it('counts the lines of a .json file holding JSON lines', () => {
+    const text = '{"a":1}\n{"a":2}\n{"a":3}\n';
+
+    expect(estimateFileRows({ text }, 'train.json', sizeOf(text))?.count).toBe(3);
+  });
+
+  it('has no count for a partly read .json file', () => {
+    const text = '[{"a": 1},\n';
+
+    expect(estimateFileRows({ text }, 'train.json', sizeOf(text) * 10)).toBeUndefined();
+  });
+
   it('has no count for formats without rows', () => {
     expect(estimateFileRows({ text: '# Notes\n' }, 'README.md', 8)).toBeUndefined();
   });

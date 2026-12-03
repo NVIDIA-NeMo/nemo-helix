@@ -10,7 +10,7 @@ import type {
   AssignFilesetFiles,
   FilesetFileSection,
 } from '@nemo/common/src/components/FilesetPicker/types';
-import { partitionDatasetFiles } from '@nemo/common/src/utils/customizerDatasetFiles';
+import { ToastProvider } from '@nemo/common/src/providers/toast/ToastProvider';
 import { parquetRowCount, readParquetObjects } from '@nemo/common/src/utils/parseRecords';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -28,6 +28,11 @@ const SECTIONS: FilesetFileSection[] = [
   { id: 'validation', label: 'Validation data', required: false, showSampleCount: true },
 ];
 
+const assignByName: AssignFilesetFiles = (files) => ({
+  training: files.filter((file) => file.path.startsWith('train')),
+  validation: files.filter((file) => file.path.startsWith('validation')),
+});
+
 const CONTENT: Record<string, string> = {
   'train.jsonl': '{"a":1}\n{"a":2}\n{"a":3}\n',
   'validation.jsonl': '{"a":1}\n',
@@ -42,7 +47,7 @@ const listed = (path: string, size = new Blob([CONTENT[path] ?? '']).size): File
 
 const renderSummary = ({
   files,
-  assignFiles = partitionDatasetFiles,
+  assignFiles = assignByName,
   sections = SECTIONS,
   listFilesetFiles = vi.fn<ListFilesetFiles>().mockResolvedValue({ data: files }),
   downloadFile = vi
@@ -67,7 +72,8 @@ const renderSummary = ({
         listFilesetFiles={listFilesetFiles}
         downloadFile={downloadFile}
       />
-    </QueryClientProvider>
+    </QueryClientProvider>,
+    { wrapper: ToastProvider }
   );
   return { downloadFile };
 };
@@ -75,6 +81,32 @@ const renderSummary = ({
 describe('FilesetFileSummaryCore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('closes the preview when the fileset changes', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const summary = (filesetName: string) => (
+      <QueryClientProvider client={queryClient}>
+        <FilesetFileSummaryCore
+          workspace="default"
+          filesetName={filesetName}
+          sections={SECTIONS}
+          assignFiles={assignByName}
+          listFilesetFiles={vi
+            .fn<ListFilesetFiles>()
+            .mockResolvedValue({ data: [listed('train.jsonl')] })}
+          downloadFile={vi.fn<DownloadFilesetFile>().mockResolvedValue(new Blob(['{}\n']))}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(summary('chat'), { wrapper: ToastProvider });
+    await userEvent.click(await screen.findByRole('button', { name: 'Preview train.jsonl' }));
+    expect(screen.getByText('default/chat/train.jsonl')).toBeInTheDocument();
+
+    rerender(summary('other'));
+
+    await screen.findByRole('list', { name: 'Training data files in other' });
+    expect(screen.queryByText(/default\/(chat|other)\/train\.jsonl/)).not.toBeInTheDocument();
   });
 
   it('lists the files assigned to each section with their sample counts', async () => {

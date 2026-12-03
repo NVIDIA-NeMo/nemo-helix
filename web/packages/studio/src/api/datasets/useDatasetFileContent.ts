@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getFilesetFileContentQueryKey } from '@nemo/common/src/api/filesets/filesetPages';
 import { fetchFileContent, type FetchFileContentParams } from '@nemo/common/src/utils/fileContent';
 import type { EntityIdentifier } from '@studio/api/common/types';
+import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
 import {
   queryOptions,
   useQuery,
@@ -27,7 +27,7 @@ export const datasetFileContentQueryOptions = ({
   queryOptions<string, Error>({
     staleTime: Infinity, // We should prevent refetching full files (costly) unless directly invalidated
     queryKey: [
-      ...getFilesetFileContentQueryKey(workspace!, name, path),
+      ...getDatasetFileContentQueryKey(workspace!, name, path),
       ...(range ? range.map((bound) => String(bound)) : []),
       ...(fullContent ? ['full'] : []),
     ],

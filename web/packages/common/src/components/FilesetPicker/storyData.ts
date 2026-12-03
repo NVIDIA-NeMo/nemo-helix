@@ -43,8 +43,6 @@ export const STORY_FILESETS: FilesetOutput[] = [
   storyFileset('sft-chat-v3', 'dataset', 'local'),
   storyFileset('sft-chat-v2', 'dataset', 'local'),
   storyFileset('support-transcripts-raw', 'dataset', 's3'),
-  storyFileset('sft-unnamed-files', 'dataset', 'local'),
-  storyFileset('sft-retrieval-export', 'dataset', 'local'),
   storyFileset('nemotron-personas', 'dataset', 'huggingface'),
   storyFileset('ngc-eval-suite', 'dataset', 'ngc'),
   storyFileset('grpo-reward-env', 'environment', 'local'),
@@ -81,19 +79,6 @@ export const STORY_FILE_CONTENT: Record<string, string> = {
     chatLine('Can I pause my subscription?', 'Yes. Open Billing and choose Pause.'),
     chatLine('How do I add a teammate?', 'Go to Team and select Invite.')
   ),
-  // Larger than the preview, so its sample count is estimated from the start of the file.
-  'conversations.jsonl': chatLines(
-    ...Array.from({ length: 5_000 }, (_, index) =>
-      chatLine(`Ticket ${index}: where is my order?`, 'It ships within two business days.')
-    )
-  ),
-  'notes.jsonl': chatLines(chatLine('Is there a mobile app?', 'Yes, for iOS and Android.')),
-  'training.jsonl': chatLines(
-    chatLine('What is the refund window?', 'Thirty days from delivery.'),
-    chatLine('Do you ship abroad?', 'Yes, to most countries.')
-  ),
-  'train.json': JSON.stringify([chatLine('Legacy row', 'Kept beside training.jsonl.')]),
-  'dev/qa.jsonl': chatLines(chatLine('Can I change my plan?', 'Yes, under Billing.')),
 };
 
 const contentFile = (path: string): FilesetFileOutput =>
@@ -108,16 +93,6 @@ export const STORY_FILES: Record<string, FilesetFileOutput[]> = {
   ],
   'sft-chat-v2': [contentFile('train.jsonl'), contentFile('validation.jsonl')],
   'support-transcripts-raw': [],
-  'sft-unnamed-files': [
-    contentFile('conversations.jsonl'),
-    contentFile('notes.jsonl'),
-    file('README.md', 812),
-  ],
-  'sft-retrieval-export': [
-    contentFile('training.jsonl'),
-    contentFile('train.json'),
-    contentFile('dev/qa.jsonl'),
-  ],
 };
 
 export const listFilesetsHandler = (filesets: FilesetOutput[]) =>

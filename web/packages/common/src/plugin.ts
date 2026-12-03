@@ -69,11 +69,6 @@ export {
   FilesetFileSummaryCore as FilesetFileSummary,
   type FilesetFileSummaryCoreProps as FilesetFileSummaryProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFileSummaryCore';
-// Pass `host.sdk.platform.filesDownloadFile`.
-export {
-  FilesetFilePreviewCore as FilesetFilePreview,
-  type FilesetFilePreviewCoreProps as FilesetFilePreviewProps,
-} from '@nemo/common/src/components/FilesetPicker/FilesetFilePreviewCore';
 export type {
   AssignFilesetFiles,
   FilesetFileSection,

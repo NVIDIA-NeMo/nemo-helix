@@ -12,9 +12,11 @@ import {
   STORY_FILES,
   STORY_FILESETS,
 } from '@nemo/common/src/components/FilesetPicker/storyData';
-import type { FilesetFileSection } from '@nemo/common/src/components/FilesetPicker/types';
+import type {
+  AssignFilesetFiles,
+  FilesetFileSection,
+} from '@nemo/common/src/components/FilesetPicker/types';
 import { ToastProvider } from '@nemo/common/src/providers/toast/ToastProvider';
-import { partitionDatasetFiles } from '@nemo/common/src/utils/customizerDatasetFiles';
 import { Panel, Stack } from '@nvidia/foundations-react-core';
 import type { Meta, StoryObj } from '@storybook/react';
 import { type ReactElement, useState } from 'react';
@@ -29,6 +31,11 @@ const FINE_TUNING_SECTIONS: FilesetFileSection[] = [
     emptyMessage: 'None found. Customizer holds out 10% of the training rows.',
   },
 ];
+
+const assignFineTuningFiles: AssignFilesetFiles = (files) => ({
+  training: files.filter((file) => file.path.startsWith('train')),
+  validation: files.filter((file) => file.path.startsWith('validation')),
+});
 
 interface HarnessProps {
   initialFilesetRef: string | null;
@@ -53,7 +60,7 @@ function Harness({ initialFilesetRef }: HarnessProps): ReactElement {
             workspace="default"
             filesetName={filesetName}
             sections={FINE_TUNING_SECTIONS}
-            assignFiles={partitionDatasetFiles}
+            assignFiles={assignFineTuningFiles}
           />
         ) : null}
       </Stack>
@@ -87,24 +94,12 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Root files named for each split. */
 export const FileSummary: Story = {
   args: { initialFilesetRef: 'default/sft-chat-v2' },
 };
 
-/** A `train/` folder; files outside the splits are left out. */
-export const FileSummaryFromFolders: Story = {
+export const FileSummaryWithoutValidation: Story = {
   args: { initialFilesetRef: 'default/sft-chat-v3' },
-};
-
-/** No file named for a split, so every root `.jsonl` is training data, with an estimated count. */
-export const FileSummaryFromUnnamedFiles: Story = {
-  args: { initialFilesetRef: 'default/sft-unnamed-files' },
-};
-
-/** `train.json` beside `training.jsonl` is dropped; `dev/` holds validation data. */
-export const FileSummaryPreferringJsonl: Story = {
-  args: { initialFilesetRef: 'default/sft-retrieval-export' },
 };
 
 export const FileSummaryWithMissingFiles: Story = {

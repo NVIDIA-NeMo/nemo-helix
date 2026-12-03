@@ -25,6 +25,12 @@ export interface FilesetFileSummaryViewProps {
   loadContent: LoadFilePreview;
 }
 
+interface PreviewSelection {
+  workspace: string;
+  filesetName: string;
+  path: string;
+}
+
 const rowClassName = 'flex min-h-10 items-center px-3 text-secondary';
 
 function sectionHeading(section: FilesetFileSection): string {
@@ -52,7 +58,11 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   listFilesetFiles,
   loadContent,
 }) => {
-  const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  let previewPath: string | null = null;
+  if (preview?.workspace === workspace && preview.filesetName === filesetName) {
+    previewPath = preview.path;
+  }
   const listing = useQuery({
     queryKey: getFilesetFilesQueryKey(workspace, filesetName),
     queryFn: ({ signal }) => listFilesetFiles(workspace, filesetName, undefined, signal),
@@ -106,7 +116,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
                       file={file}
                       showSampleCount={section.showSampleCount ?? false}
                       loadContent={loadContent}
-                      onPreview={setPreviewPath}
+                      onPreview={(path) => setPreview({ workspace, filesetName, path })}
                     />
                   ))}
                 </ul>
@@ -119,7 +129,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
         workspace={workspace}
         filesetName={filesetName}
         filePath={previewPath}
-        onClose={() => setPreviewPath(null)}
+        onClose={() => setPreview(null)}
         loadContent={loadContent}
       />
     </>
