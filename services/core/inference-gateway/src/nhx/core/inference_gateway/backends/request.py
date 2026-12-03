@@ -6,6 +6,7 @@
 from dataclasses import dataclass
 
 from multidict import CIMultiDict
+from nemo_helix_plugin.models.backends import ModelProviderBackendType
 
 
 @dataclass
@@ -16,4 +17,6 @@ class NextRequestInfo:
     body: bytes | None
     headers: CIMultiDict[str]
     method: str
-    query_params: dict[str, str]
+    query_params: dict[str, str] | list[tuple[str, str]]
+    signed: bool = False
+    backend_type: ModelProviderBackendType = ModelProviderBackendType.GENERIC_HTTP
