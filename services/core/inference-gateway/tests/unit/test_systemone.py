@@ -130,8 +130,8 @@ def _model_cache() -> ModelCache:
                 workspace=WORKSPACE,
                 name="nvidia-inference",
                 host_url="http://hub.local/v1",
-                created_at=datetime.now(),
-                updated_at=datetime.now(),
+                created_at=datetime(2026, 1, 1),
+                updated_at=datetime(2026, 1, 1),
                 served_models=[
                     ServedModelMapping(model_entity_id=ENTITY_ID, served_model_name="nvidia/nvidia/nemotron-decide")
                 ],
@@ -157,6 +157,7 @@ def _request() -> Request:
     request.method = "POST"
     request.headers = {"content-type": "application/json"}
     request.query_params = {}
+    request.scope = {"query_string": b""}
     return request
 
 

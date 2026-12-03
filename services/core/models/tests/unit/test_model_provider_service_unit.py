@@ -1337,3 +1337,54 @@ async def test_http_to_aws_does_not_inherit_router_flag_or_mutate_before_authori
         )
     assert entity.host_url == "https://example.com" and entity.calls_back_as_caller
     assert entity.backend_type == "generic_http"
+
+
+@pytest.mark.parametrize("backend_type", ["generic_http", "aws_bedrock_runtime", "aws_bedrock_mantle"])
+@pytest.mark.parametrize("put_create", [False, True])
+async def test_request_path_rules_crud_replacement_roundtrip(mock_entity_client, backend_type, put_create):
+    """Rules survive canonical storage and read projections; PUT omission resets, not merges."""
+    connection = {"host_url": "https://example.com"} if backend_type == "generic_http" else {"region": "us-west-2"}
+    rules = {"default_prefix": "/v1", "model_prefix_overrides": [{"model_pattern": "family-*", "prefix": "/custom/v1"}]}
+    values = {"backend_type": backend_type, "backend_config": connection, "request_path_rewrite_rules": rules}
+    mock_entity_client.get.side_effect = EntityNotFoundError("missing")
+    mock_entity_client.create.side_effect = lambda value: create_provider_entity(**value.model_dump())
+    mock_entity_client.update.side_effect = lambda value: value
+    service = ModelProviderService(mock_entity_client)
+    if put_create:
+        created = await service.upsert_model_provider(
+            "default", "provider", UpsertModelProviderRequest.model_validate(values)
+        )
+    else:
+        created = await service.create_model_provider(
+            CreateModelProviderRequest.model_validate({"name": "provider", **values}), "default"
+        )
+    assert created.request_path_rewrite_rules is not None
+    assert created.request_path_rewrite_rules.model_dump() == rules
+    saved = mock_entity_client.create.call_args.args[0]
+    assert saved.model_dump()["request_path_rewrite_rules"] == rules
+    entity = create_provider_entity(**saved.model_dump())
+    mock_entity_client.get.side_effect = None
+    mock_entity_client.get.return_value = entity
+    read = await service.get_model_provider(GetModelProviderRequest(workspace="default", name="provider"))
+    assert read is not None
+    assert read.request_path_rewrite_rules == created.request_path_rewrite_rules
+    for replacement in ({"default_prefix": "/repaired"}, {}, None):
+        updated = await service.upsert_model_provider(
+            "default",
+            "provider",
+            UpsertModelProviderRequest.model_validate({**values, "request_path_rewrite_rules": replacement}),
+        )
+        assert updated.request_path_rewrite_rules == entity.request_path_rewrite_rules
+        if replacement is None:
+            assert updated.request_path_rewrite_rules is None
+        else:
+            assert updated.request_path_rewrite_rules is not None
+            assert updated.request_path_rewrite_rules.default_prefix == replacement.get("default_prefix", "")
+            assert updated.request_path_rewrite_rules.model_prefix_overrides == []
+    await service.upsert_model_provider("default", "provider", UpsertModelProviderRequest.model_validate(values))
+    omitted = await service.upsert_model_provider(
+        "default",
+        "provider",
+        UpsertModelProviderRequest.model_validate({"backend_type": backend_type, "backend_config": connection}),
+    )
+    assert omitted.request_path_rewrite_rules is None

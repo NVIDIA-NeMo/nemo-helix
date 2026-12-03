@@ -367,7 +367,9 @@ async def proxy_request(
     try:
         response = await http_client.request(
             next_request_info.method,
-            url=URL(next_request_info.url, encoded=True) if next_request_info.signed else next_request_info.url,
+            url=URL(next_request_info.url, encoded=True)
+            if next_request_info.signed or next_request_info.preserve_encoding
+            else next_request_info.url,
             headers=next_request_info.headers,
             params=next_request_info.query_params,
             data=next_request_info.body,
@@ -563,7 +565,9 @@ async def fetch_proxy_response(
     try:
         response = await http_client.request(
             next_request_info.method,
-            url=URL(next_request_info.url, encoded=True) if next_request_info.signed else next_request_info.url,
+            url=URL(next_request_info.url, encoded=True)
+            if next_request_info.signed or next_request_info.preserve_encoding
+            else next_request_info.url,
             headers=next_request_info.headers,
             params=next_request_info.query_params,
             data=next_request_info.body,

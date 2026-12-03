@@ -6,13 +6,22 @@
 from enum import StrEnum
 from typing import Any
 
+from nemo_helix_plugin.models.request_path_rewrite import RequestPathRewriteRules
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, TypeAdapter, ValidationInfo, field_validator
 
 
 def _connection_schema(schema: dict[str, Any], *, write: bool = False, create: bool = False) -> None:
     """Keep explicit nulls in the published schema and describe write alternatives."""
     properties = schema.get("properties", {})
-    for name in ("host_url", "api_key_secret_name", "auth_header_format", "backend_config", "region", "endpoint_url"):
+    for name in (
+        "host_url",
+        "api_key_secret_name",
+        "auth_header_format",
+        "backend_config",
+        "region",
+        "endpoint_url",
+        "request_path_rewrite_rules",
+    ):
         field = properties.get(name, {})
         # AWS config shapes overlap; discriminate them below, not with an exclusive union.
         # The platform strips nullable anyOf branches, so keep null in a disjoint oneOf.
@@ -207,6 +216,15 @@ class ModelProviderConnection(BaseModel):
     backend_config: ModelProviderBackendConfig | None = Field(
         default=None,
         description="Canonical backend connection settings. Reads also expose legacy HTTP mirrors; creates accept only one representation.",
+    )
+    request_path_rewrite_rules: RequestPathRewriteRules | None = Field(
+        default=None,
+        description=(
+            "Inference path prefixes. Omitted/null preserves legacy HTTP joining or uses AWS defaults; "
+            "a supplied object replaces all defaults. Merge selected prefix with incoming path, then host path, "
+            "using maximal case-sensitive whole-segment boundary overlap, otherwise concatenate. "
+            "Deployment paths are preserved; discovery is unaffected. No API translation."
+        ),
     )
     host_url: str | None = Field(default=None, description="Legacy upstream endpoint URL.", max_length=2048)
     api_key_secret_name: str | None = Field(default=None, max_length=255)

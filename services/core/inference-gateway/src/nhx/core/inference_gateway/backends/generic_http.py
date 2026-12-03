@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request
 from fastapi import status as http_status
@@ -55,11 +56,13 @@ def render_auth_header(secret_value: str, auth_header_format: str | None) -> tup
 
 def normalize_proxy_url(host_url: str, trailing_uri: str) -> str:
     """Join the provider URL and request path, removing an overlapping /v1 boundary."""
-    host_url = host_url.rstrip("/")
+    endpoint = urlsplit(host_url)
+    host_path = endpoint.path.rstrip("/")
     trailing_uri = trailing_uri.lstrip("/")
-    if host_url.endswith("/v1") and trailing_uri.startswith("v1/"):
+    if host_path.endswith("/v1") and trailing_uri.startswith("v1/"):
         trailing_uri = trailing_uri[3:]
-    return f"{host_url}/{trailing_uri}"
+    # Join only the path: endpoint query parameters belong after the completed path.
+    return urlunsplit(endpoint._replace(path=f"{host_path}/{trailing_uri}"))
 
 
 async def build_next_request(

@@ -46,8 +46,8 @@ def test_provider_proxy_without_discovered_models(
     assert response.status_code == 200
     mock_proxy_client.request.assert_called_once()
     upstream = mock_proxy_client.request.call_args.kwargs
-    assert upstream["url"] == "https://upstream.example/custom/v1/chat/completions"
-    assert upstream["params"] == {"trace": "yes"}
+    assert str(upstream["url"]) == "https://upstream.example/custom/v1/chat/completions?trace=yes"
+    assert upstream["params"] == {}
     assert json.loads(upstream["data"]) == payload
 
 
@@ -66,7 +66,7 @@ def test_nested_provider_connection_is_used_for_proxy(client: TestClient, mock_p
     )
     assert response.status_code == 200
     upstream = mock_proxy_client.request.call_args.kwargs
-    assert upstream["url"] == "https://nested.example/v1/chat/completions"
+    assert str(upstream["url"]) == "https://nested.example/v1/chat/completions"
     assert upstream["headers"]["X-Key"] == "resolved-secret"
     assert json.loads(upstream["data"])["model"] == "upstream/model"
 
@@ -200,7 +200,7 @@ def test_provider_proxy_keeps_connection_snapshot_during_fileset_resolution(
     )
     assert response.status_code == 200
     upstream = mock_proxy_client.request.call_args.kwargs
-    assert upstream["url"] == "https://old.example/v1/chat/completions"
+    assert str(upstream["url"]) == "https://old.example/v1/chat/completions"
     assert upstream["headers"]["X-Old"] == "old-secret"
     assert upstream["headers"]["X-Config"] == "old"
     assert "X-New" not in upstream["headers"]
