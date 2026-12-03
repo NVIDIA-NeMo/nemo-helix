@@ -98,6 +98,30 @@ def test_published_mantle_schema_uses_sibling_discriminator_not_overlapping_conf
 
 
 @pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize(
+    "rules,valid",
+    [
+        (None, True),
+        ({}, True),
+        ({"default_prefix": "/v1"}, True),
+        ({"model_prefix_overrides": [{"model_pattern": "family-*", "prefix": "/custom"}]}, True),
+        ({"model_prefix_overrides": [{"model_pattern": 12, "prefix": "/custom"}]}, False),
+        ({"model_prefix_overrides": "*"}, False),
+        ({"unknown": "field"}, False),
+    ],
+)
+def test_request_path_rules_published_schema(request_type, rules, valid):
+    schema = request_type.model_json_schema()
+    _walk_spec(schema, _anyof_null_visitor)
+    assert (
+        Draft202012Validator(schema).is_valid(
+            {"name": "provider", "host_url": "https://example.com", "request_path_rewrite_rules": rules}
+        )
+        is valid
+    )
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
 @pytest.mark.parametrize("backend_type", ["generic_http", "aws_bedrock_runtime", "aws_bedrock_mantle"])
 @pytest.mark.parametrize("calls_back_as_caller", [False, True])
 def test_composed_write_schema_keeps_backend_caller_delegation_constraints(

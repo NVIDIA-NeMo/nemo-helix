@@ -14514,7 +14514,17 @@ components:
           - type: 'null'
           title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
+            HTTP mirrors. POST accepts one representation; PUT accepts both only when
+            they agree.
+        request_path_rewrite_rules:
+          oneOf:
+          - $ref: '#/components/schemas/RequestPathRewriteRules'
+          - type: 'null'
+          description: Inference path prefixes. Omitted/null preserves legacy HTTP
+            joining or uses AWS defaults; a supplied object replaces all defaults.
+            Merge selected prefix with incoming path, then host path, using maximal
+            case-sensitive whole-segment boundary overlap, otherwise concatenate.
+            Deployment paths are preserved; discovery is unaffected. No API translation.
         host_url:
           oneOf:
           - type: string
@@ -21872,6 +21882,29 @@ components:
       title: ModelParameters
       description: Parameters for configuring how to interact with a model in a guardrails
         config.
+    ModelPrefixOverride:
+      properties:
+        model_pattern:
+          type: string
+          maxLength: 1024
+          minLength: 1
+          title: Model Pattern
+          description: Case-sensitive shell glob (*, ?, [seq], [!seq]) on upstream
+            model IDs, not Helix IDs. Exact IDs work too.
+        prefix:
+          type: string
+          maxLength: 2048
+          title: Prefix
+          description: Empty or absolute URI path prefix; no authority, query, fragment,
+            dot traversal or encoded separators.
+      additionalProperties: false
+      type: object
+      required:
+      - model_pattern
+      - prefix
+      title: ModelPrefixOverride
+      description: First matching case-sensitive glob on the final upstream body model
+        selects its prefix.
     ModelProvider:
       allOf:
       - if:
@@ -21923,7 +21956,17 @@ components:
           - type: 'null'
           title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
+            HTTP mirrors. POST accepts one representation; PUT accepts both only when
+            they agree.
+        request_path_rewrite_rules:
+          oneOf:
+          - $ref: '#/components/schemas/RequestPathRewriteRules'
+          - type: 'null'
+          description: Inference path prefixes. Omitted/null preserves legacy HTTP
+            joining or uses AWS defaults; a supplied object replaces all defaults.
+            Merge selected prefix with incoming path, then host path, using maximal
+            case-sensitive whole-segment boundary overlap, otherwise concatenate.
+            Deployment paths are preserved; discovery is unaffected. No API translation.
         host_url:
           oneOf:
           - type: string
@@ -23938,6 +23981,27 @@ components:
       title: RemoteHFClassifierConfig
       description: Configuration for a remote HuggingFace classifier (vLLM, KServe,
         FMS).
+    RequestPathRewriteRules:
+      properties:
+        default_prefix:
+          type: string
+          maxLength: 2048
+          title: Default Prefix
+          description: Empty or absolute URI path prefix; no authority, query, fragment,
+            dot traversal or encoded separators.
+          default: ''
+        model_prefix_overrides:
+          items:
+            $ref: '#/components/schemas/ModelPrefixOverride'
+          type: array
+          title: Model Prefix Overrides
+          description: Ordered overrides; first matching model_pattern replaces default_prefix.
+            Requests without a string model use default_prefix.
+      additionalProperties: false
+      type: object
+      title: RequestPathRewriteRules
+      description: Complete replacement of backend defaults. Prefixes never translate
+        API operations.
     RetrievalRails:
       properties:
         flows:
@@ -25951,7 +26015,17 @@ components:
           - type: 'null'
           title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
+            HTTP mirrors. POST accepts one representation; PUT accepts both only when
+            they agree.
+        request_path_rewrite_rules:
+          oneOf:
+          - $ref: '#/components/schemas/RequestPathRewriteRules'
+          - type: 'null'
+          description: Inference path prefixes. Omitted/null preserves legacy HTTP
+            joining or uses AWS defaults; a supplied object replaces all defaults.
+            Merge selected prefix with incoming path, then host path, using maximal
+            case-sensitive whole-segment boundary overlap, otherwise concatenate.
+            Deployment paths are preserved; discovery is unaffected. No API translation.
         host_url:
           oneOf:
           - type: string

@@ -87,6 +87,7 @@ def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
         description=entity.description,
         backend_type=entity.backend_type,
         backend_config=connection,
+        request_path_rewrite_rules=entity.request_path_rewrite_rules,
         host_url=connection.host_url if isinstance(connection, GenericHTTPBackendConfig) else None,
         api_key_secret_name=connection.api_key_secret_name
         if isinstance(connection, GenericHTTPBackendConfig)
@@ -144,6 +145,7 @@ class ModelProviderService:
             description=request.description,
             backend_type=request.backend_type,
             backend_config=request.connection_config,
+            request_path_rewrite_rules=request.request_path_rewrite_rules,
             enabled_models=request.enabled_models,
             default_extra_body=request.default_extra_body,
             default_extra_headers=request.default_extra_headers,
@@ -299,6 +301,7 @@ class ModelProviderService:
             existing_entity.description = request.description
             existing_entity.backend_type = request.backend_type
             existing_entity.backend_config = connection
+            existing_entity.request_path_rewrite_rules = request.request_path_rewrite_rules
             existing_entity.host_url = None
             existing_entity.api_key_secret_name = None
             existing_entity.enabled_models = request.enabled_models
@@ -326,6 +329,7 @@ class ModelProviderService:
                 description=request.description,
                 backend_type=request.backend_type,
                 backend_config=connection,
+                request_path_rewrite_rules=request.request_path_rewrite_rules,
                 enabled_models=request.enabled_models,
                 default_extra_body=request.default_extra_body,
                 default_extra_headers=request.default_extra_headers,
