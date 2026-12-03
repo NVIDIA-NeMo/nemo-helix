@@ -10064,20 +10064,16 @@ interface FilesetFileSelection {
 }
 interface FilePreview {
   text: string;
-  /** Rows in the whole file, when the loader read them from its metadata (parquet). */
   totalRows?: number;
 }
-/** The start of a file to show, or null when its content is binary. */
 type LoadFilePreview = (workspace: string, filesetName: string, filePath: string, signal: AbortSignal) => Promise<FilePreview | null>;
 interface FilesetFileSection {
   id: string;
   label: string;
   required: boolean;
   showSampleCount?: boolean;
-  /** Shown when no file is assigned. Required sections default to "No {label} found". */
   emptyMessage?: ReactNode;
 }
-/** Files for each section by id, in the order to show them. Unassigned files are left out. */
 type AssignFilesetFiles = (files: readonly FilesetFileOutput[]) => Partial<Record<string, readonly FilesetFileOutput[]>>;
 //#endregion
 //#region src/components/FilesetPicker/FilesetPickerCore.d.ts
@@ -10138,19 +10134,12 @@ interface FilesetFileSummaryCoreProps extends Omit<FilesetFileSummaryViewProps, 
 declare const FilesetFileSummaryCore: FC<FilesetFileSummaryCoreProps>;
 //#endregion
 //#region src/components/FilesetPicker/createFilePreviewDownload.d.ts
-/** The parts of a plugin's `host` this needs, so a plugin can pass `host` itself. */
 interface FilePreviewDownloadAccess {
   apiBaseUrl: string;
   auth: {
     getAccessToken: () => string;
   };
 }
-/**
- * A `downloadFile` for previews that downloads only the start of large text files. It asks for
- * one byte past the preview size so the preview can tell a capped file from one that fits. The
- * Files service rejects a range past the end of a file, hence the HEAD. Parquet keeps its row
- * count in a footer, so it downloads whole.
- */
 export declare const createFilePreviewDownload: ({ apiBaseUrl, auth }: FilePreviewDownloadAccess) => DownloadFilesetFile;
 //#endregion
 //#region src/api/filesets/useFilesetSearchCore.d.ts

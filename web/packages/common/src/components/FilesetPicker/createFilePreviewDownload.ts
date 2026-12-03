@@ -4,18 +4,11 @@
 import type { DownloadFilesetFile } from '@nemo/common/src/api/filesets/filesetPages';
 import { FILE_PREVIEW_MAX_BYTES, parseContentLength } from '@nemo/common/src/utils/fileContent';
 
-/** The parts of a plugin's `host` this needs, so a plugin can pass `host` itself. */
 export interface FilePreviewDownloadAccess {
   apiBaseUrl: string;
   auth: { getAccessToken: () => string };
 }
 
-/**
- * A `downloadFile` for previews that downloads only the start of large text files. It asks for
- * one byte past the preview size so the preview can tell a capped file from one that fits. The
- * Files service rejects a range past the end of a file, hence the HEAD. Parquet keeps its row
- * count in a footer, so it downloads whole.
- */
 export const createFilePreviewDownload =
   ({ apiBaseUrl, auth }: FilePreviewDownloadAccess): DownloadFilesetFile =>
   async (workspace, name, path, signal) => {

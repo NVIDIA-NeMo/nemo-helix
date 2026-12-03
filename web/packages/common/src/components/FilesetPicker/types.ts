@@ -33,11 +33,9 @@ export interface FilesetFileSelection {
 
 export interface FilePreview {
   text: string;
-  /** Rows in the whole file, when the loader read them from its metadata (parquet). */
   totalRows?: number;
 }
 
-/** The start of a file to show, or null when its content is binary. */
 export type LoadFilePreview = (
   workspace: string,
   filesetName: string,
@@ -50,11 +48,9 @@ export interface FilesetFileSection {
   label: string;
   required: boolean;
   showSampleCount?: boolean;
-  /** Shown when no file is assigned. Required sections default to "No {label} found". */
   emptyMessage?: ReactNode;
 }
 
-/** Files for each section by id, in the order to show them. Unassigned files are left out. */
 export type AssignFilesetFiles = (
   files: readonly FilesetFileOutput[]
 ) => Partial<Record<string, readonly FilesetFileOutput[]>>;

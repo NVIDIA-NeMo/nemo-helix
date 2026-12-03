@@ -41,7 +41,6 @@ export async function readFilePreview(blob: Blob, path: string): Promise<FilePre
   if (text.includes('\0')) {
     return null;
   }
-  // Decoding can grow invalid UTF-8 up to threefold, so the cap applies after it too.
   if (truncated) {
     return { text: capPreviewText(trimToLastLine(text)) };
   }

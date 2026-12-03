@@ -10,7 +10,6 @@ import type { FC } from 'react';
 export interface FilesetFilePreviewPanelProps {
   workspace: string;
   filesetName: string;
-  /** The file to show. The panel is closed while this is null. */
   filePath: string | null;
   onClose: () => void;
   loadContent: LoadFilePreview;

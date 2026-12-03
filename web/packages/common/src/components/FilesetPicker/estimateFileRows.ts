@@ -12,7 +12,6 @@ function countLines(text: string): number {
   return text.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
 }
 
-/** Records in a whole `.json` file: an array's length, or its lines when it holds JSON lines. */
 function rowsInJson(text: string): number {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -36,10 +35,6 @@ function rowsInText(text: string, path: string): number | undefined {
   return undefined;
 }
 
-/**
- * Rows in a file from its preview. A preview shorter than the file is scaled up by the file's
- * size, assuming the rows read are typical of the rest, as fine-tuning's training estimate does.
- */
 export function estimateFileRows(
   preview: FilePreview,
   path: string,

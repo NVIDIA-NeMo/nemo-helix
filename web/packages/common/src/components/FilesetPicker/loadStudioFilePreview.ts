@@ -9,7 +9,6 @@ import type { LoadFilePreview } from '@nemo/common/src/components/FilesetPicker/
 import { fetchFileContent } from '@nemo/common/src/utils/fileContent';
 import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
 
-/** Text through Studio's ranged file loader; parquet whole, since its row count is in the footer. */
 export const loadStudioFilePreview: LoadFilePreview = async (
   workspace,
   filesetName,

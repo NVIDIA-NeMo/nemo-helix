@@ -37,7 +37,6 @@ export const FilesetFilePreviewBody: FC<FilesetFilePreviewBodyProps> = ({
 
   return (
     <FileContentPreview
-      // Parquet previews are JSONL; the path only picks the highlighting.
       file={{ path: filePath.replace(/\.parquet$/i, '.jsonl') }}
       content={preview.data?.text}
       isLoading={preview.isPending}
