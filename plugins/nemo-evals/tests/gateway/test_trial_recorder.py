@@ -192,27 +192,26 @@ async def test_a_batch_is_split_to_fit_intakes_body_limit(monkeypatch: pytest.Mo
 
 async def test_an_unreachable_intake_never_blocks_recording_and_drops_its_batches() -> None:
     """Recording only enqueues, so an Intake that hangs or fails costs the call nothing."""
-    calls = 0
+    sending = asyncio.Event()
+    never = asyncio.Event()
 
     async def hanging_sink(workspace: str, spans: list[ResourceSpans]) -> int:
-        nonlocal calls
-        calls += 1
-        await asyncio.Event().wait()
+        sending.set()
+        await never.wait()
         return 0
 
     recorder = CallRecorder(_reader(TOKEN), hanging_sink, max_queued_calls=2, flush_interval_sec=0.01)
     recorder.start()
     recorder.record(_finished())
-    await asyncio.sleep(0.05)  # the sender is now stuck on that call's batch
+    await asyncio.wait_for(sending.wait(), timeout=5)  # the sender is now stuck on that call's batch
 
-    started = time.monotonic()
     for _ in range(5):
         recorder.record(_finished())
-    assert time.monotonic() - started < 0.01
+    # Recording returned while Intake still hangs, so it never waited on the send.
+    assert not never.is_set()
     assert recorder.dropped == 3  # two fit in the queue
 
     await recorder.stop(timeout_sec=0.05)
-    assert calls >= 1
 
 
 async def test_a_failing_intake_drops_the_batch_and_keeps_sending() -> None:
