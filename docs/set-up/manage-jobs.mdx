@@ -227,6 +227,8 @@ For when the **control plane** itself needs Docker (deployments preflight) versu
 
 The subprocess backend runs job commands directly on the control plane host. It is useful for trusted local development workloads, but it does not provide container isolation and should not run untrusted code.
 
+After a controller restart, subprocess recovery requires the **same host and PID namespace** that launched the task. If a task was `pending` or `active` and its recorded session leader is gone, the controller marks the step `error` so you can retry it. The controller does not reattach to a surviving child or signal a process based on its recorded PID. If the PID now belongs to another session leader, the child is a zombie awaiting reaping, or permissions prevent inspection, the controller cannot confirm an exit and keeps the recorded status. Check whether the original workload is still running before retrying it.
+
 With `platform.runtime: docker` or `platform.runtime: none`, NeMo Helix registers `subprocess/default` unless it is explicitly disabled. Kubernetes deployments do not enable it by default. CPU container steps that request a configured subprocess profile are translated to this host backend only when `container.entrypoint` or `container.command` provides a command; otherwise job creation returns HTTP 422. Some local profiles (for example auditor and GPU/customizer) still use Docker even when `subprocess/default` is present.
 
 ```yaml
