@@ -356,7 +356,7 @@ TaskImageBuildPage = Page[TaskImageBuild]
 
 
 class TaskImageBuildSummary(BaseModel):
-    """Where one container image build stands, without its images."""
+    """The attempt number, status and error of one container image build, without its per-image details."""
 
     model_config = ConfigDict(extra="allow")
 

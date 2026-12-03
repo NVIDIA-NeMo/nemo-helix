@@ -203,7 +203,7 @@ class _NullInSpec:
 
 
 class ImageBuildSummary(BaseModel):
-    """Where one build stands, without its images."""
+    """The attempt number, status and error of one container image build, without its per-image details."""
 
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
 

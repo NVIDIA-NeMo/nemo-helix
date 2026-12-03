@@ -7025,7 +7025,8 @@ components:
       - status
       - error
       title: ImageBuildSummary
-      description: Where one build stands, without its images.
+      description: The attempt number, status and error of one container image build,
+        without its per-image details.
     ImageBuildsPage:
       properties:
         data:
