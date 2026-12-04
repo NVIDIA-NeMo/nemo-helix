@@ -46,6 +46,7 @@ class FakeOpenSandbox:
     gateway_requests: list[tuple[str, str, str]] = field(default_factory=list)
     initial_state: str = "Running"
     create_delay: float = 0.0
+    command_delay: float = 0.0
     server_status: int | None = None
     patch_status: int | None = None
     execd_status: int | None = None
@@ -53,12 +54,12 @@ class FakeOpenSandbox:
     app_status: int = 200
     secure_token_generation: int = 0
 
-    def add(self, metadata: dict[str, str], state: str = "Running") -> str:
+    def add(self, metadata: dict[str, str], state: str = "Running", **status: str) -> str:
         sandbox_id = str(uuid.uuid4())
         self.sandboxes[sandbox_id] = {
             "id": sandbox_id,
             "image": {"uri": "registry.example/agent:1"},
-            "status": {"state": state, "lastTransitionAt": "2026-01-01T00:00:00Z"},
+            "status": {"state": state, "lastTransitionAt": "2026-01-01T00:00:00Z", **status},
             "metadata": dict(metadata),
             "entrypoint": ["tail", "-f", "/dev/null"],
             "createdAt": "2026-01-01T00:00:00Z",
@@ -204,6 +205,8 @@ class _Handler(BaseHTTPRequestHandler):
             request = json.loads(body)
             command_id = uuid.uuid4().hex
             state.commands[command_id] = FakeCommand(argv=request["argv"], envs=request.get("envs") or {})
+            # The command runs even when the caller stops waiting for the reply.
+            time.sleep(state.command_delay)
             now = int(time.time() * 1000)
             events = [
                 {"type": "init", "text": command_id, "timestamp": now},

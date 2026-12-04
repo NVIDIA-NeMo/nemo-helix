@@ -146,6 +146,16 @@ async def test_create_uses_the_containers_resources(osb: FakeOpenSandbox, monkey
     assert osb.create_bodies[0]["resourceRequests"] == {"cpu": "2"}
 
 
+async def test_create_limits_requested_resources_to_their_requests(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resources = {"requests": {"cpu": "4", "nvidia.com/gpu": "1"}}
+    config = _config(container={"resources": Container(name="x", image="x", resources=resources).resources})
+    await _create(_backend(osb, monkeypatch, config))
+    assert osb.create_bodies[0]["resourceLimits"] == {"cpu": "4", "memory": "2Gi", "nvidia.com/gpu": "1"}
+    assert osb.create_bodies[0]["resourceRequests"] == {"cpu": "4", "nvidia.com/gpu": "1"}
+
+
 async def test_create_is_idempotent_for_a_live_sandbox(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     backend = _backend(osb, monkeypatch)
     await _create(backend)
@@ -272,12 +282,20 @@ async def test_a_serve_process_execd_no_longer_tracks_fails_the_deployment(
 @pytest.mark.parametrize("state", ["Failed", "Terminated", "Stopping"])
 async def test_a_dead_sandbox_is_lost(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
     osb.add(IDENTITY, state=state)
-    assert (await _read(_backend(osb, monkeypatch))).status == "LOST"
+    read = await _read(_backend(osb, monkeypatch))
+    assert (read.status, read.status_message) == ("LOST", f"Sandbox is {state}")
+
+
+async def test_a_dead_sandbox_reports_its_reason(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+    osb.add(IDENTITY, state="Failed", reason="ImagePullBackOff", message="image not found")
+    read = await _read(_backend(osb, monkeypatch))
+    assert (read.status, read.status_message) == ("LOST", "Sandbox is Failed: ImagePullBackOff: image not found")
 
 
 async def test_a_missing_sandbox_is_lost(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     osb.add({**IDENTITY, "nemo.nvidia.com/deployment-name": "another"})
-    assert (await _read(_backend(osb, monkeypatch))).status == "LOST"
+    read = await _read(_backend(osb, monkeypatch))
+    assert (read.status, read.status_message) == ("LOST", "Sandbox not found")
 
 
 @pytest.mark.parametrize("state", ["Pending", "Allocated", "Resuming"])
@@ -326,13 +344,48 @@ async def test_create_fails_after_the_create_timeout(osb: FakeOpenSandbox, monke
     assert created.status_message == "create sandbox failed: ReadTimeout"
 
 
-async def test_launch_waits_for_execd(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("status", [502, 503])
+async def test_launch_waits_for_execd(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     backend = _backend(osb, monkeypatch)
     await _create(backend)
-    osb.execd_status = 502
-    assert (await _read(backend)).status == "STARTING"
+    osb.execd_status = status
+    read = await _read(backend)
+    assert read.status == "STARTING"
+    assert read.status_message.startswith(f"Waiting for execd: start serve command failed (HTTP {status})")
+    assert osb.commands == {}
     osb.execd_status = None
     assert (await _read(backend)).status_message == "Serve command launched"
+
+
+async def test_a_launch_that_times_out_is_retried(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = _backend(osb, monkeypatch, request_timeout_seconds=0.2)
+    await _create(backend)
+    osb.command_delay = 0.5
+    read = await _read(backend)
+    assert (read.status, read.status_message) == (
+        "STARTING",
+        "Timed out starting the serve command, which may be running; retrying: execd sent no reply within 0.2s",
+    )
+    assert len(osb.commands) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (504, ("STARTING", "Timed out starting the serve command, which may be running; retrying: ")),
+        (500, ("STARTING", "execd failed to start the serve command; retrying: ")),
+        (400, ("FAILED", "start serve command failed (HTTP 400)")),
+    ],
+)
+async def test_launch_errors_are_retried_unless_execd_rejects_the_command(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch, status: int, expected: tuple[str, str]
+) -> None:
+    backend = _backend(osb, monkeypatch)
+    await _create(backend)
+    osb.execd_status = status
+    read = await _read(backend)
+    assert read.status == expected[0]
+    assert read.status_message.startswith(expected[1])
 
 
 async def test_a_launch_that_cannot_be_recorded_is_interrupted(
