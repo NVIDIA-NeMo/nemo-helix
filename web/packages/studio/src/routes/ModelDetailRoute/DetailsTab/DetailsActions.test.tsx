@@ -43,7 +43,7 @@ describe('DetailsActions', () => {
   });
 
   it('links to the fine-tuning form in the workspace being viewed', async () => {
-    render(<DetailsActions model={model} canDelete={false} />);
+    render(<DetailsActions model={model} canDelete={false} showCustomize />);
 
     expect(await screen.findByRole('link', { name: 'Customize' })).toHaveAttribute(
       'href',
@@ -52,30 +52,40 @@ describe('DetailsActions', () => {
   });
 
   it('disables customize for a model without weights', async () => {
-    render(<DetailsActions model={{ ...model, fileset: undefined }} canDelete={false} />);
+    render(
+      <DetailsActions model={{ ...model, fileset: undefined }} canDelete={false} showCustomize />
+    );
 
     expect(await screen.findByRole('button', { name: 'Customize' })).toBeDisabled();
   });
 
   it('hides customize when fine-tuning is off', async () => {
     mockEnvironment.customizerEnabled = false;
-    render(<DetailsActions model={model} canDelete />);
+    render(<DetailsActions model={model} canDelete showCustomize />);
 
-    expect(await screen.findByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'More actions' })).toBeInTheDocument();
+    expect(screen.queryByText('Customize')).not.toBeInTheDocument();
+  });
+
+  it('hides customize until the model is deployed', async () => {
+    render(<DetailsActions model={model} canDelete showCustomize={false} />);
+
+    expect(await screen.findByRole('button', { name: 'More actions' })).toBeInTheDocument();
     expect(screen.queryByText('Customize')).not.toBeInTheDocument();
   });
 
   it('hides delete unless allowed', async () => {
-    render(<DetailsActions model={model} canDelete={false} />);
+    render(<DetailsActions model={model} canDelete={false} showCustomize />);
 
     await screen.findByRole('link', { name: 'Customize' });
-    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument();
   });
 
   it('deletes the model and returns to the catalog it was opened from', async () => {
-    render(<DetailsActions model={model} canDelete />);
+    render(<DetailsActions model={model} canDelete showCustomize />);
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     const dialog = await screen.findByRole('dialog');
     expect(
       within(dialog).getByRole('heading', { name: "Delete model 'my-model'?" })

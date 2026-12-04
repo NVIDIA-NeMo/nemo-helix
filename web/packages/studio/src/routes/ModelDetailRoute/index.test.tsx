@@ -122,6 +122,25 @@ describe('ModelDetailRoute', () => {
     expect(screen.queryByRole('tab', { name: 'Files' })).not.toBeInTheDocument();
   });
 
+  it('offers the Playground and Deploy on Details, and only Deploy on an adapter page', async () => {
+    mockLineage();
+    renderPage('/workspaces/ws/fine-tune/models/my-model');
+
+    expect(await screen.findByRole('link', { name: 'Open in Playground' })).toHaveAttribute(
+      'href',
+      '/workspaces/ws/playground?model=ws%2Fmy-model'
+    );
+    expect(screen.getByRole('button', { name: 'Deploy' })).toBeInTheDocument();
+  });
+
+  it('leaves the Playground off an adapter page', async () => {
+    mockLineage({ adapter });
+    renderPage('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter');
+
+    expect(await screen.findByRole('button', { name: 'Deploy' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Open in Playground' })).not.toBeInTheDocument();
+  });
+
   it('opens the tab named in the URL, with its actions', async () => {
     mockLineage();
     renderPage('/workspaces/ws/fine-tune/models/my-model/training');

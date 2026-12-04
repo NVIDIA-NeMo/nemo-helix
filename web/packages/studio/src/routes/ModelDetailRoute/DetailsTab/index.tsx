@@ -204,11 +204,11 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
   );
 
   return (
-    <Flex gap="density-2xl" className="h-full min-h-0 w-full">
+    <Flex gap="density-2xl" className="w-full items-start">
       <Stack
         gap="0"
-        // Hairlines separate the sections, not the rows within them.
-        className="hidden h-full w-90 shrink-0 divide-y divide-base overflow-x-hidden overflow-y-auto lg:flex [&>*]:py-density-xl [&>*:first-child]:pt-0"
+        // Hairlines separate the sections, not the rows within them. The page scrolls, not this.
+        className="hidden w-90 shrink-0 divide-y divide-base lg:flex [&>*]:py-density-xl [&>*:first-child]:pt-0"
       >
         {specifications}
         {inference}
@@ -216,7 +216,11 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
         {finetuning}
         {architecture}
       </Stack>
-      <Block className="h-full min-w-0 flex-1 overflow-hidden rounded-xl border border-base bg-surface-raised">
+      <Block
+        // Stays in view while the sidebar scrolls, as tall as the visible page (100cqh is the
+        // scrolling Details tab's height).
+        className="sticky top-0 h-[100cqh] min-w-0 flex-1 overflow-hidden rounded-xl border border-base bg-surface-raised"
+      >
         <ChatCodeTabs
           // The chat starts over on another model or adapter.
           key={`${model.workspace}/${model.name}:${adapter?.name ?? ''}`}

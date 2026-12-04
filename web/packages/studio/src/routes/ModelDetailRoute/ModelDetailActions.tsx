@@ -9,7 +9,11 @@ import type { ModelLineage } from '@studio/hooks/useModelLineage';
 import { type ModelDetailParent, ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { DeploymentActions } from '@studio/routes/ModelDetailRoute/DeploymentTab/DeploymentActions';
 import { DetailsActions } from '@studio/routes/ModelDetailRoute/DetailsTab/DetailsActions';
-import { getFilesetRoute, getWorkspaceCustomizationJobDetailsRoute } from '@studio/routes/utils';
+import {
+  getFilesetRoute,
+  getModelCompareRoute,
+  getWorkspaceCustomizationJobDetailsRoute,
+} from '@studio/routes/utils';
 import type { FC } from 'react';
 import { Link } from 'react-router';
 
@@ -40,19 +44,29 @@ export const ModelDetailActions: FC<ModelDetailActionsProps> = ({
 
   switch (selectedTab) {
     case ModelDetailTab.Details: {
-      // A fine-tune or adapter is checked by chatting, then measured: evaluation is the next step.
-      if (adapter || !isBaseModel(model)) {
-        return linkAction('Run Evaluation', runEvaluationRoute);
-      }
-      // A base model only needs deploying while nothing serves it, and can only be deleted
-      // while no provider does.
+      const modelRef = `${model.workspace}/${model.name}` as const;
+      const isNotDeployed = lineage.baseDeployment.kind === 'not-deployed';
+      // The Playground can only open a model, not one of its adapters, so an adapter's
+      // page leaves it out rather than chatting with the base weights under its name.
       return (
         <Flex gap="density-sm">
-          {lineage.baseDeployment.kind === 'not-deployed' && (
-            <DeployModelCta modelRef={`${model.workspace}/${model.name}`} label="Deploy" />
+          {!adapter && (
+            <Button kind="secondary" asChild>
+              <Link to={getModelCompareRoute(model.workspace, { model: modelRef })}>
+                Open in Playground
+              </Link>
+            </Button>
           )}
-          {parent === 'catalog' && (
-            <DetailsActions model={model} canDelete={!model.model_providers?.length} />
+          {/* An adapter is loaded by whatever serves its base model, which is `model`. */}
+          {isNotDeployed && <DeployModelCta modelRef={modelRef} label="Deploy" />}
+          {(adapter || !isBaseModel(model)) && linkAction('Run Evaluation', runEvaluationRoute)}
+          {!adapter && isBaseModel(model) && parent === 'catalog' && (
+            // Deploy takes the primary spot while nothing serves the model; Customize follows it.
+            <DetailsActions
+              model={model}
+              canDelete={!model.model_providers?.length}
+              showCustomize={!isNotDeployed}
+            />
           )}
         </Flex>
       );

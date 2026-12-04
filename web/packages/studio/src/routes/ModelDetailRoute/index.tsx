@@ -185,7 +185,8 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
       >
         <TabsContent
           value={ModelDetailTab.Details}
-          className="min-h-0 flex-1 overflow-hidden p-0 py-6"
+          // The whole view scrolls; it is a size container so the chat can be sized to the visible height.
+          className="min-h-0 flex-1 overflow-y-auto p-0 py-6 [container-type:size]"
         >
           <DetailsTab model={model} adapter={adapter} lineage={lineage} jobRecord={jobDetails} />
         </TabsContent>

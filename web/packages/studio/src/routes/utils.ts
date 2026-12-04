@@ -537,8 +537,10 @@ export const getWorkspaceMembersRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.members, { workspace });
 };
 
-export const getModelCompareRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.modelCompare, { workspace });
+/** The Playground, optionally opening with `model` (`<workspace>/<name>`) in its first panel. */
+export const getModelCompareRoute = (workspace: string, options?: { model?: string }) => {
+  const path = generatePath(ROUTES.workspace.modelCompare, { workspace });
+  return options?.model ? `${path}?${new URLSearchParams({ model: options.model })}` : path;
 };
 
 export interface FilesetDetailRouteOptions {

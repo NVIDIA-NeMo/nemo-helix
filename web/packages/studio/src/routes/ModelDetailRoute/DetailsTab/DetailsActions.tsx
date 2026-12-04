@@ -3,6 +3,7 @@
 
 import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
+import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import {
   getModelsListModelsQueryKey,
@@ -22,9 +23,11 @@ import { Link, useNavigate } from 'react-router';
 export interface DetailsActionsProps {
   model: ModelEntity;
   canDelete: boolean;
+  /** Customize starts a fine-tune, so it waits until the model is deployed to try out first. */
+  showCustomize: boolean;
 }
 
-export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) => {
+export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete, showCustomize }) => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -47,28 +50,12 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
     }
   };
 
-  if (!CUSTOMIZER_ENABLED && !canDelete) return null;
+  const customizeEnabled = CUSTOMIZER_ENABLED && showCustomize;
+  if (!customizeEnabled && !canDelete) return null;
 
   return (
-    <Flex gap="density-sm">
-      {canDelete && (
-        <>
-          <Button kind="secondary" color="danger" onClick={() => setDeleteOpen(true)}>
-            Delete
-          </Button>
-          {deleteOpen && (
-            <DeleteConfirmationModal
-              open
-              entity="model"
-              ids={[model.name]}
-              description={DELETE_MODEL_DESCRIPTION}
-              onClose={() => setDeleteOpen(false)}
-              onDelete={handleDelete}
-            />
-          )}
-        </>
-      )}
-      {CUSTOMIZER_ENABLED &&
+    <Flex gap="density-sm" align="center">
+      {customizeEnabled &&
         (canFineTuneModel(model) ? (
           <Button color="brand" asChild>
             <Link
@@ -84,6 +71,25 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
             Customize
           </Button>
         ))}
+      {canDelete && (
+        <>
+          <QuickActionsMenuRoot
+            actions={[]}
+            deleteAction={{ onSelect: () => setDeleteOpen(true) }}
+            ariaLabel="More actions"
+          />
+          {deleteOpen && (
+            <DeleteConfirmationModal
+              open
+              entity="model"
+              ids={[model.name]}
+              description={DELETE_MODEL_DESCRIPTION}
+              onClose={() => setDeleteOpen(false)}
+              onDelete={handleDelete}
+            />
+          )}
+        </>
+      )}
     </Flex>
   );
 };
