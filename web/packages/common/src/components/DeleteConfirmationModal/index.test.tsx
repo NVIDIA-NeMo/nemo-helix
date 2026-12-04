@@ -5,8 +5,7 @@ import {
   DeleteConfirmationModal,
   type DeleteModalProps,
 } from '@nemo/common/src/components/DeleteConfirmationModal';
-import { render, screen } from '@studio/tests/util/render';
-import { act, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { useState } from 'react';
