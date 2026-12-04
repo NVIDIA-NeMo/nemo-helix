@@ -83,12 +83,14 @@ class ExecutorRegistry:
             for spec in specs:
                 if spec.backend not in known_backends:
                     raise UnknownBackendTypeError(f"Unknown backend type '{spec.backend}' for executor '{spec.name}'.")
-                backend_class = (
-                    backend_classes[spec.backend] if backend_classes is not None else load_backend_class(spec.backend)
-                )
                 try:
+                    backend_class = (
+                        backend_classes[spec.backend]
+                        if backend_classes is not None
+                        else load_backend_class(spec.backend)
+                    )
                     executors[spec.name] = backend_class(client, spec.config)
-                except MissingBackendDependencyError as exc:
+                except (MissingBackendDependencyError, ImportError) as exc:
                     # Capability missing (optional packaging extra, unreachable Docker
                     # daemon, etc.): skip just that executor so the deployments service
                     # can still boot. Remember it so resolving the name later explains
