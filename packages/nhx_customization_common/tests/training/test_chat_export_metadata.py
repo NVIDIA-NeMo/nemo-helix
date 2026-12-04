@@ -66,3 +66,19 @@ def test_end_of_message_token_is_added_when_the_template_uses_it(tmp_path: Path)
     apply_chat_export_metadata(_checkpoint(tmp_path, template=CHATML + "{# <|eom_id|> #}"))
 
     assert _read(tmp_path)["generation_config.json"]["eos_token_id"] == [151645, 151646, 151643]
+
+
+def test_a_template_that_ends_the_turn_inside_a_generation_block_is_read(tmp_path: Path) -> None:
+    template = (
+        "{% for m in messages %}{% if m.role == 'assistant' %}{%- generation %}{{ m.content }}<|im_end|>{%- endgeneration %}"
+        "{% else %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endif %}{% endfor %}"
+    )
+    apply_chat_export_metadata(_checkpoint(tmp_path, template=template))
+
+    assert _read(tmp_path)["generation_config.json"]["eos_token_id"] == [151645, 151643]
+
+
+def test_a_checkpoint_that_stops_at_only_some_of_the_end_of_turn_tokens_gets_the_rest(tmp_path: Path) -> None:
+    apply_chat_export_metadata(_checkpoint(tmp_path, template=CHATML + "{# <|eom_id|> #}", eos=[151645, 151643]))
+
+    assert _read(tmp_path)["generation_config.json"]["eos_token_id"] == [151645, 151646, 151643]

@@ -27,8 +27,10 @@ from nhx.customization_common.training.lora_shard_merge import (
     ADAPTER_WEIGHTS,
     PEFT_KEY_PREFIX,
     ShardMergeUnsupported,
+    _checkpoint_renamer,
     merge_into_shards,
     plan_shard_merge,
+    read_safetensors_header,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,17 +39,52 @@ TRAINED_WEIGHTS_FILE = "trained_weights.safetensors"
 _WRAPPER_PREFIXES = ("_checkpoint_wrapped_module.", "_orig_mod.")
 
 
-def trained_non_lora_weights(model_parts) -> dict:
-    """Every trainable parameter that is not a LoRA tensor, whole on every rank (the gather is collective)."""
-    weights = {}
+def _trained_non_lora_params(model_parts):
+    """``(name, parameter)`` for every trainable parameter that is not a LoRA tensor, wrapper prefixes removed."""
     for part in model_parts:
         for name, param in part.named_parameters():
             if param.requires_grad and "lora_" not in name:
                 for prefix in _WRAPPER_PREFIXES:
                     name = name.replace(prefix, "")
-                full = param.full_tensor() if hasattr(param, "full_tensor") else param
-                weights[name] = full.detach().cpu().contiguous()
+                yield name, param
+
+
+def trained_non_lora_weights(model_parts) -> dict:
+    """Every trainable parameter that is not a LoRA tensor, whole on every rank (the gather is collective)."""
+    weights = {}
+    for name, param in _trained_non_lora_params(model_parts):
+        full = param.full_tensor() if hasattr(param, "full_tensor") else param
+        weights[name] = full.detach().cpu().contiguous()
     return weights
+
+
+def restore_trained_non_lora_weights(model_parts, adapter_path: Path) -> None:
+    """Load ``trained_weights.safetensors`` back into the trainable non-LoRA parameters, for a resumed run.
+
+    Automodel's adapter checkpoint restores only the LoRA tensors. A saved weight no parameter takes raises.
+    """
+    source = Path(adapter_path) / TRAINED_WEIGHTS_FILE
+    if not source.is_file():
+        return
+    import torch  # ty: ignore[unresolved-import]
+    from safetensors import safe_open
+
+    with safe_open(source, framework="pt") as handle:
+        saved = {name: handle.get_tensor(name) for name in handle.keys()}  # noqa: SIM118
+    with torch.no_grad():
+        for name, param in _trained_non_lora_params(model_parts):
+            tensor = saved.pop(name, None)
+            if tensor is None:
+                continue
+            tensor = tensor.to(param.device, param.dtype)
+            if hasattr(param, "device_mesh"):  # a sharded parameter takes its own slice
+                from torch.distributed.tensor import distribute_tensor  # ty: ignore[unresolved-import]
+
+                tensor = distribute_tensor(tensor, param.device_mesh, param.placements)
+            param.copy_(tensor)
+    if saved:
+        raise ValueError(f"saved trained weights match no trainable parameter: {sorted(saved)}")
+    logger.info("Restored trained non-LoRA weights from %s", source)
 
 
 def save_trained_weights(weights: dict, adapter_path: Path) -> None:
@@ -82,7 +119,27 @@ def split_trained_modules(adapter_path: Path) -> None:
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
-def apply_trained_weights(adapter_path: Path, merged_path: Path, allow_new: bool = False) -> None:
+def _stored_names(trained: dict, stored: set[str], checkpoint: Path, has_vision_tower: bool) -> dict:
+    """*trained* keyed by the names the checkpoint stores, for names transformers renames on load (Nemotron-H:
+    ``model.*`` for ``backbone.*``). A name with no single match keeps its own."""
+    rename = _checkpoint_renamer(checkpoint, has_vision_tower)
+    if rename is None:
+        return trained
+    by_model_name: dict[str, list[str]] = defaultdict(list)
+    for name in stored:
+        renamed = rename(name)
+        if renamed is not None:
+            by_model_name[renamed].append(name)
+    resolved = {}
+    for name, tensor in trained.items():
+        candidates = [name] if name in stored else by_model_name.get(name, [])
+        resolved[candidates[0] if len(candidates) == 1 else name] = tensor
+    return resolved
+
+
+def apply_trained_weights(
+    adapter_path: Path, merged_path: Path, allow_new: bool = False, has_vision_tower: bool = False
+) -> None:
     """Write the adapter's trained weights over the same-named tensors of the merged checkpoint, if it has any.
 
     A name or shape the merged checkpoint does not have raises, so a trained weight is never dropped silently.
@@ -101,6 +158,11 @@ def apply_trained_weights(adapter_path: Path, merged_path: Path, allow_new: bool
     weight_map = index_data["weight_map"] if index_data is not None else None
     with safe_open(source, framework="pt") as handle:
         trained = {name: handle.get_tensor(name) for name in handle.keys()}  # noqa: SIM118
+    stored = (
+        set(weight_map) if weight_map is not None else set(read_safetensors_header(merged_path / "model.safetensors"))
+    )
+    if not stored.issuperset(trained):
+        trained = _stored_names(trained, stored, merged_path, has_vision_tower)
     by_shard: dict[str, dict] = defaultdict(dict)
     last_shard = sorted(set(weight_map.values()))[-1] if weight_map else "model.safetensors"
     for name, tensor in trained.items():
@@ -202,7 +264,7 @@ def merge_lora_adapter(
         )
         merge_into_shards(plan, output_path)
         logger.info("Successfully merged LoRA adapter to %s", output_path)
-        apply_trained_weights(adapter_path, output_path, allow_new_weights)
+        apply_trained_weights(adapter_path, output_path, allow_new_weights, has_vision_tower)
         return
     merge_lora_adapter_with_peft(
         adapter_path,
@@ -213,7 +275,7 @@ def merge_lora_adapter(
         builtin_model_class=builtin_model_class,
         device_map=device_map,
     )
-    apply_trained_weights(adapter_path, output_path, allow_new_weights)
+    apply_trained_weights(adapter_path, output_path, allow_new_weights, has_vision_tower)
 
 
 def merge_lora_adapter_with_peft(
