@@ -90,7 +90,7 @@ When to set `training.tokenizer_backend`:
 
 </Note>
 
-When a full-weight distillation job leaves `training.precision` unset and uses `Adam` or `AdamW`, the student is stored in fp32. Those optimizers keep no separate fp32 copy of the weights, so bf16 storage would make every update bf16.
+Customizer follows Automodel for how weights are stored: when `training.precision` is unset, every training type stores the weights in the checkpoint's own format, usually bf16. `Adam` and `AdamW` update each weight in its stored format and keep their running averages in that format too, so with bf16 weights an update too small for bf16 to represent is rounded away. This matters most in long full-weight runs with a small learning rate. `FusedAdam` avoids this without changing storage: Customizer turns on its master weights, an fp32 copy of each weight that receives the updates, at about 4 extra bytes per weight. To keep updates with `Adam` or `AdamW`, set `training.precision` to `fp32`: weights, gradients and Adam state are then stored in fp32, which roughly doubles their memory, and training checkpoints are written in fp32. The forward and backward passes still compute in bf16, on one GPU or many. For the trade-offs, see Automodel's [mixed-precision training guide](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/docs/guides/mixed-precision-training.mdx).
 
 LoRA parameters (`training.lora`):
 
@@ -138,7 +138,7 @@ From Python, use `customization.automodel.merge_jobs.create(spec={...}, workspac
 |-----------|-------------|---------|
 | `optimizer.learning_rate` | Step size for weight updates. Left unset, it depends on `finetuning_type` | `5e-5` (LoRA), `5e-6` (`all_weights`) |
 | `optimizer.weight_decay` | L2 regularization strength | `0.01` |
-| `optimizer.optimizer` | `auto`, `Adam`, `AdamW` or `FusedAdam`. `auto` uses Transformer Engine FusedAdam for retrieval recipes and torch Adam for SFT | `auto` |
+| `optimizer.optimizer` | `auto`, `Adam`, `AdamW` or `FusedAdam`. `auto` uses Transformer Engine FusedAdam for retrieval recipes and torch Adam for SFT. FusedAdam keeps fp32 master weights | `auto` |
 | `optimizer.adam_beta1`, `optimizer.adam_beta2` | Adam moment decay rates | `0.9`, `0.999` |
 | `optimizer.lr_decay_style` | `cosine`, `linear` or `constant` | `cosine` |
 | `optimizer.warmup_steps` | Linear warmup steps before the main schedule | `0` |

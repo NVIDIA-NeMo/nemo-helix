@@ -1,0 +1,767 @@
+diff --git a/nemo_automodel/components/distributed/model_parallelizer.py b/nemo_automodel/components/distributed/model_parallelizer.py
+index ff63aa4e1..59d3895fc 100644
+--- a/nemo_automodel/components/distributed/model_parallelizer.py
++++ b/nemo_automodel/components/distributed/model_parallelizer.py
+@@ -16,8 +16,10 @@
+ 
+ from __future__ import annotations
+ 
++from types import MethodType
+ from typing import TYPE_CHECKING
+ 
++import torch
+ from torch import nn
+ 
+ from nemo_automodel.components.distributed.config import (
+@@ -170,6 +172,22 @@ def _parallelize_unsharded_fsdp2(
+                 apply_submodule_checkpointing(layers, detect_kv_sharing_and_maybe_disable_cache(model))
+     if mesh_context.reapply_trainability is not None:
+         mesh_context.reapply_trainability(model)
++    # No fully_shard hooks run on this path, so its mixed-precision policy
++    # cannot provide compute casts. Autocast preserves resident/master weights
++    # and precision-sensitive buffers, including during checkpoint recomputation.
++    compute_dtype = config.autocast_dtype
++    if compute_dtype is None and config.mp_policy is not None:
++        compute_dtype = config.mp_policy.param_dtype
++    if compute_dtype in (torch.bfloat16, torch.float16):
++        assert mesh_context.device_mesh is not None
++        autocast = torch.autocast(device_type=mesh_context.device_mesh.device_type, dtype=compute_dtype)
++        forward = model.forward
++        # Decorate the unbound method so deepcopy rebinds it to the copied model.
++        # functools.wraps inside autocast preserves forward's inspected signature.
++        if isinstance(forward, MethodType):
++            model.forward = MethodType(autocast(forward.__func__), model)
++        else:
++            model.forward = autocast(forward)
+     return model
+ 
+ 
+diff --git a/nemo_automodel/components/models/common/utils.py b/nemo_automodel/components/models/common/utils.py
+index d1b379dee..15fe30d04 100644
+--- a/nemo_automodel/components/models/common/utils.py
++++ b/nemo_automodel/components/models/common/utils.py
+@@ -1415,7 +1415,8 @@ def compute_lm_head_logits(
+             else:
+                 sliced = hidden_states[:, slice_indices, :]
+         if fp32_lm_head:
+-            logits = lm_head(sliced.float()).to(hidden_states.dtype)
++            with torch.autocast(device_type=hidden_states.device.type, enabled=False):
++                logits = lm_head(sliced.float()).to(hidden_states.dtype)
+         else:
+             compute_dtype = None
+             if isinstance(lm_head, FSDPModule):
+diff --git a/nemo_automodel/components/models/deepseek_v3/rope_utils.py b/nemo_automodel/components/models/deepseek_v3/rope_utils.py
+index 6c4da23a3..08d64233d 100644
+--- a/nemo_automodel/components/models/deepseek_v3/rope_utils.py
++++ b/nemo_automodel/components/models/deepseek_v3/rope_utils.py
+@@ -234,6 +234,21 @@ def freqs_cis_from_position_ids(
+     for_fused_rope: bool = False,
+     cp_size: int = 1,
+ ) -> torch.Tensor:
++    """Build FP32 rotary angles or complex64 phases for the supplied positions.
++
++    Args:
++        position_ids: Integer tensor [batch, sequence] for BSHD or [tokens]
++            for packed THD. Fused THD uses sequential positions across CP ranks.
++        freqs: FP32 inverse frequencies of shape [rotary_dim / 2].
++        qkv_format: BSHD or packed THD tensor layout.
++        for_fused_rope: Whether to return raw angles for the fused kernel.
++        cp_size: Context-parallel world size for fused THD positions.
++
++    Returns:
++        FP32 angles [sequence, 1, 1, rotary_dim] for fused RoPE; otherwise
++        complex64 phases [batch, sequence, rotary_dim / 2] or
++        [tokens, rotary_dim / 2] for THD.
++    """
+     if qkv_format == "thd":
+         if for_fused_rope:
+             # For fused rope with thd, use sequential positions
+@@ -247,9 +262,8 @@ def freqs_cis_from_position_ids(
+ 
+     freqs = freqs.to(device=position_ids.device)
+ 
+-    # Compute angles: (B, T, D/2) - same as original implementation
+-    # angles = torch.matmul(position_ids.unsqueeze(-1).float(), freqs.unsqueeze(0))
+-    angles = torch.einsum("bt,d->btd", position_ids.to(dtype=torch.float32), freqs)
++    # Pointwise multiplication keeps angles FP32 under CPU and CUDA autocast.
++    angles = position_ids.to(dtype=torch.float32).unsqueeze(-1) * freqs.float()
+ 
+     if for_fused_rope:
+         if qkv_format == "thd":
+diff --git a/nemo_automodel/components/models/deepseek_v32/layers.py b/nemo_automodel/components/models/deepseek_v32/layers.py
+index bed002db5..ce28d5c55 100644
+--- a/nemo_automodel/components/models/deepseek_v32/layers.py
++++ b/nemo_automodel/components/models/deepseek_v32/layers.py
+@@ -169,8 +169,10 @@ class DeepseekV32Indexer(nn.Module):
+         Args:
+             x: Hidden states [B, S, hidden] or [T, hidden] for thd format
+             q_resid: Q lora residual from MLA [B, S, q_lora_rank] or [T, q_lora_rank]
+-            freqs_cis: RoPE frequencies
+-            attention_mask: Optional attention mask
++            freqs_cis: Complex RoPE tensor [B, S, rope_head_dim / 2] or packed
++                [T, rope_head_dim / 2].
++            attention_mask: Optional additive tensor [B, 1, S, S] for BSHD,
++                or [T, T] or [1, 1, T, T] for packed THD.
+             **attn_kwargs: Additional attention kwargs (cu_seqlens, etc.)
+ 
+         Returns:
+@@ -229,7 +231,8 @@ class DeepseekV32Indexer(nn.Module):
+             q = q.transpose(0, 1)
+             k = k.transpose(0, 1)
+             # scores: [H, T, T]
+-            scores = torch.bmm(q.float(), k.float().transpose(-2, -1))
++            with torch.autocast(device_type=q.device.type, enabled=False):
++                scores = torch.bmm(q.float(), k.float().transpose(-2, -1))
+             # Apply ReLU activation (per training implementation)
+             scores = torch.relu(scores)
+             # Apply per-head weights: [T, H] -> [H, T, 1]
+@@ -242,7 +245,8 @@ class DeepseekV32Indexer(nn.Module):
+             q = q.transpose(1, 2)
+             k = k.transpose(1, 2)
+             # scores: [B, H, S, S]
+-            scores = torch.matmul(q.float(), k.float().transpose(-2, -1))
++            with torch.autocast(device_type=q.device.type, enabled=False):
++                scores = torch.matmul(q.float(), k.float().transpose(-2, -1))
+             # Apply ReLU activation (per training implementation)
+             scores = torch.relu(scores)
+             # Apply per-head weights: [B, S, H] -> [B, H, S, 1]
+diff --git a/nemo_automodel/components/models/deepseek_v4/layers.py b/nemo_automodel/components/models/deepseek_v4/layers.py
+index d36d00e3b..eba2037ef 100644
+--- a/nemo_automodel/components/models/deepseek_v4/layers.py
++++ b/nemo_automodel/components/models/deepseek_v4/layers.py
+@@ -1109,7 +1109,8 @@ class DeepseekV4HyperConnection(nn.Module):
+     def compute_weights(self, hidden_streams: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+         flat = hidden_streams.flatten(start_dim=2).float()  # [B, S, H*D]
+         # HC mixer params are kept in fp32 for Sinkhorn stability — cast defensively.
+-        mix = torch.nn.functional.linear(_rms_norm_last_dim(flat, self.norm_eps), self.fn.float())  # [B, S, (2+H)*H]
++        with torch.autocast(device_type=hidden_streams.device.type, enabled=False):
++            mix = torch.nn.functional.linear(_rms_norm_last_dim(flat, self.norm_eps), self.fn.float())  # [B, S, (2+H)*H]
+         pre_scale, post_scale, comb_scale = self.scale.float().unbind(0)
+         hc = self.hc_mult
+ 
+@@ -1176,8 +1177,17 @@ class DeepseekV4HyperHead(nn.Module):
+         nn.init.ones_(self.hc_scale)
+ 
+     def forward(self, x: torch.Tensor) -> torch.Tensor:
++        """Collapse residual streams using FP32 mixing coefficients.
++
++        Args:
++            x: Tensor of shape [batch, sequence, hc_mult, hidden].
++
++        Returns:
++            Tensor of shape [batch, sequence, hidden] in the input dtype.
++        """
+         flat = x.flatten(2).float()
+-        mixes = torch.nn.functional.linear(_rms_norm_last_dim(flat, self.norm_eps), self.hc_fn.float())
++        with torch.autocast(device_type=x.device.type, enabled=False):
++            mixes = torch.nn.functional.linear(_rms_norm_last_dim(flat, self.norm_eps), self.hc_fn.float())
+         pre = torch.sigmoid(mixes * self.hc_scale.float() + self.hc_base.float()) + self.eps
+         return (pre.unsqueeze(-1) * x).sum(dim=2).to(x.dtype)
+ 
+diff --git a/nemo_automodel/components/models/deepseek_v4/model.py b/nemo_automodel/components/models/deepseek_v4/model.py
+index d007759a7..755c9ddee 100644
+--- a/nemo_automodel/components/models/deepseek_v4/model.py
++++ b/nemo_automodel/components/models/deepseek_v4/model.py
+@@ -421,6 +421,17 @@ class DeepseekV4HashGate(nn.Module):
+         token_mask: torch.Tensor | None = None,
+         cp_mesh: "DeviceMesh | None" = None,  # noqa: F821 — MoE passes it but we do not need it
+     ) -> tuple[torch.Tensor, torch.Tensor, None]:
++        """Route local states by the pending hash table or FP32 scores.
++
++        Args:
++            x: Tensor of shape [tokens, hidden].
++            token_mask: Optional boolean tensor [tokens]; unused by this router.
++            cp_mesh: Optional context-parallel mesh; unused by this router.
++
++        Returns:
++            Weights in the input dtype and integer expert indices, each shaped
++            [tokens, topk], followed by None for auxiliary loss.
++        """
+         import torch.nn.functional as F
+ 
+         input_ids = self._pending_input_ids
+@@ -428,7 +439,8 @@ class DeepseekV4HashGate(nn.Module):
+         # forward that forgets to set it.
+         self._pending_input_ids = None
+ 
+-        scores = F.linear(x.float(), self.weight.float())
++        with torch.autocast(device_type=x.device.type, enabled=False):
++            scores = F.linear(x.float(), self.weight.float())
+         if self.score_func == "sqrtsoftplus":
+             scores = F.softplus(scores).sqrt()
+         elif self.score_func == "sigmoid":
+diff --git a/nemo_automodel/components/models/deepseek_v4/optimized_kernels.py b/nemo_automodel/components/models/deepseek_v4/optimized_kernels.py
+index e058b3fa6..c0cc5c4a5 100644
+--- a/nemo_automodel/components/models/deepseek_v4/optimized_kernels.py
++++ b/nemo_automodel/components/models/deepseek_v4/optimized_kernels.py
+@@ -323,12 +323,14 @@ def sparse_attention_torch(
+     batch_idx = torch.arange(batch, device=q.device).view(batch, 1, 1)
+     kv_gathered = kv_float[batch_idx, safe_idxs]
+ 
+-    scores = torch.einsum("bshd,bskd->bshk", q_float, kv_gathered) * sm_scale
++    with torch.autocast(device_type=q.device.type, enabled=False):
++        scores = torch.einsum("bshd,bskd->bshk", q_float, kv_gathered) * sm_scale
+     scores = scores.masked_fill(~valid.unsqueeze(2), float("-inf"))
+     scores_max = scores.max(dim=-1).values.clamp(min=-1e30)
+     exp_scores = torch.exp(scores - scores_max.unsqueeze(-1))
+ 
+-    numerator = torch.einsum("bshk,bskd->bshd", exp_scores, kv_gathered)
++    with torch.autocast(device_type=q.device.type, enabled=False):
++        numerator = torch.einsum("bshk,bskd->bshd", exp_scores, kv_gathered)
+     denominator = exp_scores.sum(dim=-1) + torch.exp(sinks.float().view(1, 1, heads) - scores_max)
+     return (numerator / denominator.unsqueeze(-1)).to(q.dtype)
+ 
+@@ -340,7 +342,18 @@ def dense_attention_topk_torch(
+     topk_idxs: torch.Tensor,
+     sm_scale: float,
+ ) -> torch.Tensor:
+-    """Dense torch oracle for the Miles top-k sparse-attention contract."""
++    """Compute a dense FP32 oracle for top-k sparse attention.
++
++    Args:
++        q: Query tensor of shape [batch, sequence, heads, head_dim].
++        kv: Shared key/value tensor of shape [batch, keys, head_dim].
++        sinks: Attention-sink logits of shape [heads].
++        topk_idxs: Integer tensor [batch, sequence, topk]; -1 masks an entry.
++        sm_scale: Attention scaling factor.
++
++    Returns:
++        Tensor [batch, sequence, heads, head_dim] in q's dtype.
++    """
+     batch, seq_len, heads, _ = q.shape
+     key_len = kv.shape[1]
+     topk_len = topk_idxs.shape[-1]
+@@ -351,11 +364,13 @@ def dense_attention_topk_torch(
+     seq_idx = torch.arange(seq_len, device=q.device).view(1, seq_len, 1).expand(batch, seq_len, topk_len)
+     attn_mask[batch_idx[valid], seq_idx[valid], safe_topk[valid].long()] = True
+ 
+-    scores = torch.einsum("bshd,bkd->bshk", q.float(), kv.float()) * sm_scale
++    with torch.autocast(device_type=q.device.type, enabled=False):
++        scores = torch.einsum("bshd,bkd->bshk", q.float(), kv.float()) * sm_scale
+     scores = scores.masked_fill(~attn_mask.unsqueeze(2), float("-inf"))
+     scores_max = scores.max(dim=-1).values.clamp(min=-1e30)
+     exp_scores = torch.exp(scores - scores_max.unsqueeze(-1))
+-    numerator = torch.einsum("bshk,bkd->bshd", exp_scores, kv.float())
++    with torch.autocast(device_type=q.device.type, enabled=False):
++        numerator = torch.einsum("bshk,bkd->bshd", exp_scores, kv.float())
+     denominator = exp_scores.sum(dim=-1) + torch.exp(sinks.float().view(1, 1, heads) - scores_max)
+     return (numerator / denominator.unsqueeze(-1)).to(q.dtype)
+ 
+@@ -431,8 +446,19 @@ def indexer_scores_torch(
+     weights: torch.Tensor,
+     softmax_scale: float,
+ ) -> torch.Tensor:
+-    """Torch reference for the Miles DSV4 C4 indexer score kernel."""
+-    scores = torch.matmul(q.float(), pooled_kv.transpose(-1, -2).float().unsqueeze(1))
++    """Compute FP32 indexer scores for compressed key selection.
++
++    Args:
++        q: Query tensor of shape [batch, sequence, heads, head_dim].
++        pooled_kv: Compressed keys of shape [batch, compressed, head_dim].
++        weights: Head weights of shape [batch, sequence, heads].
++        softmax_scale: Query/key scaling factor.
++
++    Returns:
++        FP32 scores of shape [batch, sequence, compressed].
++    """
++    with torch.autocast(device_type=q.device.type, enabled=False):
++        scores = torch.matmul(q.float(), pooled_kv.transpose(-1, -2).float().unsqueeze(1))
+     scores = torch.relu(scores) * softmax_scale
+     return (scores * weights.float().unsqueeze(-1)).sum(dim=2)
+ 
+diff --git a/nemo_automodel/components/models/deepseek_v41/attention.py b/nemo_automodel/components/models/deepseek_v41/attention.py
+index 3a6bef595..cf9687e57 100644
+--- a/nemo_automodel/components/models/deepseek_v41/attention.py
++++ b/nemo_automodel/components/models/deepseek_v41/attention.py
+@@ -188,8 +188,16 @@ class _CompressorLinear(nn.Linear):
+     """Keep pooling weights in FP32 while selecting compute from the input dtype."""
+ 
+     def forward(self, values: torch.Tensor) -> torch.Tensor:
+-        """Project [..., input] into [..., output] with the input's compute dtype."""
+-        return F.linear(values, self.weight.to(values.dtype))
++        """Project using the input's explicit compute dtype.
++
++        Args:
++            values: Tensor of shape [..., input] with arbitrary leading dimensions.
++
++        Returns:
++            Tensor of shape [..., output] in the input dtype.
++        """
++        with torch.autocast(device_type=values.device.type, enabled=False):
++            return F.linear(values, self.weight.to(values.dtype))
+ 
+ 
+ class _Compressor(nn.Module):
+@@ -224,7 +232,8 @@ class _Compressor(nn.Module):
+             return self.norm(self.wkv(hidden_states))
+         length = hidden_states.shape[1] // self.ratio * self.ratio
+         values = self.wkv(hidden_states[:, :length].float())
+-        scores = self.wgate(hidden_states[:, :length].float())
++        with torch.autocast(device_type=hidden_states.device.type, enabled=False):
++            scores = self.wgate(hidden_states[:, :length].float())
+         values = values.unflatten(1, (-1, self.ratio))
+         scores = scores.unflatten(1, (-1, self.ratio))
+         pooled = (values * scores.softmax(dim=2)).sum(dim=2).to(hidden_states.dtype)
+@@ -721,8 +730,9 @@ class DeepseekV41Attention(nn.Module):
+                 scale=self.head_dim**-0.5,
+             ).transpose(1, 2)
+         else:
+-            logits = torch.einsum("bshd,btd->bhst", query.float(), kv.float()) * self.head_dim**-0.5
+-            probabilities = (logits + bias).softmax(dim=-1)
+-            probabilities = F.dropout(probabilities, p=self.attention_dropout, training=self.training)
+-            attended = torch.einsum("bhst,btd->bshd", probabilities, kv.float()).to(query.dtype)
++            with torch.autocast(device_type=query.device.type, enabled=False):
++                logits = torch.einsum("bshd,btd->bhst", query.float(), kv.float()) * self.head_dim**-0.5
++                probabilities = (logits + bias).softmax(dim=-1)
++                probabilities = F.dropout(probabilities, p=self.attention_dropout, training=self.training)
++                attended = torch.einsum("bhst,btd->bshd", probabilities, kv.float()).to(query.dtype)
+         return DeepseekV41AttentionOutput(self._project_output(attended, angles, valid_tokens), next_state)
+diff --git a/nemo_automodel/components/models/deepseek_v41/dspark.py b/nemo_automodel/components/models/deepseek_v41/dspark.py
+index fa70fc3a1..e23218507 100644
+--- a/nemo_automodel/components/models/deepseek_v41/dspark.py
++++ b/nemo_automodel/components/models/deepseek_v41/dspark.py
+@@ -151,10 +151,11 @@ class _DeepseekV41DSparkAttention(DeepseekV41Attention):
+                 scale=self.head_dim**-0.5,
+             ).transpose(1, 2)
+         else:
+-            logits = torch.einsum("bshd,btd->bhst", query.float(), kv.float()) * self.head_dim**-0.5
+-            probabilities = (logits + bias).softmax(dim=-1)
+-            probabilities = F.dropout(probabilities, p=self.attention_dropout, training=self.training)
+-            attended = torch.einsum("bhst,btd->bshd", probabilities, kv.float()).to(query.dtype)
++            with torch.autocast(device_type=query.device.type, enabled=False):
++                logits = torch.einsum("bshd,btd->bhst", query.float(), kv.float()) * self.head_dim**-0.5
++                probabilities = (logits + bias).softmax(dim=-1)
++                probabilities = F.dropout(probabilities, p=self.attention_dropout, training=self.training)
++                attended = torch.einsum("bhst,btd->bshd", probabilities, kv.float()).to(query.dtype)
+         valid_tokens = torch.ones(batch, draft_sequence, dtype=torch.bool, device=hidden_states.device)
+         return self._project_output(attended, draft_angles, valid_tokens)
+ 
+@@ -205,7 +206,8 @@ class _DeepseekV41DSparkConfidenceHead(nn.Module):
+         """
+         if hidden_states.shape[:-1] != markov_embeddings.shape[:-1]:
+             raise ValueError("DSpark hidden states and Markov embeddings must have matching leading dimensions")
+-        return self.proj(torch.cat((hidden_states.float(), markov_embeddings.float()), dim=-1)).squeeze(-1)
++        with torch.autocast(device_type=hidden_states.device.type, enabled=False):
++            return self.proj(torch.cat((hidden_states.float(), markov_embeddings.float()), dim=-1)).squeeze(-1)
+ 
+ 
+ class _DeepseekV41DSparkBlock(nn.Module):
+@@ -639,7 +641,8 @@ class DeepseekV41DSparkModel(DeepseekV41DSparkBackbone):
+         Returns:
+             FP32 tensor of shape [batch, sequence, vocab].
+         """
+-        return F.linear(hidden_states.float(), self.lm_head.weight.float())
++        with torch.autocast(device_type=hidden_states.device.type, enabled=False):
++            return F.linear(hidden_states.float(), self.lm_head.weight.float())
+ 
+     def forward(
+         self,
+diff --git a/nemo_automodel/components/models/deepseek_v41/layers.py b/nemo_automodel/components/models/deepseek_v41/layers.py
+index 7396dc71f..cdbb60358 100644
+--- a/nemo_automodel/components/models/deepseek_v41/layers.py
++++ b/nemo_automodel/components/models/deepseek_v41/layers.py
+@@ -98,7 +98,8 @@ class DeepseekV41HyperConnection(nn.Module):
+             and comb of shape [batch, sequence, streams, streams]. All use FP32.
+         """
+         flat = hidden_states.flatten(2).float()
+-        mixes = F.linear(flat, self.fn.float()) * torch.rsqrt(flat.square().mean(-1, keepdim=True) + self.norm_eps)
++        with torch.autocast(device_type=hidden_states.device.type, enabled=False):
++            mixes = F.linear(flat, self.fn.float()) * torch.rsqrt(flat.square().mean(-1, keepdim=True) + self.norm_eps)
+         streams = self.streams
+         scales = torch.cat(
+             (self.scale[0].expand(streams), self.scale[1].expand(streams), self.scale[2].expand(streams * streams))
+diff --git a/nemo_automodel/components/models/ernie4_5/rope_utils.py b/nemo_automodel/components/models/ernie4_5/rope_utils.py
+index 7fb258fe4..d4062e2c7 100644
+--- a/nemo_automodel/components/models/ernie4_5/rope_utils.py
++++ b/nemo_automodel/components/models/ernie4_5/rope_utils.py
+@@ -70,11 +70,23 @@ class Ernie4_5RotaryEmbedding(nn.Module):
+         position_ids: torch.Tensor,
+         qkv_format: str = "bshd",
+     ) -> tuple[torch.Tensor, torch.Tensor]:
++        """Build FP32 interleaved rotary coefficients for local positions.
++
++        Args:
++            x: Tensor of shape [batch, sequence, heads, head_dim] or packed
++                [tokens, heads, head_dim]; used to select the device.
++            position_ids: Integer tensor [batch, sequence] or packed [tokens].
++            qkv_format: BSHD or packed THD tensor layout.
++
++        Returns:
++            FP32 cosine and sine tensors [batch, sequence, head_dim] or
++            [tokens, head_dim], with interleaved rotary pairs.
++        """
+         if position_ids.ndim == 1:
+             position_ids = position_ids.unsqueeze(0)
+ 
+         inv_freq = self.inv_freq.to(device=x.device, dtype=torch.float32)
+-        angles = torch.einsum("bt,d->btd", position_ids.to(dtype=torch.float32), inv_freq)
++        angles = position_ids.to(dtype=torch.float32).unsqueeze(-1) * inv_freq
+         cos = angles.cos().repeat_interleave(2, dim=-1) * self.attention_scaling
+         sin = angles.sin().repeat_interleave(2, dim=-1) * self.attention_scaling
+ 
+diff --git a/nemo_automodel/components/models/gemma4_moe/model.py b/nemo_automodel/components/models/gemma4_moe/model.py
+index cef4d782f..a8dcd5fbe 100644
+--- a/nemo_automodel/components/models/gemma4_moe/model.py
++++ b/nemo_automodel/components/models/gemma4_moe/model.py
+@@ -245,6 +245,18 @@ class Gemma4Gate(nn.Module):
+         self.register_buffer("root_size", torch.tensor(scalar_root_size), persistent=False)
+ 
+     def forward(self, x, token_mask=None, cp_mesh=None):
++        """Select experts using FP32 router arithmetic.
++
++        Args:
++            x: Tensor of shape [..., hidden] with arbitrary leading dimensions.
++            token_mask: Optional boolean tensor matching x's leading dimensions;
++                unused by this router.
++            cp_mesh: Optional context-parallel mesh; unused by this router.
++
++        Returns:
++            Weights in the input dtype and integer expert indices, each shaped
++            [..., topk], followed by None for auxiliary loss.
++        """
+         # Router math runs in fp32 regardless of parameter/activation storage
+         # dtype. With bf16 storage (e.g. bf16 weights + fp32 master weights via
+         # TE FusedAdam), bf16 logits can flip top-k expert selection, so keep
+@@ -259,7 +271,8 @@ class Gemma4Gate(nn.Module):
+         x_norm = self.norm(x).to(torch.float32)
+         x_norm = x_norm * self.scale.to(torch.float32) * self.scalar_root_size
+ 
+-        expert_scores = F.linear(x_norm, self.proj.weight.to(torch.float32))
++        with torch.autocast(device_type=x.device.type, enabled=False):
++            expert_scores = F.linear(x_norm, self.proj.weight.to(torch.float32))
+         router_probs = F.softmax(expert_scores, dim=-1)
+ 
+         weights, indices = torch.topk(router_probs, k=self.topk, dim=-1)
+diff --git a/nemo_automodel/components/models/gemma4_moe/sdpa_fp32.py b/nemo_automodel/components/models/gemma4_moe/sdpa_fp32.py
+index 0f972176d..b2c402e99 100644
+--- a/nemo_automodel/components/models/gemma4_moe/sdpa_fp32.py
++++ b/nemo_automodel/components/models/gemma4_moe/sdpa_fp32.py
+@@ -26,11 +26,28 @@ def sdpa_fp32_attention_forward(
+     attention_mask: torch.Tensor | None = None,
+     **kwargs,
+ ) -> tuple[torch.Tensor, torch.Tensor | None]:
+-    """Run SDPA with fp32 query/key/value and cast the output back to the input dtype."""
++    """Run SDPA in FP32 and cast the output back to the query dtype.
++
++    Args:
++        module: Attention module holding scaling and causal-mask settings.
++        query: Tensor of shape [batch, query_heads, queries, head_dim].
++        key: Tensor of shape [batch, kv_heads, keys, head_dim].
++        value: Tensor with key's layout.
++        attention_mask: Optional mask broadcastable to
++            [batch, query_heads, queries, keys].
++        **kwargs: Arguments forwarded to the Hugging Face SDPA implementation.
++
++    Returns:
++        Attention output [batch, queries, query_heads, head_dim] in query's
++        dtype, and attention weights if supplied by the backend.
++    """
+     in_dtype = query.dtype
+     if attention_mask is not None and torch.is_tensor(attention_mask) and attention_mask.dtype.is_floating_point:
+         attention_mask = attention_mask.float()
+-    out, weights = sdpa_attention_forward(module, query.float(), key.float(), value.float(), attention_mask, **kwargs)
++    with torch.autocast(device_type=query.device.type, enabled=False):
++        out, weights = sdpa_attention_forward(
++            module, query.float(), key.float(), value.float(), attention_mask, **kwargs
++        )
+     return out.to(in_dtype), (weights.to(in_dtype) if torch.is_tensor(weights) else weights)
+ 
+ 
+diff --git a/nemo_automodel/components/models/glm5_next/layers.py b/nemo_automodel/components/models/glm5_next/layers.py
+index 39c97c386..d77d0657f 100644
+--- a/nemo_automodel/components/models/glm5_next/layers.py
++++ b/nemo_automodel/components/models/glm5_next/layers.py
+@@ -140,10 +140,21 @@ class Glm5NextHyperConnection(nn.Module):
+         return self._fp32_params.scale
+ 
+     def forward(self, hidden_streams: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+-        """Build Sinkhorn mixing weights and collapse streams for one sublayer."""
++        """Build Sinkhorn mixing weights and collapse streams for one sublayer.
++
++        Args:
++            hidden_streams: Tensor of shape [batch, sequence, hc_mult, hidden],
++                where hc_mult is the number of residual streams.
++
++        Returns:
++            FP32 post weights [batch, sequence, hc_mult], FP32 combination
++            weights [batch, sequence, hc_mult, hc_mult], and collapsed states
++            [batch, sequence, hidden] in the input dtype.
++        """
+         hc = self.hc_mult
+         flat = self.input_norm(hidden_streams.flatten(start_dim=2).float())
+-        pre_w, post_w, comb_w = F.linear(flat, self.fn.float()).split([hc, hc, hc * hc], dim=-1)
++        with torch.autocast(device_type=hidden_streams.device.type, enabled=False):
++            pre_w, post_w, comb_w = F.linear(flat, self.fn.float()).split([hc, hc, hc * hc], dim=-1)
+         pre, post, comb = self._fp32_params(
+             pre_w,
+             post_w,
+@@ -261,8 +272,17 @@ def _torch_recurrent_kda(
+ ) -> torch.Tensor:
+     """Differentiable reference KDA for CPU/small tensors.
+ 
+-    All q/k/v/g tensors are ``[batch, sequence, heads, head_dim]`` and beta is
+-    ``[batch, sequence, heads]``. Packed boundaries reset the recurrent state.
++    Args:
++        q: Query tensor of shape [batch, sequence, heads, head_dim].
++        k: Key tensor with q's layout.
++        v: Value tensor with q's layout.
++        g: Log-decay tensor with q's layout.
++        beta: Update weights of shape [batch, sequence, heads].
++        cu_seqlens: Optional integer tensor [documents + 1] containing packed
++            boundaries. Each boundary resets the FP32 recurrent state.
++
++    Returns:
++        Tensor of shape [batch, sequence, heads, head_dim] in v's dtype.
+     """
+     batch, sequence, heads, head_dim = q.shape
+     output = torch.zeros_like(v)
+@@ -273,10 +293,12 @@ def _torch_recurrent_kda(
+             q_t = q[:, token].float() * (head_dim**-0.5)
+             k_t, v_t = k[:, token].float(), v[:, token].float()
+             state = state * g[:, token].exp().unsqueeze(-1)
+-            prediction = torch.einsum("bhd,bhdv->bhv", k_t, state)
++            with torch.autocast(device_type=q.device.type, enabled=False):
++                prediction = torch.einsum("bhd,bhdv->bhv", k_t, state)
+             error = (v_t - prediction) * beta[:, token].float().unsqueeze(-1)
+-            state = state + torch.einsum("bhd,bhv->bhdv", k_t, error)
+-            output[:, token] = torch.einsum("bhd,bhdv->bhv", q_t, state).to(output.dtype)
++            with torch.autocast(device_type=q.device.type, enabled=False):
++                state = state + torch.einsum("bhd,bhv->bhdv", k_t, error)
++                output[:, token] = torch.einsum("bhd,bhdv->bhv", q_t, state).to(output.dtype)
+     return output
+ 
+ 
+@@ -509,10 +531,12 @@ class Glm5NextKPoolIndexer(nn.Module):
+         complete_pools = pool_keys.shape[0]
+ 
+         queries = self.wq_b(query_resid).view(1, -1, self.n_heads, self.head_dim)
+-        scores = torch.einsum("bqhd,pd->bqhp", queries.float(), pool_keys.float())
++        with torch.autocast(device_type=queries.device.type, enabled=False):
++            scores = torch.einsum("bqhd,pd->bqhp", queries.float(), pool_keys.float())
+         scores = F.relu(scores * self.softmax_scale)
+         weights = self.weights_proj(query_hidden).float() * (self.n_heads**-0.5)
+-        scores = torch.einsum("bqh,bqhp->bqp", weights, scores)
++        with torch.autocast(device_type=queries.device.type, enabled=False):
++            scores = torch.einsum("bqh,bqhp->bqp", weights, scores)
+         if complete_pools:
+             pool_end = pool_indices[:, -1]
+             visible = pool_end.view(1, 1, -1) <= query_positions.view(1, -1, 1)
+diff --git a/nemo_automodel/components/models/glm_moe_dsa/layers.py b/nemo_automodel/components/models/glm_moe_dsa/layers.py
+index 096edee34..b35b2bde2 100644
+--- a/nemo_automodel/components/models/glm_moe_dsa/layers.py
++++ b/nemo_automodel/components/models/glm_moe_dsa/layers.py
+@@ -381,7 +381,8 @@ class GlmMoeDsaIndexer(nn.Module):
+         # Combine the query and head axes so all queries share one GEMM per batch,
+         # avoiding a batch of small [H, D] @ [D, T] products. Restore the reference
+         # [B, S, H, T] (or packed [T, H, T]) layout before reducing over heads.
+-        scores = torch.matmul(q.float().flatten(-3, -2), k.float().transpose(-1, -2))
++        with torch.autocast(device_type=q.device.type, enabled=False):
++            scores = torch.matmul(q.float().flatten(-3, -2), k.float().transpose(-1, -2))
+         scores = scores.unflatten(-2, (seq_len, self.num_heads))
+         # The GEMM result is newly owned; keep the reference operation order while
+         # reusing its storage instead of creating two full FP32 score copies.
+@@ -390,7 +391,8 @@ class GlmMoeDsaIndexer(nn.Module):
+         scores = scores.mul_(self.softmax_scale).relu_()
+ 
+         # Head-weighted sum via matmul: weights[..., 1, H] @ scores[..., H, T] -> [..., 1, T].
+-        scores = torch.matmul(weights.unsqueeze(-2), scores).squeeze(-2)  # [T, T] or [B, S, T]
++        with torch.autocast(device_type=q.device.type, enabled=False):
++            scores = torch.matmul(weights.unsqueeze(-2), scores).squeeze(-2)  # [T, T] or [B, S, T]
+ 
+         # Apply attention mask if provided. Convert a {0,1} keep-mask to an additive key mask
+         # (kept -> 0, padding -> finfo.min) so padding keys are excluded from the top-k selection,
+diff --git a/nemo_automodel/components/models/gpt_oss/rope_utils.py b/nemo_automodel/components/models/gpt_oss/rope_utils.py
+index 0011fc707..0c1ca8044 100644
+--- a/nemo_automodel/components/models/gpt_oss/rope_utils.py
++++ b/nemo_automodel/components/models/gpt_oss/rope_utils.py
+@@ -115,7 +115,7 @@ class RotaryEmbedding(torch.nn.Module):
+     def _compute_cos_sin(self, num_tokens: int):
+         concentration, inv_freq = self._compute_concentration_and_inv_freq()
+         t = torch.arange(num_tokens, dtype=torch.float32, device=self.device)
+-        freqs = torch.einsum("i,j->ij", t, inv_freq)
++        freqs = torch.outer(t, inv_freq)
+         cos = freqs.cos() * concentration
+         sin = freqs.sin() * concentration
+         return cos, sin
+@@ -231,6 +231,21 @@ def position_ids_to_freqs_cis(
+     for_fused_rope: bool = True,
+     cp_size: int = 1,
+ ) -> torch.Tensor:
++    """Build FP32 rotary angles or coefficients without autocast rounding.
++
++    Args:
++        rotary_emb: Rotary configuration and inverse-frequency owner.
++        position_ids: Integer tensor [batch, sequence] for BSHD or [tokens]
++            for packed THD. Fused THD uses sequential positions across CP ranks.
++        qkv_format: BSHD or packed THD tensor layout.
++        for_fused_rope: Whether to return raw angles for the fused kernel.
++        cp_size: Context-parallel world size for fused THD positions.
++
++    Returns:
++        FP32 angles [sequence, 1, 1, rotary_dim] for fused RoPE; otherwise
++        FP32 coefficients [batch, sequence, rotary_dim] or [tokens, rotary_dim]
++        with cosine and sine concatenated along the final dimension.
++    """
+     if qkv_format == "thd":
+         if for_fused_rope:
+             # shape[0] is T for 1D [T] or batch for 2D [B, T].
+@@ -244,7 +259,7 @@ def position_ids_to_freqs_cis(
+     concentration, inv_freq = rotary_emb._compute_concentration_and_inv_freq()
+     inv_freq = inv_freq.to(device=position_ids.device, dtype=torch.float32)
+     # angles: (B, T, D/2)
+-    angles = torch.einsum("bt,d->btd", position_ids.to(dtype=torch.float32), inv_freq)
++    angles = position_ids.to(dtype=torch.float32).unsqueeze(-1) * inv_freq
+ 
+     if for_fused_rope:
+         # TE fused rope expects [angles, angles]
+diff --git a/nemo_automodel/components/models/inkling/layers.py b/nemo_automodel/components/models/inkling/layers.py
+index 17b27c071..8293e6790 100644
+--- a/nemo_automodel/components/models/inkling/layers.py
++++ b/nemo_automodel/components/models/inkling/layers.py
+@@ -295,7 +295,9 @@ class InklingGate(nn.Module):
+         if compute_dtype is not None:
+             flat = flat.to(compute_dtype)
+             weight = weight.to(compute_dtype)
+-        router_logits = F.linear(flat, weight)
++        # Explicit gate precision must override an enclosing model autocast.
++        with torch.autocast(device_type=hidden_states.device.type, enabled=False):
++            router_logits = F.linear(flat, weight)
+ 
+         scores = router_logits.sigmoid()
+         routed_scores = scores[..., : -self.n_shared_experts]
+diff --git a/nemo_automodel/components/models/kimi_k3/model.py b/nemo_automodel/components/models/kimi_k3/model.py
+index 220c73bab..63280aa4b 100644
+--- a/nemo_automodel/components/models/kimi_k3/model.py
++++ b/nemo_automodel/components/models/kimi_k3/model.py
+@@ -1101,7 +1101,8 @@ class KimiK3Gate(Gate):
+             [tokens, activated_experts], and ``None`` for auxiliary loss.
+         """
+         del token_mask, cp_mesh
+-        logits = F.linear(hidden_states.float(), self.weight.float(), None)
++        with torch.autocast(device_type=hidden_states.device.type, enabled=False):
++            logits = F.linear(hidden_states.float(), self.weight.float(), None)
+         if self.score_func == "sigmoid_with_bias":
+             scores = logits.sigmoid()
+         elif self.score_func == "softmax_with_bias":
+diff --git a/nemo_automodel/components/models/minimax_m3_vl/layers.py b/nemo_automodel/components/models/minimax_m3_vl/layers.py
+index d7b70fa51..2bdc83279 100644
+--- a/nemo_automodel/components/models/minimax_m3_vl/layers.py
++++ b/nemo_automodel/components/models/minimax_m3_vl/layers.py
+@@ -167,7 +167,21 @@ def _select_sparse_blocks_chunk(
+     local_blocks: int,
+     score_type: str,
+ ) -> torch.Tensor:
+-    """Block selection for one query chunk (see :func:`select_sparse_blocks`)."""
++    """Select key blocks for one local query chunk using FP32 scores.
++
++    Args:
++        idx_q: Tensor of shape [batch, queries, index_heads, head_dim].
++        idx_k: Tensor of shape [batch, keys, 1, head_dim].
++        q_positions: Integer tensor of shape [queries] with global positions.
++        block_size: Number of tokens in each key block.
++        topk_blocks: Number of score-selected blocks per query and index head.
++        init_blocks: Number of initial blocks always selected.
++        local_blocks: Number of recent blocks always selected.
++        score_type: Block score reduction, max or log-sum-exp.
++
++    Returns:
++        Boolean selection mask [batch, index_heads, queries, key_blocks].
++    """
+     bsz, tq, h_idx, dim = idx_q.shape
+     tk = idx_k.shape[1]
+     device = idx_q.device
+@@ -176,7 +190,8 @@ def _select_sparse_blocks_chunk(
+ 
+     q = idx_q.permute(0, 2, 1, 3).float()  # [B, H_idx, Tq, D]
+     k = idx_k.permute(0, 2, 1, 3).float()  # [B, 1, Tk, D]
+-    scores = torch.matmul(q, k.transpose(-1, -2)) * scale  # [B, H_idx, Tq, Tk]
++    with torch.autocast(device_type=device.type, enabled=False):
++        scores = torch.matmul(q, k.transpose(-1, -2)) * scale  # [B, H_idx, Tq, Tk]
+ 
+     # Key-level causal: key j is visible to query i iff j <= global_pos(i).
+     kpos = torch.arange(tk, device=device)
+diff --git a/nemo_automodel/components/models/qwen3_8_flash_next/qsa.py b/nemo_automodel/components/models/qwen3_8_flash_next/qsa.py
+index 8fa0576fd..bc0d8c14c 100644
+--- a/nemo_automodel/components/models/qwen3_8_flash_next/qsa.py
++++ b/nemo_automodel/components/models/qwen3_8_flash_next/qsa.py
+@@ -276,7 +276,8 @@ def select_qsa_token_ids(
+                 sparse_start = min(max(first_sparse_position - first_position, 0), rows)
+                 if sparse_start < rows:
+                     sparse_queries = index_queries[batch_idx, query_start + sparse_start : query_end].float()
+-                    scores = torch.einsum("qhd,pd->qhp", sparse_queries, keys)
++                    with torch.autocast(device_type=device.type, enabled=False):
++                        scores = torch.einsum("qhd,pd->qhp", sparse_queries, keys)
+                     scores = torch.relu(scores).sum(dim=1) / score_scale
+                     block_ids = torch.arange(available_blocks, device=device)
+                     sparse_visible = visible_blocks[sparse_start:]
+@@ -341,11 +342,12 @@ def _gathered_qsa_gqa_attention_chunk(
+     # [B, Q, K, Hkv, D] -> [B, Q, Hkv, K, D].
+     gathered_key = key[batch_ids, safe_ids].permute(0, 1, 3, 2, 4)
+     gathered_value = value[batch_ids, safe_ids].permute(0, 1, 3, 2, 4)
+-    scores = torch.einsum(
+-        "bqhgd,bqhkd->bqhgk",
+-        grouped_query.float(),
+-        gathered_key.float(),
+-    )
++    with torch.autocast(device_type=grouped_query.device.type, enabled=False):
++        scores = torch.einsum(
++            "bqhgd,bqhkd->bqhgk",
++            grouped_query.float(),
++            gathered_key.float(),
++        )
+     scores = scores * softmax_scale
+     score_valid = valid[:, :, None, None, :]
+     scores = scores.masked_fill(~score_valid, -torch.inf)
+@@ -355,11 +357,12 @@ def _gathered_qsa_gqa_attention_chunk(
+     has_tokens = valid.any(dim=-1)
+     scores = torch.where(has_tokens[:, :, None, None, None], scores, torch.zeros_like(scores))
+     probabilities = torch.softmax(scores, dim=-1).masked_fill(~score_valid, 0.0)
+-    chunk_output = torch.einsum(
+-        "bqhgk,bqhkd->bqhgd",
+-        probabilities,
+-        gathered_value.float(),
+-    )
++    with torch.autocast(device_type=grouped_query.device.type, enabled=False):
++        chunk_output = torch.einsum(
++            "bqhgk,bqhkd->bqhgd",
++            probabilities,
++            gathered_value.float(),
++        )
+     return chunk_output.flatten(2, 3).to(grouped_query.dtype)
+ 
+ 
+diff --git a/nemo_automodel/components/moe/layers.py b/nemo_automodel/components/moe/layers.py
+index 73df200fe..68082acb6 100644
+--- a/nemo_automodel/components/moe/layers.py
++++ b/nemo_automodel/components/moe/layers.py
+@@ -535,14 +535,14 @@ class Gate(nn.Module):
+         Forward pass for the gating mechanism.
+ 
+         Args:
+-            x (torch.Tensor): Input tensor.
+-            token_mask (torch.Tensor): Boolean mask indicating valid tokens.
++            x: Tensor of shape [tokens, hidden] containing local token states.
++            token_mask: Boolean tensor of shape [tokens] indicating valid tokens.
+             cp_mesh (Optional[DeviceMesh]): Device mesh for context parallel computation.
+ 
+         Returns:
+-            weights (torch.Tensor): Routing weights for the selected experts.
+-            indices (torch.Tensor): Indices of the selected experts.
+-            aux_loss (Optional[torch.Tensor]): Auxiliary loss for load balancing.
++            weights: Tensor of shape [tokens, topk] with selected routing weights.
++            indices: Integer tensor of shape [tokens, topk] with expert indices.
++            aux_loss: Scalar auxiliary load-balancing loss, or None.
+         """
+         original_dtype = x.dtype
+ 
+@@ -555,7 +555,9 @@ class Gate(nn.Module):
+             weight = self.weight.to(dtype=x.dtype)
+             bias = self.bias.to(dtype=x.dtype) if self.bias is not None else None
+ 
+-        scores = F.linear(x_compute, weight, bias=bias)
++        # Explicit gate precision must override an enclosing model autocast.
++        with torch.autocast(device_type=x.device.type, enabled=False):
++            scores = F.linear(x_compute, weight, bias=bias)
+         if self.use_routing_core:
+             weights, indices, original_scores = self.routing_core(scores, self)
+         else:

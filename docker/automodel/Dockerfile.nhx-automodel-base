@@ -11,6 +11,7 @@
 # Re-pin AUTOMODEL_BRANCH and AUTOMODEL_COMMIT together when cutting to a new r0.x.y, and keep
 # TRANSFORMERS_VERSION in docker/Dockerfile.nhx-customizer-tasks matching that release's
 # transformers pin. 48c88e16 is the v0.7.0 tag; the branch tip only bumps the version to 0.7.1.
+# On a re-pin, drop each docker/automodel/patches file the new commit already carries.
 ARG AUTOMODEL_BRANCH=r0.7.0
 ARG AUTOMODEL_COMMIT=48c88e16798246e8c7f1b9ea3974bfc488bd0849
 ARG PYTORCH_BASE=nvcr.io/nvidia/pytorch:26.09-py3
@@ -22,9 +23,15 @@ FROM magi-attention-wheel-image AS magi-attention-wheel-src
 FROM alpine/git AS automodel-clone
 ARG AUTOMODEL_BRANCH
 ARG AUTOMODEL_COMMIT
-RUN git clone --branch ${AUTOMODEL_BRANCH} https://github.com/NVIDIA-NeMo/Automodel.git /opt/Automodel && \
+# automodel-single-rank-autocast.patch backports Automodel #4489 (0735550be, main only). On one GPU
+# Automodel skips FSDP, so nothing cast trainable fp32 weights to bf16 while frozen ones were cast,
+# and partial training failed on mixed dtypes. The patch runs the forward under bf16 autocast there.
+# Drop it once the pinned Automodel release carries #4489.
+RUN --mount=type=bind,source=docker/automodel/patches,target=/tmp/patches,readonly \
+    git clone --branch ${AUTOMODEL_BRANCH} https://github.com/NVIDIA-NeMo/Automodel.git /opt/Automodel && \
     cd /opt/Automodel && \
     git checkout ${AUTOMODEL_COMMIT} && \
+    git apply --verbose /tmp/patches/automodel-single-rank-autocast.patch && \
     rm -rf /opt/Automodel/.git
 
 FROM ${PYTORCH_BASE} AS nhx-automodel-base-builder

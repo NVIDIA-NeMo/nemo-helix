@@ -9,7 +9,7 @@ Two images for the **nhx-automodel** customization backend, plus the shared **`n
 
 | Image | Dockerfile | Role |
 |-------|------------|------|
-| `nhx-automodel-base` | `docker/automodel/Dockerfile.nhx-automodel-base` | PyTorch 26.09 + Automodel v0.7.0 + cu13.4 `mamba-ssm` / `causal-conv1d` / `magi-attention` wheels |
+| `nhx-automodel-base` | `docker/automodel/Dockerfile.nhx-automodel-base` | PyTorch 26.09 + Automodel v0.7.0 (with `patches/`) + cu13.4 `mamba-ssm` / `causal-conv1d` / `magi-attention` wheels |
 | `nhx-customizer-tasks` | `docker/Dockerfile.nhx-customizer-tasks` | Shared CPU tasks (`file_io`, `model_entity`, `model_spec`, LoRA sidecar) |
 | `nhx-automodel-training` | `docker/automodel/Dockerfile.nhx-automodel-training` | Training (`nhx.automodel.tasks.training`) and retrieval mining (`nhx.automodel.tasks.retrieval_mine`) |
 
