@@ -24,7 +24,7 @@ const httpError = (status: number) =>
     config: { headers: new AxiosHeaders() },
   });
 
-const EXPERIMENT = { id: 'grp_1', name: 'my-agent-runs' } as never;
+const EXPERIMENT = { id: 'grp_1', name: 'my-agent-experiment' } as never;
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -32,7 +32,7 @@ afterEach(() => {
 
 describe('ensureDefaultExperiment', () => {
   it('names the experiment after the bare agent name', () => {
-    expect(defaultExperimentName('ws/my-agent')).toBe('my-agent-runs');
+    expect(defaultExperimentName('ws/my-agent')).toBe('my-agent-experiment');
   });
 
   it('returns the existing experiment without creating one', async () => {
@@ -49,7 +49,7 @@ describe('ensureDefaultExperiment', () => {
     await expect(ensureDefaultExperiment('ws', 'ws/my-agent')).resolves.toBe(EXPERIMENT);
     const [, request] = vi.mocked(createExperiment).mock.calls[0];
     expect(request).toMatchObject({
-      name: 'my-agent-runs',
+      name: 'my-agent-experiment',
       metadata: { [DEFAULT_EXPERIMENT_AGENT_KEY]: 'my-agent' },
     });
     expect(isDefaultExperiment(request)).toBe(true);

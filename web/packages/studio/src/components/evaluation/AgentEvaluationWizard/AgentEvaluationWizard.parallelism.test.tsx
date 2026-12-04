@@ -161,7 +161,7 @@ beforeEach(() => {
   vi.mocked(evalsCreateEvaluateJob).mockResolvedValue({ name: 'job-1' } as never);
   vi.mocked(ensureDefaultExperiment).mockResolvedValue({
     id: 'grp_default',
-    name: 'my-agent-runs',
+    name: 'my-agent-experiment',
   } as never);
   vi.mocked(createRunEvaluation).mockResolvedValue('eval_new' as never);
   vi.mocked(evaluationConfigError).mockResolvedValue(null);
@@ -178,7 +178,7 @@ describe('AgentEvaluationWizard parallel requests', () => {
     const user = userEvent.setup();
     renderWizard();
 
-    await user.click(await screen.findByRole('radio', { name: /Start a new evaluation/ }));
+    await user.click(await screen.findByRole('radio', { name: /Configure a new evaluation run/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     await user.click(await screen.findByLabelText('Dataset file ref'));
@@ -196,7 +196,9 @@ describe('AgentEvaluationWizard parallel requests', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.type(await screen.findByLabelText('Evaluation Name (Optional)'), 'run-1');
+    const runName = await screen.findByLabelText('Evaluation Run Name');
+    await user.clear(runName);
+    await user.type(runName, 'run-1');
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
     );
@@ -214,7 +216,7 @@ describe('AgentEvaluationWizard parallel requests', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }));
     await user.click(await screen.findByRole('combobox', { name: /evaluation to re-run/i }));
     await user.click(await screen.findByRole('option', { name: 'baseline' }));
-    const name = await screen.findByLabelText('New Evaluation Name');
+    const name = await screen.findByLabelText('New Evaluation Run Name');
     await user.clear(name);
     await user.type(name, 'baseline-throttled');
     await setParallelism(user, '2');

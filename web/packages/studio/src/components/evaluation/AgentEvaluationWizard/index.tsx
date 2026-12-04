@@ -155,7 +155,7 @@ const startItems = (rerunDisabled: boolean) => [
     value: MODE_DEFAULT,
     children: (
       <Stack gap="density-xs">
-        <Text kind="label/bold/md">Start a new evaluation</Text>
+        <Text kind="label/bold/md">Configure a new evaluation run</Text>
         <Text className="text-secondary" kind="body/regular/sm">
           Takes a dataset and an eval config to measure the agent with. Adding the run to an
           experiment is optional.
@@ -699,14 +699,21 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
     setValue('evaluationRecordName', evaluationName, { shouldValidate: false });
   }, [mode, evaluationName, rawRecordName, setValue]);
 
+  const seededForAgent = useRef<string | null>(null);
   useEffect(() => {
-    if (mode !== MODE_DEFAULT) return;
-    if (!rawRecordName || rawRecordName !== suggestedRecordName.current) return;
-    suggestedRecordName.current = '';
+    if (mode !== MODE_DEFAULT || !selectedAgent) return;
+    if (seededForAgent.current === selectedAgent) return;
+    if (rawRecordName && rawRecordName !== suggestedRecordName.current) return;
+    seededForAgent.current = selectedAgent;
     seededForSource.current = null;
     modeDefaultApplied.current = false;
-    setValue('evaluationRecordName', '');
-  }, [mode, rawRecordName, setValue]);
+    suggestedRecordName.current = buildEvalJobName(bareName(selectedAgent));
+    setValue('evaluationRecordName', suggestedRecordName.current, { shouldValidate: false });
+  }, [mode, selectedAgent, rawRecordName, setValue]);
+
+  useEffect(() => {
+    if (mode !== MODE_DEFAULT) seededForAgent.current = null;
+  }, [mode]);
 
   const recordConflictQuery = useListEvaluations(
     workspace,
@@ -729,7 +736,7 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
     status: recordNameStatus,
     schemaError: errors.evaluationRecordName?.message,
     describe: isCreateMode
-      ? 'Results publish under this name. Generated from the agent name if left blank.'
+      ? 'Results publish under this name. Rename it to say what this run tests.'
       : 'Names this run alongside the one it re-runs — say what changed, e.g. a new temperature.',
   });
 
@@ -1360,11 +1367,9 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
               )}
               <ControlledTextInput
                 useControllerProps={{ control, name: 'evaluationRecordName' }}
-                placeholder={
-                  isCreateMode ? 'e.g. initial-baseline' : 'e.g. nemotron-super-3-temp-1'
-                }
+                placeholder="e.g. nemotron-super-3-temp-1"
                 formFieldProps={{
-                  slotLabel: isCreateMode ? 'Evaluation Name (Optional)' : 'New Evaluation Name',
+                  slotLabel: isCreateMode ? 'Evaluation Run Name' : 'New Evaluation Run Name',
                   ...recordNameSlots,
                 }}
               />

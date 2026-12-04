@@ -10,7 +10,7 @@ import { bareName } from '@studio/components/evaluation/submitEvaluationJob';
 export const DEFAULT_EXPERIMENT_AGENT_KEY = 'studio_default_for_agent';
 
 export const defaultExperimentName = (agent: string): string =>
-  toValidEntityName(`${bareName(agent)}-runs`, 'agent-runs');
+  toValidEntityName(`${bareName(agent)}-experiment`, 'agent-experiment');
 
 export const isDefaultExperiment = (experiment: Pick<ExperimentResponse, 'metadata'>): boolean =>
   !!experiment.metadata?.[DEFAULT_EXPERIMENT_AGENT_KEY];

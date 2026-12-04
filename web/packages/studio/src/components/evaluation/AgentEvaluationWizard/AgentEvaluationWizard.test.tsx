@@ -45,6 +45,7 @@ vi.mock('@studio/components/evaluation/experimentEvalConfig', async (importOrigi
 }));
 
 const AGENT = 'my-agent';
+const AGENT_RUN_NAME = /^my-agent-[a-z0-9]{8}$/;
 
 /** A minimal eval config: parsed locally, never submitted. */
 const EVAL_CONFIG = `prompt_template: "{{ item.prompt }}"
@@ -206,7 +207,7 @@ describe('AgentEvaluationWizard', () => {
     // Neither path's fields are on screen until the choice is made.
     expect(screen.queryByLabelText('Dataset file ref')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('radio', { name: /Start a new evaluation/ }));
+    await user.click(screen.getByRole('radio', { name: /Configure a new evaluation run/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     expect(await screen.findByLabelText('Dataset file ref')).toBeInTheDocument();
@@ -224,11 +225,11 @@ describe('AgentEvaluationWizard', () => {
 
     await user.click(await screen.findByRole('combobox', { name: /evaluation to re-run/i }));
     await user.click(await screen.findByRole('option', { name: 'nemotron-super-3-temp-point5' }));
-    const seeded = await screen.findByLabelText<HTMLInputElement>('New Evaluation Name');
+    const seeded = await screen.findByLabelText<HTMLInputElement>('New Evaluation Run Name');
     await waitFor(() => expect(seeded).toHaveValue('nemotron-super-3-temp-point5'));
 
     await user.click(screen.getByRole('button', { name: 'Back' }));
-    await user.click(await screen.findByRole('radio', { name: /Start a new evaluation/ }));
+    await user.click(await screen.findByRole('radio', { name: /Configure a new evaluation run/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     await user.click(await screen.findByLabelText('Dataset file ref'));
@@ -245,9 +246,9 @@ describe('AgentEvaluationWizard', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Next' }));
     // A borrowed name would say this run is a repeat of some other experiment's run.
-    expect(
-      await screen.findByLabelText<HTMLInputElement>('Evaluation Name (Optional)')
-    ).toHaveValue('');
+    expect((await screen.findByLabelText<HTMLInputElement>('Evaluation Run Name')).value).toMatch(
+      AGENT_RUN_NAME
+    );
   });
 
   it('offers a parallel-requests setting that defaults to 1', async () => {
@@ -255,7 +256,7 @@ describe('AgentEvaluationWizard', () => {
     const user = userEvent.setup();
     renderWizard();
 
-    await user.click(await screen.findByRole('radio', { name: /Start a new evaluation/ }));
+    await user.click(await screen.findByRole('radio', { name: /Configure a new evaluation run/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     expect(await screen.findByRole('spinbutton', { name: 'Parallel Requests' })).toHaveValue(1);
@@ -270,7 +271,7 @@ describe('AgentEvaluationWizard', () => {
     expect(screen.getByText('Run Evaluation')).toBeInTheDocument();
     expect(screen.queryByText('Configuration')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('radio', { name: /Start a new evaluation/ }));
+    await user.click(screen.getByRole('radio', { name: /Configure a new evaluation run/ }));
 
     expect(await screen.findByText('Configuration')).toBeInTheDocument();
     expect(screen.getByText('Begin')).toBeInTheDocument();
@@ -287,7 +288,7 @@ describe('AgentEvaluationWizard', () => {
 
     // One screen: pick the run to re-run, then name the run that pick produces.
     const picker = await screen.findByRole('combobox', { name: /evaluation to re-run/i });
-    const nameField = screen.getByLabelText('New Evaluation Name');
+    const nameField = screen.getByLabelText('New Evaluation Run Name');
     expect(
       picker.compareDocumentPosition(nameField) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
@@ -321,7 +322,7 @@ describe('AgentEvaluationWizard', () => {
     renderWizard({ sourceEvaluation: 'nemotron-super-3-temp-point5' });
 
     // Straight to naming the run — the first two answers came in with the source.
-    const nameField = await screen.findByLabelText<HTMLInputElement>('New Evaluation Name');
+    const nameField = await screen.findByLabelText<HTMLInputElement>('New Evaluation Run Name');
     await waitFor(() => expect(nameField.value).toBe('nemotron-super-3-temp-point5'));
     // The picker sits on this step too, so the name appears in its options as well; the point is
     // that the help text under it states which experiment the chosen run belongs to.
@@ -348,7 +349,7 @@ describe('AgentEvaluationWizard', () => {
     const user = userEvent.setup();
     renderWizard({ sourceEvaluation: 'baseline' });
 
-    const name = await screen.findByLabelText('New Evaluation Name');
+    const name = await screen.findByLabelText('New Evaluation Run Name');
     await user.clear(name);
     await user.type(name, 'baseline-rerun');
     expect(await screen.findByText('Checking the saved eval config...')).toBeInTheDocument();
@@ -366,7 +367,7 @@ describe('AgentEvaluationWizard', () => {
     const user = userEvent.setup();
     renderWizard({ sourceEvaluation: 'baseline' });
 
-    const name = await screen.findByLabelText('New Evaluation Name');
+    const name = await screen.findByLabelText('New Evaluation Run Name');
     await user.clear(name);
     await user.type(name, 'baseline-rerun');
     expect(
@@ -383,7 +384,7 @@ describe('AgentEvaluationWizard', () => {
     const user = userEvent.setup();
     renderWizard({ sourceEvaluation: 'baseline' });
 
-    const name = await screen.findByLabelText('New Evaluation Name');
+    const name = await screen.findByLabelText('New Evaluation Run Name');
     await user.clear(name);
     await user.type(name, 'baseline-rerun');
     expect(
@@ -450,7 +451,7 @@ describe('AgentEvaluationWizard', () => {
     const user = userEvent.setup();
     renderWizard({ sourceEvaluation: 'baseline' });
 
-    await screen.findByLabelText('New Evaluation Name');
+    await screen.findByLabelText('New Evaluation Run Name');
     await user.click(screen.getByRole('button', { name: 'Back' }));
 
     expect(await screen.findByText('How do you want to start?')).toBeInTheDocument();

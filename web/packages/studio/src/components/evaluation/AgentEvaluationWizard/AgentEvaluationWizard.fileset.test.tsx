@@ -192,7 +192,7 @@ const mockListApis = (datasetPaths = ['output/part-0.parquet']) => {
 type User = ReturnType<typeof userEvent.setup>;
 
 const openConfigurationStep = async (user: User) => {
-  await user.click(await screen.findByRole('radio', { name: /Start a new evaluation/ }));
+  await user.click(await screen.findByRole('radio', { name: /Configure a new evaluation run/ }));
   await user.click(screen.getByRole('button', { name: 'Next' }));
 };
 
@@ -231,7 +231,9 @@ const leaveConfiguration = async (user: User) => {
 };
 
 const nameAndRun = async (user: User) => {
-  await user.type(await screen.findByLabelText('Evaluation Name (Optional)'), 'run-1');
+  const runName = await screen.findByLabelText('Evaluation Run Name');
+  await user.clear(runName);
+  await user.type(runName, 'run-1');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled());
   await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
 };
@@ -265,7 +267,7 @@ beforeEach(() => {
   vi.mocked(evalsCreateEvaluateJob).mockResolvedValue({ name: 'job-1' } as never);
   vi.mocked(ensureDefaultExperiment).mockResolvedValue({
     id: 'grp_default',
-    name: 'my-agent-runs',
+    name: 'my-agent-experiment',
   } as never);
   vi.mocked(createRunEvaluation).mockResolvedValue('eval_new' as never);
 });
@@ -356,7 +358,7 @@ describe('AgentEvaluationWizard dataset', () => {
             { id: 'grp_sweep', name: 'temperature-sweep' },
             {
               id: 'grp_other_default',
-              name: 'other-agent-runs',
+              name: 'other-agent-experiment',
               metadata: { studio_default_for_agent: 'other-agent' },
             },
           ],
@@ -372,7 +374,9 @@ describe('AgentEvaluationWizard dataset', () => {
     await uploadConfig(user);
     await leaveConfiguration(user);
     await user.click(await screen.findByRole('combobox', { name: /Experiment/ }));
-    expect(screen.queryByRole('option', { name: 'other-agent-runs' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('option', { name: 'other-agent-experiment' })
+    ).not.toBeInTheDocument();
     await user.click(await screen.findByRole('option', { name: 'temperature-sweep' }));
     await nameAndRun(user);
 
