@@ -135,10 +135,11 @@ class FabricRuntimeStream:
         return result
 
     async def aclose(self) -> None:
-        """Finalize unread stream records without cancelling the harness turn."""
+        """Finalize unread stream records without cancelling the harness turn, recording a buffered turn's outcome."""
         try:
             if self.streaming_method is StreamingMethod.BUFFERED:
-                await asyncio.shield(self._stream)
+                result = await asyncio.shield(self._stream)
+                self.succeeded = result.status == "succeeded"
             else:
                 await self._stream.aclose()
         except FabricError as error:
