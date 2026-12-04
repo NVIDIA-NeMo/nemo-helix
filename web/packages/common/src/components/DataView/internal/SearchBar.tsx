@@ -37,14 +37,18 @@ export function SearchBar(props: DataViewSearchBarProps): JSX.Element {
     },
     [setSearchBar, resetPaginationToFirstPage]
   );
+  // The `data-page-search` wrapper is what the global `/` shortcut focuses
+  // (PAGE_SEARCH_INPUT_SELECTOR). `contents` keeps it out of the toolbar's layout.
   return (
-    <DebouncedTextInput
-      dismissible
-      onValueChange={handleChange}
-      placeholder="Search table"
-      slotStart={MagnifyingGlassIcon}
-      value={state.searchBar.state}
-      {...props}
-    />
+    <span data-page-search="" className="contents">
+      <DebouncedTextInput
+        dismissible
+        onValueChange={handleChange}
+        placeholder="Search table"
+        slotStart={MagnifyingGlassIcon}
+        value={state.searchBar.state}
+        {...props}
+      />
+    </span>
   );
 }
