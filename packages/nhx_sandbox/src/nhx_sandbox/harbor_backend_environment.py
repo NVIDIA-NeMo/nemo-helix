@@ -42,12 +42,21 @@ Network
     gets nothing, a ``public`` task gets the trusted allowlist, and an ``allowlist`` task may only
     narrow it. On a backend that applies the same rules to every sandbox, a ``public`` task runs
     under the platform's rules, and the other modes are refused because nothing could enforce them.
+    Either way, a ``public`` task that won't get the runner's trusted allowlist, because the runner
+    trusted nothing or the backend ignores the list, gets a warning and a note in its record, so a
+    trial that fails for want of network can be told apart from a model failure.
+
+    The nameservers an egress policy keeps reachable come from the runner's ``resolver_addresses``,
+    then the backend's ``sandbox_resolvers``, and only then this machine's ``/etc/resolv.conf``,
+    which a sandbox on another network doesn't use.
 
 Failure records
     Each sandbox writes a record of how it was created into the trial directory. If the sandbox
     died before the trial was done with it, ``stop`` also writes why: the backend's own message
     when it reported the sandbox lost, which usually names the platform limit that caused it, or
-    otherwise what the backend reports about the sandbox's state.
+    otherwise what the backend reports about the sandbox's state. The record's ``stopped_at`` says
+    when the trial let the sandbox go, and ``deleted_at`` when the backend confirmed deleting it, so a
+    sandbox kept on purpose or left behind by a failed delete has none.
 
 Secrets
     The task's and the agent's environment variables are sent with each command and never put in
@@ -75,6 +84,8 @@ as reading a provider's catalog, runs once rather than once per trial. Works wit
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import ipaddress
 import json
 import logging
@@ -83,6 +94,7 @@ import shlex
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Awaitable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -168,6 +180,17 @@ async def _shared_backend(name: str, options: Mapping[str, Any]) -> SandboxBacke
         return _SHARED_BACKENDS[key]
 
 
+def _record_filename(sandbox_id: str) -> str:
+    """The record's filename for ``sandbox_id``, which is opaque and may hold characters such as ``/``.
+
+    Unsafe characters are replaced so the name stays readable, and a hash of the full ID is added so
+    two IDs that differ only in those characters still get files of their own.
+    """
+    safe = "".join(char if char.isalnum() or char in "-._" else "_" for char in sandbox_id)
+    digest = hashlib.sha256(sandbox_id.encode()).hexdigest()[:12]
+    return f"{RECORD_PREFIX}-{safe}-{digest}.json"
+
+
 def _is_address(target: str) -> bool:
     """Whether ``target`` is an IP address or a CIDR range rather than a hostname."""
     try:
@@ -192,8 +215,18 @@ class _BackendTerminationDiagnostics:
         self._ref = ref
 
     async def diagnose_termination(self, sandbox_id: str, *, deadline: float) -> TerminationDiagnosis | None:
-        """A diagnosis if the sandbox has stopped or failed, or ``None`` if it's alive or its state is unknown."""
-        info = await self._backend.get(self._ref)
+        """A diagnosis if the sandbox has stopped or failed, or ``None`` if it's alive or its state is unknown.
+
+        The read gives up at ``deadline``, because the sandbox is deleted only after this returns. A
+        ``SandboxLost`` keeps the backend's message, which usually names the cause; a plain
+        ``SandboxNotFound`` goes on to the shared check, which can tell an expired lifetime from an
+        early deletion.
+        """
+        try:
+            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                info = await self._backend.get(self._ref)
+        except SandboxLost as exc:
+            return TerminationDiagnosis(TerminationCause.UNKNOWN, f"the backend lost the sandbox: {exc}")
         if info.phase in (SandboxPhase.STOPPED, SandboxPhase.ERROR):
             detail = f"the sandbox is {info.phase.value}" + (f": {info.detail}" if info.detail else "")
             return TerminationDiagnosis(TerminationCause.UNKNOWN, detail, {"phase": info.phase.value})
@@ -210,8 +243,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
         trusted_allowed_hosts: The hosts, ``*.`` wildcards, IP addresses or CIDR ranges trials may
             reach. They come from the runner, not the task, and are used only by backends that set
             egress per sandbox.
-        resolver_addresses: Nameservers to keep reachable. ``None`` uses this process's own
-            ``/etc/resolv.conf``.
+        resolver_addresses: Nameservers to keep reachable. ``None`` uses the backend's
+            ``sandbox_resolvers``, or failing that this process's own ``/etc/resolv.conf``.
         ready_timeout_sec: How long a new sandbox may take to become ready.
         sandbox_timeout_sec: How long a sandbox may live. ``None`` leaves it to the backend's default,
             which can be short on a managed service.
@@ -281,6 +314,10 @@ class SandboxBackendEnvironment(BaseEnvironment):
         # The backend's error if it lost the sandbox, which ``stop`` records as the reason it died.
         self._lost: SandboxLost | None = None
         self._record: dict[str, Any] | None = None
+        # Why the task may not get the network it expects, for the record; ``None`` when it does.
+        self._egress_note: str | None = None
+        # Set by the first ``stop``, so a retried one deletes without checking the sandbox again.
+        self._stopping = False
         self._sandbox_user: tuple[str, ...] | None = None
         self._sandbox_user_lock = asyncio.Lock()
         self._warned_root = False
@@ -360,10 +397,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
                 "include. Tasks may narrow the trusted allowlist but not extend it."
             )
 
-    def egress_policy(self) -> EgressPolicy:
+    def egress_policy(self, backend_resolvers: tuple[str, ...] | None = None) -> EgressPolicy:
         """The egress policy for the task's network mode, on a backend that sets egress per sandbox.
 
-        It resolves hostnames and reads ``/etc/resolv.conf``, so call it off the event loop.
+        ``backend_resolvers`` are the nameservers the backend says its sandboxes use. It resolves
+        hostnames and may read ``/etc/resolv.conf``, so call it off the event loop.
         """
         mode = self._network_policy.network_mode
         if mode == NetworkMode.NO_NETWORK:
@@ -371,9 +409,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
         targets = (
             tuple(self._network_policy.allowed_hosts) if mode == NetworkMode.ALLOWLIST else self._trusted_allowed_hosts
         )
-        return build_egress_policy(self._egress_allowlist(targets))
+        return build_egress_policy(self._egress_allowlist(targets, backend_resolvers))
 
-    def _egress_allowlist(self, targets: tuple[str, ...]) -> EgressAllowlist:
+    def _egress_allowlist(
+        self, targets: tuple[str, ...], backend_resolvers: tuple[str, ...] | None = None
+    ) -> EgressAllowlist:
         """An allowlist for ``targets``, where only the operator's own hostnames get their addresses opened.
 
         A hostname from the task that's covered by an operator ``*.`` wildcard is allowed by name only,
@@ -392,7 +432,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         return EgressAllowlist(
             targets=tuple(target for target in targets if target not in name_only),
             name_only_targets=name_only,
-            resolver_addresses=self._resolver_addresses,
+            resolver_addresses=self._resolver_addresses if self._resolver_addresses is not None else backend_resolvers,
         )
 
     async def _egress_for(self, backend: SandboxBackend) -> EgressPolicy | PlatformEgress:
@@ -413,12 +453,29 @@ class SandboxBackendEnvironment(BaseEnvironment):
                     f"{mode.value}, and the backend applies its platform's network rules to every sandbox, so it "
                     "can't enforce that"
                 )
+            if self._trusted_allowed_hosts:
+                self._note_egress(
+                    "the backend applies its platform's network rules to every sandbox, so the runner's trusted "
+                    "hosts were not applied"
+                )
             return PlatformEgress(
                 reason="the task's network mode is public, and the backend applies its platform's rules"
             )
 
+        if mode == NetworkMode.NO_NETWORK:
+            # Built here rather than in a thread, so it never waits behind other trials' DNS lookups.
+            return EgressPolicy()
+        if mode == NetworkMode.PUBLIC and not self._trusted_allowed_hosts:
+            self._note_egress(
+                "the task's network mode is public, but the runner trusted no hosts, so all egress is denied"
+            )
         # In a thread, because every trial shares one event loop and a slow DNS lookup would stall them all.
-        return await asyncio.to_thread(self.egress_policy)
+        return await asyncio.to_thread(self.egress_policy, backend.capabilities.sandbox_resolvers)
+
+    def _note_egress(self, note: str) -> None:
+        """Warn that the task won't get the network it may expect, and keep the reason for its record."""
+        self.logger.warning("Sandbox egress for this trial: %s", note)
+        self._egress_note = note
 
     @property
     def _image(self) -> str:
@@ -549,6 +606,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
             self.logger.warning("SandboxBackendEnvironment ignores force_build; it runs prebuilt images only.")
 
         backend = await _shared_backend(self._backend_name, self._backend_options)
+        self._egress_note = None
         if self._sandbox_expires_at is not None and not backend.capabilities.server_ttl:
             # Otherwise a runner that dies, or a trial that keeps its sandbox, leaves it running past the deadline.
             raise UnsupportedOperation(
@@ -610,9 +668,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
             "session_id": self.session_id,
             "role": sandbox_role(self.session_id, self.trial_paths.trial_dir.name),
             "network_mode": self._network_policy.network_mode.value,
+            "egress_note": self._egress_note,
             "spec": spec.model_dump(mode="json"),
             "started_at": started_at.isoformat(),
             "stopped_at": None,
+            "deleted_at": None,
         }
         self._write_record()
 
@@ -620,14 +680,15 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """Write the record by renaming a finished file into place, so a failed write keeps the old one. Never raises."""
         if self._record is None:
             return
-        path = self.trial_paths.trial_dir / f"{RECORD_PREFIX}-{self._record['sandbox_id']}.json"
+        path = self.trial_paths.trial_dir / _record_filename(self._record["sandbox_id"])
         temporary = path.with_name(f"{path.name}.tmp")
         try:
             self.trial_paths.trial_dir.mkdir(parents=True, exist_ok=True)
             temporary.write_text(json.dumps(self._record, indent=2))
             temporary.replace(path)
         except OSError:
-            temporary.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
             self.logger.warning("Could not record the sandbox this trial ran in", exc_info=True)
 
     @override
@@ -636,21 +697,32 @@ class SandboxBackendEnvironment(BaseEnvironment):
 
         Harbor calls ``stop`` for every environment it started, before it writes the trial's result,
         so this is where every sandbox that died partway through a trial gets noticed. Without
-        ``delete`` the sandbox is left for whoever asked to keep it. The sandbox is released only once
-        ``delete`` succeeds, so a failed delete can be retried with another ``stop``. The backend itself
-        stays open, because other trials in this process share it.
+        ``delete`` the sandbox is left for whoever asked to keep it.
+
+        The delete runs in a ``finally``, so a cancel during the status check or a failed record write
+        can't leave the sandbox running. The sandbox is released only once ``delete`` succeeds, so a
+        failed delete can be retried with another ``stop``. A retry doesn't check the sandbox again: if
+        the first delete took effect but its answer was lost, the sandbox is gone because of it, not
+        because it died. The backend itself stays open, because other trials in this process share it.
         """
         backend, ref = self._backend, self._ref
         if backend is None or ref is None:
             return
 
-        await self._record_termination(backend, ref)
-        if self._record is not None:
-            self._record["stopped_at"] = datetime.now(UTC).isoformat()
-            self._write_record()
-        if delete:
-            await backend.delete(ref)
-        self._backend, self._ref = None, None
+        first_stop, self._stopping = not self._stopping, True
+        try:
+            if first_stop:
+                await self._record_termination(backend, ref)
+                if self._record is not None:
+                    self._record["stopped_at"] = datetime.now(UTC).isoformat()
+                    self._write_record()
+        finally:
+            if delete:
+                await backend.delete(ref)
+                if self._record is not None:
+                    self._record["deleted_at"] = datetime.now(UTC).isoformat()
+                    self._write_record()
+            self._backend, self._ref = None, None
 
     async def _record_termination(self, backend: SandboxBackend, ref: SandboxRef) -> None:
         """If the sandbox died, write why into the trial directory. Never raises, so the trial's own result stands.
