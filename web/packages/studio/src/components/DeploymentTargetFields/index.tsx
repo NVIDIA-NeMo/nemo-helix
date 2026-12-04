@@ -51,7 +51,7 @@ export const DeploymentTargetFields: FC<DeploymentTargetFieldsProps> = ({
     field: { value: mode, onChange: setMode },
   } = useController({ control, name: 'deploymentMode' });
   const {
-    field: { value: chosenSource, onChange: setSource },
+    field: { value: chosenSource, onChange: setSource, disabled: formDisabled },
   } = useController({ control, name: 'imageSource' });
   const {
     field: { value: image, onChange: setImage },
@@ -99,7 +99,7 @@ export const DeploymentTargetFields: FC<DeploymentTargetFieldsProps> = ({
           latestBuiltAt={target.latestBuiltAt}
           hasDefaultImage={target.hasDefaultImage(mode)}
           showLocalBuildSteps={target.showLocalBuildSteps}
-          disabled={disabled}
+          disabled={disabled || formDisabled}
         />
       ) : null}
     </Stack>
