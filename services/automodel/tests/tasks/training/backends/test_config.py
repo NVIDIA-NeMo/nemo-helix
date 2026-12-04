@@ -20,7 +20,6 @@ from nhx.automodel.tasks.training.backends.config import (
     _configure_moe_backend,
     _configure_retrieval_dataset,
     _configure_sft_dataset,
-    _keep_full_weight_kd_student_in_fp32,
     _resolve_optimizer_target,
     compile_automodel_config,
     estimate_steps_per_epoch,
@@ -857,35 +856,27 @@ def test_causal_lm_freeze_config_carries_only_requested_selectors(
     assert compiled.get("freeze_config") == expected
 
 
+@pytest.mark.parametrize("precision", [None, Precision.FP32], ids=["unset", "fp32"])
 @pytest.mark.parametrize(
-    ("training_type", "peft", "precision", "optimizer", "expected"),
-    [
-        (TrainingType.DISTILLATION, False, None, "torch.optim.Adam", "float32"),
-        (TrainingType.PARTIAL_DISTILLATION, False, None, "torch.optim.Adam", "float32"),
-        (TrainingType.DISTILLATION, True, None, "torch.optim.Adam", "auto"),
-        (TrainingType.DISTILLATION, False, Precision.BF16, "torch.optim.Adam", "bfloat16"),
-        (TrainingType.DISTILLATION, False, None, "transformer_engine.pytorch.optimizers.fused_adam.FusedAdam", "auto"),
-        (TrainingType.SFT, False, None, "torch.optim.Adam", "auto"),
-    ],
-    ids=["full-weight-kd", "full-weight-partial-kd", "lora-kd", "explicit-precision", "fused-adam", "sft"],
+    "training_type",
+    [TrainingType.SFT, TrainingType.PARTIAL_SFT, TrainingType.DISTILLATION, TrainingType.PARTIAL_DISTILLATION],
 )
-def test_full_weight_kd_student_keeps_fp32_weights(
-    training_type: TrainingType, peft: bool, precision: Precision | None, optimizer: str, expected: str
+def test_full_weight_student_dtype_follows_precision(
+    tmp_path: Path, training_type: TrainingType, precision: Precision | None
 ) -> None:
-    """torch.optim keeps no fp32 master copy; Automodel r0.6.0's KD recipe stored such a student in fp32."""
-    config = _lora_step_config()
-    config.training.training_type = training_type
+    """Like Automodel, load the weights in the checkpoint's dtype unless precision says otherwise."""
+    config = _lora_step_config(training_type=training_type.value)
+    config.training.finetuning_type = FinetuningType.ALL_WEIGHTS
+    config.training.lora = None
     config.model.precision = precision
-    cfg: dict[str, Any] = {
-        "model": {"torch_dtype": "auto" if precision is None else "bfloat16"},
-        "optimizer": {"_target_": optimizer},
-    }
-    if peft:
-        cfg["peft"] = {}
+    if training_type.is_partial:
+        config.training.freeze_modules = [ModuleSelectorConfig(glob="*")]
+        config.training.unfreeze_modules = [ModuleSelectorConfig(path="model.layers.0.mlp")]
 
-    _keep_full_weight_kd_student_in_fp32(cfg, config)
+    with patch(f"{CONFIG_MODULE}._configure_kd"):
+        compiled = _compile_causal_lm(config, tmp_path)
 
-    assert cfg["model"]["torch_dtype"] == expected
+    assert compiled["model"]["torch_dtype"] == ("float32" if precision else "auto")
 
 
 def test_fused_adam_options_reach_the_optimizer(tmp_path: Path) -> None:
