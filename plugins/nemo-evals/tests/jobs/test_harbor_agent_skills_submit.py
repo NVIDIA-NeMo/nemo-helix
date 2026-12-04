@@ -167,3 +167,15 @@ def test_a_refused_submission_leaves_no_copy_behind(ctx: ClientContext) -> None:
     assert response.status_code == 422, response.text
     assert "skills FileSet default/no-such-fileset does not exist" in response.text
     assert _fileset_names(ctx) == before
+
+
+def test_a_job_the_jobs_service_refuses_leaves_no_copy_behind(ctx: ClientContext) -> None:
+    body = {**_body([{"skill": "reviewer"}]), "name": "skills-run"}
+    ctx.test_client.post(_JOBS, json=body).raise_for_status()
+    after_first = _fileset_names(ctx)
+
+    # The name is taken. The copy is taken before Jobs is asked, so the refusal has to delete it again.
+    refused = ctx.test_client.post(_JOBS, json=body)
+
+    assert refused.status_code == 409, refused.text
+    assert _fileset_names(ctx) == after_first
