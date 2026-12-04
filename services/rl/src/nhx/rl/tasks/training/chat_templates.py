@@ -195,14 +195,15 @@ def apply_chat_template_to_checkpoint(
         logger.warning("No chat template provided, skipping")
         return
 
-    template_file = output_path / "chat_template.jinja"
-    if template_file.exists():
-        template_file.write_text(chat_template, encoding="utf-8")
-
     tokenizer_config = output_path / "tokenizer_config.json"
     if not tokenizer_config.exists():
         logger.warning(f"tokenizer_config.json not found at {output_path}")
         return
+
+    # Only once the config is known to be there, so the two never disagree about the template.
+    template_file = output_path / "chat_template.jinja"
+    if template_file.exists():
+        template_file.write_text(chat_template, encoding="utf-8")
 
     with open(tokenizer_config, "r") as f:
         config = json.load(f)
