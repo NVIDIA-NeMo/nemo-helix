@@ -8,7 +8,7 @@ import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDep
 import type { AgentSession } from '@nemo/sdk/generated/agents/schema/AgentSession';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-/** Read by the agents gateway, which forwards it to the deployment's Fabric server. */
+/** Mirrors `SESSION_ID_HEADER` in the nemo-agents plugin's `session_protocol.py`. */
 const SESSION_ID_HEADER = 'X-Nemo-Session-Id';
 
 export interface AgentChatSession {
@@ -40,11 +40,11 @@ export function useAgentChatSession(
 ): AgentChatSession {
   const deploymentId = isFabricDeployment(deployment) ? deployment?.id : undefined;
   const [generation, setGeneration] = useState(0);
-  const [sessionId, setSessionId] = useState<string>();
+  const [session, setSession] = useState<AgentSession>();
   const [isPending, setIsPending] = useState(false);
 
   useEffect(() => {
-    setSessionId(undefined);
+    setSession(undefined);
     if (!deploymentId) {
       setIsPending(false);
       return;
@@ -56,13 +56,13 @@ export function useAgentChatSession(
 
     void (async () => {
       try {
-        const session = await agentsCreateSession(workspace, { deployment_id: deploymentId });
-        created = session;
+        const opened = await agentsCreateSession(workspace, { deployment_id: deploymentId });
+        created = opened;
         if (cancelled) {
-          void closeQuietly(workspace, session);
+          void closeQuietly(workspace, opened);
           return;
         }
-        setSessionId(session.id);
+        setSession(opened);
       } catch (error) {
         // Chat still works unsessioned.
         handleGenericError(error instanceof Error ? error : new Error(String(error)));
@@ -75,27 +75,31 @@ export function useAgentChatSession(
 
     return () => {
       cancelled = true;
-      if (created) void closeQuietly(workspace, created);
+      if (created) {
+        void closeQuietly(workspace, created);
+      }
     };
   }, [workspace, deploymentId, generation]);
 
+  const headerValue = session?.session_uuid || session?.id;
   const extraHeaders = useMemo(
-    () => (sessionId ? { [SESSION_ID_HEADER]: sessionId } : undefined),
-    [sessionId]
+    () => (headerValue ? { [SESSION_ID_HEADER]: headerValue } : undefined),
+    [headerValue]
   );
 
   const resetSession = useCallback(() => setGeneration((value) => value + 1), []);
 
-  // Matching our own id keeps an unrelated agent failure from discarding a healthy session.
+  // Gateway rejections name the entity id, not the UUID we send.
+  const sessionEntityId = session?.id;
   const recoverFromError = useCallback(
     (error: Error) => {
-      if (!sessionId || !error.message.includes(`Session ID '${sessionId}'`)) {
+      if (!sessionEntityId || !error.message.includes(`Session ID '${sessionEntityId}'`)) {
         return false;
       }
       resetSession();
       return true;
     },
-    [resetSession, sessionId]
+    [resetSession, sessionEntityId]
   );
 
   return { extraHeaders, isPending, resetSession, recoverFromError };

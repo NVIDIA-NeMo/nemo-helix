@@ -34,13 +34,14 @@ const deployment = (configFormat: string): AgentDeployment => ({
   config: { config_format: configFormat },
 });
 
-const session = (id: string): AgentSession => ({
+const session = (key: string): AgentSession => ({
   ...entityFields,
-  id,
-  entity_id: id,
-  name: `session-${id}`,
+  id: `agent-session-${key}`,
+  entity_id: `agent-session-${key}`,
+  name: `session-${key}`,
   workspace: 'ws',
   deployment_id: 'deployment-1',
+  session_uuid: `uuid-${key}`,
 });
 
 beforeEach(() => {
@@ -53,13 +54,13 @@ afterEach(() => {
 });
 
 describe('useAgentChatSession', () => {
-  it('creates a session for a Fabric deployment and sends its id as a header', async () => {
+  it('creates a session for a Fabric deployment and sends its UUID as a header', async () => {
     const { result } = renderHook(() =>
       useAgentChatSession('ws', deployment('nemo-agents-spec-v1'))
     );
 
     await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'abc' })
+      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-abc' })
     );
     expect(agentsCreateSession).toHaveBeenCalledWith('ws', { deployment_id: 'deployment-1' });
     expect(result.current.isPending).toBe(false);
@@ -87,7 +88,7 @@ describe('useAgentChatSession', () => {
 
     await waitFor(() => expect(agentsCloseSession).toHaveBeenCalledWith('ws', 'session-abc'));
     await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'def' })
+      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-def' })
     );
   });
 
@@ -104,7 +105,7 @@ describe('useAgentChatSession', () => {
 
     await waitFor(() => expect(agentsCloseSession).toHaveBeenCalledWith('ws', 'session-abc'));
     await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'def' })
+      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-def' })
     );
   });
 
@@ -118,13 +119,13 @@ describe('useAgentChatSession', () => {
     let recovered = false;
     act(() => {
       recovered = result.current.recoverFromError(
-        new Error("Session ID 'abc' has expired and cannot be invoked.")
+        new Error("Session ID 'agent-session-abc' has expired and cannot be invoked.")
       );
     });
 
     expect(recovered).toBe(true);
     await waitFor(() =>
-      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'def' })
+      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-def' })
     );
   });
 
