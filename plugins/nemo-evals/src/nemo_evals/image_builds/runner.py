@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
 DEFAULT_TIMEOUT_SECONDS = 4 * 60 * 60
+JOB_BINDING_TIMEOUT_SECONDS = 60
 
 
 class TaskImageBuildSpec(BaseModel):
@@ -87,7 +88,7 @@ async def run_task_image_build(
         parent=head.id,
     )
     if job_uid is not None:
-        deadline = clock() + 60
+        deadline = clock() + JOB_BINDING_TIMEOUT_SECONDS
         while build.job_id is None:
             if clock() >= deadline:
                 raise TimeoutError("Task image build has no trusted Job binding")

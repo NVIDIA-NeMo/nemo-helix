@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 from urllib.parse import quote
 
@@ -24,7 +25,7 @@ from nemo_evals.image_builds.models import (
     build_job_name,
 )
 from nemo_evals.image_builds.planning import parse_task_config
-from nemo_evals.image_builds.runner import TaskImageBuildSpec
+from nemo_evals.image_builds.runner import JOB_BINDING_TIMEOUT_SECONDS, TaskImageBuildSpec
 from nemo_evals.jobs.task_image_build import task_image_build_job_request
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.task_identity import UnsupportedTaskKindError
@@ -191,7 +192,17 @@ class ImageBuildService:
             job = await self.jobs.get(newest.job)
             if newest.job_id and job is not None and job.id != newest.job_id:
                 raise ImageBuildJobConflictError(f"Job {newest.job} no longer belongs to this build")
-            if job is None and newest.job_id:
+            if (
+                newest.job_id is None
+                and job is not None
+                and job.status not in _ENDED_JOB_STATUSES
+                and newest.created_at is not None
+                and datetime.now(timezone.utc) >= newest.created_at + timedelta(seconds=JOB_BINDING_TIMEOUT_SECONDS)
+            ):
+                # Cancellation is best effort. Retire an unbound attempt after its
+                # binding window, without adopting or modifying the Job under its name.
+                newest = await self._fail_abandoned(newest, "binding timed out")
+            elif job is None and newest.job_id:
                 newest = await self._fail_abandoned(newest, "deleted")
             elif job is None or job.status not in _ENDED_JOB_STATUSES:
                 newest = await self._ensure_job(newest)

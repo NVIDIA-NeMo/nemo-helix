@@ -7,17 +7,19 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import time_machine
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from nemo_evals.api.dependencies import get_image_build_service
 from nemo_evals.api.v2 import image_builds as image_builds_routes
 from nemo_evals.entities import TaskEntity
 from nemo_evals.image_builds.models import ImageBuildRequest, TaskImageBuildEntity, build_entity_name, build_job_name
-from nemo_evals.image_builds.runner import TaskImageBuildSpec
+from nemo_evals.image_builds.runner import JOB_BINDING_TIMEOUT_SECONDS, TaskImageBuildSpec
 from nemo_evals.image_builds.service import (
     BuildJob,
     ImageBuildForbiddenError,
@@ -379,6 +381,66 @@ async def test_exhausted_binding_writes_cancel_only_unbound_job(
         assert retry is not None and retry.id == "2"
         assert retry.job != old_job
     assert calls == 3
+
+
+@pytest.mark.parametrize("cancellation", ["denied", "unavailable", "cancelling"])
+async def test_unbound_build_recovers_without_completed_cancellation(
+    entity_store, store_task, jobs, authorizer, monkeypatch, cancellation
+):
+    digest = await store_task()
+    update = entity_store.update
+
+    async def unavailable(build):
+        raise NemoTransportError(httpx.ReadTimeout("binding response unavailable"))
+
+    async def cancel(job_id):
+        jobs.cancelled.append(job_id)
+        if cancellation == "denied":
+            raise PermissionDeniedError(httpx.Response(403))
+        if cancellation == "unavailable":
+            raise NemoTransportError(httpx.ReadTimeout("cancellation unavailable"))
+        for name in jobs.created:
+            assert job_id == f"id-{name}"
+            jobs.statuses[name] = "cancelling"
+
+    monkeypatch.setattr(entity_store, "update", unavailable)
+    monkeypatch.setattr(jobs, "cancel", cancel)
+    service = ImageBuildService(entity_store, jobs, authorizer)
+    with pytest.raises(NemoTransportError, match="binding response unavailable"):
+        await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+
+    head = await entity_store.get(TaskEntity, "sort-task", workspace="default")
+    old = await entity_store.get(
+        TaskImageBuildEntity, build_entity_name(digest, 1), workspace="default", parent=head.id
+    )
+    assert old.job_id is None and old.created_at is not None
+    assert jobs.cancelled == [f"id-{old.job}"]
+    old_job = await jobs.get(old.job)
+    assert old_job is not None
+    old_job_status = old_job.status
+    assert old_job_status in {"active", "cancelling"}
+    monkeypatch.setattr(entity_store, "update", update)
+
+    with time_machine.travel(old.created_at + timedelta(seconds=JOB_BINDING_TIMEOUT_SECONDS - 1), tick=False) as clock:
+        # Leave a live creator its full binding window; no new attempt yet.
+        with pytest.raises(ImageBuildJobConflictError):
+            await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+        assert list(jobs.created) == [old.job]
+
+        clock.shift(1)
+        retry = await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+
+    assert retry is not None and retry.id == "2" and retry.job != old.job
+    failed = await entity_store.get_by_id(TaskImageBuildEntity, old.id)
+    assert failed.status == "failed" and failed.job_id is None
+    assert failed.error is not None and "binding timed out" in failed.error
+    replacement = await entity_store.get(
+        TaskImageBuildEntity, build_entity_name(digest, 2), workspace="default", parent=head.id
+    )
+    assert replacement.job_id == f"id-{retry.job}"
+    remaining_job = await jobs.get(old.job)
+    assert remaining_job is not None and remaining_job.status == old_job_status
+    assert jobs.cancelled == [f"id-{old.job}"]
 
 
 @pytest.mark.parametrize("changed", ["job", "binding"])
