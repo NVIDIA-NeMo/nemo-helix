@@ -43,8 +43,6 @@ def test_merge_adds_endpoints_and_role_permissions() -> None:
     assert "post" in endpoints["/apis/customization/v2/workspaces/{workspace}/automodel/jobs"]
     editor_perms = merged["authz"]["roles"]["Editor"]["permissions"]
     assert "customization.automodel.jobs.create" in editor_perms
-    contributor_perms = merged["authz"]["roles"]["Contributor"]["permissions"]
-    assert "customization.automodel.jobs.create" in contributor_perms
     viewer_perms = merged["authz"]["roles"]["Viewer"]["permissions"]
     assert "customization.automodel.jobs.read" in viewer_perms
 
@@ -56,10 +54,10 @@ def test_merge_adds_endpoints_and_role_permissions() -> None:
         ("example.items.admin", []),
         ("example.items.read", ["Viewer", "Editor"]),
         ("example.items.list", ["Viewer", "Editor"]),
-        ("example.items.create", ["Contributor", "Editor"]),
+        ("example.items.create", ["Editor"]),
         ("example.admin.read", ["Viewer", "Editor"]),
-        ("example.admin.update", ["Contributor", "Editor"]),
-        ("example.items.administrate", ["Contributor", "Editor"]),
+        ("example.admin.update", ["Editor"]),
+        ("example.items.administrate", ["Editor"]),
     ],
 )
 def test_default_role_grants_require_an_exact_admin_action(permission_id: str, expected_roles: list[str]) -> None:

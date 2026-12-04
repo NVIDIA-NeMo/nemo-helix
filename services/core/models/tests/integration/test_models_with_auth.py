@@ -98,6 +98,21 @@ async def _build_authorization_data_without_secrets(entities_client=None):
     return data
 
 
+async def _build_authorization_data_without_secret_value_read(entities_client=None):
+    """Inject EditorNoSecretValue: Editor without secrets.value.read.
+
+    Used to test that naming a secret in a provider takes secrets.read only, so a user who
+    may not receive a secret's value can still have the gateway use it.
+    """
+    data = await _real_build_authorization_data(entities_client)
+    data["authz"]["roles"]["EditorNoSecretValue"] = {
+        "description": "Editor that may reference secrets but not receive their values (test-only)",
+        "includes": ["Viewer"],
+        "permissions": [p for p in data["authz"]["roles"]["Editor"]["permissions"] if p != "secrets.value.read"],
+    }
+    return data
+
+
 async def _build_authorization_data_without_deployment_read(entities_client=None):
     """Inject EditorNoDeploymentRead: Editor without inference.deployments.read.
 
@@ -765,32 +780,35 @@ class TestProviderSecretPermissions:
                     api_key_secret_name="should-be-denied",
                 )
 
-    def test_contributor_can_create_provider_with_secret(self, ctx: ClientContext):
-        """Naming a secret in a provider needs secrets.read, which Contributor has, not secrets.value.read."""
-        workspace = short_unique_name("ct-sec")
-        contributor_email = unique_email("contributor")
+    def test_custom_role_without_value_read_can_create_provider_with_secret(self, ctx: ClientContext):
+        """Naming a secret in a provider needs secrets.read, not secrets.value.read."""
+        with patched_authz_data(_build_authorization_data_without_secret_value_read):
+            workspace = short_unique_name("nv-crt")
+            user_email = unique_email("novalue")
 
-        admin_client = as_user(ctx.client, TEST_ADMIN_EMAIL)
-        WorkspacesClient.from_client(admin_client).create_workspace(body=CreateWorkspaceRequest(name=workspace)).data()
-        SecretsClient.from_client(admin_client).create_secret(
-            body=HelixSecretCreateRequest(name="team-api-key", value=SecretStr("test-value")),
-            workspace=workspace,
-        )
-        grant_workspace_role(
-            admin_client,
-            workspace=workspace,
-            principal=contributor_email,
-            roles=["Contributor"],
-        )
+            admin_client = as_user(ctx.client, TEST_ADMIN_EMAIL)
+            WorkspacesClient.from_client(admin_client).create_workspace(
+                body=CreateWorkspaceRequest(name=workspace)
+            ).data()
+            SecretsClient.from_client(admin_client).create_secret(
+                body=HelixSecretCreateRequest(name="team-api-key", value=SecretStr("test")),
+                workspace=workspace,
+            )
+            grant_workspace_role(
+                admin_client,
+                workspace=workspace,
+                principal=user_email,
+                roles=["EditorNoSecretValue"],
+            )
 
-        provider = create_provider(
-            ModelsClient.from_client(as_user(ctx.client, contributor_email)),
-            workspace=workspace,
-            name=short_unique_name("prov"),
-            host_url="http://example.com",
-            api_key_secret_name="team-api-key",
-        )
-        assert provider.api_key_secret_name == "team-api-key"
+            provider = create_provider(
+                ModelsClient.from_client(as_user(ctx.client, user_email)),
+                workspace=workspace,
+                name=short_unique_name("prov"),
+                host_url="http://example.com",
+                api_key_secret_name="team-api-key",
+            )
+            assert provider.api_key_secret_name == "team-api-key"
 
     def test_custom_role_denied_upsert_provider_with_secret(self, ctx: ClientContext):
         """A role with provider write but no secrets.read should be denied on upsert."""

@@ -237,7 +237,7 @@ Job containers need to run inside the trust boundary. In token-exchange mode, ma
 
 NeMo Helix uses **workspace-scoped Role-Based Access Control (RBAC)**. All resources (models, datasets, jobs, evaluations) belong to exactly one workspace, and access is controlled at the workspace level — not per-resource.
 
-- Users are granted roles (Viewer, Contributor, Editor, Admin) per workspace via **role bindings**
+- Users are granted roles (Viewer, Editor, Admin) per workspace via **role bindings**
 - The wildcard principal `*` binds a role for all authenticated users at once
 - Workspaces are private by default; the creator becomes Admin automatically
 

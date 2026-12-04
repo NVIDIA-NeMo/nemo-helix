@@ -18,19 +18,11 @@ NeMo Helix provides human-facing roles for interactive users and a separate work
 - View job logs and evaluation results
 - Cannot create, update, or delete any resources
 
-**Contributor** — For team members who work with resources but should not hold the workspace's secrets.
+**Editor** — For team members who actively work with resources.
 
 - All Viewer permissions
 - Create, update, and delete resources (models, datasets, evaluations, jobs)
 - Run customization jobs, evaluations, and data design tasks
-- Reference a secret from another resource, such as a model provider's API key
-- Cannot create, update, or delete secrets, or pass a secret's value into a job
-
-**Editor** — For team members who actively work with resources, including secrets.
-
-- All Contributor permissions
-- Create, update, and delete secrets
-- Pass a secret's value into a job
 - Cannot manage workspace members or settings
 
 **Admin** — For workspace owners who manage their team's access.
@@ -83,14 +75,11 @@ flowchart BT
 +list
 +read
 +inference"]
-    Contributor["Contributor
+    Editor["Editor
 +create
 +update
 +delete
 +cancel"]
-    Editor["Editor
-+manage secrets
-+pass secret values to jobs"]
     Admin["Admin
 +manage members
 +change visibility"]
@@ -98,8 +87,7 @@ flowchart BT
 all workspaces
 all operations"]
 
-    Viewer --> Contributor
-    Contributor --> Editor
+    Viewer --> Editor
     Editor --> Admin
     Admin --> HelixAdmin
 ```
@@ -110,13 +98,13 @@ Rows are operations; columns are human-facing roles. Read the hierarchy above fi
 
 ### Workspace Operations
 
-| Operation | Viewer | Contributor | Editor | Admin | HelixAdmin |
-|-----------|:------:|:-----------:|:------:|:-----:|:-------------:|
-| List workspaces (visible to user) | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Delete workspace | | | | ✓ | ✓ |
-| List workspace members | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Add / remove members | | | | ✓ | ✓ |
-| Change workspace visibility | | | | ✓ | ✓ |
+| Operation | Viewer | Editor | Admin | HelixAdmin |
+|-----------|:------:|:------:|:-----:|:-------------:|
+| List workspaces (visible to user) | ✓ | ✓ | ✓ | ✓ |
+| Delete workspace | | | ✓ | ✓ |
+| List workspace members | ✓ | ✓ | ✓ | ✓ |
+| Add / remove members | | | ✓ | ✓ |
+| Change workspace visibility | | | ✓ | ✓ |
 
 <Note>
 
@@ -125,23 +113,23 @@ Workspace creation is controlled by the `WorkspaceCreator` role in the `system` 
 </Note>
 ### Resource Operations (Models, Datasets, Projects)
 
-| Operation | Viewer | Contributor | Editor | Admin | HelixAdmin |
-|-----------|:------:|:-----------:|:------:|:-----:|:-------------:|
-| List resources | ✓ | ✓ | ✓ | ✓ | ✓ |
-| View / read resource | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Create resource | | ✓ | ✓ | ✓ | ✓ |
-| Update resource | | ✓ | ✓ | ✓ | ✓ |
-| Delete resource | | ✓ | ✓ | ✓ | ✓ |
+| Operation | Viewer | Editor | Admin | HelixAdmin |
+|-----------|:------:|:------:|:-----:|:-------------:|
+| List resources | ✓ | ✓ | ✓ | ✓ |
+| View / read resource | ✓ | ✓ | ✓ | ✓ |
+| Create resource | | ✓ | ✓ | ✓ |
+| Update resource | | ✓ | ✓ | ✓ |
+| Delete resource | | ✓ | ✓ | ✓ |
 
 ### Jobs (Customization, Evaluation, Data Design)
 
-| Operation | Viewer | Contributor | Editor | Admin | HelixAdmin |
-|-----------|:------:|:-----------:|:------:|:-----:|:-------------:|
-| List jobs | ✓ | ✓ | ✓ | ✓ | ✓ |
-| View job / logs | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Create / run job | | ✓ | ✓ | ✓ | ✓ |
-| Cancel job | | ✓ | ✓ | ✓ | ✓ |
-| Delete job | | ✓ | ✓ | ✓ | ✓ |
+| Operation | Viewer | Editor | Admin | HelixAdmin |
+|-----------|:------:|:------:|:-----:|:-------------:|
+| List jobs | ✓ | ✓ | ✓ | ✓ |
+| View job / logs | ✓ | ✓ | ✓ | ✓ |
+| Create / run job | | ✓ | ✓ | ✓ |
+| Cancel job | | ✓ | ✓ | ✓ |
+| Delete job | | ✓ | ✓ | ✓ |
 
 <Note>
 
@@ -151,36 +139,21 @@ Docker jobs using workload token exchange have a unique actor identity and the v
 
 </Note>
 
-### Secrets
-
-| Operation | Viewer | Contributor | Editor | Admin | HelixAdmin |
-|-----------|:------:|:-----------:|:------:|:-----:|:-------------:|
-| List secrets / view metadata | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Reference a secret from another resource | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Create / update / delete secret | | | ✓ | ✓ | ✓ |
-| Pass a secret's value into a job | | | ✓ | ✓ | ✓ |
-
-<Note>
-
-Referencing a secret, for example as a model provider's `api_key_secret_name`, lets the platform use it on the user's behalf. Passing a secret's value into a job puts it where the user's own code can read it, so that takes the separate `secrets.value.read` permission. See [Managing Secrets](/documentation/get-started/core-concepts/manage-secrets) for details.
-
-</Note>
-
 ### Inference
 
-| Operation | Viewer | Contributor | Editor | Admin | HelixAdmin |
-|-----------|:------:|:-----------:|:------:|:-----:|:-------------:|
-| Run inference (chat completions, completions, embeddings) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Operation | Viewer | Editor | Admin | HelixAdmin |
+|-----------|:------:|:------:|:-----:|:-------------:|
+| Run inference (chat completions, completions, embeddings) | ✓ | ✓ | ✓ | ✓ |
 
 ### Deployment
 
-| Operation | Viewer | Contributor | Editor | Admin | HelixAdmin |
-|-----------|:------:|:-----------:|:------:|:-----:|:-------------:|
-| List deployments | ✓ | ✓ | ✓ | ✓ | ✓ |
-| View deployment | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Create deployment | | ✓ | ✓ | ✓ | ✓ |
-| Update deployment | | ✓ | ✓ | ✓ | ✓ |
-| Delete deployment | | ✓ | ✓ | ✓ | ✓ |
+| Operation | Viewer | Editor | Admin | HelixAdmin |
+|-----------|:------:|:------:|:-----:|:-------------:|
+| List deployments | ✓ | ✓ | ✓ | ✓ |
+| View deployment | ✓ | ✓ | ✓ | ✓ |
+| Create deployment | | ✓ | ✓ | ✓ |
+| Update deployment | | ✓ | ✓ | ✓ |
+| Delete deployment | | ✓ | ✓ | ✓ |
 
 ## Wildcard Principal Behavior
 

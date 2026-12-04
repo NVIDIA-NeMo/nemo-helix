@@ -221,18 +221,6 @@ def get_no_role_permissions(auth_config: Dict) -> Set[str]:
     return {name for name, meta in registry.items() if meta and meta.get("has_role") is False}
 
 
-def _default_roles_for_orphaned_permission(permission: str) -> List[str]:
-    """Roles that take a permission no role grants yet.
-
-    Heuristic: .read and .list go to Viewer, which Contributor and Editor include. Everything
-    else goes to Contributor and Editor: Contributor is Editor without secret management or
-    secret values, so it takes every other write action.
-    """
-    if permission.endswith(".read") or permission.endswith(".list"):
-        return ["Viewer"]
-    return ["Contributor", "Editor"]
-
-
 def strip_workspace_from_permission(permission: str) -> str:
     """Strip workspace prefix from permission if present.
 
@@ -837,7 +825,7 @@ def update(
     no_role_permissions = get_no_role_permissions(auth_config)
     orphaned_permissions = endpoint_permissions_stripped - role_permissions - no_role_permissions
 
-    permissions_added_to_roles = {"Viewer": [], "Contributor": [], "Editor": []}
+    permissions_added_to_roles = {"Viewer": [], "Editor": []}
 
     if orphaned_permissions and not dry_run:
         # Ensure roles exist
@@ -846,34 +834,38 @@ def update(
 
         # Add orphaned permissions to appropriate roles
         for perm in orphaned_permissions:
-            for target_role in _default_roles_for_orphaned_permission(perm):
-                # Ensure the role exists
-                if target_role not in auth_config["authz"]["roles"]:
-                    auth_config["authz"]["roles"][target_role] = {
-                        "description": f"{target_role} role",
-                        "permissions": [],
-                    }
+            # Heuristic: .read and .list go to Viewer, everything else to Editor
+            if perm.endswith(".read") or perm.endswith(".list"):
+                target_role = "Viewer"
+            else:
+                target_role = "Editor"
 
-                # Add permission if not already there
-                if "permissions" not in auth_config["authz"]["roles"][target_role]:
-                    auth_config["authz"]["roles"][target_role]["permissions"] = []
+            # Ensure the role exists
+            if target_role not in auth_config["authz"]["roles"]:
+                auth_config["authz"]["roles"][target_role] = {"description": f"{target_role} role", "permissions": []}
 
-                current_perms = auth_config["authz"]["roles"][target_role]["permissions"]
-                # Strip workspace when checking if permission already exists
-                current_perms_stripped = {strip_workspace_from_permission(p) for p in current_perms}
-                if perm not in current_perms_stripped:
-                    current_perms.append(perm)
-                    permissions_added_to_roles[target_role].append(perm)
+            # Add permission if not already there
+            if "permissions" not in auth_config["authz"]["roles"][target_role]:
+                auth_config["authz"]["roles"][target_role]["permissions"] = []
+
+            current_perms = auth_config["authz"]["roles"][target_role]["permissions"]
+            # Strip workspace when checking if permission already exists
+            current_perms_stripped = {strip_workspace_from_permission(p) for p in current_perms}
+            if perm not in current_perms_stripped:
+                current_perms.append(perm)
+                permissions_added_to_roles[target_role].append(perm)
 
         # Sort permissions in each role for consistency
-        for role in ["Viewer", "Contributor", "Editor"]:
+        for role in ["Viewer", "Editor"]:
             if role in auth_config["authz"]["roles"] and "permissions" in auth_config["authz"]["roles"][role]:
                 auth_config["authz"]["roles"][role]["permissions"].sort()
     elif orphaned_permissions and dry_run:
         # For dry run, just categorize what would be added
         for perm in orphaned_permissions:
-            for target_role in _default_roles_for_orphaned_permission(perm):
-                permissions_added_to_roles[target_role].append(perm)
+            if perm.endswith(".read") or perm.endswith(".list"):
+                permissions_added_to_roles["Viewer"].append(perm)
+            else:
+                permissions_added_to_roles["Editor"].append(perm)
 
     # Display what will be/was added
     if added:
@@ -1248,7 +1240,7 @@ def _generate_permissions_reference(auth_config: Dict) -> str:
         role_perms_map[role_name] = extract_role_permissions_recursive(roles_data, role_name)
 
     area_groups = _build_docs_area_groups(registry)
-    ordered_roles = ["Viewer", "Contributor", "Editor", "Admin", "JobRunner"]
+    ordered_roles = ["Viewer", "Editor", "Admin", "JobRunner"]
 
     lines: List[str] = []
     lines.append("---")

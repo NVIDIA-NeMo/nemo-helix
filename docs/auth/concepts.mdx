@@ -5,7 +5,7 @@
 title: "Authorization Concepts"
 description: ""
 ---
-NeMo Helix uses **workspace-scoped RBAC**: resources live in workspaces, users get roles (Viewer, Contributor, Editor, Admin) per workspace, and a policy engine evaluates every request against role bindings and token scopes.
+NeMo Helix uses **workspace-scoped RBAC**: resources live in workspaces, users get roles (Viewer, Editor, Admin) per workspace, and a policy engine evaluates every request against role bindings and token scopes.
 
 For the security architecture and trust boundaries, see [Security Model](/documentation/access-control/security-model). For hands-on setup, see [Managing Access](/documentation/access-control/authorization/managing-access).
 
@@ -14,7 +14,7 @@ For the security architecture and trust boundaries, see [Security Model](/docume
 The model has four building blocks:
 
 1. **Workspaces** — containers that own resources (models, datasets, jobs)
-2. **Roles** — permission bundles (Viewer, Contributor, Editor, Admin) granted to users per workspace
+2. **Roles** — permission bundles (Viewer, Editor, Admin) granted to users per workspace
 3. **Role bindings** — the link between a user, a role, and a workspace
 4. **Scopes** — token-level restrictions on top of role permissions (see [API Scopes](/documentation/access-control/authorization/api-scopes))
 
@@ -75,13 +75,11 @@ The predefined roles form a hierarchy — each role includes all permissions of 
 ```mermaid
 flowchart BT
     Viewer["Viewer<br/>list, read, run inference"]
-    Contributor["Contributor<br/>create, update, delete resources"]
-    Editor["Editor<br/>manage secrets, pass secret values to jobs"]
+    Editor["Editor<br/>create, update, delete resources"]
     Admin["Admin<br/>manage members, change visibility"]
     HelixAdmin["HelixAdmin<br/>all operations across all workspaces"]
 
-    Viewer --> Contributor
-    Contributor --> Editor
+    Viewer --> Editor
     Editor --> Admin
     Admin --> HelixAdmin
 ```
@@ -97,19 +95,11 @@ Custom roles can be defined at deployment time with arbitrary permission sets �
 - View evaluation results, job logs, and other workspace resources
 - Cannot create, update, or delete resources
 
-**Contributor** — Read and write access, without the workspace's secrets
+**Editor** — Read and write access
 
 - All Viewer permissions
 - Create, update, and delete resources
 - Run evaluations, customization jobs, and other operations
-- Reference secrets from other resources, such as a model provider's API key
-- Cannot create, update, or delete secrets, or pass a secret's value into a job
-
-**Editor** — Read and write access, including secrets
-
-- All Contributor permissions
-- Create, update, and delete secrets
-- Pass a secret's value into a job
 - Cannot manage workspace settings or members
 
 **Admin** — Full workspace control

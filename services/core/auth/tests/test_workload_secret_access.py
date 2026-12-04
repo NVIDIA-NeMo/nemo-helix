@@ -103,7 +103,6 @@ def launcher_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "allowed",
         "missing-grant",
         "metadata-only-grant",
-        "contributor-grant",
         "cross-workspace",
         "cross-workspace-allowed",
         "alias-grant",
@@ -212,15 +211,12 @@ def test_signed_workload_reads_persisted_secret(
             authz_aliases=["creator-alias"],
         )
         if outcome != "missing-grant":
-            # Viewer and Contributor hold secrets.read but not secrets.value.read, so their workloads
-            # must not receive the value.
+            # Viewer holds secrets.read but not secrets.value.read, so its workloads must not receive the value.
             workspaces.create_workspace_member(
                 workspace=workspace,
                 body=CreateWorkspaceMemberRequest(
                     principal="creator-alias" if outcome == "alias-grant" else "runtime-readers",
-                    roles=[
-                        {"metadata-only-grant": "Viewer", "contributor-grant": "Contributor"}.get(outcome, "Editor")
-                    ],
+                    roles=["Viewer" if outcome == "metadata-only-grant" else "Editor"],
                 ),
                 query_params=no_wait_member,
             ).data()

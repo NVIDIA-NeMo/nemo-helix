@@ -52,17 +52,13 @@ def _merge_flat_permissions_into(registry: dict[str, Any], flat_permissions: dic
 
 
 def _default_roles_for_permission(permission_id: str) -> list[str]:
-    """Assign ordinary action defaults while leaving admin grants explicit.
-
-    Contributor is Editor without secret management or secret values, so it takes
-    every write action a plugin adds. It inherits read actions from Viewer.
-    """
+    """Assign ordinary action defaults while leaving admin grants explicit."""
     suffix = permission_id.rsplit(".", 1)[-1]
     if suffix == "admin":
         return []
     if suffix in {"list", "read"}:
         return ["Viewer", "Editor"]
-    return ["Contributor", "Editor"]
+    return ["Editor"]
 
 
 def merge_authz_contributions(
@@ -77,7 +73,7 @@ def merge_authz_contributions(
     - ``endpoints``: ``path -> {method: {direct?, delegated?, scopes?, callers?, deny?}}``
     - ``role_permissions``: optional ``role -> [permission_id, ...]`` extra grants
       (defaults: ``.list``/``.read`` → Viewer+Editor, ``.admin`` → none,
-      else Contributor+Editor)
+      else Editor only)
 
     Later contributions override endpoint methods for the same path+method.
     """
