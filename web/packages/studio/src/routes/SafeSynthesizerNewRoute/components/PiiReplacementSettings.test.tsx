@@ -119,6 +119,7 @@ describe('isKnownNonChatModel', () => {
     ['plain-name', { metadata: { capabilities: ['embedding'] } }],
     ['flux-3-image-klein', { metadata: { output_modalities: ['text'] } }],
     ['plain-painter', { metadata: { output_modalities: ['image'] } }],
+    ['orpheus-tts', { metadata: { output_modalities: ['text'] } }],
   ] as const)('drops %s', (name, overrides) => {
     expect(isKnownNonChatModel(model(name, overrides as Partial<ModelEntity>))).toBe(true);
   });

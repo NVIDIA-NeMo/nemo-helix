@@ -28,13 +28,14 @@ const NON_CHAT_CAPABILITIES: readonly ModelCapability[] = [
   ModelCapability.reranking,
 ];
 
-// Embedding and image models often carry no or wrong metadata, so their names are the only signal.
+// Embedding, image and speech models often carry no or wrong metadata, so their names are the only signal.
 const NON_CHAT_NAME_PATTERNS: readonly RegExp[] = [
   ...NER_DETECTOR_PATTERNS,
   /embed/i,
   /rerank/i,
   /flux/i,
   /image/i,
+  /\btts\b/i,
 ];
 
 const hasNonChatCapability = (model: ModelEntity): boolean =>
