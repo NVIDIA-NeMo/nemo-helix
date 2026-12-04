@@ -309,9 +309,14 @@ class SshRemote:
         return f"ssh://{user}{self.host}{port}/{self.path}"
 
     @property
+    def authority(self) -> str:
+        """``host[:port]``, the host as shown to a user."""
+        return f"{self.host}:{self.port}" if self.port else self.host
+
+    @property
     def host_url(self) -> str:
         """The ``ssh://host[:port]`` authority checked against the external-host allowlist."""
-        return f"ssh://{self.host}:{self.port}" if self.port else f"ssh://{self.host}"
+        return f"ssh://{self.authority}"
 
 
 def parse_ssh_remote(url: str) -> SshRemote:
@@ -429,7 +434,9 @@ def _require_ref_name(field: str, value: str) -> str:
 _MAX_GIT_READ_CHUNK_SIZE = 16 * 1024 * 1024
 
 
-class GitStorageConfig(BaseStorageConfig):
+class GitLookupStorageConfig(BaseStorageConfig):
+    """A git storage as find-files takes it: the SSH key is needed to read the repository, not to scan its host."""
+
     type: Literal[StorageConfigType.GIT] = StorageConfigType.GIT
     url: str = Field(
         description="SSH remote, e.g. 'git@gitlab.example.com:org/repo.git' or 'ssh://host:2222/org/repo.git'"
@@ -447,11 +454,17 @@ class GitStorageConfig(BaseStorageConfig):
         default="",
         description="Optional directory within the repository. All paths are relative to it.",
     )
-    ssh_key_secret: SecretRef = Field(description="Secret holding an unencrypted SSH private key with read access")
+    ssh_key_secret: SecretRef | None = Field(
+        default=None,
+        description="Secret holding an unencrypted SSH private key with read access. "
+        "Required with known_hosts; not used to return the host's keys.",
+    )
     known_hosts: str = Field(
+        default="",
         description="known_hosts lines for the remote host, e.g. the output of `ssh-keyscan host` once its "
         "fingerprint has been checked against one obtained through a trusted channel. "
-        "The host key is verified against these and nothing else.",
+        "The host key is verified against these and nothing else. Required to read the repository; "
+        "leave it empty only to have find-files return the host's keys.",
     )
 
     @field_validator("url")
@@ -486,8 +499,8 @@ class GitStorageConfig(BaseStorageConfig):
 
     @field_validator("known_hosts")
     @classmethod
-    def require_known_hosts(cls, v: str) -> str:
-        return _reject_control_chars("known_hosts", _reject_blank("known_hosts", v), allow_newlines=True)
+    def reject_unsafe_known_hosts(cls, v: str) -> str:
+        return _reject_control_chars("known_hosts", v, allow_newlines=True)
 
     @property
     def remote(self) -> SshRemote:
@@ -502,7 +515,13 @@ class GitStorageConfig(BaseStorageConfig):
         return _tracked_revision(self.revision, self.original_revision)
 
     def get_secret_references(self) -> dict[str, SecretRef]:
+        if self.ssh_key_secret is None:
+            return {}
         return {"ssh_key": self.ssh_key_secret}
+
+
+class GitStorageConfig(GitLookupStorageConfig):
+    ssh_key_secret: SecretRef = Field(description="Secret holding an unencrypted SSH private key with read access")
 
 
 class NGCStorageConfig(BaseStorageConfig):

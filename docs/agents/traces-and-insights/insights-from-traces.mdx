@@ -159,6 +159,78 @@ that does not yet meet them. The report lists these near misses so you can tell
 "nothing is wrong" apart from "not enough evidence yet". See
 [Read the Analysis Report](#read-the-analysis-report).
 
+## Import Standalone Compass Findings
+
+If you ran Compass outside Helix, publish its local findings without running
+another analysis:
+
+```bash
+nemo compass import-insights insights.yml --agent my-agent
+# Use the active CLI context (above), or choose a workspace explicitly:
+nemo compass import-insights insights.yml --agent my-agent --workspace default -f json
+```
+
+Standalone Compass writes `insights.yml` as a YAML list of findings:
+
+```yaml
+- id: compass-finding-123
+  name: Retrieval truncates long documents
+  description: Relevant passages are missing from long-document answers.
+  severity: high
+  evidence:
+    - trace_id: trace-123
+```
+
+Compass calls a finding's heading `name`; the importer copies it to the
+persisted Helix Insight's `title`. A record can also supply `title` directly;
+if both fields are present, `title` takes precedence. `description` is required.
+
+The importer also accepts Helix's mirrored Insights files, which wrap the list
+under an `insights:` key. Both root forms accept the same record fields and use
+the same field mapping, so neither export needs to be edited before importing.
+
+Optional `severity` and `confidence` accept `low`, `med`, `high`, or null.
+Evidence retains trace IDs, URLs, and spans; legacy `trace_refs` are accepted
+when `evidence` is absent. Extra Compass metadata is ignored. The command's
+`--agent` and workspace override any agent/workspace values in the file.
+
+Imports match an existing Insight by the original Compass `id`, scoped to the
+selected workspace and agent. Newly imported IDs are stored as `compass_id`,
+separate from Helix's generated platform ID, so renaming a finding with the same
+ID updates it rather than creating a duplicate. A file using an existing Helix
+platform ID can update that Insight only in the same workspace and agent.
+Records without an ID match by the exact agent and title; a changed title then
+creates a new Insight. Records with an ID do not fall back to title matching.
+Ambiguous matches are rejected rather than choosing an arbitrary Insight.
+Before writing, the importer also checks planned creates and renames: it rejects
+a file whose resulting titles would make its own title-only records ambiguous
+on reimport, or make them resolve to a different Insight or no Insight after a
+planned rename. Every title-only record must keep the same planned target.
+Distinct source IDs may share a title when no title-only record in
+the file depends on that title. Order matters when mixing formats: a source-ID
+record followed by a title-only record can update the same Insight, but a
+title-only record followed by a new source-ID record with the same title would
+create two Insights and is rejected before either is saved.
+
+Reimporting updates the title and description and any supplied ratings/date,
+while retaining the existing lifecycle status and the union of trace/span
+evidence. New Insights default to `open`, or use the file's `status`.
+The whole input is validated before API calls. An empty list is a no-op.
+The command prints the saved Insights; `-f code` is not supported.
+
+<Warning>
+
+Import is a sequence of client-side reads and writes, not an atomic server
+upsert. Avoid concurrent imports or analysis writes for the same agent: racing
+writers can create duplicates or overwrite newly added evidence. An API failure
+or interruption can leave earlier records saved. Before retrying, inspect the
+partially saved Insights and reconcile them if needed: an interrupted
+multi-record rename plan can make the same file ambiguous on retry, even without
+concurrent writers. Prevalidation of the complete plan does not guarantee that
+every committed prefix can be replayed automatically.
+
+</Warning>
+
 ## Run an Analysis On Demand
 
 Run the workspace's Compass agent on the agent to analyze:

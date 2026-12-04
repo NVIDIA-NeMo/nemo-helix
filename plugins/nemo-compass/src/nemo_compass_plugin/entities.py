@@ -19,6 +19,7 @@ NullableInsightRating = Annotated[
     WithJsonSchema({"type": ["string", "null"], "enum": ["low", "med", "high", None]}),
 ]
 NullableInsightDate = Annotated[datetime | None, WithJsonSchema({"type": ["string", "null"], "format": "date-time"})]
+NullableCompassId = Annotated[str | None, WithJsonSchema({"type": ["string", "null"], "minLength": 1})]
 
 
 class InsightStatus(StrEnum):
@@ -39,6 +40,11 @@ class AnalysisConfigStatus(StrEnum):
 class Insight(NemoEntity, EvidenceCompatibility, entity_type="insights_insight"):
     """A persistent problem, theme, or category of issues in the agent under test."""
 
+    compass_id: NullableCompassId = Field(
+        default=None,
+        min_length=1,
+        description="Original standalone Compass insight ID, scoped to this workspace and agent; not the platform ID.",
+    )
     title: str = Field(
         description=(
             "A short, human-readable sentence naming the core issue common to "

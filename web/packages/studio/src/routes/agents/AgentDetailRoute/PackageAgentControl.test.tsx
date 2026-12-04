@@ -356,27 +356,28 @@ describe('PackageAgentControl', () => {
       platform.modes = { status: 'ready', enabled: ['subprocess', 'k8s'], withoutImage: [] };
     });
 
-    const commandSnippets = async () => {
-      const dialog = screen.getByRole('dialog');
-      return waitFor(() => {
-        const snippets = within(dialog).getAllByRole('code');
-        expect(snippets).toHaveLength(2);
-        return snippets.map((code) => code.textContent);
+    const expectCommand = (expected: string) =>
+      waitFor(() => {
+        const snippets = within(screen.getByRole('dialog')).getAllByRole('code');
+        expect(snippets).toHaveLength(1);
+        expect(snippets[0].textContent).toBe(expected);
       });
-    };
 
-    it('disables the build and shows build and deploy as separate steps', async () => {
+    it('disables the build and shows one package command pinned to this platform', async () => {
       await openControl();
       const dialog = screen.getByRole('dialog');
 
       expect(within(dialog).getByText(/can't build images/)).toBeInTheDocument();
       expect(within(dialog).getByRole('button', { name: 'Build image' })).toBeDisabled();
       expect(within(dialog).queryByText('Push options')).not.toBeInTheDocument();
-      expect(await commandSnippets()).toEqual([
-        'nemo agents package --agent agent.yaml --publish --registry REGISTRY',
-        `nemo agents deploy --agent my-agent --workspace ${workspace} --mode k8s --image IMAGE`,
-      ]);
-      expect(dialog).toHaveTextContent(/replacing REGISTRY with your registry/);
+      await expectCommand(
+        'nemo agents package --agent agent.yaml --platform linux/amd64 --nemo-version 0.10.0 --publish --registry REGISTRY'
+      );
+      expect(dialog).toHaveTextContent('replacing REGISTRY with your registry (without https://).');
+      expect(dialog).toHaveTextContent(
+        'Then click Deploy and paste the image tag the build prints when it finishes.'
+      );
+      expect(dialog).not.toHaveTextContent(/nemo agents deploy/);
       expect(dialog).not.toHaveTextContent(/[<>]/);
     });
 
@@ -384,10 +385,9 @@ describe('PackageAgentControl', () => {
       platform.modes = { status: 'ready', enabled: ['subprocess', 'docker'], withoutImage: [] };
       await openControl();
 
-      expect(await commandSnippets()).toEqual([
-        'nemo agents package --agent agent.yaml',
-        `nemo agents deploy --agent my-agent --workspace ${workspace} --mode docker --image IMAGE`,
-      ]);
+      await expectCommand(
+        'nemo agents package --agent agent.yaml --platform linux/amd64 --nemo-version 0.10.0'
+      );
       expect(screen.getByRole('dialog')).not.toHaveTextContent(/REGISTRY/);
     });
 
@@ -400,12 +400,29 @@ describe('PackageAgentControl', () => {
       expect(dialog).not.toHaveTextContent(/nemo agents/);
     });
 
-    it('leaves the mode to the user when the deployment modes cannot be read', async () => {
-      platform.modes = { status: 'unknown' };
+    it('asks for the version and platform when this platform runs an unpublished build', async () => {
+      server.use(
+        http.get(`${PLATFORM_BASE_URL}/cluster-info`, () =>
+          HttpResponse.json({ platform_version: 'dev', revision: 'abc' })
+        )
+      );
       await openControl();
 
-      expect((await commandSnippets())[1]).toMatch(/--mode MODE --image IMAGE$/);
-      expect(screen.getByRole('dialog')).toHaveTextContent(/and MODE with docker or k8s/);
+      await expectCommand(
+        'nemo agents package --agent agent.yaml --platform PLATFORM --nemo-version VERSION --publish --registry REGISTRY'
+      );
+      const dialog = screen.getByRole('dialog');
+      expect(dialog).toHaveTextContent(/PLATFORM with your nodes' platform, e.g. linux\/amd64/);
+      expect(dialog).toHaveTextContent(/VERSION with the published nemo-helix release closest/);
+    });
+
+    it('shows the command with placeholders while the platform details load', async () => {
+      server.use(http.get(`${PLATFORM_BASE_URL}/cluster-info`, () => new Promise<never>(() => {})));
+      await openControl();
+
+      await expectCommand(
+        'nemo agents package --agent agent.yaml --platform PLATFORM --nemo-version VERSION --publish --registry REGISTRY'
+      );
     });
 
     it('keeps the Platform-managed message for agents that cannot be packaged', async () => {

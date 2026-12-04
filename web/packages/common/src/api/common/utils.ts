@@ -4,7 +4,7 @@
 import type { PaginationData, ValidationError } from '@nemo/sdk/generated/platform/schema';
 import { AxiosError } from 'axios';
 
-export const getNextPageParam = <T extends { pagination?: PaginationData }>(lastPage: T) => {
+export const getNextPageParam = <T extends { pagination?: PaginationData | null }>(lastPage: T) => {
   if (!lastPage.pagination || lastPage.pagination.total_pages <= lastPage.pagination.page) {
     return;
   }

@@ -105,3 +105,20 @@ RUN set -eu; \
 FROM scratch AS artifacts
 WORKDIR /artifacts
 COPY --from=build /app/web/packages/studio/dist .
+
+# --------------- PLUGIN UIS --------------- #
+# Plugin web dirs are standalone pnpm roots; they only need web/package.json for the pnpm pin.
+FROM --platform=$BUILDPLATFORM ${DOCKERHUB_MIRROR}/node:${NODE_VERSION}-bookworm AS plugin-build
+WORKDIR /app
+RUN npm i -g corepack@0.31.0 && \
+  corepack enable pnpm
+COPY web/package.json web/package.json
+COPY script/build-plugin-web.sh script/build-plugin-web.sh
+COPY --parents plugins/*/web /app/
+RUN bash script/build-plugin-web.sh && \
+  mkdir /artifacts && \
+  cp --parents plugins/*/src/*/web/dist/index.js /artifacts/
+
+# Repo-relative plugins/<plugin>/src/<package>/web/dist/index.js, laid over the workspace.
+FROM scratch AS plugin-artifacts
+COPY --from=plugin-build /artifacts /

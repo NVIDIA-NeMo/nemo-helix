@@ -55,6 +55,15 @@ outputs:
   customizer-skill-references:
     description: "'true' if the customizer skill references Studio inlines at build time changed"
     value: ${{ steps.filter.outputs.customizer-skill-references }}
+  web-plugins:
+    description: "'true' if a plugin web UI, or the shared Studio code plugin UIs compile against, changed"
+    value: ${{ steps.plugin-web.outputs.web-plugins == 'true' || steps.filter.outputs.web-plugins-shared == 'true' }}
+  web-plugins-shared:
+    description: "'true' if the shared Studio code every plugin web UI compiles against changed"
+    value: ${{ steps.filter.outputs.web-plugins-shared }}
+  web-plugins-files:
+    description: "JSON array of changed files under plugins/*/web/"
+    value: ${{ steps.plugin-web.outputs.web-plugins_files }}
   github-scripts:
     description: "'true' if GitHub JavaScript scripts or their validation changes"
     value: ${{ steps.filter.outputs.github-scripts }}
@@ -262,6 +271,18 @@ runs:
           # Lives outside web/, so pnpm's changed-package filter never selects Studio for it.
           customizer-skill-references:
             - 'plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/references/**'
+          # Plugin UIs typecheck against these and build with this script, so a change here checks every plugin.
+          web-plugins-shared:
+            - 'web/packages/common/**'
+            - 'web/packages/sdk/**'
+            - 'web/package.json'
+            - 'web/pnpm-lock.yaml'
+            - 'web/pnpm-workspace.yaml'
+            - 'openapi/**'
+            - 'plugins/*/openapi/**'
+            - '.nvmrc'
+            - 'tools/nodejs/**'
+            - 'script/build-plugin-web.sh'
           github-scripts:
             - '.github/scripts/**/*.cjs'
             - '.github/eslint.config.mjs'
@@ -292,6 +313,8 @@ runs:
             - 'docker/Dockerfile.nhx-api'
             - 'docker/base/Dockerfile.nhx-workspace'
             - 'docker/base/Dockerfile.nhx-studio-ui'
+            - 'plugins/*/web/**'
+            - 'script/build-plugin-web.sh'
             - 'docker/base/Dockerfile.nhx-jobs-launcher'
             - 'docker/base/Dockerfile.policy-wasm'
             - 'docker/fastembed-cache-empty/**'
@@ -436,3 +459,12 @@ runs:
             - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/client/**'
             - 'packages/nemo_helix_plugin/src/nemo_helix_plugin/config.py'
             - 'packages/nemo_helix_ext/src/nemo_helix_ext/auth/**'
+    # Separate step so only this filter lists its files; CI checks just the plugins that changed.
+    - name: Detect changed plugin web UIs
+      id: plugin-web
+      uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d
+      with:
+        list-files: json
+        filters: |
+          web-plugins:
+            - 'plugins/*/web/**'

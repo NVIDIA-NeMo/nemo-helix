@@ -15,6 +15,7 @@ import {
   filesListFilesetFiles,
 } from '@nemo/sdk/generated/platform/files';
 import type { GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
+import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { claimFileset, rollbackFileset } from '@studio/api/agents/agentSpecFileset';
 import { AGENT_CONFIG_FILENAME } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import {
@@ -100,6 +101,7 @@ export const createAgentFromRepository = async ({
       description: typeof config.description === 'string' ? config.description : '',
       config,
       config_format: FABRIC_CONFIG_FORMAT,
+      labels: agentSourceLabels(AgentSource.GitHub),
     });
   } catch (error) {
     await rollbackFileset(workspace, filesetName);
