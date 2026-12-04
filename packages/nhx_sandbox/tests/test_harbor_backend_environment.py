@@ -654,24 +654,26 @@ async def test_a_relative_path_without_a_working_directory_is_refused(tmp_path: 
         await environment.download_file("output.txt", tmp_path / "output.txt")
 
 
-async def test_a_truncated_listing_downloads_the_whole_directory_and_filters_it_here(
+async def test_a_filtered_download_filters_a_full_copy_instead_of_a_listing(
     tmp_path: Path, backend: FakeBackend
 ) -> None:
-    """A listing cut at a whole line still exits 0, so Harbor would download only the files it names."""
+    """A listing the backend cuts at a whole line still exits 0, so selecting from one could drop ``reward.txt``."""
     pytest.importorskip("harbor.utils.path_filter")
-    for name in ("reward.txt", "test-stdout.txt", "debug.log"):
-        (backend.root / "logs" / "verifier").mkdir(parents=True, exist_ok=True)
+    (backend.root / "logs" / "verifier" / "sub").mkdir(parents=True)
+    for name in ("reward.txt", "test-stdout.txt", "debug.log", "sub/trace.json"):
         (backend.root / "logs" / "verifier" / name).write_text(name)
-    backend.answer = lambda request: (
-        ExecResult(exit_code=0, stdout="./debug.log\n", stderr="", stdout_truncated=True)
-        if "find . -type f" in request.command
-        else FakeBackend._default_answer(request)
-    )
     environment = _environment(tmp_path)
     await environment.start(force_build=False)
+    sent = len(backend.requests)
 
     await environment.download_dir_filtered(
-        source_dir="/logs/verifier", target_dir=tmp_path / "verifier", exclude=["*.log"], protect=["reward.txt"]
+        source_dir="/logs/verifier",
+        target_dir=tmp_path / "verifier",
+        include=["*.json", "test-*"],
+        protect=["reward.txt"],
     )
 
-    assert sorted(path.name for path in (tmp_path / "verifier").iterdir()) == ["reward.txt", "test-stdout.txt"]
+    target = tmp_path / "verifier"
+    downloaded = sorted(path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file())
+    assert downloaded == ["reward.txt", "sub/trace.json", "test-stdout.txt"]
+    assert len(backend.requests) == sent, "no command, such as a find listing, was needed"

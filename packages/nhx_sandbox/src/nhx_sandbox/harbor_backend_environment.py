@@ -50,9 +50,9 @@ Secrets
 
 Files
     Relative sandbox paths, such as a task's artifact paths, are taken from the working directory,
-    as ``docker exec`` does; backends themselves accept absolute paths only. A file listing cut
-    short by the backend is never trusted as complete: ``download_dir_filtered`` then downloads the
-    whole directory and filters it here.
+    as ``docker exec`` does; backends themselves accept absolute paths only. A filtered download
+    copies the whole directory and filters it here, rather than trusting a file listing that a
+    backend may cut short.
 
 What isn't supported
     Compose tasks (backends can't run helper containers yet), GPU types (backends take a GPU count
@@ -120,10 +120,8 @@ DEFAULT_SKILLS_DIR = "/harbor/skills"
 USER_PROBE_TIMEOUT_SEC = 60
 # How long creating Harbor's log directories may take. It's instant; the bound only has to fit backends' ceilings.
 LOG_DIRS_TIMEOUT_SEC = 60
-# How long listing a directory for a filtered download may take.
-LIST_FILES_TIMEOUT_SEC = 60
 # The longest command this environment sends itself, which ``check`` weighs before anything is created.
-SETUP_COMMAND_TIMEOUT_SEC = max(USER_PROBE_TIMEOUT_SEC, LOG_DIRS_TIMEOUT_SEC, LIST_FILES_TIMEOUT_SEC)
+SETUP_COMMAND_TIMEOUT_SEC = max(USER_PROBE_TIMEOUT_SEC, LOG_DIRS_TIMEOUT_SEC)
 # Harbor's own test for a variable that holds a credential (``harbor.utils.env._SENSITIVE_KEY_RE``): it masks
 # these in ``config.json``, and NeMo Evals puts every credential under such a name. Copied because it's private.
 SENSITIVE_ENV_NAME = re.compile(r"(KEY|SECRET|TOKEN(?!S)|PASSWORD|CREDENTIAL|AUTH)", re.IGNORECASE)
@@ -635,23 +633,17 @@ class SandboxBackendEnvironment(BaseEnvironment):
         exclude: Sequence[str] | None = None,
         protect: Sequence[str] | None = None,
     ) -> None:
-        """Harbor's filtered download, unless the backend cuts the file listing short.
+        """Download the whole directory, then keep the files the patterns select, plus ``protect``.
 
-        Harbor picks the files from a ``find`` listing and takes it as complete when ``find`` exits 0.
-        A backend that truncates output can end the listing at a whole line, so files would be left
-        out without any error. Then the whole directory is downloaded and filtered here instead.
+        Harbor's own version picks the files from a ``find`` listing and takes it as complete when
+        ``find`` exits 0. A backend may keep only part of a command's output, and a listing cut at a
+        whole line looks complete, so files such as ``reward.txt`` would be left out without any
+        error. Filtering a full copy can't miss a file. Excluded files are transferred and then
+        dropped, which costs bandwidth only when a run sets log filters at all.
         """
-        source = self._sandbox_path(source_dir)
-        listing = await self._exec(
-            f"cd {shlex.quote(source)} && find . -type f", cwd="/", timeout_sec=LIST_FILES_TIMEOUT_SEC, user="root"
-        )
-        if not listing.stdout_truncated:
-            await super().download_dir_filtered(
-                source_dir=source, target_dir=target_dir, include=include, exclude=exclude, protect=protect
-            )
-            return
-
         from harbor.utils.path_filter import filter_paths_by_patterns  # Harbor 0.24 only, like this method
+
+        source = self._sandbox_path(source_dir)
 
         target = Path(target_dir)
         target.mkdir(parents=True, exist_ok=True)
