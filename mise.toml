@@ -29,6 +29,8 @@ python.uv_venv_auto = "source"
 
 # Source these hooks in the interactive shell. A task or child process would
 # lose PATH, VIRTUAL_ENV, prompt changes and hook-env's exit restoration state.
+# Preparation handles both enter and cd because Mise can skip the parent's
+# enter hook when returning from a nested worktree. Helpers guard by checkout.
 
 [[hooks.enter]]
 shell = "fish"

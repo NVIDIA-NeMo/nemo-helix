@@ -261,6 +261,103 @@ def test_make_dev_shell_syncs_on_entry_only(tmp_path: Path, shell: str, startup_
         assert f"STARTUP=loaded:loaded:{redirected}" in result.stdout, result.stderr
 
 
+@pytest.mark.parametrize("shell", ["fish", "bash", "zsh"])
+@pytest.mark.parametrize("parent_venv_missing", [False, True])
+def test_returning_from_nested_worktree_prepares_parent_once(
+    tmp_path: Path, shell: str, parent_venv_missing: bool
+) -> None:
+    mise = shutil.which("mise")
+    shell_bin = shutil.which(shell)
+    if not mise or not shell_bin or not shutil.which("git"):
+        pytest.skip(f"mise, git and {shell} are required")
+    parent = tmp_path / "parent checkout"
+    parent.mkdir()
+    shutil.copytree(REPO_ROOT / "tools" / "dev", parent / "tools" / "dev")
+    shutil.copy2(REPO_ROOT / ".miserc.toml", parent)
+    config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
+    hooks = "\n".join(
+        f"[[hooks.{event}]]\nshell = {json.dumps(hook['shell'])}\nscript = "
+        + json.dumps(f'printf "%s %s\\n" "{event}" "$MISE_PROJECT_ROOT" >> "$NHX_HOOK_LOG"\n' + hook["script"])
+        + "\n"
+        for event, items in config["hooks"].items()
+        for hook in items
+    )
+    (parent / "mise.toml").write_text(
+        '[settings]\npython.uv_venv_auto = "source"\n[tasks.prepare-dev]\nrun = "sh prepare.sh"\n' + hooks
+    )
+    (parent / "prepare.sh").write_text(
+        "mkdir -p .venv/bin\n"
+        "printf '#!/bin/sh\\necho project-python\\n' > .venv/bin/python\n"
+        "chmod +x .venv/bin/python\n"
+        "echo prepared >> prepared.log\n"
+    )
+    env = mise_test_env(tmp_path)
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, NHX_HOOK_LOG=str(tmp_path / "hooks.log"))
+    (parent / "uv.lock").touch()
+    child = parent / "worktrees" / "child checkout"
+    for args in [
+        ["init", "-q"],
+        ["add", "."],
+        [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            f"core.hooksPath={os.devnull}",
+            "commit",
+            "-s",
+            "-qm",
+            "Test fixture",
+        ],
+        ["worktree", "add", "--detach", str(child), "HEAD"],
+    ]:
+        subprocess.run(["git", *args], cwd=parent, env=env, check=True, capture_output=True, timeout=10)
+    (parent / "ordinary").mkdir()
+    (child / "ordinary").mkdir()
+    activate = f"{mise} activate fish | source" if shell == "fish" else f'eval "$("{mise}" activate {shell})"'
+    command = "\n".join(
+        [
+            activate,
+            'printf "PARENT_VENV=%s\\n" "$VIRTUAL_ENV"',
+            "cd ordinary",
+            "cd ..",
+            'cd "worktrees/child checkout"',
+            'printf "CHILD_VENV=%s\\n" "$VIRTUAL_ENV"',
+            "cd ordinary",
+            "cd ..",
+            "printf changed >> ../../uv.lock",
+            "rm ../../.venv/bin/python" if parent_venv_missing else "true",
+            "cd ../..",
+            'printf "RETURN_VENV=%s\\n" "$VIRTUAL_ENV"',
+            "cd ordinary",
+            "cd ..",
+            "cd ..",
+            'printf "EXIT_VENV=%s\\n" "$VIRTUAL_ENV"',
+        ]
+    )
+    flags = {"fish": ["--no-config"], "bash": ["--noprofile", "--norc"], "zsh": ["-f"]}[shell]
+    result = subprocess.run(
+        [shell_bin, *flags, "-i", "-c", command],
+        cwd=parent,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=25,
+    )
+    trace = (tmp_path / "hooks.log").read_text()
+    details = result.stderr + result.stdout + trace
+    assert result.returncode == 0, details
+    assert f"PARENT_VENV={parent}/.venv\n" in result.stdout, details
+    assert f"CHILD_VENV={child}/.venv\n" in result.stdout, details
+    assert f"RETURN_VENV={parent}/.venv\n" in result.stdout, details
+    assert "EXIT_VENV=\n" in result.stdout, details
+    assert (parent / "prepared.log").read_text().splitlines() == ["prepared", "prepared"], details
+    assert (child / "prepared.log").read_text().splitlines() == ["prepared"], details
+    assert (parent / ".venv" / "bin" / "python").is_file(), details
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Exercises macOS system Zsh history and Terminal session setup")
 @pytest.mark.parametrize("apple_terminal", [False, True])
 @pytest.mark.parametrize("redirected", [False, True])
