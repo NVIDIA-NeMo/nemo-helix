@@ -8,7 +8,10 @@ import type {
 } from '@nemo/sdk/generated/platform/schema';
 import { listModelProvidersHandler, listModelsHandler } from '@studio/mocks/handlers/models';
 import { server } from '@studio/mocks/node';
-import { PiiReplacementSettings } from '@studio/routes/SafeSynthesizerNewRoute/components/PiiReplacementSettings';
+import {
+  NO_SERVED_MODELS,
+  PiiReplacementSettings,
+} from '@studio/routes/SafeSynthesizerNewRoute/components/PiiReplacementSettings';
 import {
   type SafeSynthesizerFormData,
   getSafeSynthesizerFormDefaults,
@@ -164,7 +167,6 @@ describe('PiiReplacementSettings', () => {
     });
     expect(screen.getByTestId('pii-model-id')).toHaveTextContent('meta/llama');
     expect(screen.getByText('Served by shared/nim-provider')).toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: /^Model ID/ })).not.toBeInTheDocument();
   });
 
   it('hides the model fields when PII replacement is turned off', async () => {
@@ -179,55 +181,23 @@ describe('PiiReplacementSettings', () => {
     });
   });
 
-  it('switches to a provider select and model ID input for an unlisted model', async () => {
-    const user = userEvent.setup();
-    renderSettings();
-
-    await modelSelect();
-    await user.click(
-      screen.getByRole('button', { name: 'Model not listed? Enter a provider and model ID' })
-    );
-    await user.click(screen.getByRole('combobox', { name: /^Model provider/ }));
-    await user.click(await screen.findByRole('option', { name: 'shared/nim-provider' }));
-    await user.type(screen.getByRole('textbox', { name: /^Model ID/ }), 'custom/model');
-
-    await waitFor(() => {
-      expect(screen.getByTestId('pii-model-provider')).toHaveTextContent('shared/nim-provider');
-    });
-    expect(screen.getByTestId('pii-model-id')).toHaveTextContent('custom/model');
-
-    await user.click(screen.getByRole('button', { name: 'Pick from served models' }));
-    expect(await modelSelect()).toBeInTheDocument();
-  });
-
-  it('starts in manual entry when no provider lists served models', async () => {
-    server.use(listModelProvidersHandler([provider('test-workspace', 'raw-endpoint')]));
-    renderSettings();
-
-    expect(await screen.findByRole('textbox', { name: /^Model ID/ })).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: /^Model provider/ })).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Pick from served models' })
-    ).not.toBeInTheDocument();
-  });
-
-  it('starts in manual entry when the form holds a model no provider lists', async () => {
+  it('shows nothing picked when the form holds a model no provider lists', async () => {
     const defaults = getSafeSynthesizerFormDefaults();
     defaults.spec.pii_model_provider = 'shared/nim-provider';
     defaults.spec.config.replace_pii = { llm: { model_id: 'custom/model' } };
     renderSettings(defaults);
 
-    expect(await screen.findByRole('textbox', { name: /^Model ID/ })).toHaveValue('custom/model');
+    expect(await modelSelect()).toHaveTextContent('Select a model');
+    expect(screen.queryByText(/^Served by/)).not.toBeInTheDocument();
   });
 
-  it('says so when the workspace has no model providers', async () => {
-    server.use(listModelProvidersHandler([]));
+  it.each([
+    ['no model providers', []],
+    ['no provider listing served models', [provider('test-workspace', 'raw-endpoint')]],
+  ])('says so when the workspace has %s', async (_, providers) => {
+    server.use(listModelProvidersHandler(providers));
     renderSettings();
 
-    expect(
-      await screen.findByText(
-        'No model providers in this workspace. Add one under Inference Providers.'
-      )
-    ).toBeInTheDocument();
+    expect(await screen.findByText(NO_SERVED_MODELS)).toBeInTheDocument();
   });
 });

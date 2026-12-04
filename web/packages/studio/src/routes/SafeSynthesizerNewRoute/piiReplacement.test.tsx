@@ -79,9 +79,6 @@ describe('SafeSynthesizerNewRoute PII discovery model', () => {
 
     expect(await screen.findByText(PII_MODEL_REQUIRED)).toBeInTheDocument();
     expect(mockMutate).not.toHaveBeenCalled();
-    expect(
-      screen.getByRole('button', { name: 'Model not listed? Enter a provider and model ID' })
-    ).toBeInTheDocument();
   });
 
   it('shows the PII model select without opening the advanced parameters', async () => {
