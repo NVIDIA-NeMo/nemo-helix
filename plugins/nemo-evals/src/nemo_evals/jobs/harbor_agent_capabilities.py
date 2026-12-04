@@ -16,7 +16,7 @@ from harbor.models.agent.name import AgentName
 def harbor_agent_capabilities(name: str) -> AgentCapabilities | None:
     """The capabilities the built-in Harbor agent ``name`` declares, or None when Harbor has no such agent.
 
-    Harbor fails every trial of an agent given MCP servers it doesn't support, after building the
+    Harbor fails every trial of an agent given MCP servers or skills it doesn't support, after building the
     trial's environment. Reading the capabilities at submit refuses the run instead.
     """
     try:
