@@ -11,6 +11,8 @@ import { filterAndGroupCommands } from '@studio/components/CommandPalette/filter
 import { collectNavIds, navItemsToCommands } from '@studio/components/CommandPalette/navCommands';
 import type { CommandItem } from '@studio/components/CommandPalette/types';
 import { useEntitySearchCommands } from '@studio/components/CommandPalette/useEntitySearchCommands';
+import { KeyboardShortcutsModal } from '@studio/components/KeyboardShortcuts/KeyboardShortcutsModal';
+import { resolveGoToTargets } from '@studio/components/KeyboardShortcuts/shortcuts';
 import { useGlobalShortcuts } from '@studio/hooks/useGlobalShortcuts';
 import { useWorkspaceNavItems } from '@studio/routes/WorkspaceLayout/useWorkspaceNavItems';
 import { type FC, lazy, type ReactNode, Suspense, useCallback, useMemo, useState } from 'react';
@@ -31,7 +33,8 @@ export interface CommandPaletteProviderProps {
 }
 
 /**
- * Hosts the workspace command palette: owns its open state and query, listens for ⌘K / Ctrl+K,
+ * Hosts the workspace command palette and keyboard shortcuts: owns the palette's open state and
+ * query, listens for ⌘K / Ctrl+K, `?` and the `g` go-to sequences,
  * builds the page and action commands from the side-nav config, adds name matches from the
  * workspace's entity lists, and runs whatever is picked.
  */
@@ -47,18 +50,23 @@ export const CommandPaletteProvider: FC<CommandPaletteProviderProps> = ({
   const [isNewDatasetOpen, setNewDatasetOpen] = useState(false);
   const openNewDataset = useCallback(() => setNewDatasetOpen(true), []);
   const closeNewDataset = useCallback(() => setNewDatasetOpen(false), []);
+  const [isShortcutsOpen, setShortcutsOpen] = useState(false);
+  const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
 
   const navItems = useWorkspaceNavItems(workspace);
+  const goToTargets = useMemo(() => resolveGoToTargets(navItems), [navItems]);
   const entitySearch = useEntitySearchCommands(workspace, query, isOpen && !disabled);
   const commands = useMemo<CommandItem[]>(
     () => [
       ...navItemsToCommands(navItems),
       ...buildActionCommands(workspace, collectNavIds(navItems), {
         onCreateDataset: openNewDataset,
+        onShowShortcuts: openShortcuts,
       }),
       ...entitySearch.commands,
     ],
-    [navItems, workspace, openNewDataset, entitySearch.commands]
+    [navItems, workspace, openNewDataset, openShortcuts, entitySearch.commands]
   );
   const groups = useMemo(() => filterAndGroupCommands(commands, query), [commands, query]);
 
@@ -77,7 +85,14 @@ export const CommandPaletteProvider: FC<CommandPaletteProviderProps> = ({
     }
   }, [isOpen, openPalette]);
 
-  useGlobalShortcuts({ enabled: !disabled, onTogglePalette: togglePalette });
+  const goTo = useCallback((href: string) => navigate(href), [navigate]);
+  useGlobalShortcuts({
+    enabled: !disabled,
+    onTogglePalette: togglePalette,
+    onShowShortcuts: openShortcuts,
+    goToTargets,
+    onGoTo: goTo,
+  });
 
   const handleActivate = useCallback(
     (item: CommandItem) => {
@@ -114,6 +129,13 @@ export const CommandPaletteProvider: FC<CommandPaletteProviderProps> = ({
         <Suspense>
           <NewDatasetPanel open onClose={closeNewDataset} />
         </Suspense>
+      )}
+      {!disabled && (
+        <KeyboardShortcutsModal
+          open={isShortcutsOpen}
+          onClose={closeShortcuts}
+          goToTargets={goToTargets}
+        />
       )}
     </CommandPaletteContext.Provider>
   );
