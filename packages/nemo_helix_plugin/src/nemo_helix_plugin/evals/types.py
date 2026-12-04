@@ -74,8 +74,15 @@ class AgentEvalJob(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     name: str = ""
+    description: str | None = None
+    project: str | None = None
+    workspace: str | None = None
     status: str | None = None
+    status_details: dict[str, JsonValue] | None = None
+    error_details: dict[str, JsonValue] | None = None
     spec: dict[str, Any] | None = None
+    ownership: dict[str, JsonValue] | None = None
+    custom_fields: dict[str, JsonValue] | None = None
     id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -407,7 +414,14 @@ class SubmitAgentEvalJobRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    name: str | None = None
+    description: str | None = None
+    project: str | None = None
     spec: dict[str, Any]
+    profile: str | None = None
+    options: dict[str, JsonValue] | None = None
+    ownership: dict[str, JsonValue] | None = None
+    custom_fields: dict[str, JsonValue] | None = None
     output_location: str | None = None
 
     _validate_output_location = field_validator("output_location")(validate_output_location)
