@@ -51,6 +51,7 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
     TOKEN_EXCHANGE_GRANT_TYPE,
     DecodedSubjectToken,
     VerifiedWorkloadReference,
+    WorkloadTokenExchangeService,
 )
 from nhx.core.auth.app.embedded_pdp.data import apply_embedded_policy_document
 from nhx.core.auth.app.seeding import run_seeding
@@ -143,7 +144,6 @@ def test_signed_workload_reads_persisted_secret(
                 scope="platform:read platform:write secrets:read jobs:read",
                 token_private_key_file=str(key_file),
                 token_key_id="local-repro-key",
-                kubernetes_token_review_enabled=proof_kind == "kubernetes",
             ),
         ),
     )
@@ -244,9 +244,10 @@ def test_signed_workload_reads_persisted_secret(
             proof = "kubernetes-subject-proof"
             proof_hash = None
 
-            async def review_subject(config: AuthConfig, subject_token: str, audience: str) -> DecodedSubjectToken:
-                # TokenReview is the external Kubernetes trust boundary; local
-                # delegation lookup, minting and access-token verification stay real.
+            async def review_subject(
+                self, config: AuthConfig, subject_token: str, audience: str
+            ) -> DecodedSubjectToken:
+                # Stub Kubernetes token validation and keep delegation and minting real.
                 if subject_token != proof or audience != "nemo-helix-workload":
                     raise HTTPException(status_code=401, detail="Invalid workload proof")
                 return DecodedSubjectToken(
@@ -256,9 +257,7 @@ def test_signed_workload_reads_persisted_secret(
                     ),
                 )
 
-            monkeypatch.setattr(
-                "nhx.core.auth.api.v2.workload_token_exchange._decode_kubernetes_subject_token", review_subject
-            )
+            monkeypatch.setattr(WorkloadTokenExchangeService, "decode_subject_token", review_subject)
         delegation = WorkloadDelegationEntity(
             name=name,
             workspace="system",

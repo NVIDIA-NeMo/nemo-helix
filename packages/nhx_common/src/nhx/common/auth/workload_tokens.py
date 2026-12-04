@@ -13,6 +13,7 @@ from nemo_helix_plugin.client.auth import ServicePrincipalTokenProvider
 from nhx.common.auth.jwks import AsyncJWKSClient
 from nhx.common.config import AuthConfig, get_platform_config
 
+from .json_payload import JsonObject
 from .models import Principal
 from .signing_keys import RSASigningKey, RSASigningKeyCache
 from .token_claims import (
@@ -361,6 +362,11 @@ async def resolve_workload_access_token(
     return ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
 
 
+def has_kubernetes_service_account_subject(claims: JsonObject) -> bool:
+    subject = claims.get("sub")
+    return isinstance(subject, str) and subject.startswith("system:serviceaccount:")
+
+
 async def validate_workload_subject_token(
     config: AuthConfig,
     token: str,
@@ -386,7 +392,7 @@ async def validate_workload_subject_token(
             options={"require": ["exp"]},
         )
         issuer = claims.get("iss")
-        if issuer not in workload.subject_issuers:
+        if issuer not in workload.subject_issuers or has_kubernetes_service_account_subject(claims):
             return None
         subject = claims.get(config.oidc.subject_claim, claims.get("sub"))
         if not isinstance(subject, str) or not subject:

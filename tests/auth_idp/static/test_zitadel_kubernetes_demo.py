@@ -641,9 +641,8 @@ def test_zitadel_demo_files_avoid_empty_password_placeholders() -> None:
     assert 'postgresPassword: ""' not in values
 
 
-def test_zitadel_chart_references_precreated_workload_token_secrets_and_tokenreview_rbac() -> None:
+def test_zitadel_chart_references_precreated_workload_token_secrets() -> None:
     values = _load_yaml(HELM_DIR / "values.yaml")
-    tokenreview_template = (HELM_DIR / "templates" / "tokenreview-rbac.yaml").read_text(encoding="utf-8")
 
     assert values["workloadTokenSigningKey"]["secretName"] == "nemo-workload-token-signing-key"
     assert values["workloadTokenSigningKey"]["key"] == "private-key.pem"
@@ -681,5 +680,4 @@ def test_zitadel_chart_references_precreated_workload_token_secrets_and_tokenrev
     assert {"key": "ca-bundle.crt", "path": "ca-bundle.crt"} in job_ca_items
     assert not (HELM_DIR / "templates" / "workload-token-signing-key-secret.yaml").exists()
     assert not (HELM_DIR / "templates" / "workload-token-tls.yaml").exists()
-    assert 'resources: ["tokenreviews"]' in tokenreview_template
-    assert 'verbs: ["create"]' in tokenreview_template
+    assert not (HELM_DIR / "templates" / "tokenreview-rbac.yaml").exists()
