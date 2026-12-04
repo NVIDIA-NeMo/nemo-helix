@@ -4,7 +4,7 @@
 from typing import Union
 
 from nhx.core.jobs.controllers.backends.docker import DockerJobExecutionProfile
-from nhx.core.jobs.controllers.backends.kubernetes import (
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import (
     KubernetesJobExecutionProfile,
     VolcanoJobExecutionProfile,
 )

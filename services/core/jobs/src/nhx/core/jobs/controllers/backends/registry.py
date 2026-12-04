@@ -16,11 +16,11 @@ from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.app.schemas import BackendRef, ProfileRef, ProviderRef
 from nhx.core.jobs.controllers.backends.base import DEFAULT_PROFILE, DEFAULT_PROVIDER, JobBackend
 from nhx.core.jobs.controllers.backends.docker import CPUDockerJobBackend, GPUDockerJobBackend
-from nhx.core.jobs.controllers.backends.kubernetes import (
+from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import (
     CPUKubernetesJobBackend,
     GPUKubernetesJobBackend,
-    VolcanoJobBackend,
 )
+from nhx.core.jobs.controllers.backends.kubernetes.volcano_job import VolcanoJobBackend
 from nhx.core.jobs.controllers.backends.openshell import OpenShellJobBackend
 from nhx.core.jobs.controllers.backends.subprocess import SubprocessJobBackend
 from nhx.core.jobs.controllers.backends.test import TestE2ECPUJobBackend, TestE2EGPUJobBackend

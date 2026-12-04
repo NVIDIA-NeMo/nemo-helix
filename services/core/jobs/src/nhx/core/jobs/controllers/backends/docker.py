@@ -22,7 +22,6 @@ import docker.types
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 from docker.models.containers import Container
 from docker.types import LogConfig, Mount
-from kubernetes.utils import parse_quantity
 from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError, probe_docker
 from nemo_helix_plugin.client.errors import NemoClientError
@@ -2142,6 +2141,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
         rejects any quota when the daemon has no CFS quota support (e.g. rootless without the cpu
         cgroup controller), so the limit is skipped there, as it was before.
         """
+        # Lazy: importing ``kubernetes`` costs ~2s of platform startup.
+        from kubernetes.utils import parse_quantity
+
         cores = parse_quantity(cpu_limit)
         if not cores.is_finite() or cores < 0:
             raise ValueError("Docker CPU limit must be finite and non-negative")
