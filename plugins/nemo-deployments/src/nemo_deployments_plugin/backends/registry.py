@@ -5,23 +5,27 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 from dataclasses import dataclass
 from typing import Any, Self
 
 from nemo_deployments_plugin.backends.base import DeploymentBackend, MissingBackendDependencyError
-from nemo_deployments_plugin.backends.docker.backend import DockerDeploymentBackend
-from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
-from nemo_deployments_plugin.backends.openshell.backend import OpenShellDeploymentBackend
 from nemo_helix_plugin.client.client import AsyncNemoClient
 
 logger = logging.getLogger(__name__)
 
-BACKEND_CLASSES: dict[str, type[DeploymentBackend]] = {
-    "docker": DockerDeploymentBackend,
-    "k8s": K8sDeploymentBackend,
-    "openshell": OpenShellDeploymentBackend,
+# Imported on use: the k8s and openshell backends pull in kubernetes and grpc.
+BACKEND_CLASS_PATHS: dict[str, str] = {
+    "docker": "nemo_deployments_plugin.backends.docker.backend:DockerDeploymentBackend",
+    "k8s": "nemo_deployments_plugin.backends.k8s.backend:K8sDeploymentBackend",
+    "openshell": "nemo_deployments_plugin.backends.openshell.backend:OpenShellDeploymentBackend",
 }
+
+
+def load_backend_class(backend: str) -> type[DeploymentBackend]:
+    module_path, class_name = BACKEND_CLASS_PATHS[backend].split(":")
+    return getattr(importlib.import_module(module_path), class_name)
 
 
 @dataclass(frozen=True)
@@ -70,17 +74,20 @@ class ExecutorRegistry:
         default_executor: str | None = None,
         backend_classes: dict[str, type[DeploymentBackend]] | None = None,
     ) -> Self:
-        classes = backend_classes if backend_classes is not None else BACKEND_CLASSES
+        known_backends = backend_classes.keys() if backend_classes is not None else BACKEND_CLASS_PATHS.keys()
         if len({spec.name for spec in specs}) != len(specs):
             raise ValueError("Duplicate executor names are not allowed.")
         executors: dict[str, DeploymentBackend] = {}
         unavailable: dict[str, UnavailableExecutor] = {}
         try:
             for spec in specs:
-                if spec.backend not in classes:
+                if spec.backend not in known_backends:
                     raise UnknownBackendTypeError(f"Unknown backend type '{spec.backend}' for executor '{spec.name}'.")
+                backend_class = (
+                    backend_classes[spec.backend] if backend_classes is not None else load_backend_class(spec.backend)
+                )
                 try:
-                    executors[spec.name] = classes[spec.backend](client, spec.config)
+                    executors[spec.name] = backend_class(client, spec.config)
                 except MissingBackendDependencyError as exc:
                     # Capability missing (optional packaging extra, unreachable Docker
                     # daemon, etc.): skip just that executor so the deployments service
