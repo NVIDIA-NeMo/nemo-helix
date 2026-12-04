@@ -11,8 +11,8 @@ Symptom → cause → fix. Every entry here has actually happened.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `flox is required` or `flox: command not found` during `make bootstrap` | Flox is not installed | `curl -fsSL https://get.flox.dev \| sh`, then `make bootstrap` and `flox -q activate` again |
-| `nemo: command not found` | the Helix environment is not active in this shell | `cd nemo-helix && flox -q activate`. Never `apt install nemo` — an unrelated file manager |
+| `Install mise` during `make bootstrap` | Mise is missing | Install Mise, then rerun `make bootstrap` |
+| `nemo: command not found` | the Helix environment is not active in this shell | In Fish, run `mise activate \| source` from the checkout root, or use `script/uv run --frozen nemo` |
 | `No such command 'agent-hardener'` | `nemo` comes from a PyPI install, which has no Agent Hardener plugin (`which nemo` does not end in `nemo-helix/.venv/bin/nemo`) | remove it and install from source: [setup.md](setup.md) section 2 |
 | Port 8080 taken by a Helix that does not answer `/health/ready` | an older or hung Helix instance | confirm with `nemo services status`, then (with the user's OK) `nemo services stop` — `--force` for one running in a terminal's foreground |
 | `No VirtualModel named '...' was found` | the model in the inference request is not served by the provider | use a model from `nemo models list`, with its `default/` prefix (the default `nemo setup` printed) |

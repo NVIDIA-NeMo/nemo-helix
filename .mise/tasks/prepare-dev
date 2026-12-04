@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+#MISE description="Prepare the worktree and welcome the developer"
+#MISE quiet=true
+#MISE depends=["sync-python"]
+
+set -euo pipefail
+# Install Git hooks explicitly from a durable checkout with make install-hooks.
+# Linked worktrees share their hooks, and pre-commit embeds the installing
+# worktree's Python path in those shared launchers.
+if [ -t 2 ] && command -v gum >/dev/null 2>&1 &&
+  gum style --foreground '#76B900' --border rounded --padding '0 2' 'NeMo Helix'; then
+  :
+else
+  printf '\nNeMo Helix\n'
+fi
+printf '\n  nemo --help      Explore the CLI\n  make test-unit  Run Python unit tests\n  exit            Leave the development shell\n\n'
