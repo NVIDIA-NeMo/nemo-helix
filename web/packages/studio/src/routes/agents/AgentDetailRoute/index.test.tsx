@@ -137,7 +137,9 @@ describe('AgentDetailRoute', () => {
 
     await user.click(await screen.findByRole('tab', { name: 'Deployment' }));
 
-    expect(await screen.findByText(/which this agent does not have/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Add the agent’s code or config to deploy it from Studio/)
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Deploy' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Deploy this Agent' })).not.toBeInTheDocument();
 
@@ -154,6 +156,16 @@ describe('AgentDetailRoute', () => {
 
     expect(deploy).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Upload' })).not.toBeInTheDocument();
+  });
+
+  it('keeps Optimize disabled on the optimizations tab while the agent is still loading', async () => {
+    const user = userEvent.setup();
+    server.use(http.get(`${agentsUrl}/:name`, () => delay('infinite')));
+    renderDetail();
+
+    await user.click(await screen.findByRole('tab', { name: /Optimizations/ }));
+
+    expect(await screen.findByRole('button', { name: 'Optimize' })).toBeDisabled();
   });
 
   it('switches to the chat tab', async () => {

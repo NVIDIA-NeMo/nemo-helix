@@ -6,14 +6,14 @@ import { tracesOnlyReason } from '@studio/routes/agents/AgentDetailRoute/tracesO
 import { TracesOnlyEmptyState } from '@studio/routes/agents/AgentDetailRoute/tracesOnly/TracesOnlyEmptyState';
 import type { FC, ReactNode } from 'react';
 
-interface TracesOnlyTabProps {
+interface RequiresAgentSourceProps {
   tab: AgentDetailTab;
   isTracesOnly: boolean;
   onCompleteRegistration: () => void;
   children: ReactNode;
 }
 
-export const TracesOnlyTab: FC<TracesOnlyTabProps> = ({
+export const RequiresAgentSource: FC<RequiresAgentSourceProps> = ({
   tab,
   isTracesOnly,
   onCompleteRegistration,

@@ -53,7 +53,7 @@ import {
   TAB_SEARCH_PARAM,
   VIEW_SEARCH_PARAM,
 } from '@studio/routes/agents/AgentDetailRoute/tabs';
-import { TracesOnlyTab } from '@studio/routes/agents/AgentDetailRoute/tracesOnly/TracesOnlyTab';
+import { RequiresAgentSource } from '@studio/routes/agents/AgentDetailRoute/tracesOnly/RequiresAgentSource';
 import { TracesTab } from '@studio/routes/agents/AgentDetailRoute/TracesTab';
 import { useAgentDetails } from '@studio/routes/agents/AgentDetailRoute/useAgentDetails';
 import { deriveWalkthroughStep } from '@studio/routes/agents/AgentDetailRoute/walkthrough';
@@ -338,7 +338,7 @@ export const AgentDetailRoute: FC = () => {
               isAgentPending={isAgentPending}
               canRunEvaluation={canRunEvaluation}
               isDeploying={isDeploying}
-              canOptimize={!isCreatingOptimization && !isTracesOnly}
+              canOptimize={!isCreatingOptimization && canDeploy}
               deployButtonRef={deployButtonRef}
               onDeploy={onDeploy}
               onRunEvaluation={runEvaluation}
@@ -361,7 +361,7 @@ export const AgentDetailRoute: FC = () => {
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="evaluations">
-          <TracesOnlyTab
+          <RequiresAgentSource
             tab="evaluations"
             isTracesOnly={isTracesOnly}
             onCompleteRegistration={completeRegistration}
@@ -372,12 +372,12 @@ export const AgentDetailRoute: FC = () => {
               evals={agentEvals}
               jobs={agentJobs}
             />
-          </TracesOnlyTab>
+          </RequiresAgentSource>
         </TabsContent>
 
         {AGENT_OPTIMIZATIONS_ENABLED && (
           <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="optimizations">
-            <TracesOnlyTab
+            <RequiresAgentSource
               tab="optimizations"
               isTracesOnly={isTracesOnly}
               onCompleteRegistration={completeRegistration}
@@ -392,7 +392,7 @@ export const AgentDetailRoute: FC = () => {
                 onUploadConfig={() => setLaunchOptimizeOpen(true)}
                 onRunStrategy={setLaunchStrategy}
               />
-            </TracesOnlyTab>
+            </RequiresAgentSource>
           </TabsContent>
         )}
 
@@ -413,7 +413,7 @@ export const AgentDetailRoute: FC = () => {
         )}
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="deployments">
-          <TracesOnlyTab
+          <RequiresAgentSource
             tab="deployments"
             isTracesOnly={isTracesOnly}
             onCompleteRegistration={completeRegistration}
@@ -440,21 +440,21 @@ export const AgentDetailRoute: FC = () => {
               onImageAvailable={rememberBuiltImage}
               pendingBuild={pendingBuildForAgent}
             />
-          </TracesOnlyTab>
+          </RequiresAgentSource>
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="logs">
-          <TracesOnlyTab
+          <RequiresAgentSource
             tab="logs"
             isTracesOnly={isTracesOnly}
             onCompleteRegistration={completeRegistration}
           >
             <DeploymentLogsView workspace={workspace} deployment={selectedDeployment} />
-          </TracesOnlyTab>
+          </RequiresAgentSource>
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-hidden p-0 py-6" value="chat">
-          <TracesOnlyTab
+          <RequiresAgentSource
             tab="chat"
             isTracesOnly={isTracesOnly}
             onCompleteRegistration={completeRegistration}
@@ -486,7 +486,7 @@ export const AgentDetailRoute: FC = () => {
                 />
               </Block>
             </Flex>
-          </TracesOnlyTab>
+          </RequiresAgentSource>
         </TabsContent>
       </DetailPageLayout>
       <AgentConfigPanel

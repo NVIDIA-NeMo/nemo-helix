@@ -4,15 +4,16 @@
 import type { AgentDetailTab } from '@studio/routes/agents/AgentDetailRoute/tabs';
 
 export const TRACES_ONLY_COPY = {
-  emptyStateTitle: "Needs the agent's code or config",
+  emptyStateTitle: 'This agent only has traces',
   ctaLabel: 'Upload code or config',
   tabReasons: {
-    chat: 'Chat needs a deployed agent, and this one has no code or config to deploy.',
+    chat: 'Chat talks to a running deployment. Add the agent’s code or config to deploy your agent.',
     evaluations:
-      'Evaluations run the agent, which needs a runnable config this agent does not have.',
-    optimizations: 'Optimizations tune a runnable config, which this agent does not have.',
-    deployments: "Deploying needs the agent's code or config, which this agent does not have.",
-    logs: 'Logs come from a deployment, and this agent cannot be deployed without its code or config.',
+      'Evaluations run the agent against test data. Add the agent’s code or config to begin evaluating.',
+    optimizations:
+      'Optimizations tune the agent’s config. Add the agent’s code or config to start tuning.',
+    deployments: 'Add the agent’s code or config to deploy it from Studio.',
+    logs: 'Logs come from a running deployment. Add the agent’s code or config to deploy your agent.',
   } satisfies Partial<Record<AgentDetailTab, string>>,
 } as const;
 
