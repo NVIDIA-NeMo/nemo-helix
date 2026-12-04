@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Exercise the API's cluster-scoped TokenReview role and binding.
+# Grant pod reads to an existing API ServiceAccount, without creating it.
+api:
+  serviceAccount:
+    create: false
+    name: existing-helix-api
+
 platformConfig:
   platform:
     base_url: https://helix.example.com

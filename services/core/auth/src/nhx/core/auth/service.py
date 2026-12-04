@@ -10,6 +10,8 @@ from typing import ClassVar, List, Optional
 
 import nhx.core.auth.api.v2.access_keys.endpoints as access_keys
 import nhx.core.auth.api.v2.authenticate as authenticate
+from fastapi import FastAPI
+from jwt import InvalidTokenError
 from nhx.common.config import get_service_config
 from nhx.common.service import RouterConfig, Service
 from nhx.core.auth.api.v2 import workload_token_exchange
@@ -40,6 +42,7 @@ class AuthService(Service[AuthServiceConfig]):
         self._refresh_task: Optional[asyncio.Task[None]] = None
         self._refresh_stop = asyncio.Event()
         self._policy_refresh_healthy: bool = False
+        self._workload_token_exchange = workload_token_exchange.WorkloadTokenExchangeService()
 
     def get_routers(self) -> List[RouterConfig]:
         """Return routers for the auth service."""
@@ -72,12 +75,20 @@ class AuthService(Service[AuthServiceConfig]):
 
         return routers
 
+    def configure_app(self, app: FastAPI) -> None:
+        workload_token_exchange.set_workload_token_exchange_for_app(app, self._workload_token_exchange)
+
     async def on_startup(self) -> None:
         """Initialize the auth service on startup."""
         config = get_service_config(AuthServiceConfig)
         if not config.enabled:
             logger.info("Auth disabled - skipping embedded policy engine initialization")
             return
+        self.configure_app(self.app)
+        try:
+            await self._workload_token_exchange.initialize_kubernetes_subject_issuer(config)
+        except InvalidTokenError as exc:
+            logger.warning("Kubernetes workload issuer discovery failed at startup: %s", exc)
         if config.policy_decision_point_provider == "embedded":
             ensure_embedded_policy_wasm(auto_build=config.embedded_pdp_auto_build_wasm)
 
