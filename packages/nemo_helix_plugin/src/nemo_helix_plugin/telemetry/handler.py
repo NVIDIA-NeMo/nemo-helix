@@ -27,6 +27,7 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import httpx
 from httpx import AsyncClient
+from nemo_helix_plugin.asyncio_tasks import cancel_and_wait
 from nemo_helix_plugin.telemetry.events import HelixTelemetryEvent
 
 CLIENT_ID = "184482118588404"
@@ -212,11 +213,7 @@ class TelemetryHandler:
         if self._flush_signal is not None:
             self._flush_signal.set()
         if self._timer_task is not None:
-            self._timer_task.cancel()
-            try:
-                await self._timer_task
-            except asyncio.CancelledError:
-                pass
+            await cancel_and_wait(self._timer_task)
             self._timer_task = None
         await self._flush_events()
         self._loop = None
@@ -324,11 +321,7 @@ class TelemetryHandler:
         if self._flush_signal is not None:
             self._flush_signal.set()
         if self._timer_task is not None:
-            self._timer_task.cancel()
-            try:
-                await self._timer_task
-            except asyncio.CancelledError:
-                pass
+            await cancel_and_wait(self._timer_task)
             self._timer_task = None
         await self._flush_events()
 
