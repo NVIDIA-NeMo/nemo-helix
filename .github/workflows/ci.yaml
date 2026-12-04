@@ -1196,7 +1196,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
@@ -1302,7 +1302,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
@@ -1370,7 +1370,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
@@ -1438,7 +1438,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
