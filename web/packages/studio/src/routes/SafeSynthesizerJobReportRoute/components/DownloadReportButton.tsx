@@ -18,9 +18,19 @@ export const DownloadReportButton: FC<DownloadReportButtonProps> = ({
   jobName,
   enabled,
 }) => {
-  const { data: report } = useSafeSynthesizerDownloadJobResultEvaluationReport(workspace, jobName, {
-    query: { enabled },
-  });
+  const { data: report, isLoading } = useSafeSynthesizerDownloadJobResultEvaluationReport(
+    workspace,
+    jobName,
+    { query: { enabled } }
+  );
+  if (isLoading) {
+    return (
+      <Button color="brand" disabled loading>
+        <Download />
+        Download Report
+      </Button>
+    );
+  }
   if (!report) {
     return null;
   }

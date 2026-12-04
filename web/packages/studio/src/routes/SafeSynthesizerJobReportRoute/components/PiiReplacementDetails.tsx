@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import type { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import type {
   PIIReplacement,
   PIIReplacementColumn,
 } from '@nemo/sdk/generated/safe-synthesizer/schema';
-import { Badge, Stack, Text } from '@nvidia/foundations-react-core';
+import { Badge, List, Stack, Text } from '@nvidia/foundations-react-core';
 import type { PiiColumnGroup } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
 import { ReportTable } from '@studio/routes/SafeSynthesizerJobReportRoute/components/ReportTable';
 import { PII_COPY } from '@studio/routes/SafeSynthesizerJobReportRoute/reportCopy';
@@ -45,6 +46,9 @@ const formatCount = (value: number | null) => {
   return value.toLocaleString();
 };
 
+const countCell = ({ getValue }: DataView.TanstackTable.CellContext<PiiRow, number | null>) =>
+  formatCount(getValue());
+
 const ReplacedWith: FC<{ replacement: PIIReplacementColumn | null }> = ({ replacement }) => {
   if (replacement === null) {
     return (
@@ -59,16 +63,16 @@ const ReplacedWith: FC<{ replacement: PIIReplacementColumn | null }> = ({ replac
       {replacement.pattern ? (
         <Stack gap="density-xs">
           <code>{replacement.pattern}</code>
-          <ul className="list-disc pl-density-xl">
-            {replacement.pattern_symbols.map((symbol) => (
-              <li key={symbol.symbol}>
+          <List
+            items={replacement.pattern_symbols.map((symbol) => ({
+              children: (
                 <Text kind="body/regular/sm">
                   {symbol.symbol !== replacement.pattern ? <code>{symbol.symbol}</code> : null}{' '}
                   {symbol.meaning}
                 </Text>
-              </li>
-            ))}
-          </ul>
+              ),
+            }))}
+          />
         </Stack>
       ) : null}
       {replacement.depends_on.length ? (
@@ -109,15 +113,15 @@ const makePiiColumns: ComponentProps<typeof StudioDataView<PiiRow>>['makeColumns
   }),
   col.accessor('found', {
     header: 'Training Total',
-    cell: ({ getValue }) => formatCount(getValue()),
+    cell: countCell,
   }),
   col.accessor('unique', {
     header: 'Training Unique',
-    cell: ({ getValue }) => formatCount(getValue()),
+    cell: countCell,
   }),
   col.accessor('synthetic', {
     header: 'Synthetic Values',
-    cell: ({ getValue }) => formatCount(getValue()),
+    cell: countCell,
   }),
   col.display({
     id: 'replay',

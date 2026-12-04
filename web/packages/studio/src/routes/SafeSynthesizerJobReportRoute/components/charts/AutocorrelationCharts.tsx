@@ -21,7 +21,6 @@ import {
   heatColor,
   lagDifferenceRows,
   orderAutocorrelationColumns,
-  seededRandom,
   shortenLabel,
   groupLabel,
 } from '@studio/routes/SafeSynthesizerJobReportRoute/chartData';
@@ -48,6 +47,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import seedrandom from 'seedrandom';
 
 const CHART_HEIGHT = 300;
 const MARGIN = { top: 16, right: 16, bottom: 24, left: 8 };
@@ -177,7 +177,7 @@ interface PairDot {
 
 const pairDots = (profiles: AutocorrelationProfile[], columns: string[]) => {
   const rows = [...columns].reverse();
-  const random = seededRandom(0);
+  const random = seedrandom('0');
   return columns.flatMap((column) =>
     profiles
       .filter((profile) => profile.column === column)

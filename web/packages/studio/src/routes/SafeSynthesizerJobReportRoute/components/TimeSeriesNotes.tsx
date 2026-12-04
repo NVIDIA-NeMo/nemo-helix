@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { MetricScore } from '@nemo/sdk/generated/safe-synthesizer/schema';
-import { Stack, Text } from '@nvidia/foundations-react-core';
+import { List, Stack, Text } from '@nvidia/foundations-react-core';
 import type { FC } from 'react';
 
 interface ComparisonDetails {
@@ -28,16 +28,16 @@ export const TimeSeriesNotes: FC<{ score: MetricScore; details: ComparisonDetail
       {skipped.length ? (
         <Stack gap="density-xs">
           <Text kind="label/bold/md">Skipped comparisons</Text>
-          <ul className="list-disc pl-density-xl">
-            {skipped.map((item) => (
-              <li key={`${item.column}-${item.group ?? ''}`}>
+          <List
+            items={skipped.map((item) => ({
+              children: (
                 <Text kind="body/regular/sm">
                   {item.column}
                   {item.group !== null ? `, group ${item.group}` : ''}: {item.reason}
                 </Text>
-              </li>
-            ))}
-          </ul>
+              ),
+            }))}
+          />
         </Stack>
       ) : null}
       {details.groups_only_in_training_count ? (
