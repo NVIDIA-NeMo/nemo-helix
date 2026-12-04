@@ -167,6 +167,132 @@ async def test_an_agent_row_trial_publishes_its_runtime_as_the_trajectory_window
     assert invocation["end_timestamp"] - invocation["start_timestamp"] == 37.25
 
 
+async def test_an_agent_row_publishes_its_input_ahead_of_its_output_idempotently() -> None:
+    row = RowScore(
+        row_index=0,
+        item={"prompt": "2+2?"},
+        sample={"output_text": "4", "response": {"choices": []}},
+        metrics={},
+        requests=[{"request": {"messages": [{"role": "user", "content": "2+2?"}]}, "response": {}}],
+        runtime_sec=1.0,
+    )
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(row_scores=[row], aggregate_scores=AggregatedMetricResult(scores=[])),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+    client = intake.client()
+
+    await publish_to_intake(result, client=client, experiment_id="exp-1")
+    await publish_to_intake(result, client=client, experiment_id="exp-1")
+
+    first, again = intake.atif_requests
+    assert [(step["source"], step["message"]) for step in first["steps"]] == [("user", "2+2?"), ("agent", "4")]
+    assert again == first
+
+
+async def test_a_row_trajectory_publishes_as_steps_intake_ingests_with_input_and_tool_span() -> None:
+    from nhx.intake.spans.domain import SpanKind
+    from nhx.intake.spans.ingest.atif import AtifIngestRequest
+    from nhx.intake.spans.ingest.atif_mapping import trajectory_to_spans
+
+    trajectory = {
+        "schema_version": "ATIF-v1.7",
+        "session_id": "agent-session",
+        "agent": {"name": "agent", "version": "1"},
+        "steps": [
+            {"step_id": 1, "source": "user", "message": "capital of France?"},
+            {
+                "step_id": 2,
+                "source": "agent",
+                "message": "",
+                "tool_calls": [{"tool_call_id": "c1", "function_name": "lookup", "arguments": {"q": "France"}}],
+                "observation": {"results": [{"source_call_id": "c1", "content": "Paris"}]},
+            },
+            {"step_id": 3, "source": "agent", "message": "Paris"},
+        ],
+    }
+    row = RowScore(
+        row_index=0,
+        item={"q": "France"},
+        sample={"output_text": "Paris", "response": {}, "trajectory": trajectory},
+        metrics={},
+        requests=[{"request": {"messages": [{"role": "user", "content": "capital of France?"}]}, "response": {}}],
+        runtime_sec=1.0,
+    )
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(row_scores=[row], aggregate_scores=AggregatedMetricResult(scores=[])),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+
+    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+
+    (recorded,) = intake.atif_requests
+    body = {key: value for key, value in recorded.items() if key != "workspace"}
+    spans = trajectory_to_spans(
+        workspace="default",
+        trajectory=AtifIngestRequest.model_validate(body).to_trajectory(),
+        ingested_at=STARTED_AT,
+    )
+    (root,) = [span for span in spans if not span.external_parent_span_id]
+    assert root.session_id == f"job-1:{result.trials[0].id}"
+    assert root.input == "capital of France?"
+    assert root.output == "Paris"
+    assert [span.name for span in spans if span.kind == SpanKind.TOOL] == ["lookup"]
+
+
+async def test_a_run_mixing_generated_and_failed_rows_publishes_input_only_where_it_exists() -> None:
+    generated = RowScore(
+        row_index=0,
+        item={"q": "a"},
+        sample={"output_text": "4", "response": {}},
+        metrics={},
+        requests=[{"request": {"messages": [{"role": "user", "content": "2+2?"}]}, "response": {}}],
+        runtime_sec=1.0,
+    )
+    failed = RowScore(
+        row_index=1,
+        item={"q": "b"},
+        sample={"output_text": None, "response": {}, "inference_error": "boom"},
+        metrics={},
+        requests=[],
+        runtime_sec=1.0,
+    )
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(row_scores=[generated, failed], aggregate_scores=AggregatedMetricResult(scores=[])),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+
+    report = await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+
+    assert report.trial_count == 2
+    sources = sorted([step["source"] for step in body["steps"]] for body in intake.atif_requests)
+    assert sources == [["agent"], ["user", "agent"]]
+
+
+async def test_a_rejected_trajectory_keeps_the_input_in_its_fallback(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
+
+    intake = InMemoryIntakeService()
+    intake.atif_rejects = lambda body: body["steps"][0]["message"] == "q"
+    client = intake.client()
+    result = _result([_trial_with_atif_trace(tmp_path)], [])
+    result.tasks = [AgentEvalTask(id="task-1", intent="", inputs={"instruction": "real request"})]
+
+    await publish_to_intake(result, client=client, experiment_id="exp-1")
+
+    (fallback,) = intake.atif_requests
+    assert [(step["source"], step["message"]) for step in fallback["steps"]] == [
+        ("user", "real request"),
+        ("agent", "a"),
+    ]
+
+
 async def test_a_row_whose_generation_failed_publishes_an_errored_trajectory() -> None:
     row = RowScore(
         row_index=0,

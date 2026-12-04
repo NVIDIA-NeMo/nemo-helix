@@ -289,6 +289,9 @@ async def publish_to_intake(
             started_at + timedelta(seconds=measurements.runtime_sec) if measurements.runtime_sec is not None else None
         )
 
+        task = tasks_by_id.get(trial.task_id)
+        instruction = task.inputs.get("instruction") if task is not None else None
+
         def build_body(steps: mapping.RecordedSteps | None) -> AtifCreateParams:
             body = mapping.trial_to_atif_ingest(
                 trial,
@@ -302,6 +305,7 @@ async def publish_to_intake(
                 ended_at=ended_at,
                 steps=steps,
                 usage_superseded=usage_superseded_by_gateway,
+                input_text=instruction if isinstance(instruction, str) and instruction else None,
             )
             body["workspace"] = resolved_workspace
             return body

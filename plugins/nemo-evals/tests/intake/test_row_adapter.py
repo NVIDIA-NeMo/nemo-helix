@@ -16,6 +16,7 @@ from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus, TrialError
 from nhx_evals_sdk.metrics.protocol import MetricOutput
+from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.protocol import MetricDiagnostic
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -164,6 +165,12 @@ def test_duplicate_id_column_values_are_rejected() -> None:
     # A named column that repeats is a misconfiguration: the submitter said it identifies rows.
     with pytest.raises(RowIdentityError, match="share test case id 'q-1'"):
         _adapt([_row(item={"qid": "q-1"}), _row(row_index=1, item={"qid": "q-1"})], test_case_id_field="qid")
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_blank_id_column_values_are_rejected(blank: str) -> None:
+    with pytest.raises(RowIdentityError, match="blank 'qid'"):
+        _adapt([_row(item={"qid": blank})], test_case_id_field="qid")
 
 
 def test_identical_rows_are_trials_of_one_test_case() -> None:
@@ -503,3 +510,147 @@ async def test_a_failed_generation_still_publishes_what_was_asked() -> None:
     assert trial.status == AgentEvalTrialStatus.FAILED
     assert recorded is not None
     assert [(step["source"], step["message"]) for step in recorded.steps] == [("user", "2+2?")]
+
+
+# --- input ------------------------------------------------------------------
+
+
+def _online(row: RowScore, *requests: dict[str, Any]) -> RowScore:
+    """``row`` as an online row whose logged requests, generation first, are ``requests``."""
+    return row.model_copy(
+        update={"runtime_sec": 1.0, "requests": [{"request": request, "response": {}} for request in requests]}
+    )
+
+
+def _instructions(rows: list[RowScore]) -> dict[str, Any]:
+    return {task.id: task.inputs["instruction"] for task in _adapt(rows).tasks}
+
+
+def test_the_last_user_message_of_the_generation_request_is_the_input() -> None:
+    row = _online(
+        _row(),
+        {
+            "messages": [
+                {"role": "system", "content": "be terse"},
+                {"role": "user", "content": "earlier turn"},
+                {"role": "assistant", "content": "ok"},
+                {"role": "user", "content": "2+2?"},
+            ]
+        },
+        {"messages": [{"role": "user", "content": "judge prompt"}]},
+    )
+    result = _adapt([row])
+
+    assert [task.inputs for task in result.tasks] == [{"instruction": "2+2?"}]
+    assert result.tasks[0].id == result.trials[0].task_id
+
+
+@pytest.mark.parametrize(
+    ("request_body", "expected"),
+    [
+        ({"prompt": "complete me"}, "complete me"),
+        ({"input_message": "nat input"}, "nat input"),
+        (
+            {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]},
+            '[{"type": "text", "text": "hi"}]',
+        ),
+    ],
+)
+def test_prompt_nat_and_multimodal_requests_yield_a_string_input(request_body: dict[str, Any], expected: str) -> None:
+    assert list(_instructions([_online(_row(), request_body)]).values()) == [expected]
+
+
+def test_an_offline_rows_judge_request_is_not_its_input() -> None:
+    row = _row().model_copy(update={"requests": [{"request": {"messages": [{"role": "user", "content": "judge"}]}}]})
+    assert _adapt([row]).tasks == []
+
+
+def test_a_failed_generation_logged_no_request_and_has_no_input() -> None:
+    row = _row(sample={"output_text": None, "response": {}, "inference_error": "boom"}).model_copy(
+        update={"runtime_sec": 1.0}
+    )
+    assert _adapt([row]).tasks == []
+
+
+def test_a_request_without_recognized_input_has_no_input() -> None:
+    assert _instructions([_online(_row(), {"args": "x"})]) == {}
+    assert _instructions([_online(_row(), {"messages": [{"role": "system", "content": "x"}]})]) == {}
+
+
+def test_repeated_rows_share_one_task() -> None:
+    request = {"messages": [{"role": "user", "content": "2+2?"}]}
+    result = _adapt([_online(_row(), request), _online(_row(), request)])
+
+    assert len(result.trials) == 2
+    assert len(result.tasks) == 1
+
+
+# --- trajectory -------------------------------------------------------------
+
+
+def _atif(message: str) -> dict[str, Any]:
+    return {
+        "schema_version": "ATIF-v1.7",
+        "session_id": "agent-session",
+        "agent": {"name": "agent", "version": "1"},
+        "steps": [
+            {"step_id": 1, "source": "user", "message": "2+2?"},
+            {"step_id": 2, "source": "agent", "message": message},
+        ],
+    }
+
+
+async def test_a_returned_atif_trajectory_is_published_as_steps() -> None:
+    trial = _adapt([_row(sample={"output_text": "4", "trajectory": _atif("4")})]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert [step["source"] for step in recorded.steps] == ["user", "agent"]
+
+
+def test_a_trajectory_without_an_atif_schema_is_not_evidence() -> None:
+    trial = _adapt([_row(sample={"output_text": "4", "trajectory": {"steps": ["x"]}})]).trials[0]
+    assert trial.evidence is None
+
+
+async def test_a_typed_evidence_trace_wins_over_the_raw_trajectory() -> None:
+    evidence = CandidateEvidence(
+        descriptors={"trace": EvidenceDescriptor(kind="trace", format="atif", data=_atif("typed"))}
+    )
+    trial = _adapt([_row(sample={"output_text": "4", "evidence": evidence, "trajectory": _atif("raw")})]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert recorded.steps[-1]["message"] == "typed"
+
+
+async def test_a_returned_trajectory_wins_over_the_generation_request() -> None:
+    row = _chat_row().model_copy(update={"sample": {**_chat_row().sample, "trajectory": _atif("returned")}})
+
+    recorded = await atif_steps_from_trial(_adapt([row]).trials[0], started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert recorded.steps[-1]["message"] == "returned"
+
+
+async def test_evidence_without_a_trace_still_publishes_the_generation_request() -> None:
+    payload = EvidenceDescriptor(kind="request_payload", format="json", data={"q": "2+2?"})
+    row = _chat_row().model_copy(
+        update={
+            "sample": {**_chat_row().sample, "evidence": CandidateEvidence(descriptors={"request_payload": payload})}
+        }
+    )
+    trial = _adapt([row]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert [step["source"] for step in recorded.steps] == ["system", "user", "agent"]
+    assert trial.evidence is not None
+    assert trial.evidence.descriptors["request_payload"] is payload
+
+
+def test_a_row_without_trajectory_or_evidence_has_no_evidence() -> None:
+    assert _adapt([_row()]).trials[0].evidence is None
