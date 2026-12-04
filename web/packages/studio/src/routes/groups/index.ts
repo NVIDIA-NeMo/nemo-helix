@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-export { agentRoutes, getAgentSideNavItems } from '@studio/routes/groups/agentRoutes';
+export {
+  agentRoutes,
+  getAgentSideNavItems,
+  preloadAgentsListPage,
+} from '@studio/routes/groups/agentRoutes';
 export {
   anonymizerRoutes,
   getAnonymizerSideNavItems,
@@ -32,7 +36,11 @@ export {
   experimentRoutes,
   getExperimentSideNavItems,
 } from '@studio/routes/groups/experimentRoutes';
-export { filesetRoutes, getFilesetSideNavItems } from '@studio/routes/groups/filesetRoutes';
+export {
+  filesetRoutes,
+  getFilesetSideNavItems,
+  preloadDatasetListPage,
+} from '@studio/routes/groups/filesetRoutes';
 export {
   guardrailsRoutes,
   getGuardrailsSideNavItems,

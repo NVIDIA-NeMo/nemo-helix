@@ -6,18 +6,18 @@ import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { gateModelDetailsRoutes, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
 const BaseModelsIcon = ENTITY_ICONS.baseModels;
 
-const WorkspaceBaseModelsRoute = lazy(() =>
+const WorkspaceBaseModelsRoute = lazyRoute(() =>
   import('@studio/routes/WorkspaceBaseModelsRoute').then((module) => ({
     default: module.WorkspaceBaseModelsRoute,
   }))
 );
-const ModelDetailRoute = lazy(() =>
+const ModelDetailRoute = lazyRoute(() =>
   import('@studio/routes/ModelDetailRoute').then((module) => ({
     default: module.ModelDetailRoute,
   }))
@@ -44,5 +44,6 @@ export const getBaseModelsSideNavItems = (workspace: string) => [
     slotIcon: <BaseModelsIcon className={iconColorClass} />,
     slotLabel: 'Model Catalog',
     href: getWorkspaceBaseModelsRoute(workspace),
+    prefetch: WorkspaceBaseModelsRoute.preload,
   },
 ];

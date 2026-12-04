@@ -6,27 +6,28 @@ import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ANONYMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { gateAnonymizerRoutes, getWorkspaceAnonymizerRoute } from '@studio/routes/utils';
-import { lazy, type FC } from 'react';
+import type { FC } from 'react';
 import type { RouteObject } from 'react-router';
 
 const AnonymizerListRoute =
   ANONYMIZER_ENABLED &&
-  lazy(() =>
+  lazyRoute(() =>
     import('@studio/routes/AnonymizerListRoute').then((m) => ({
       default: m.AnonymizerListRoute as FC,
     }))
   );
 const AnonymizerBuilderRoute =
   ANONYMIZER_ENABLED &&
-  lazy(() =>
+  lazyRoute(() =>
     import('@studio/routes/AnonymizerBuilderRoute').then((m) => ({
       default: m.AnonymizerBuilderRoute as FC,
     }))
   );
 const AnonymizerJobDetailRoute =
   ANONYMIZER_ENABLED &&
-  lazy(() =>
+  lazyRoute(() =>
     import('@studio/routes/AnonymizerJobDetailRoute').then((m) => ({
       default: m.AnonymizerJobDetailRoute as FC,
     }))
@@ -52,14 +53,16 @@ export const anonymizerRoutes: RouteObject[] = gateAnonymizerRoutes([
 
 const NavIcon = ENTITY_ICONS.anonymizerJobs;
 
+// AnonymizerListRoute exists exactly when ANONYMIZER_ENABLED is on.
 export const getAnonymizerSideNavItems = (workspace: string) =>
-  ANONYMIZER_ENABLED
+  AnonymizerListRoute
     ? [
         {
           id: 'anonymizer',
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Anonymizer',
           href: getWorkspaceAnonymizerRoute(workspace),
+          prefetch: AnonymizerListRoute.preload,
         },
       ]
     : [];
