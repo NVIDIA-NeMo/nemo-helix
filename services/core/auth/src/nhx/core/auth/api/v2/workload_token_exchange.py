@@ -144,6 +144,7 @@ class VerifiedWorkloadReference:
 class DecodedSubjectToken:
     claims: dict[str, Any]
     bound_reference: VerifiedWorkloadReference | None = None
+    verified_by_token_review: bool = False
 
 
 @dataclass(frozen=True)
@@ -162,6 +163,7 @@ class VerifiedSubjectToken:
     is_docker_proof: bool = False
     is_opaque_docker_proof: bool = False
     opaque_secret: bytes | None = None
+    verified_by_token_review: bool = False
 
 
 @dataclass(frozen=True)
@@ -651,7 +653,7 @@ async def _decode_kubernetes_subject_token(
             raise _InvalidGrantError("Kubernetes TokenReview did not include exactly one pod UID reference")
         bound_reference = VerifiedWorkloadReference(name=KUBERNETES_POD_UID_REFERENCE_NAME, value=pod_uids[0])
 
-    return DecodedSubjectToken(claims=claims, bound_reference=bound_reference)
+    return DecodedSubjectToken(claims=claims, bound_reference=bound_reference, verified_by_token_review=True)
 
 
 def _subject_groups_from_claims(claims: dict[str, Any]) -> list[str]:
@@ -696,7 +698,27 @@ async def _normalize_verified_subject_token(
         groups=_subject_groups_from_claims(claims),
         email=trusted_email_from_claims(config, claims),
         bound_reference=decoded.bound_reference,
+        verified_by_token_review=decoded.verified_by_token_review,
     )
+
+
+def _mapped_service_name(config: AuthConfig, verified_subject: VerifiedSubjectToken) -> str | None:
+    """Return the Helix service name a TokenReview-verified Kubernetes service account maps to.
+
+    The username must match a configured key exactly, and TokenReview must place the subject in
+    the service account group of its namespace, which Kubernetes sets only for service account
+    tokens. Tokens verified any other way never map, even when their subject has the same form.
+    """
+    workload = config.oidc.workload
+    if workload is None or not verified_subject.verified_by_token_review:
+        return None
+    service_name = workload.kubernetes_service_accounts.get(verified_subject.subject)
+    if service_name is None:
+        return None
+    namespace = verified_subject.subject.split(":")[2]
+    if f"system:serviceaccounts:{namespace}" not in verified_subject.groups:
+        return None
+    return service_name
 
 
 def _delegation_lookup_name(verified_subject: VerifiedSubjectToken, audience: str) -> str | None:
@@ -884,8 +906,11 @@ async def token_exchange(
         logger.info("Subject token was not eligible for workload delegation: %s", exc)
         return _oauth_error(400, "invalid_request", "Subject token is not authorized for workload delegation")
 
+    # A mapped service account is the service itself, so it needs no delegation and its
+    # pod-bound reference is not checked against one.
+    service_name = _mapped_service_name(config, verified_subject)
     try:
-        lookup_name = _delegation_lookup_name(verified_subject, audience)
+        lookup_name = None if service_name is not None else _delegation_lookup_name(verified_subject, audience)
         delegation = None
         if lookup_name is not None:
             if entity_client is None:
@@ -916,11 +941,13 @@ async def token_exchange(
 
     now = int(time.time())
     scope = _granted_workload_scope(config, form.get("scope"))
-    subject_claims = (
-        _build_delegated_claims(delegation, verified_subject)
-        if delegation is not None
-        else _build_workload_only_claims(verified_subject)
-    )
+    if service_name is not None:
+        logger.info("Exchanging Kubernetes service account %s for service:%s", verified_subject.subject, service_name)
+        subject_claims: dict[str, Any] = {"sub": f"service:{service_name}"}
+    elif delegation is not None:
+        subject_claims = _build_delegated_claims(delegation, verified_subject)
+    else:
+        subject_claims = _build_workload_only_claims(verified_subject)
     configured_exp = now + workload.token_ttl_seconds
     token_exp = min(configured_exp, _epoch_seconds(delegation.expires_at)) if delegation is not None else configured_exp
     expires_in = max(0, token_exp - now)

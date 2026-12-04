@@ -10,6 +10,7 @@ dependencies (sqlalchemy, etc.) or internal platform logic.
 
 from __future__ import annotations
 
+import re
 import warnings
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self
@@ -114,6 +115,11 @@ class OIDCServerSessionsConfig(BaseSettings):
     encryption_key_env_var: str
 
 
+_KUBERNETES_SERVICE_ACCOUNT_USERNAME_RE = re.compile(
+    r"system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?"
+)
+
+
 class OIDCWorkloadConfig(BaseSettings):
     """OIDC workload identity token-exchange client."""
 
@@ -129,6 +135,48 @@ class OIDCWorkloadConfig(BaseSettings):
     subject_jwks_uri: str | None = None
     subject_issuers: list[str] = Field(default_factory=list)
     subject_jwks_cache_ttl_seconds: int = Field(default=3600, ge=0)
+    kubernetes_service_accounts: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Map Kubernetes service account usernames (system:serviceaccount:<namespace>:<name>) to the Helix "
+            "service names they act as. A subject token that Kubernetes TokenReview verifies for a listed account "
+            "exchanges for a service:<name> access token, with no workload delegation. Mapped names are allowed "
+            "service principals; names that Helix services, plugin services or inference middleware use are refused."
+        ),
+    )
+
+    @field_validator("kubernetes_service_accounts")
+    @classmethod
+    def validate_kubernetes_service_accounts(cls, accounts: dict[str, str]) -> dict[str, str]:
+        if not accounts:
+            return accounts
+        from nhx.common.auth.principal_identifier import InvalidPrincipalIdentifier, parse_service_name
+        from nhx.common.auth.service_principals import helix_service_names
+
+        for username, service_name in accounts.items():
+            if not _KUBERNETES_SERVICE_ACCOUNT_USERNAME_RE.fullmatch(username):
+                raise ValueError(
+                    f"{username!r} is not a Kubernetes service account username: "
+                    "use system:serviceaccount:<namespace>:<name>"
+                )
+            if username.endswith(":default"):
+                # Every pod in the namespace without an explicit service account runs as default.
+                raise ValueError(f"{username!r} is a namespace's default service account and cannot be mapped")
+            try:
+                valid = parse_service_name(service_name) == service_name
+            except InvalidPrincipalIdentifier:
+                valid = False
+            if not valid:
+                raise ValueError(f"{service_name!r} is not a service name; give the bare name without service:")
+        try:
+            reserved = helix_service_names(strict=True)
+        except Exception as exc:
+            # Fail closed: without the registry a mapping could impersonate a Helix service.
+            raise ValueError("cannot load the NeMo Helix service registry to check the mapped service names") from exc
+        taken = sorted(set(accounts.values()) & reserved)
+        if taken:
+            raise ValueError(f"service names that NeMo Helix itself uses cannot be mapped: {', '.join(taken)}")
+        return accounts
 
     @model_validator(mode="before")
     @classmethod

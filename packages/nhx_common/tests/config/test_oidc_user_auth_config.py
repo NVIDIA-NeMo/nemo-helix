@@ -136,6 +136,71 @@ def test_oidc_workload_profile_presence_enables_workload_configuration() -> None
     assert config.workload.audience == "nemo-helix"
 
 
+def test_oidc_workload_maps_kubernetes_service_accounts_to_service_names() -> None:
+    config = OIDCWorkloadConfig(
+        client_id="nemo-workload",
+        kubernetes_service_accounts={"system:serviceaccount:aire-dev:openshell": "openshell-credential-driver"},
+    )
+
+    assert config.kubernetes_service_accounts == {
+        "system:serviceaccount:aire-dev:openshell": "openshell-credential-driver"
+    }
+    assert OIDCWorkloadConfig(client_id="nemo-workload").kubernetes_service_accounts == {}
+
+
+def _plugin_service_name() -> str:
+    from nhx.common.auth.service_principals import HELIX_BUILT_IN_SERVICE_NAMES
+    from nhx.platform_runner.registry import get_available_services
+
+    return sorted(set(get_available_services().keys()) - HELIX_BUILT_IN_SERVICE_NAMES)[0]
+
+
+@pytest.mark.parametrize("service_name", ["jobs", "auth", "model-metadata", "plugin-service"])
+def test_oidc_workload_refuses_mapping_to_a_helix_service_name(service_name: str) -> None:
+    if service_name == "plugin-service":
+        service_name = _plugin_service_name()
+    with pytest.raises(ValidationError, match=f"NeMo Helix itself uses cannot be mapped: {service_name}"):
+        OIDCWorkloadConfig(
+            client_id="nemo-workload",
+            kubernetes_service_accounts={"system:serviceaccount:aire-dev:openshell": service_name},
+        )
+
+
+def test_oidc_workload_mapping_fails_closed_without_the_service_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    import nhx.platform_runner.registry as registry
+
+    def unavailable() -> None:
+        raise ImportError("registry unavailable")
+
+    monkeypatch.setattr(registry, "get_available_services", unavailable)
+
+    with pytest.raises(ValidationError, match="cannot load the NeMo Helix service registry"):
+        OIDCWorkloadConfig(
+            client_id="nemo-workload",
+            kubernetes_service_accounts={"system:serviceaccount:aire-dev:openshell": "openshell-credential-driver"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("username", "service_name", "message"),
+    [
+        ("openshell", "openshell-credential-driver", "not a Kubernetes service account username"),
+        ("system:serviceaccount:aire-dev", "openshell-credential-driver", "not a Kubernetes service account username"),
+        ("system:serviceaccount:aire-dev:openshell:x", "openshell-credential-driver", "not a Kubernetes service"),
+        ("system:node:worker-1", "openshell-credential-driver", "not a Kubernetes service account username"),
+        ("system:serviceaccount:aire-dev:openshell", "service:openshell-credential-driver", "not a service name"),
+        ("system:serviceaccount:aire-dev:openshell", " openshell-credential-driver", "not a service name"),
+        ("system:serviceaccount:aire-dev:openshell", "", "not a service name"),
+        ("system:serviceaccount:aire-dev:default", "openshell-credential-driver", "default service account"),
+    ],
+)
+def test_oidc_workload_refuses_malformed_service_account_mappings(
+    username: str, service_name: str, message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        OIDCWorkloadConfig(client_id="nemo-workload", kubernetes_service_accounts={username: service_name})
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_oidc_workload_accepts_deprecated_token_review_toggle(enabled: bool) -> None:
     with pytest.warns(FutureWarning, match="false no longer disables TokenReview"):

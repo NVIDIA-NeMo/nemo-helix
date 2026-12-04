@@ -303,6 +303,25 @@ jobs:
           token_expiration_seconds: 3600
 ```
 
+### Kubernetes service accounts for platform components
+
+Some platform components run outside the Helix pods and call Helix as an internal service, such as the NeMo credential driver in an OpenShell gateway pod. On Kubernetes they authenticate with their pod's own service account: `auth.oidc.workload.kubernetes_service_accounts` maps a service account username to the Helix service name it acts as.
+
+```yaml
+auth:
+  oidc:
+    workload:
+      client_id: "nemo-helix-workload"
+      kubernetes_service_accounts:
+        "system:serviceaccount:openshell:openshell": openshell-credential-driver
+```
+
+The component mounts a projected service-account token whose audience is `auth.oidc.workload.client_id` and exchanges it at the workload token endpoint, like a job pod. When Kubernetes TokenReview verifies the token as a service account token (its groups include `system:serviceaccounts:<namespace>`) and its username matches a key exactly, Helix returns a `service:<name>` access token with the workload token lifetime (`auth.oidc.workload.token_ttl_seconds`). No workload delegation is involved, and the token's pod binding is not checked against one. Any other service account, including one that differs only in namespace or name, exchanges as before. A token verified through `subject_jwks_uri` is never mapped, even when its subject has the same form.
+
+The component exchanges again before each token expires and rereads the projected token file each time, because the kubelet rotates it. Removing the mapping, or deleting the service account, stops new tokens; an issued token stays valid until it expires.
+
+Mapped names are allowed service principals, so they need no `auth.allowed_service_principals` entry. Without explicit role bindings, a `service:` principal receives the `ServiceSystem` role in every workspace: map only service accounts that run trusted platform components, in namespaces where only platform operators can create pods with them. Helix refuses to load a mapping to a name that a Helix service, plugin service or inference middleware authenticates as, so a mapped account cannot act as Helix itself. It also refuses keys that are not `system:serviceaccount:<namespace>:<name>`, a namespace's `default` service account, and values that are not bare service names.
+
 ## Example Configurations
 
 ### Quickstart / development (auth disabled)

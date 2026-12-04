@@ -14,7 +14,7 @@ Before starting, follow the JWT-key generation instructions in [docker-compose.y
 The driver needs a signing key shared with the Helix controller and, when authentication is enabled, a token for calling Helix. Create a private directory outside the checkout with mode `0700` for these files:
 
 - `registration.key` contains at least 32 random bytes. The controller uses this key to sign credential registrations, and the driver uses it to verify them.
-- `helix.token` contains a platform-issued internal service workload access token. Its identity needs Secrets value access, read access to relevant Jobs and deployment entities, and permission to initialize the internal workspace and inspect its access grants. An ordinary user or service-account token is not sufficient.
+- `helix.token` contains a platform-issued internal service workload access token. Its identity needs Secrets value access, read access to relevant Jobs and deployment entities, and permission to initialize the internal workspace and inspect its access grants. An ordinary user or service-account token is not sufficient. On Kubernetes, use the gateway pod's own service account instead of this file; see [Authenticate with a Kubernetes service account](#authenticate-with-a-kubernetes-service-account).
 
 At startup, the driver creates or validates a private workspace for encrypted gateway-owned values. It defaults to `openshell-internal`; `NEMO_DRIVER_OWNED_SECRETS_WORKSPACE` selects another name in Compose, or `--owned-secrets-workspace` when running the driver directly. It rejects workspace grants to ordinary users and ensures its service identity can store, read and delete these values. Deleting an internal handle removes its owned Secret; deleting a provider binding leaves the user's source Secret intact.
 
@@ -52,6 +52,35 @@ Once it is healthy, start the gateway and check the logs for credential-driver c
 docker compose -p nemo-secrets-dev -f docker-compose.yml -f docker-compose.credentials.yml up -d gateway
 docker compose -p nemo-secrets-dev -f docker-compose.yml -f docker-compose.credentials.yml logs --tail=50 credential-driver gateway
 ```
+
+## Authenticate with a Kubernetes service account
+
+When the driver runs in a Kubernetes pod beside the gateway, it can authenticate with the pod's own service account instead of a static `helix.token`. The platform must run workload token auth (`auth.oidc.workload` set). Map the service account to the driver's service name in the platform config:
+
+```yaml
+auth:
+  oidc:
+    workload:
+      kubernetes_service_accounts:
+        "system:serviceaccount:<gateway-namespace>:<gateway-service-account>": openshell-credential-driver
+```
+
+The name becomes an allowed service principal; Helix refuses names that its own services use. See [Kubernetes service accounts for platform components](../../../../docs/auth/deployment/configuration.mdx#kubernetes-service-accounts-for-platform-components).
+
+Mount a projected service-account token whose audience is `auth.oidc.workload.client_id` into the driver container:
+
+```yaml
+volumes:
+  - name: helix-service-account-token
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: nemo-helix-workload
+            expirationSeconds: 3600
+            path: token
+```
+
+Then start the driver with `--service-account-token-file <mount path>/token` instead of `--helix-token-file`, and run the initializer with `init --service-account-token`, which stages only `registration.key` and removes any previously staged `helix.token`. The driver exchanges the token at `--helix-url` (`POST /apis/auth/token`, the path auth discovery advertises) for a `service:openshell-credential-driver` access token. It exchanges again once half of that token's lifetime has passed, rereading the file each time because the kubelet rotates it, and refuses a token that is not a direct `service:` identity. A failed exchange makes the driver's Helix calls report `UNAVAILABLE`, and the driver does not start until the first exchange succeeds.
 
 ## Connect the Helix controller
 
@@ -92,7 +121,7 @@ The readiness check confirms that the driver is listening, but does not exercise
 
 ## Rotate the service token
 
-When the service token changes, replace the source `helix.token` and run the initializer again to copy it into the credential volume:
+A driver that authenticates with a Kubernetes service account needs no rotation. With a static token, when the service token changes, replace the source `helix.token` and run the initializer again to copy it into the credential volume:
 
 ```sh
 docker compose -p nemo-secrets-dev -f docker-compose.yml -f docker-compose.credentials.yml run --rm --no-deps credential-init

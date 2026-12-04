@@ -25,6 +25,7 @@ from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from .owned import OwnedCredentials
 from .registry import BindingRegistry, require_private_directory
 from .service import CredentialDriver
+from .service_account import ServiceAccountTokenProvider
 from .tickets import RegistrationTickets
 from .workspace import DEFAULT_OWNED_SECRETS_WORKSPACE, ensure_owned_workspace
 
@@ -159,8 +160,11 @@ async def serve(args: argparse.Namespace) -> None:
     registry = BindingRegistry(args.state_path, tickets)
     await asyncio.to_thread(registry.require_owned_workspace, args.owned_secrets_workspace)
     auth = None
-    if not args.auth_disabled:
+    if args.service_account_token_file is not None:
+        auth = ServiceAccountTokenProvider(args.service_account_token_file, args.helix_url)
+    elif not args.auth_disabled:
         auth = FileTokenProvider(args.helix_token_file)
+    if auth is not None:
         await auth.get_access_token_async()
     async with AsyncSecretsClient(base_url=args.helix_url, auth=auth) as secrets_client:
         workspace = await ensure_owned_workspace(
@@ -205,7 +209,12 @@ def main() -> None:
         help="Provider binding cache lifetime in OpenShell (1–3600 seconds; default: 300). Owned keys do not expire.",
     )
     auth = parser.add_mutually_exclusive_group(required=True)
-    auth.add_argument("--helix-token-file", type=Path)
+    auth.add_argument("--helix-token-file", type=Path, help="File holding a Helix service access token.")
+    auth.add_argument(
+        "--service-account-token-file",
+        type=Path,
+        help="Projected Kubernetes service-account token, exchanged at Helix for the driver's service token.",
+    )
     auth.add_argument(
         "--auth-disabled", action="store_true", help="Connect to a Helix installation with auth disabled."
     )
