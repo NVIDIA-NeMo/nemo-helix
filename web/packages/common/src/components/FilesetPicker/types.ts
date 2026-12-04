@@ -47,6 +47,8 @@ export interface FilesetFileSectionUpload {
   /** Where an uploaded file goes, such as `train/${fileName}`. `assignFiles` must place it in this section. */
   destinationPath: (fileName: string) => string;
   acceptedFileExtensions?: readonly string[];
+  /** Names the files in "Upload … files", such as `training`. Defaults to the section label. */
+  filesLabel?: string;
   /** False hides the upload once the section has a file. */
   multiple?: boolean;
 }

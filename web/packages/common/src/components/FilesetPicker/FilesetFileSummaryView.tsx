@@ -75,6 +75,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
   const [openUpload, setOpenUpload] = useState<UploadSelection | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
   let previewPath: string | null = null;
   if (preview?.workspace === workspace && preview.filesetName === filesetName) {
     previewPath = preview.path;
@@ -98,7 +99,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
     );
   }
 
-  if (listing.isError) {
+  if (listing.data === undefined) {
     return (
       <div className="rounded-md border border-base bg-surface-sunken">
         <Text kind="label/regular/md" className={rowClassName} role="alert">
@@ -113,11 +114,25 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
 
   return (
     <>
+      <span className="sr-only" aria-live="polite">
+        {announcement}
+      </span>
+      {listing.isRefetchError ? (
+        <div className="flex items-center gap-2 pb-2">
+          <Text kind="label/regular/md" className="text-secondary" role="alert">
+            Couldn't refresh the files in {filesetName}.
+          </Text>
+          <Button kind="tertiary" size="tiny" onClick={() => void listing.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
       <div className="overflow-hidden rounded-md border border-base bg-surface-sunken">
         {sections.map((section) => {
           const files = filesBySection[section.id] ?? [];
           const empty = files.length === 0 ? emptyMessage(section) : null;
           const sectionUpload = section.upload;
+          const filesLabel = sectionUpload?.filesLabel ?? section.label.toLowerCase();
           const canUpload =
             uploadFile !== undefined &&
             sectionUpload !== undefined &&
@@ -147,15 +162,15 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
                   ))}
                 </ul>
               ) : null}
-              {canUpload && openUploadSectionId !== section.id ? (
+              {canUpload ? (
                 <Button
                   kind="tertiary"
-                  className="min-h-10 w-full justify-start px-3"
+                  className="min-h-10 w-full justify-start px-3 py-2"
                   disabled={uploading}
                   onClick={() => setOpenUpload({ workspace, filesetName, sectionId: section.id })}
                 >
-                  <Add size="16" aria-hidden="true" />
-                  Upload {section.label.toLowerCase()} files
+                  <Add size="16" className="text-secondary" aria-hidden="true" />
+                  <Text kind="label/regular/md">Upload {filesLabel} files</Text>
                 </Button>
               ) : null}
               {canUpload && openUploadSectionId === section.id ? (
@@ -163,7 +178,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
                   key={`${workspace}/${filesetName}`}
                   workspace={workspace}
                   filesetName={filesetName}
-                  sectionLabel={section.label}
+                  filesLabel={filesLabel}
                   upload={sectionUpload}
                   existingPaths={existingPaths}
                   uploadFile={uploadFile}
@@ -171,6 +186,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
                     setUploading(next);
                     onUploadingChange?.(next);
                   }}
+                  onAnnounce={setAnnouncement}
                   onClose={() => setOpenUpload(null)}
                 />
               ) : null}

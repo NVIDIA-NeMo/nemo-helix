@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import {
   getFilesetFileContentQueryKey,
   getFilesetFilesQueryKey,
@@ -10,37 +9,56 @@ import {
 import type { FilesetFileSectionUpload } from '@nemo/common/src/components/FilesetPicker/types';
 import { isAcceptedFileType } from '@nemo/common/src/utils/file';
 import { Close } from '@nemo/icons/icons';
-import { Button, type FileUploadItem, Flex, Upload } from '@nvidia/foundations-react-core';
+import { Button, type FileUploadItem, Text, Upload } from '@nvidia/foundations-react-core';
 import { useQueryClient } from '@tanstack/react-query';
+import { AxiosError } from 'axios';
 import { type FC, useEffect, useRef, useState } from 'react';
 
 export interface FilesetSectionUploaderProps {
   workspace: string;
   filesetName: string;
-  sectionLabel: string;
+  filesLabel: string;
   upload: FilesetFileSectionUpload;
   existingPaths: ReadonlySet<string>;
   uploadFile: UploadFilesetFile;
   onUploadingChange: (uploading: boolean) => void;
+  onAnnounce: (message: string) => void;
   onClose: () => void;
 }
 
 const isUploading = (item: FileUploadItem) => item.status === 'uploading';
 
+const UPLOAD_FAILED =
+  'Upload failed. Check that the file is readable and its destination is available, then retry.';
+
+function uploadErrorMessage(error: unknown): string {
+  if (error instanceof AxiosError) {
+    const detail: unknown = error.response?.data?.detail;
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail;
+    }
+  }
+  return UPLOAD_FAILED;
+}
+
 export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   workspace,
   filesetName,
-  sectionLabel,
+  filesLabel,
   upload,
   existingPaths,
   uploadFile,
   onUploadingChange,
+  onAnnounce,
   onClose,
 }) => {
   const queryClient = useQueryClient();
   const [items, setItems] = useState<FileUploadItem[]>([]);
   const itemsRef = useRef<FileUploadItem[]>([]);
   const controllersRef = useRef(new Map<string, AbortController>());
+  const containerRef = useRef<HTMLDivElement>(null);
+  const onUploadingChangeRef = useRef(onUploadingChange);
+  onUploadingChangeRef.current = onUploadingChange;
 
   useEffect(() => {
     const controllers = controllersRef.current;
@@ -48,17 +66,34 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
       for (const controller of controllers.values()) {
         controller.abort();
       }
+      if (itemsRef.current.some(isUploading)) {
+        onUploadingChangeRef.current(false);
+      }
     };
   }, []);
+
+  const uploading = items.some(isUploading);
+
+  // The file input unmounts while uploading, so move focus to the item actions instead of the page.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || (document.activeElement && document.activeElement !== document.body)) {
+      return;
+    }
+    const target = uploading
+      ? container.querySelector<HTMLElement>('[data-upload-action="remove"]')
+      : container.querySelector<HTMLElement>('input[type="file"]');
+    target?.focus();
+  }, [uploading]);
 
   const updateItems = (change: (current: FileUploadItem[]) => FileUploadItem[]) => {
     const wasUploading = itemsRef.current.some(isUploading);
     const next = change(itemsRef.current);
     itemsRef.current = next;
     setItems(next);
-    const uploading = next.some(isUploading);
-    if (uploading !== wasUploading) {
-      onUploadingChange(uploading);
+    const nowUploading = next.some(isUploading);
+    if (nowUploading !== wasUploading) {
+      onUploadingChange(nowUploading);
     }
     return next;
   };
@@ -70,18 +105,20 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
     if (!isAcceptedFileType(item.file.name, upload.acceptedFileExtensions)) {
       return `Choose a ${upload.acceptedFileExtensions?.join(' or ')} file.`;
     }
+    const others = queue.filter((other) => other.id !== item.id && other.status !== 'error');
+    if (upload.multiple === false && others.length > 0) {
+      return 'Only one file can be uploaded here.';
+    }
     const destination = upload.destinationPath(item.file.name);
-    const queued = queue.some(
-      (other) =>
-        other.id !== item.id &&
-        other.status !== 'error' &&
-        upload.destinationPath(other.file.name) === destination
-    );
+    const queued = others.some((other) => upload.destinationPath(other.file.name) === destination);
     if (existingPaths.has(destination) || queued) {
-      return `A file already exists at ${destination}. Rename your file and try again.`;
+      return `${destination} already exists or is selected. Choose a different filename or dataset.`;
     }
     return undefined;
   };
+
+  const refreshListing = () =>
+    queryClient.invalidateQueries({ queryKey: getFilesetFilesQueryKey(workspace, filesetName) });
 
   const start = async (item: FileUploadItem) => {
     const controller = new AbortController();
@@ -98,20 +135,21 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
       void queryClient.invalidateQueries({
         queryKey: getFilesetFileContentQueryKey(workspace, filesetName, destination),
       });
-      await queryClient.invalidateQueries({
-        queryKey: getFilesetFilesQueryKey(workspace, filesetName),
-      });
+      if (controller.signal.aborted) {
+        void refreshListing();
+        return;
+      }
+      await refreshListing();
       const remaining = removeItem(item.id);
-      if (remaining.length === 0 && !controller.signal.aborted) {
+      onAnnounce(`${destination} uploaded.`);
+      if (remaining.length === 0) {
         onClose();
       }
     } catch (error) {
       if (controller.signal.aborted) {
-        removeItem(item.id);
         return;
       }
-      const fallback = "Couldn't upload the file. Try again.";
-      const errorMessage = error instanceof Error ? getErrorMessage(error, fallback) : fallback;
+      const errorMessage = uploadErrorMessage(error);
       updateItems((current) =>
         current.map((queued) => {
           if (queued.id !== item.id) {
@@ -127,12 +165,14 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
 
   const queue = (picked: readonly FileUploadItem[]) => {
     const accepted: FileUploadItem[] = [];
+    let refused = false;
     updateItems((current) => {
       let next = current;
       for (const item of picked) {
         const refusal = getRefusal(item, next);
         let queued: FileUploadItem = { ...item, status: 'uploading', errorMessage: undefined };
         if (refusal) {
+          refused = true;
           queued = { ...item, status: 'error', errorMessage: refusal };
         } else {
           accepted.push(queued);
@@ -145,9 +185,17 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
       }
       return next;
     });
+    if (refused) {
+      onAnnounce('Some files could not be uploaded. Review the errors.');
+    }
     for (const item of accepted) {
       void start(item);
     }
+  };
+
+  const cancel = (id: string) => {
+    controllersRef.current.get(id)?.abort();
+    removeItem(id);
   };
 
   const close = () => {
@@ -158,20 +206,14 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
     onClose();
   };
 
-  const chooseLabel = `Choose ${sectionLabel.toLowerCase()} files`;
   const extensions = upload.acceptedFileExtensions;
 
   return (
-    <Flex direction="col" gap="density-sm" className="px-3 pb-3">
-      <Flex justify="end">
-        <Button kind="tertiary" size="tiny" aria-label="Close file upload" onClick={close}>
-          <Close size="16" aria-hidden="true" />
-        </Button>
-      </Flex>
+    <div ref={containerRef} className="flex flex-col gap-2 px-2 py-3">
       <Upload
         multiple
         listKind="card"
-        showPreview={false}
+        showPreview
         accept={extensions?.join(',')}
         value={items}
         onValueChange={(next) => {
@@ -181,20 +223,40 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
             queue(added);
           }
         }}
-        onFileRemove={(item) => {
-          const controller = controllersRef.current.get(item.id);
-          if (controller) {
-            controller.abort();
-            return;
+        onFileRemove={(item) => cancel(item.id)}
+        onFileRetry={(item) => {
+          const current = itemsRef.current.find((queued) => queued.id === item.id);
+          if (current?.status === 'error') {
+            queue([current]);
           }
-          removeItem(item.id);
         }}
-        onFileRetry={(item) => queue([item])}
-        slotAnchor={chooseLabel}
-        attributes={{ UploadInputElement: { 'aria-label': chooseLabel } }}
+        slotAnchor="Choose files"
+        attributes={{ UploadInputElement: { 'aria-label': `Choose files for ${filesLabel}` } }}
+        renderInput={(trigger) => {
+          if (uploading) {
+            return null;
+          }
+          return (
+            <div className="relative [&>label]:pr-12">
+              {trigger}
+              <Button
+                kind="tertiary"
+                size="tiny"
+                className="absolute top-2 right-2"
+                aria-label="Close file upload"
+                title="Close file upload"
+                onClick={close}
+              >
+                <Close size="16" aria-hidden="true" />
+              </Button>
+            </div>
+          );
+        }}
       >
-        {extensions && extensions.length > 0 ? `Accepts ${extensions.join(', ')}` : null}
+        {extensions && extensions.length > 0 ? (
+          <Text kind="body/regular/sm">Accepts {extensions.join(' or ')}</Text>
+        ) : null}
       </Upload>
-    </Flex>
+    </div>
   );
 };

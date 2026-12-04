@@ -31,6 +31,7 @@ const FINE_TUNING_SECTIONS: FilesetFileSection[] = [
     upload: {
       destinationPath: (fileName) => `train/${fileName}`,
       acceptedFileExtensions: ['.jsonl'],
+      filesLabel: 'training',
     },
   },
   {
@@ -42,6 +43,7 @@ const FINE_TUNING_SECTIONS: FilesetFileSection[] = [
     upload: {
       destinationPath: (fileName) => `validation/${fileName}`,
       acceptedFileExtensions: ['.jsonl'],
+      filesLabel: 'validation',
     },
   },
 ];
