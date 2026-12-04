@@ -7,6 +7,7 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
 from nhx.common.observability import otel, structured_logging, tracing
 from nhx.platform_runner import run as runner
 from nhx.platform_runner import server
@@ -63,7 +64,7 @@ def test_api_app_factory_preserves_console_and_controls_direct_export(monkeypatc
 
     def create_app(services, *, controller_run_funcs):
         logging.getLogger(__name__).info("API app created")
-        return object()
+        return FastAPI()
 
     monkeypatch.setattr(server, "create_app", create_app)
     server.create_default_app()

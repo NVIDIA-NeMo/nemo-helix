@@ -41,7 +41,7 @@ def create_otel_resource(attributes: Dict[str, str] | None = None) -> Resource:
     return base
 
 
-def initialize_metrics(resource: Resource | None = None):
+def initialize_metrics(resource: Resource | None = None, *, if_unconfigured: bool = False):
     """
     Initialize OpenTelemetry metrics
 
@@ -49,7 +49,16 @@ def initialize_metrics(resource: Resource | None = None):
     - prometheus: Exposes Prometheus metrics endpoint
     - otlp: Exports metrics to an OTLP endpoint specified in OTEL_EXPORTER_OTLP_METRICS_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT
     - none: No metrics, uses InMemoryMetricReader
+
+    Embedded callers can opt to create a reader only when the process still uses
+    OpenTelemetry's default proxy meter provider.
     """
+    if if_unconfigured:
+        from opentelemetry.metrics._internal import _ProxyMeterProvider
+
+        if not isinstance(metrics.get_meter_provider(), _ProxyMeterProvider):
+            return
+
     if resource is None:
         resource = create_otel_resource()
     if settings.otel_metrics_exporter == "prometheus":
@@ -71,7 +80,10 @@ def initialize_metrics(resource: Resource | None = None):
         reader = InMemoryMetricReader()
     else:
         raise ValueError(f"Unsupported OTEL_METRICS_EXPORTER: {settings.otel_metrics_exporter}")
-    metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[reader]))
+    provider = MeterProvider(resource=resource, metric_readers=[reader])
+    metrics.set_meter_provider(provider)
+    if if_unconfigured and metrics.get_meter_provider() is not provider:
+        provider.shutdown()
 
 
 def initialize_tracing(resource: Resource | None = None):

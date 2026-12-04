@@ -25,6 +25,8 @@ from nhx.common.config import get_auth_config, get_platform_config
 from nhx.common.http_clients import close_shared_http_clients
 from nhx.common.observability import initialize_obs, setup_fastapi_instrumentations, setup_global_instrumentations
 from nhx.common.observability.context import create_app_context_dependency
+from nhx.common.observability.otel import settings as otel_settings
+from nhx.common.observability.tracing import create_otel_resource, initialize_metrics
 from nhx.common.pyleak import detect_blocking
 from nhx.common.service import Service
 from nhx.common.version import OPENAPI_SPEC_VERSION
@@ -375,13 +377,17 @@ def build_platform_app(
     controller_run_funcs = _load_run_functions(sorted(resolved.controllers), resolved.available_controllers)
     sidecar_run_funcs = _load_run_functions(sorted(resolved.sidecars), AVAILABLE_SIDECARS)
 
-    return create_app(
+    app = create_app(
         service_instances,
         controller_run_funcs=controller_run_funcs,
         sidecar_run_funcs=sidecar_run_funcs,
         http_client=http_client,
         access_key_lifecycle_http_client=access_key_lifecycle_http_client,
     )
+    if not otel_settings.otel_sdk_disabled and otel_settings.otel_metrics_exporter not in ("", "none"):
+        initialize_metrics(create_otel_resource(get_platform_resource_attributes()), if_unconfigured=True)
+        setup_fastapi_instrumentations(app)
+    return app
 
 
 def run_server(
@@ -554,4 +560,6 @@ def create_default_app() -> FastAPI:
         else:
             controller_run_funcs[controller_name] = load_controller_run_func(controller_name, controller_value)
 
-    return create_app(services, controller_run_funcs=controller_run_funcs)
+    app = create_app(services, controller_run_funcs=controller_run_funcs)
+    setup_fastapi_instrumentations(app)
+    return app
