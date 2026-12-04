@@ -17,18 +17,20 @@ from typing import Any
 
 from kubernetes.client.models import V1EnvVar, V1Volume
 from kubernetes.client.rest import ApiException
-from nemo_deployments_plugin.auth_proxy import build_auth_proxy_container
+from nemo_deployments_plugin.auth_proxy import build_auth_proxy_container, is_auth_proxy_container
 from nemo_deployments_plugin.backends.k8s.client import k8s_client_module
 from nemo_deployments_plugin.backends.k8s.status import resource_labels_match
 from nemo_deployments_plugin.backends.k8s.workload_identity import service_account_name as workload_service_account_name
 from nemo_deployments_plugin.backends.labels import (
     k8s_deployment_configmap_name,
     k8s_deployment_secret_name,
+    k8s_pod_volume_name,
     k8s_volume_resource_name,
 )
 from nemo_deployments_plugin.constants import (
     DEFAULT_JOB_TTL_SECONDS_AFTER_FINISHED,
 )
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import (
     Affinity,
     ConfigFile,
@@ -42,6 +44,7 @@ from nemo_deployments_plugin.entities import (
     VolumeMount,
 )
 from nemo_deployments_plugin.types import RestartPolicy
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.auth.workload_identity import (
     WORKLOAD_IDENTITY_TOKEN_FILE_PATH,
     WORKLOAD_IDENTITY_VOLUME_NAME,
@@ -113,7 +116,7 @@ def build_pod_volumes(*, workspace: str, mounts: list[VolumeMount]) -> list[Any]
     k8s = k8s_client_module()
     return [
         k8s.client.V1Volume(
-            name=mount.name,
+            name=k8s_pod_volume_name(mount.name),
             persistent_volume_claim=k8s.client.V1PersistentVolumeClaimVolumeSource(
                 claim_name=k8s_volume_resource_name(workspace, mount.name),
             ),
@@ -128,7 +131,7 @@ def build_volume_mounts(mounts: list[VolumeMount]) -> list[Any]:
     k8s = k8s_client_module()
     return [
         k8s.client.V1VolumeMount(
-            name=mount.name,
+            name=k8s_pod_volume_name(mount.name),
             mount_path=mount.mount_path,
             read_only=mount.read_only,
             sub_path=mount.sub_path,
@@ -249,12 +252,14 @@ def validate_workload_config(config: DeploymentConfig) -> None:
 
 
 def validate_config_for_job(config: DeploymentConfig) -> None:
+    config = resolve_deployment_auth_config(config)
     validate_workload_config(config)
     if config.restart_policy == "Always":
         raise DeploymentConfigError("restart_policy Always requires a Deployment workload, not a Job")
 
 
 def validate_config_for_deployment(config: DeploymentConfig) -> None:
+    config = resolve_deployment_auth_config(config)
     validate_workload_config(config)
     if config.restart_policy != "Always":
         raise DeploymentConfigError("restart_policy Always is required for Deployment + Service")
@@ -429,6 +434,10 @@ def build_container(
     if include_probes:
         kwargs["liveness_probe"] = _build_probe(container.liveness_probe)
         kwargs["readiness_probe"] = _build_probe(container.readiness_probe)
+        if is_auth_proxy_container(container):
+            # Native sidecar readiness does not delay the main container. Wait
+            # for the loopback proxy to listen before starting its clients.
+            kwargs["startup_probe"] = _build_probe(container.readiness_probe)
     if container.restart_policy == NATIVE_SIDECAR_RESTART_POLICY:
         kwargs["restart_policy"] = NATIVE_SIDECAR_RESTART_POLICY
     return k8s.client.V1Container(**{key: value for key, value in kwargs.items() if value is not None})
@@ -572,6 +581,7 @@ def compile_workload(
     executor_image_pull_secrets: list[ImagePullSecret] | None = None,
     executor_defaults: ExecutorK8sDefaults | None = None,
     secret_env: dict[str, str] | None = None,
+    auth_context: AuthContext | None = None,
 ) -> CompiledWorkload:
     """Compile pod spec kwargs and optional ConfigMap/Secret for a Job or Deployment.
 
@@ -579,6 +589,7 @@ def compile_workload(
     non-empty, a single per-deployment ``Secret`` is compiled and mounted into
     every container via ``envFrom``.
     """
+    config = resolve_deployment_auth_config(config)
     validate_workload_config(config)
     pvc_mounts = _collect_pvc_mounts(config)
     volumes = build_pod_volumes(workspace=workspace, mounts=pvc_mounts)
@@ -618,7 +629,7 @@ def compile_workload(
     # container. It receives workload identity when enabled because the proxy is
     # the component that forwards bearer-authenticated platform calls upstream,
     # but it deliberately does NOT receive the workload's secret envFrom.
-    auth_proxy = build_auth_proxy_container(config)
+    auth_proxy = build_auth_proxy_container(config, auth_context=auth_context)
     if auth_proxy is not None:
         init_containers.append(
             build_container(

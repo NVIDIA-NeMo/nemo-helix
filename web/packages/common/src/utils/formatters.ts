@@ -18,6 +18,15 @@ export const getTextWithCount = (text: string, count: number, plural?: string) =
   return `${count} ${count !== 1 ? pluralForm : text}`;
 };
 
+/**
+ * Ends text with a period unless it already ends a sentence, so a message from elsewhere,
+ * such as a server reason, can be followed by another sentence.
+ * @example
+ * toSentence('Provider is ERROR: bad key') // "Provider is ERROR: bad key."
+ * toSentence('Model does not exist.')      // "Model does not exist."
+ */
+export const toSentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
+
 import type { FinetuningType } from '@nemo/sdk/generated/platform/schema';
 
 /** Maps FinetuningType enum values to their correct display labels. */

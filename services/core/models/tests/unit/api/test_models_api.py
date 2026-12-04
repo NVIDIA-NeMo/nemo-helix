@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from nemo_helix_plugin.client.errors import NemoTransportError
 from nemo_helix_plugin.entities.types import WORKSPACE_NOT_FOUND_CODE
 from nhx.common.api.common import Page, PaginationData
-from nhx.common.auth import AuthClient, Principal, get_auth_client
+from nhx.common.auth import AuthClient, AuthContext, Principal, get_auth_client
 from nhx.common.entities.client import EntityConflictError, EntityValidationError
 from nhx.common.errors.sdk_exception_handlers import register_sdk_exception_handlers
 from nhx.core.models.api.service.adapter_entity_service import AdapterEntityService
@@ -516,6 +516,79 @@ async def test_model_spec_job_transport_failure_does_not_fail_persisted_model(sa
         await start_update_model_spec_job(sample_model_entity)
 
     jobs.create_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("context", "expected_id", "expected_groups"),
+    [
+        # A direct user call: the Job acts for that user, carrying their groups.
+        (
+            AuthContext(
+                principal_id="user@example.com",
+                principal_groups=["team-a", "team-b"],
+                principal_email="user@example.com",
+            ),
+            "user@example.com",
+            ["team-a", "team-b"],
+        ),
+        # A service acting for a user: the Job acts for the user, with the user's groups,
+        # not the service's identity.
+        (
+            AuthContext(
+                principal_id="service:evals",
+                principal_groups=["svc-group"],
+                principal_on_behalf_of="user@example.com",
+                principal_on_behalf_of_groups=["team-a", "team-b"],
+                principal_on_behalf_of_email="user@example.com",
+            ),
+            "user@example.com",
+            ["team-a", "team-b"],
+        ),
+    ],
+)
+async def test_model_spec_job_runs_on_behalf_of_caller(sample_model_entity, context, expected_id, expected_groups):
+    """The model-spec Job must carry the caller's full identity, never the bare models service.
+
+    Under workload token exchange this scopes the Job's exchanged token to the requester's
+    permissions rather than the service's own. The delegated principal must keep the
+    requester's groups, or a group-gated fileset read could fail where the requester's own
+    read succeeds.
+    """
+    jobs = MagicMock()
+    jobs.create_job = AsyncMock(return_value=MagicMock(data=MagicMock(return_value=MagicMock(name="job"))))
+    factory = MagicMock(return_value=AsyncMock())
+
+    with (
+        patch("nhx.core.models.api.v2.models.platform_auth_enabled", return_value=True),
+        patch("nhx.core.models.api.v2.models.current_auth_context", return_value=context),
+        patch("nhx.core.models.api.v2.models.get_async_nemo_client", factory),
+        patch("nhx.core.models.api.v2.models.AsyncJobsClient.from_client", return_value=jobs),
+    ):
+        await start_update_model_spec_job(sample_model_entity)
+
+    on_behalf_of = factory.call_args.kwargs["on_behalf_of"]
+    assert isinstance(on_behalf_of, Principal)
+    assert on_behalf_of.effective_principal.id == expected_id
+    assert on_behalf_of.effective_principal.groups == expected_groups
+    jobs.create_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_model_spec_job_no_on_behalf_of_when_auth_disabled(sample_model_entity):
+    """With platform auth off there is no exchange and no principal to carry."""
+    jobs = MagicMock()
+    jobs.create_job = AsyncMock(return_value=MagicMock(data=MagicMock(return_value=MagicMock(name="job"))))
+    factory = MagicMock(return_value=AsyncMock())
+
+    with (
+        patch("nhx.core.models.api.v2.models.platform_auth_enabled", return_value=False),
+        patch("nhx.core.models.api.v2.models.get_async_nemo_client", factory),
+        patch("nhx.core.models.api.v2.models.AsyncJobsClient.from_client", return_value=jobs),
+    ):
+        await start_update_model_spec_job(sample_model_entity)
+
+    assert factory.call_args.kwargs["on_behalf_of"] is None
 
 
 def test_update_model_entity_validation_error_returns_422(client, mock_model_entity_service, sample_model_entity):

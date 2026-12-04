@@ -11,12 +11,8 @@ import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
 import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParamWithWhitelist } from '@nemo/common/src/utils/query';
-import {
-  SpanKind,
-  type ListSpansMode,
-  type SpanFilter,
-  type SpanSortField,
-} from '@nemo/sdk/generated/platform/schema';
+import type { ListSpansMode, SpanFilter, SpanSortField } from '@nemo/sdk/generated/platform/schema';
+import { SpanKind } from '@nemo/sdk/generated/platform/schema/SpanKind';
 import { useListSpans } from '@nemo/sdk/generated/platform/spans';
 import { Anchor, Text } from '@nvidia/foundations-react-core';
 import { IntakeTelemetryStatusBadge } from '@studio/components/IntakeDetail/IntakeComponents/IntakeTelemetryStatusBadge';
@@ -26,6 +22,7 @@ import {
   type StartedAtFilterEntry,
   useSeededStartedAtFilter,
 } from '@studio/components/IntakeLists/defaultStartedAtFilter';
+import { IntakeColumnsMenu } from '@studio/components/IntakeLists/IntakeColumnsMenu';
 import { IntakePayloadPreviewCell } from '@studio/components/IntakeLists/IntakePayloadPreviewCell';
 import { IntakeTelemetryDataView } from '@studio/components/IntakeLists/IntakeTelemetryDataView';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
@@ -114,6 +111,8 @@ export interface IntakeSpansTableProps {
   defaultPageSize?: number;
   showTraceColumn?: boolean;
   showHierarchy?: boolean;
+  /** Pins every request to this agent. */
+  agentName?: string;
   /** Override span row click. `null` disables interaction entirely (no cursor-pointer). */
   onRowClick?: ((span: SpanTableRow) => void) | null;
 }
@@ -143,6 +142,7 @@ const SeededIntakeSpansTable: FC<
   defaultPageSize,
   showTraceColumn = true,
   showHierarchy = false,
+  agentName,
   onRowClick,
   defaultStartedAtFilter,
 }) => {
@@ -189,6 +189,7 @@ const SeededIntakeSpansTable: FC<
       filter: {
         ...((dataViewState.apiFilter.filter ?? {}) as SpanFilter),
         ...(fixedFilter ?? {}),
+        ...(agentName ? { agent_name: agentName } : {}),
       },
       mode,
       page: dataViewState.pagination.state.pageIndex + 1,
@@ -369,6 +370,7 @@ const SeededIntakeSpansTable: FC<
       dataViewState={dataViewState}
       makeColumns={makeColumns}
       slotEndPortalTargetId={slotEndPortalTargetId}
+      toolbarSlotEnd={<IntakeColumnsMenu />}
       onRowClick={handleRowClick}
       attributes={{
         DataViewRoot: {
@@ -385,7 +387,18 @@ const SeededIntakeSpansTable: FC<
                 onClearFilters={dataViewState.resetFilters}
               />
             ) : (
-              <EntityEmptyState entity="telemetrySpans" variant="first-use" />
+              <>
+                <EntityEmptyState
+                  entity="telemetrySpans"
+                  variant="first-use"
+                  workspace={workspace}
+                />
+                {agentName && (
+                  <Text kind="body/regular/sm" className="mt-4 text-center text-secondary">
+                    {`Spans match on agent name ${agentName}.`}
+                  </Text>
+                )}
+              </>
             ),
         },
       }}

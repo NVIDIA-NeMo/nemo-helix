@@ -9,6 +9,7 @@ from kubernetes import client
 from nhx.common.auth import AuthContext
 from nhx.common.auth.workload_delegations import (
     KUBERNETES_POD_UID_REFERENCE_NAME,
+    WorkloadDelegationAlreadyActiveError,
     WorkloadDelegationConflictError,
     reference_delegation_name,
 )
@@ -90,6 +91,7 @@ def _expected_name(bound_reference_value: str = "pod-uid-123") -> str:
 
 
 def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_context):
+    test_step_pending_with_auth_context.job_id = "immutable-job-id"
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
     register = MagicMock()
@@ -114,6 +116,7 @@ def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_
     assert delegation.workload_id == "test-job-id"
     assert delegation.workload_generation == "test-job-attempt-id/test-step-id/pod-uid-123"
     assert delegation.job_id == "test-job-id"
+    assert delegation.job_uid == "immutable-job-id"
     assert delegation.attempt_id == "test-job-attempt-id"
     assert delegation.step_id == "test-step-id"
     assert delegation.auth_context == AuthContext.model_validate(
@@ -180,7 +183,7 @@ def test_manager_skips_work_when_step_has_no_auth_context(test_step_pending):
 def test_manager_treats_conflict_as_success_and_records_delegation(test_step_pending_with_auth_context):
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
-    register = MagicMock(side_effect=WorkloadDelegationConflictError("already exists"))
+    register = MagicMock(side_effect=WorkloadDelegationAlreadyActiveError("already exists"))
     manager = _manager(core_v1=core_v1, register=register)
     target = _target()
 
@@ -196,10 +199,13 @@ def test_manager_treats_conflict_as_success_and_records_delegation(test_step_pen
     assert manager._delegations_by_target_key == {f"{target.namespace}/{target.name}": {_expected_name()}}
 
 
-def test_manager_retries_failed_registration_on_next_ensure(test_step_pending_with_auth_context):
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("store offline"), WorkloadDelegationConflictError("registration raced")]
+)
+def test_manager_retries_failed_registration_on_next_ensure(test_step_pending_with_auth_context, failure: Exception):
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
-    register = MagicMock(side_effect=[RuntimeError("store offline"), None])
+    register = MagicMock(side_effect=[failure, None])
     manager = _manager(core_v1=core_v1, register=register)
     target = _target()
 

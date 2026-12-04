@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NVIDIA-NeMo/nemo-helix/services/core/jobs/jobs-launcher/nhxclient"
 )
@@ -327,37 +329,6 @@ func TestRunExecWithSecretsNotFound(t *testing.T) {
 	}
 }
 
-func TestSecretEndpointHTTPClientSetsBoundedTimeout(t *testing.T) {
-	originalDefaultTimeout := http.DefaultClient.Timeout
-
-	tcpEndpoint, err := nhxclient.ParseEndpoint("http://127.0.0.1:8080")
-	if err != nil {
-		t.Fatalf("ParseEndpoint returned error: %v", err)
-	}
-	tcpClient := secretEndpointHTTPClient(tcpEndpoint)
-	if tcpClient == http.DefaultClient {
-		t.Fatal("expected bounded TCP client to avoid mutating http.DefaultClient")
-	}
-	if tcpClient.Timeout != secretFetchTimeout {
-		t.Fatalf("expected TCP client timeout %s, got %s", secretFetchTimeout, tcpClient.Timeout)
-	}
-	if http.DefaultClient.Timeout != originalDefaultTimeout {
-		t.Fatalf("expected http.DefaultClient timeout to remain %s, got %s", originalDefaultTimeout, http.DefaultClient.Timeout)
-	}
-
-	udsEndpoint, err := nhxclient.ParseEndpoint("unix:///tmp/nemo-helix.sock")
-	if err != nil {
-		t.Fatalf("ParseEndpoint returned error: %v", err)
-	}
-	udsClient := secretEndpointHTTPClient(udsEndpoint)
-	if udsClient.Timeout != secretFetchTimeout {
-		t.Fatalf("expected UDS client timeout %s, got %s", secretFetchTimeout, udsClient.Timeout)
-	}
-	if udsClient.Transport == nil {
-		t.Fatal("expected UDS client to preserve custom transport")
-	}
-}
-
 func TestRunExecWithoutSecrets(t *testing.T) {
 	// Ensure no secrets environment variables are set
 	origSecretsEnv, wasSet := os.LookupEnv("NEMO_JOB_SECRETS")
@@ -572,7 +543,7 @@ func TestFetchSecrets(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			principal := &nhxclient.Principal{ID: "test-principal"}
-			result, err := fetchSecrets(mockServer.URL, principal, tc.secretRefs)
+			result, err := fetchSecretsWithContext(context.Background(), nhxclient.NewSecretClient(mockServer.URL, principal), tc.secretRefs)
 
 			if tc.expectError {
 				if err == nil {
@@ -604,7 +575,7 @@ func TestFetchSecrets_Error(t *testing.T) {
 		{envVarName: "NONEXISTENT", workspace: "default", secretName: "nonexistent"},
 	}
 	principal := &nhxclient.Principal{ID: "test-principal"}
-	_, err := fetchSecrets(mockServer.URL, principal, secretRefs)
+	_, err := fetchSecretsWithContext(context.Background(), nhxclient.NewSecretClient(mockServer.URL, principal), secretRefs)
 
 	if err == nil {
 		t.Fatal("Expected error for non-existent secret, got nil")
@@ -649,5 +620,101 @@ func restoreEnvVars(envVars map[string]envVarState) {
 		} else {
 			os.Unsetenv(key)
 		}
+	}
+}
+
+type recordingSecretClient struct {
+	contexts []context.Context
+}
+
+func (c *recordingSecretClient) GetSecret(ctx context.Context, workspaceID, secretName string) (*nhxclient.HelixSecretAccessResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.contexts = append(c.contexts, ctx)
+	return &nhxclient.HelixSecretAccessResponse{Value: secretName}, nil
+}
+
+// A shared deadline would let several slow Secrets exhaust one budget before the job starts.
+func TestFetchSecretsGivesEachRequestItsOwnDeadline(t *testing.T) {
+	client := &recordingSecretClient{}
+	refs := []secretReference{
+		{envVarName: "A", workspace: "default", secretName: "a"},
+		{envVarName: "B", workspace: "default", secretName: "b"},
+	}
+	if _, err := fetchSecretsWithContext(context.Background(), client, refs); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.contexts) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(client.contexts))
+	}
+	for i, ctx := range client.contexts {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatalf("request %d has no deadline", i)
+		}
+		if ctx.Err() == nil {
+			t.Fatalf("request %d context was not released after the request", i)
+		}
+	}
+	if client.contexts[0] == client.contexts[1] {
+		t.Fatal("requests share one deadline")
+	}
+}
+
+type slowFirstSecretClient struct {
+	recordingSecretClient
+	delay time.Duration
+}
+
+func (c *slowFirstSecretClient) GetSecret(ctx context.Context, workspaceID, secretName string) (*nhxclient.HelixSecretAccessResponse, error) {
+	if len(c.contexts) == 0 {
+		time.Sleep(c.delay)
+	}
+	return c.recordingSecretClient.GetSecret(ctx, workspaceID, secretName)
+}
+
+// runExec must not give its Secret fetches one shared budget: each request's deadline starts when the request does,
+// so a slow first fetch pushes the second one's deadline back by at least as long.
+func TestRunExecGivesEachSecretFetchItsOwnDeadline(t *testing.T) {
+	defer restoreEnvVars(map[string]envVarState{
+		"NEMO_JOB_SECRETS": getEnvState("NEMO_JOB_SECRETS"),
+		"NHX_SECRETS_URL":  getEnvState("NHX_SECRETS_URL"),
+	})
+	os.Setenv("NEMO_JOB_SECRETS", "A=default/a,B=default/b")
+	os.Setenv("NHX_SECRETS_URL", "http://secrets.invalid")
+
+	const delay = 20 * time.Millisecond
+	client := &slowFirstSecretClient{delay: delay}
+	original := secretClient
+	secretClient = func(*nhxclient.Session, nhxclient.Endpoint, *nhxclient.Principal) nhxclient.SecretClient {
+		return client
+	}
+	defer func() { secretClient = original }()
+
+	if exitCode, err := runExec(context.Background(), []string{"true"}, nil); err != nil || exitCode != 0 {
+		t.Fatalf("runExec = %d, %v", exitCode, err)
+	}
+	if len(client.contexts) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(client.contexts))
+	}
+	first, ok := client.contexts[0].Deadline()
+	if !ok {
+		t.Fatal("first request has no deadline")
+	}
+	second, ok := client.contexts[1].Deadline()
+	if !ok {
+		t.Fatal("second request has no deadline")
+	}
+	if moved := second.Sub(first); moved < delay {
+		t.Fatalf("second deadline moved %v after a %v first fetch; the fetches share one budget", moved, delay)
+	}
+}
+
+func TestFetchSecretsStopsWhenParentIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	refs := []secretReference{{envVarName: "A", workspace: "default", secretName: "a"}}
+	if _, err := fetchSecretsWithContext(ctx, &recordingSecretClient{}, refs); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

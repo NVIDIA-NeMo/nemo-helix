@@ -361,10 +361,14 @@ async def _proxy_deployment(
 
     tracks_session_activity = session is not None and request.method.upper() in _PROXY_WRITE_METHODS
 
+    read_timeout = deployment.gateway_read_timeout_seconds
+    if read_timeout is None:
+        read_timeout = float(os.environ.get("NEMO_AGENTS_GATEWAY_READ_TIMEOUT", "300"))
     response = await _proxy(
         request,
         endpoint,
         trailing_uri,
+        read_timeout=read_timeout,
         model_name=model_name,
         session_id=session.id if session is not None else None,
         transport=get_deployment_transport(deployment),
@@ -685,6 +689,7 @@ async def _proxy(
     endpoint: str,
     trailing_uri: str,
     *,
+    read_timeout: float,
     model_name: str | None = None,
     session_id: str | None = None,
     transport: EndpointTransport = DIRECT,
@@ -767,7 +772,6 @@ async def _proxy(
     status_code_holder: list[int] = [200]
 
     async def _stream_with_headers() -> AsyncIterator[bytes]:
-        read_timeout = float(os.environ.get("NEMO_AGENTS_GATEWAY_READ_TIMEOUT", "300"))
         async with AsyncClient(
             timeout=httpx.Timeout(connect=10.0, read=read_timeout, write=60.0, pool=10.0),
             # SSRF defense in depth: never let an agent's 3xx response redirect

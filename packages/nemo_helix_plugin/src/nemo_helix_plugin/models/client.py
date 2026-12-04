@@ -45,6 +45,7 @@ from nemo_helix_plugin.inference_gateway.client import AsyncInferenceGatewayClie
 from nemo_helix_plugin.models import endpoints
 from nemo_helix_plugin.models.refs import (
     ResolvedModelReference,
+    adapter_model_reference,
     first_provider_ref,
     is_passthrough_virtual_model,
     model_entity_route_openai_url,
@@ -52,6 +53,7 @@ from nemo_helix_plugin.models.refs import (
     resolved_model_reference,
     resolved_virtual_model_reference,
     served_model_name_for_entity,
+    split_adapter_ref,
     warn_provider_host_url_resolution_failure,
 )
 from nemo_helix_plugin.models.types import ModelDeployment, ModelEntity, ModelProvider
@@ -325,6 +327,12 @@ class ModelsClient(_ModelsMethods, _ModelsUrlMixin, NemoClient):
             NemoHTTPError | NemoTransportError: The VirtualModel lookup failed otherwise; resolving without it could
                 name the entity when a VirtualModel owns the name.
         """
+        base_ref, adapter = split_adapter_ref(ref)
+        if adapter is not None:
+            base = self.resolve_model_reference(base_ref)
+            return adapter_model_reference(
+                base, ref=ref, openai_route_base_url=self.get_openai_route_base_url(workspace=base_ref.split("/")[0])
+            )
         workspace, name = parse_workspace_name_ref(ref, label="Model reference", expected_format="workspace/model_name")
         route_only = passthrough = False
         try:
@@ -406,6 +414,34 @@ class ModelsClient(_ModelsMethods, _ModelsUrlMixin, NemoClient):
                 return True
             time.sleep(poll_interval)
         print(f"Gateway timeout after {int(time.monotonic() - start)}s\n")
+        return False
+
+    def wait_for_model(
+        self,
+        model: str,
+        *,
+        workspace: str | None = None,
+        timeout: float = 60,
+        poll_interval: float = 1.0,
+    ) -> bool:
+        """Poll until the gateway can route inference for *model*. Returns False on timeout or a non-transient error."""
+        gateway = InferenceGatewayClient.from_client(self)
+        start = time.monotonic()
+        print(f"Waiting for gateway to route '{model}'...")
+        while time.monotonic() - start < timeout:
+            try:
+                gateway.get_openai_model(workspace=workspace, name=model)
+            except (NotFoundError, NemoTransportError):
+                pass
+            except NemoHTTPError as exc:
+                if exc.status_code not in _TRANSIENT_GATEWAY_STATUS_CODES:
+                    print(f"Gateway model readiness failed: {exc}\n")
+                    return False
+            else:
+                print(f"  [{datetime.now().strftime('%H:%M:%S')}] Model route is ready!\n")
+                return True
+            time.sleep(poll_interval)
+        print(f"Model route timeout after {int(time.monotonic() - start)}s\n")
         return False
 
     def wait_for_deployment_status(
@@ -514,6 +550,12 @@ class AsyncModelsClient(_ModelsMethods, _ModelsUrlMixin, AsyncNemoClient):
             NemoHTTPError | NemoTransportError: The VirtualModel lookup failed otherwise; resolving without it could
                 name the entity when a VirtualModel owns the name.
         """
+        base_ref, adapter = split_adapter_ref(ref)
+        if adapter is not None:
+            base = await self.resolve_model_reference(base_ref)
+            return adapter_model_reference(
+                base, ref=ref, openai_route_base_url=self.get_openai_route_base_url(workspace=base_ref.split("/")[0])
+            )
         workspace, name = parse_workspace_name_ref(ref, label="Model reference", expected_format="workspace/model_name")
         route_only = passthrough = False
         try:
@@ -600,6 +642,34 @@ class AsyncModelsClient(_ModelsMethods, _ModelsUrlMixin, AsyncNemoClient):
                 return True
             await asyncio.sleep(poll_interval)
         print(f"Gateway timeout after {int(time.monotonic() - start)}s\n")
+        return False
+
+    async def wait_for_model(
+        self,
+        model: str,
+        *,
+        workspace: str | None = None,
+        timeout: float = 60,
+        poll_interval: float = 1.0,
+    ) -> bool:
+        """Async twin of :meth:`ModelsClient.wait_for_model`."""
+        gateway = AsyncInferenceGatewayClient.from_client(self)
+        start = time.monotonic()
+        print(f"Waiting for gateway to route '{model}'...")
+        while time.monotonic() - start < timeout:
+            try:
+                await gateway.get_openai_model(workspace=workspace, name=model)
+            except (NotFoundError, NemoTransportError):
+                pass
+            except NemoHTTPError as exc:
+                if exc.status_code not in _TRANSIENT_GATEWAY_STATUS_CODES:
+                    print(f"Gateway model readiness failed: {exc}\n")
+                    return False
+            else:
+                print(f"  [{datetime.now().strftime('%H:%M:%S')}] Model route is ready!\n")
+                return True
+            await asyncio.sleep(poll_interval)
+        print(f"Model route timeout after {int(time.monotonic() - start)}s\n")
         return False
 
     async def wait_for_deployment_status(

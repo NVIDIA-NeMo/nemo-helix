@@ -9,16 +9,6 @@ import {
 } from '@nemo/common/src/components/AssistantChat/toolParts';
 import { logger } from '@nemo/common/src/utils/logger';
 
-interface ServerSentEvent {
-  event?: string;
-  data: string;
-}
-
-interface ParsedSseChunk {
-  events: ServerSentEvent[];
-  rest: string;
-}
-
 interface AssistantContentPart {
   id?: unknown;
   input?: unknown;
@@ -36,33 +26,6 @@ interface AssistantStreamEvent {
   type?: unknown;
   message?: AssistantMessage;
 }
-
-export const parseSseChunk = (chunk: string): ParsedSseChunk => {
-  const normalized = chunk.replace(/\r\n/g, '\n');
-  const blocks = normalized.split('\n\n');
-  const rest = blocks.pop() ?? '';
-
-  return {
-    rest,
-    events: blocks
-      .map((block) => {
-        const lines = block.split('\n');
-        let event: string | undefined;
-        const dataLines: string[] = [];
-
-        for (const line of lines) {
-          if (line.startsWith('event:')) {
-            event = line.slice('event:'.length).trim();
-          } else if (line.startsWith('data:')) {
-            dataLines.push(line.slice('data:'.length).replace(/^ /, ''));
-          }
-        }
-
-        return { event, data: dataLines.join('\n') };
-      })
-      .filter((event) => event.event || event.data),
-  };
-};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;

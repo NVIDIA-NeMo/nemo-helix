@@ -296,8 +296,40 @@ describe('server-side browser sessions', () => {
     expect(window.location.assign).not.toHaveBeenCalled();
   });
 
-  it('skips auth discovery when no browser auth client id is configured', () => {
+  it('runs discovery and the broker login for a confidential-only deployment with no public client id', async () => {
+    // A confidential-only deployment serves the build an issuer but no public client id.
     mocks.authClientId = undefined;
+    discoveryResult = {
+      data: confidentialAuthentication,
+      isPending: false,
+      isError: false,
+    };
+    sessionResult = { data: undefined, isPending: false, isError: false };
+
+    const webSession = renderHook(() => useWebSession()).result;
+    renderHook(() => useAuthAutoLogin(), { wrapper });
+
+    expect(webSession.current).toMatchObject({
+      authEnabled: true,
+      isServerSession: true,
+      serverSessionClient: 'confidential',
+      isAuthenticated: false,
+      isError: false,
+    });
+    const discoveryQuery = mocks.useQuery.mock.calls.find(
+      ([options]) => options.queryKey[1] === 'discovery'
+    )?.[0] as { enabled: unknown } | undefined;
+    expect(discoveryQuery?.enabled).toBe(true);
+    await waitFor(() =>
+      expect(window.location.assign).toHaveBeenCalledWith(
+        'http://localhost:8080/apis/auth/v2/login?client=confidential&return_to=%2Fstudio%2Fworkspaces%2Fexample%3Ftab%3Dmodels%23details'
+      )
+    );
+  });
+
+  it('skips auth discovery when no browser auth client id or issuer is configured', () => {
+    mocks.authClientId = undefined;
+    mocks.authAuthority = undefined;
     discoveryResult = { data: undefined, isPending: false, isError: true };
     sessionResult = { data: undefined, isPending: false, isError: false };
 

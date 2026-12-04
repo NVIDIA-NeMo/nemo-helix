@@ -33,8 +33,10 @@ from nemo_agent_hardener_plugin.agent_resolver import (
     parse_secret_specs,
     resolve_agent_to_manifest,
 )
+from nemo_agent_hardener_plugin.api.dependencies import get_service_files_client
 from nemo_agent_hardener_plugin.api.v2._filters import make_filter_dep
 from nemo_agent_hardener_plugin.api.v2.schemas import (
+    ExecutionSettings,
     InspectAgentRequest,
     InspectAgentResponse,
     InspectProjectRequest,
@@ -54,21 +56,25 @@ from nemo_agent_hardener_plugin.filesets import (
     download_and_extract_project,
     upload_project_dir,
 )
-from nemo_agent_hardener_plugin.jobs._common import resolve_model_key
+from nemo_agent_hardener_plugin.jobs._common import resolve_model_key, victim_image_required
 from nemo_agent_hardener_plugin.jobs.errors import AgentHardenerRunError
 from nemo_agent_hardener_plugin.jobs.manifest import _apply_agent_port
 from nemo_agent_hardener_plugin.model_config import ModelConfigDefaults, WarGameModels, model_config_defaults
 from nemo_agent_hardener_plugin.model_preflight import validate_choice
 from nemo_agent_hardener_plugin.project_resolver import HERMES_RUNTIME_ENV, build_project_manifest_dict, inspect_project
+from nemo_agent_hardener_plugin.schema_migrations import migrate_schema_manifest
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
-from nemo_helix_plugin.client_provider import get_nemo_client
+from nemo_helix_plugin.client.errors import AuthenticationError, PermissionDeniedError
+from nemo_helix_plugin.client_provider import get_async_nemo_client, get_nemo_client
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
     NemoEntityConflictError,
     NemoEntityNotFoundError,
     get_entity_client,
 )
+from nemo_helix_plugin.files.client import FilesClient
+from nemo_helix_plugin.jobs.exceptions import HelixJobDependencyUnavailableError
 from nemo_helix_plugin.jobs.openapi_utils import generate_openapi_extra_params
 from nemo_helix_plugin.log_utils import sanitize_for_log
 from starlette.concurrency import run_in_threadpool
@@ -169,6 +175,19 @@ async def get_manifest(
 async def get_model_config_defaults(workspace: str) -> ModelConfigDefaults:
     """The built-in per-group model defaults (attack/analysis) the create/run forms pre-fill."""
     return model_config_defaults()
+
+
+@router.get("/execution", response_model=ExecutionSettings, tags=["Agent Hardener Manifests"])
+@scope.read
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerManifestPerms.INSPECT])
+async def get_execution_settings(workspace: str) -> ExecutionSettings:
+    """How war-games run on this deployment, so Studio asks for a victim image only where a run needs one."""
+    try:
+        async with get_async_nemo_client(as_service="agent-hardener", internal=True, workspace=workspace) as client:
+            required = await victim_image_required(async_sdk=client)
+    except HelixJobDependencyUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return ExecutionSettings(victim_image_required=required)
 
 
 @router.post("/model-config/validate", response_model=ValidateModelResponse, tags=["Agent Hardener Manifests"])
@@ -515,6 +534,7 @@ async def update_manifest(
     name: str,
     body: ManifestUpdate,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    files_client: FilesClient = Depends(get_service_files_client),
 ) -> AgentHardenerManifest:
     """Edit a manifest's cached benign suite, victim port, egress, or war-game settings.
 
@@ -522,6 +542,11 @@ async def update_manifest(
     `POST /manifests/{name}/refresh` to re-resolve the one it already targets.
     """
     existing = (await _get_manifest_or_404(entity_client, workspace, name)).model_copy(deep=True)
+    existing = await run_in_threadpool(
+        migrate_schema_manifest,
+        existing,
+        files_client=files_client,
+    )
     if body.benign_suite is not None:
         existing.benign_suite = body.benign_suite
     if body.defenders is not None:
@@ -538,6 +563,8 @@ async def update_manifest(
         existing.env = body.env
     if body.port is not None:
         existing.port = body.port
+    if body.victim_image is not None:
+        existing.victim_image = body.victim_image
     existing.manifest_yaml = _yaml_with_agent_settings(existing.manifest_yaml, existing)
     try:
         return await entity_client.update(existing)
@@ -556,6 +583,7 @@ async def refresh_manifest(
     workspace: str,
     name: str,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    files_client: FilesClient = Depends(get_service_files_client),
 ) -> AgentHardenerManifest:
     """Re-resolve an agent-source manifest against the agent as it is *now*.
 
@@ -573,6 +601,11 @@ async def refresh_manifest(
             detail=f"manifest '{name}' names no agent to refresh from; recreate it against a registered agent.",
         )
 
+    existing = await run_in_threadpool(
+        migrate_schema_manifest,
+        existing,
+        files_client=files_client,
+    )
     # Names that only came from the old deployment are re-derived, so a secret it dropped is not still required.
     kept_secrets = [
         n for n in existing.secrets if n in existing.declared_secrets or n not in existing.deployed_secret_refs
@@ -586,7 +619,6 @@ async def refresh_manifest(
         backends=_stored_user_backends(existing.manifest_yaml),
         env=existing.env,
     )
-    stale = existing.agent_fileset
     stale_id = existing.agent_fileset_id
 
     existing.agent_fileset = fileset.ref
@@ -606,8 +638,6 @@ async def refresh_manifest(
             workspace=existing.workspace,
             fileset_id=stale_id,
         )
-    elif stale_id is None and stale:
-        logger.warning("Retaining previous scaffold for manifest '%s': no recorded Fileset ID", sanitize_for_log(name))
     return updated
 
 
@@ -618,9 +648,18 @@ async def delete_manifest(
     workspace: str,
     name: str,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    files_client: FilesClient = Depends(get_service_files_client),
 ) -> None:
     """Delete a saved manifest by name, along with the victim bundle the service created for it."""
     existing = await _get_manifest_or_404(entity_client, workspace, name)
+    try:
+        existing = await run_in_threadpool(
+            migrate_schema_manifest,
+            existing,
+            files_client=files_client,
+        )
+    except (AuthenticationError, PermissionDeniedError) as exc:
+        raise HTTPException(status_code=exc.status_code, detail="Fileset lookup access denied") from exc
     try:
         await entity_client.delete_by_id(AgentHardenerManifest, existing.id, expected_db_version=existing.db_version)
     except Exception as exc:
@@ -638,5 +677,3 @@ async def delete_manifest(
             workspace=existing.workspace,
             fileset_id=existing.agent_fileset_id,
         )
-    elif existing.agent_fileset:
-        logger.warning("Retaining scaffold for manifest '%s': no recorded Fileset ID", sanitize_for_log(name))

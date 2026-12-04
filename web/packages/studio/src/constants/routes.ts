@@ -17,12 +17,14 @@ export const ROUTE_PARAMS = {
   customizationJobName: 'customizationJobName',
   filesetId: 'filesetId',
   filesetName: 'filesetName',
+  filesetTab: 'filesetTab',
   filePathEncoded: 'filePathEncoded',
   folderPathEncoded: 'folderPathEncoded',
   workspace: 'workspace',
   modelNamespace: 'modelNamespace',
   modelName: 'modelName',
   adapterName: 'adapterName',
+  modelTab: 'modelTab',
   evalConfigNamespace: 'configNamespace',
   evalConfigName: 'configName',
   safeSynthesizerJobName: 'safeSynthesizerJobName',
@@ -40,6 +42,10 @@ export const ROUTE_PARAMS = {
   jobName: 'jobName',
   /** Benchmark entity name segment under evaluation/benchmarks/:name */
   benchmarkName: 'benchmarkName',
+  tasksetName: 'tasksetName',
+  tasksetTab: 'tasksetTab',
+  taskName: 'taskName',
+  taskTab: 'taskTab',
   experimentName: 'experimentName',
   insightId: 'insightId',
   evaluationName: 'evaluationName',
@@ -72,7 +78,7 @@ export const ROUTES = {
     newCustomizationJobScratch: `/workspaces/:${P.workspace}/fine-tune/new/scratch`,
     baseModels: `/workspaces/:${P.workspace}/base-models`,
     /** Model detail page; with model details off, the catalog with that model's panel open */
-    baseModelsModel: `/workspaces/:${P.workspace}/base-models/:${P.modelName}`,
+    baseModelsModel: `/workspaces/:${P.workspace}/base-models/:${P.modelName}/:${P.modelTab}?`,
     evaluation: `/workspaces/:${P.workspace}/evaluation`,
     /** Dataset-driven model evaluation builder. */
     evaluationNew: `/workspaces/:${P.workspace}/evaluation/new`,
@@ -85,6 +91,14 @@ export const ROUTES = {
     evaluationBenchmarks: `/workspaces/:${P.workspace}/evaluation/benchmarks`,
     evaluationBenchmarkDetails: `/workspaces/:${P.workspace}/evaluation/benchmarks/:${P.benchmarkName}`,
     evaluationResults: `/workspaces/:${P.workspace}/evaluation/results`,
+    /** Read-only taskset library (gated by VITE_FF_TASKSETS_ENABLED). */
+    tasksets: `/workspaces/:${P.workspace}/evaluation/tasksets`,
+    tasksetDetail: `/workspaces/:${P.workspace}/evaluation/tasksets/:${P.tasksetName}`,
+    tasksetDetailTab: `/workspaces/:${P.workspace}/evaluation/tasksets/:${P.tasksetName}/:${P.tasksetTab}`,
+    /** Read-only task library, gated with tasksets. */
+    tasks: `/workspaces/:${P.workspace}/evaluation/tasks`,
+    taskDetail: `/workspaces/:${P.workspace}/evaluation/tasks/:${P.taskName}`,
+    taskDetailTab: `/workspaces/:${P.workspace}/evaluation/tasks/:${P.taskName}/:${P.taskTab}`,
     evaluationResultDetails: `/workspaces/:${P.workspace}/evaluation/results/:${P.evaluationJobId}`,
     /** Empty landing page for the EXPERIMENT feature (gated by VITE_FF_EXPERIMENT). */
     experiment: `/workspaces/:${P.workspace}/experiment`,
@@ -94,18 +108,27 @@ export const ROUTES = {
     customizationJobList: `/workspaces/:${P.workspace}/fine-tune`,
     customizationJobDetails: `/workspaces/:${P.workspace}/fine-tune/:${P.customizationJobName}`,
     /** Nested under fine-tune so the Fine-tuning nav item stays active. */
-    modelDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}`,
-    modelAdapterDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/adapters/:${P.adapterName}`,
+    modelDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/:${P.modelTab}?`,
+    modelAdapterDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/adapters/:${P.adapterName}/:${P.modelTab}?`,
+    /** Filesets scoped to `purpose: dataset`. */
+    datasets: `/workspaces/:${P.workspace}/datasets`,
+    /** The fileset detail page for a dataset, kept under the Datasets section. */
+    datasetDetail: `/workspaces/:${P.workspace}/datasets/:${P.filesetName}`,
+    datasetDetailTab: `/workspaces/:${P.workspace}/datasets/:${P.filesetName}/:${P.filesetTab}`,
     filesets: `/workspaces/:${P.workspace}/filesets`,
-    filesetNew: `/workspaces/:${P.workspace}/filesets/new`,
-    filesetDetails: `/workspaces/:${P.workspace}/filesets/:${P.filesetId}`,
-    filesetFile: `/workspaces/:${P.workspace}/filesets/:${P.filesetId}/file/:${P.filePathEncoded}`,
     /**
-     * Unified fileset detail page (gated by VITE_FF_FILESET_DETAILS_ENABLED).
-     * One route serves all purposes — the page branches on `fileset.purpose`
-     * to render Model/Dataset/Generic card content.
+     * Create Fileset form. `~new`, not `new`, so it can't shadow a fileset named
+     * `new` at `filesetDetail` (same reasoning as `deploymentsNew`).
      */
-    filesetDetail: `/workspaces/:${P.workspace}/filesets/:${P.filesetName}/detail`,
+    filesetNew: `/workspaces/:${P.workspace}/filesets/~new`,
+    /**
+     * Unified fileset detail page. One route serves all purposes — the page
+     * branches on `fileset.purpose` to render Model/Dataset/Generic card content.
+     * On its own it redirects to the default tab.
+     */
+    filesetDetail: `/workspaces/:${P.workspace}/filesets/:${P.filesetName}`,
+    /** A tab of the fileset detail page; `filesetTab` is a `FilesetDetailTab`. */
+    filesetDetailTab: `/workspaces/:${P.workspace}/filesets/:${P.filesetName}/:${P.filesetTab}`,
     inferenceProviders: `/workspaces/:${P.workspace}/inference-providers`,
     virtualModels: `/workspaces/:${P.workspace}/virtual-models`,
     virtualModelDetail: `/workspaces/:${P.workspace}/virtual-models/:${P.virtualModelName}`,
@@ -123,9 +146,6 @@ export const ROUTES = {
     deploymentsNew: `/workspaces/:${P.workspace}/deployments/~new`,
     /** Deployments list with details side panel (deployment name + panel segment, e.g. `details`). */
     deploymentsDeployment: `/workspaces/:${P.workspace}/deployments/:${P.deploymentName}/:${P.deploymentPanelView}`,
-    intake: `/workspaces/:${P.workspace}/intake`,
-    intakeTraces: `/workspaces/:${P.workspace}/intake/traces`,
-    intakeSpans: `/workspaces/:${P.workspace}/intake/spans`,
     intakeSession: `/workspaces/:${P.workspace}/intake/sessions/:${P.sessionId}`,
     safeSynthesizer: `/workspaces/:${P.workspace}/safe-synthesizer`,
     safeSynthesizerNew: `/workspaces/:${P.workspace}/safe-synthesizer/new`,
@@ -142,7 +162,6 @@ export const ROUTES = {
     anonymizerJob: `/workspaces/:${P.workspace}/anonymizer/:${P.anonymizerJobName}`,
     secrets: `/workspaces/:${P.workspace}/secrets`,
     guardrails: `/workspaces/:${P.workspace}/guardrails`,
-    optimizer: `/workspaces/:${P.workspace}/optimizer`,
     optimizerInsight: `/workspaces/:${P.workspace}/optimizer/:${P.insightId}`,
     guardrailDetail: `/workspaces/:${P.workspace}/guardrails/:${P.guardrailConfigName}`,
     guardrailConfig: `/workspaces/:${P.workspace}/guardrails/:${P.guardrailConfigName}/config`,

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import importlib.metadata
-import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi import HTTPException
+from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.api.schemas import AgentRef
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.jobs.agent_compiler import _secret_refs, compile_agent_eval_job
@@ -245,6 +247,110 @@ async def test_a_submission_that_fails_after_resolution_discards_its_snapshot(mo
 
     deleted = files.delete_fileset_by_id.await_args.kwargs
     assert deleted == {"workspace": "dev", "fileset_id": "snapshot-id"}
+
+
+def _with_skills() -> dict[str, Any]:
+    config = _calculator_config()
+    config["skills"] = {"paths": ["skills/arithmetic"]}
+    return config
+
+
+def _input_spec(target: dict[str, Any]) -> AgentEvalInputSpec:
+    """A submission of one task that passes every check, so the snapshot is all that is left to do."""
+    metric = bundle_metric(
+        ExactMatchMetric(reference="{{reference.expected}}", candidate="{{sample.output_text}}"),
+        InlineMetricBundlePackager(),
+    ).model_dump(mode="json")
+    task = {"id": "t", "intent": "x", "inputs": {"instruction": "hi"}, "metrics": [metric]}
+    return AgentEvalInputSpec.model_validate({"tasks": [task], "target": target})
+
+
+async def test_a_deferred_snapshot_is_named_at_resolution_and_taken_only_by_its_write(mocker: MockerFixture) -> None:
+    """The job route defers the copy, so a dry run, which never runs its writes, leaves no FileSet."""
+    files = _platform(mocker, _agent(_with_skills()), ethos_fileset=True).files
+    deferred: list[Any] = []
+
+    spec = await AgentEvalJob.to_spec(
+        _input_spec({"kind": "fabric", "source": {"agent": "calc"}}),
+        workspace="dev",
+        entity_client=None,
+        async_sdk=_async_platform(),
+        is_local=False,
+        defer=deferred.append,
+    )
+
+    assert isinstance(spec, AgentEvalSpec) and isinstance(spec.target, FabricRunnerTarget)
+    named = registered_agent_files(spec.target)
+    assert named is not None and named.root.startswith("dev/agent-files-")
+    assert registered_agent_files_receipt(spec.target) is None  # nothing to delete if the submission stops here
+    files.create_fileset.assert_not_awaited()
+    # The job compiles as it will run: staging from the snapshot it names.
+    staging = compile_agent_eval_job(spec, use_subprocess=True).steps[0]
+    assert (staging.name, staging.config) == ("stage-environment", {"environment": named.root})
+
+    [write] = deferred
+    stored = await write(spec)
+
+    created = files.create_fileset.await_args.kwargs
+    assert f"dev/{created['body'].name}" == named.root
+    assert registered_agent_files_receipt(stored.target) == FilesetReceipt(ref=named.root, fileset_id="snapshot-id")
+
+
+async def test_a_target_that_arrives_with_a_legacy_snapshot_gets_no_second_one(mocker: MockerFixture) -> None:
+    """A legacy source has files and no ID too; only a snapshot this resolution named is taken.
+
+    Submission refuses a target that carries files, so this one is put past that check on purpose.
+    """
+    files = _platform(mocker, _agent(_with_skills()), ethos_fileset=True).files
+    legacy = FabricRunnerTarget(
+        source=RegisteredAgentSource(agent=AgentRef(root="dev/calc"), files=FilesetRef(root="dev/agent-files-legacy")),
+        resolved_config={"harness": {"adapter_id": "x"}},
+    )
+    input_spec = _input_spec({"kind": "fabric", "source": {"agent": "calc"}}).model_copy(update={"target": legacy})
+    deferred: list[Any] = []
+
+    await AgentEvalJob.to_spec(
+        input_spec,
+        workspace="dev",
+        entity_client=None,
+        async_sdk=_async_platform(),
+        is_local=False,
+        defer=deferred.append,
+    )
+
+    assert deferred == []
+    files.create_fileset.assert_not_awaited()
+
+
+@pytest.mark.parametrize("deferred", [False, True], ids=["inline", "deferred"])
+async def test_a_caller_who_may_not_snapshot_the_files_is_refused_before_any_is_read_or_written(
+    mocker: MockerFixture, deferred: bool
+) -> None:
+    """The snapshot is taken as the caller, so a dry run, which takes none, checks the caller may take it."""
+    files = _platform(mocker, _agent(_with_skills()), ethos_fileset=True).files
+    checked: list[tuple[str, str]] = []
+
+    async def authorize(method: str, path: str) -> None:
+        checked.append((method, path))
+        if method == "PUT" and "/files/" in path:
+            raise HTTPException(status_code=403, detail="may not write files")
+
+    with pytest.raises(HTTPException, match="may not write files"):
+        await AgentEvalJob.to_spec(
+            _input_spec({"kind": "fabric", "source": {"agent": "calc"}}),
+            workspace="dev",
+            entity_client=None,
+            async_sdk=_async_platform(),
+            is_local=False,
+            authorize=authorize,
+            defer=[].append if deferred else None,
+        )
+
+    filesets = "/apis/files/v2/workspaces/dev/filesets"
+    assert checked[:2] == [("GET", f"{filesets}/calc-ethos/files"), ("POST", filesets)]
+    assert re.fullmatch(rf"{filesets}/agent-files-[0-9a-f]{{12}}/-/file", checked[2][1])
+    files.get_fileset.assert_not_awaited()
+    files.create_fileset.assert_not_awaited()
 
 
 async def test_skills_without_an_ethos_fileset_are_a_submit_error(mocker: MockerFixture) -> None:
@@ -557,7 +663,8 @@ def test_every_harness_extra_the_resolver_names_exists_in_the_installed_fabric()
     assert "relay" in provided
 
 
-async def test_harbor_drops_stdio_env_templates_the_container_cannot_expand(mocker: MockerFixture) -> None:
+async def test_a_harbor_stdio_servers_secret_stays_a_template_the_container_fills_in(mocker: MockerFixture) -> None:
+    """Harbor persists `agent_kwargs` unredacted, so only the template is in it; the Fabric agent fills it in."""
     config = _calculator_with_mcp_config()
     config["mcp"]["servers"]["calculator"] = {"transport": "stdio", "url": "/usr/bin/python3", "args": ["srv.py"]}
     _platform(mocker, _agent(config))
@@ -571,8 +678,26 @@ async def test_harbor_drops_stdio_env_templates_the_container_cannot_expand(mock
 
     assert isinstance(resolved, HarborRunnerTarget)
     server = resolved.agent_kwargs["fabric_config"]["mcp"]["servers"]["calculator"]
-    assert server["env"] == {"MODE": "mock"}  # the plain env stays; the template that would arrive literal is gone
-    assert resolved.env_secrets["CALC_TOKEN"] == SecretRef(root="dev/t")  # the process still gets the secret
+    assert server["env"] == {"MODE": "mock", "CALC_TOKEN": "${CALC_TOKEN}"}
+    assert resolved.env_secrets["CALC_TOKEN"] == SecretRef(root="dev/t")  # Harbor hands the runner the value
+
+
+async def test_a_harbor_stdio_template_the_job_does_not_set_is_refused_at_submit(mocker: MockerFixture) -> None:
+    """The container would have no value to fill in, so the server would start without its secret."""
+    config = _calculator_with_mcp_config()
+    config["mcp"]["servers"]["calculator"] = {
+        "transport": "stdio",
+        "url": "/usr/bin/python3",
+        "env": {"CALC_TOKEN": "${CALC_TOKEN}"},
+    }
+    _platform(mocker, _agent(config))
+
+    with pytest.raises(ValueError, match=r"server 'calculator' reads CALC_TOKEN"):
+        await _resolve(_harbor_by_agent())
+
+    resolved = await _resolve(_harbor_by_agent(env_secrets={"CALC_TOKEN": SecretRef(root="dev/t")}))
+    server = resolved.agent_kwargs["fabric_config"]["mcp"]["servers"]["calculator"]
+    assert server["env"] == {"CALC_TOKEN": "${CALC_TOKEN}"}
 
 
 async def test_harbor_caller_may_pin_the_fabric_package(mocker: MockerFixture) -> None:
@@ -1005,30 +1130,18 @@ async def test_registered_agent_rejects_unsupported_provider_bindings(mocker: Mo
 
 
 @pytest.mark.parametrize(
-    ("files", "fileset_id", "warns"),
-    [
-        (None, None, False),
-        (FilesetRef(root="dev/snapshot"), None, True),
-        (FilesetRef(root="dev/snapshot"), "snapshot-id", False),
-    ],
+    ("files", "fileset_id"),
+    [(None, None), (FilesetRef(root="dev/snapshot"), None), (FilesetRef(root="dev/snapshot"), "snapshot-id")],
 )
-def test_snapshot_cleanup_warns_only_for_a_name_without_an_id(
-    files: FilesetRef | None, fileset_id: str | None, warns: bool, caplog: pytest.LogCaptureFixture
+def test_receipt_accessor_is_silent_until_the_caller_upgrades_legacy_data(
+    files: FilesetRef | None, fileset_id: str | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     target = FabricRunnerTarget(source=RegisteredAgentSource(agent=_AGENT, files=files, fileset_id=fileset_id))
-
     receipt = registered_agent_files_receipt(target)
-
-    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
-    assert bool(warnings) is warns
-    if warns:
-        assert len(warnings) == 1
-        assert "dev/snapshot" in warnings[0].getMessage()
-        assert "skipping automatic cleanup" in warnings[0].getMessage()
+    assert not caplog.records
     if files is not None and fileset_id is not None:
         assert receipt is not None
-        assert receipt.fileset_id == fileset_id
-        assert receipt.ref == files.root
+        assert receipt.fileset_id == fileset_id and receipt.ref == files.root
     else:
         assert receipt is None
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { asNonEmptyString } from '@nemo/common/src/utils/asString';
 import type { HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
 import { agentNameForTarget } from '@studio/api/evaluation/agentTarget';
 import { type EvalRunOutcome, evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
@@ -17,6 +18,7 @@ export interface EvalJobRow {
   name: string;
   status?: string;
   created_at?: string;
+  updated_at?: string;
   kind: EvalJobKind;
   agentName: string | null;
   configLabel: string | null;
@@ -25,18 +27,34 @@ export interface EvalJobRow {
   evaluationName: string | null;
   /** The evaluator's run rollup from the job's status details; null for jobs that predate it. */
   outcome: EvalRunOutcome | null;
+  /** Input plus output tokens the job reports spending, when it reports any. */
+  totalTokens?: number;
 }
 
-const asNonEmptyString = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.length > 0 ? value : undefined;
+const jobTotalTokens = (job: HelixJobResponse): number | undefined => {
+  const details = asRecord(job.status_details);
+  const counts = [details?.input_tokens, details?.output_tokens].filter(
+    (count): count is number => typeof count === 'number' && Number.isFinite(count)
+  );
+  return counts.length > 0 ? counts.reduce((sum, count) => sum + count, 0) : undefined;
+};
 
 const specOf = (job: HelixJobResponse): Record<string, unknown> => job.spec ?? {};
 
 export const evalJobKind = (job: HelixJobResponse): EvalJobKind =>
   specOf(job).dataset !== undefined ? 'dataset' : 'task';
 
+const publishedAgentName = (job: HelixJobResponse): string | undefined => {
+  const intake = asRecord(asRecord(specOf(job).publication)?.intake);
+  const name = asNonEmptyString(intake?.agent_name);
+  const prefix = `${job.workspace}/`;
+  return name?.startsWith(prefix) ? name.slice(prefix.length) : name;
+};
+
+/** The agent a job's results publish under: an explicit ``publication.intake.agent_name`` first,
+ *  as the evaluator itself prefers it, else the registered agent its target names. */
 export const targetNameForEvalJob = (job: HelixJobResponse): string | null =>
-  agentNameForTarget(specOf(job).target, job.workspace);
+  publishedAgentName(job) ?? agentNameForTarget(specOf(job).target, job.workspace);
 
 export const evalJobConfigLabel = (job: HelixJobResponse): string | null => {
   const spec = specOf(job);
@@ -78,11 +96,13 @@ export const toEvalJobRow = (job: HelixJobResponse): EvalJobRow => ({
   name: job.name,
   status: job.status,
   created_at: job.created_at,
+  updated_at: job.updated_at,
   kind: evalJobKind(job),
   agentName: targetNameForEvalJob(job),
   configLabel: evalJobConfigLabel(job),
   evaluationName: publishedEvaluationName(job),
   outcome: evalRunOutcomeOf(job.status_details),
+  totalTokens: jobTotalTokens(job),
 });
 
 /** Task result shape with metrics and scores for evaluation results. */

@@ -15,16 +15,19 @@ vi.mock('@studio/components/FileSamplingSnippet/FileSamplingSnippet', () => ({
     filePath,
     sampleMethod,
     displayMode,
+    recordFormat,
   }: {
     filePath: string;
     sampleMethod: FileSampleMethod;
     displayMode: string;
+    recordFormat?: string;
   }) => (
     <div
       data-testid="mock-snippet"
       data-file-path={filePath}
       data-sample-method={sampleMethod}
       data-display-mode={displayMode}
+      data-record-format={recordFormat ?? 'lines'}
     />
   ),
 }));
@@ -72,14 +75,19 @@ describe('DatasetSamplePanel', () => {
     expect(screen.getByTestId('mock-snippet')).toHaveAttribute('data-file-path', 'README.md');
   });
 
-  it('uses table preview for JSONL/JSON and the code editor for other files', () => {
-    const { rerender } = renderPanel([file('data.jsonl')]);
-    expect(screen.getByTestId('mock-snippet')).toHaveAttribute('data-display-mode', 'table');
+  it.each([
+    ['data.jsonl', 'table', 'lines'],
+    ['data.parquet', 'table', 'lines'],
+    ['data.csv', 'table', 'csv'],
+    ['DATA.CSV', 'table', 'csv'],
+    ['data.json', 'table', 'json'],
+    ['notes.txt', 'code', 'lines'],
+  ])('previews %s as %s, sampling by %s', (path, displayMode, recordFormat) => {
+    renderPanel([file(path)]);
 
-    rerender(
-      <DatasetSamplePanel workspace="default" filesetName="ds" files={[file('notes.txt')]} />
-    );
-    expect(screen.getByTestId('mock-snippet')).toHaveAttribute('data-display-mode', 'code');
+    const snippet = screen.getByTestId('mock-snippet');
+    expect(snippet).toHaveAttribute('data-display-mode', displayMode);
+    expect(snippet).toHaveAttribute('data-record-format', recordFormat);
   });
 
   it('switches the previewed file when a different file is picked', async () => {

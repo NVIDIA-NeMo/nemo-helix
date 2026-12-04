@@ -9,10 +9,12 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypeVar
 
 import httpx
 import pytest
+from nemo_agents_plugin import plugin_managed_agents
 from nemo_agents_plugin.fabric import adapters
 from nemo_helix_plugin import cli_state as cli_state_module
 from nemo_helix_plugin.cli_options import ListOutputFormat, TimestampFormat
@@ -62,6 +64,7 @@ class MockCLIState:
     """Minimal ``nemo`` CLI state for plugin commands driven directly by Typer tests."""
 
     client: NemoClient
+    handler: Callable[[httpx.Request], httpx.Response] = _reject_request
     output_format: ListOutputFormat | None = None
     timestamp_format: TimestampFormat = "relative"
     no_truncate: bool = False
@@ -70,7 +73,11 @@ class MockCLIState:
         return self.client
 
     def get_async_client(self, timeout: float | httpx.Timeout | None = None) -> AsyncNemoClient:
-        return self.client.to_async()
+        return AsyncNemoClient(
+            base_url=self.client.base_url,
+            workspace=self.client.workspace,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(self.handler)),
+        )
 
     def typed_client(
         self,
@@ -124,7 +131,9 @@ def make_cli_state(make_platform_client: HelixClientFactory) -> CLIStateFactory:
         workspace: str | None = "default",
         output_format: ListOutputFormat | None = None,
     ) -> MockCLIState:
-        return MockCLIState(make_platform_client(handler, workspace=workspace), output_format=output_format)
+        return MockCLIState(
+            make_platform_client(handler, workspace=workspace), handler=handler, output_format=output_format
+        )
 
     return factory
 
@@ -289,3 +298,26 @@ def installed_adapter_manifests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 def interactive_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     """Treat stdin as a terminal so confirmation prompts read ``CliRunner`` input."""
     monkeypatch.setattr("nemo_helix_plugin.cli_confirm.is_stdin_available", lambda: False)
+
+
+@pytest.fixture
+def install_plugin_managed_agent_types(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Return a function that makes exactly the given types the installed plugin-managed agent types.
+
+    Each type is registered under its ``type_id`` unless passed as a
+    ``(entry_point_name, type)`` pair, which lets a test register a mismatch.
+    """
+
+    def install(*types: Any) -> None:
+        registered: dict[str, list[Any]] = {}
+        for item in types:
+            name, type_cls = item if isinstance(item, tuple) else (item.type_id, item)
+            registered.setdefault(name, []).append(
+                SimpleNamespace(
+                    name=name, value=f"tests:{getattr(type_cls, '__name__', type_cls)}", load=lambda t=type_cls: t
+                )
+            )
+        monkeypatch.setattr(plugin_managed_agents, "_registered_entry_points", lambda: registered)
+
+    install()
+    return install

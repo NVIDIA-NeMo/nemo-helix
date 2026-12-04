@@ -10,6 +10,10 @@ To add a new environment variable:
 1. Add the marker to `.env.fastapi` in web/packages/studio/env/
 2. Add the mapping entry below with the marker name and config path
 
+A mapping can name a process environment variable (`env_var`) instead of a
+config path, for values the platform sets outside its configuration, such as
+the code revision.
+
 The config_path uses dot notation to traverse nested config objects:
 - "studio.platform_base_url" -> global_settings.studio.platform_base_url
 """
@@ -24,11 +28,18 @@ class EnvMapping:
     marker: str
     """The marker string to replace (e.g., 'STUDIO_UI_VITE_PLATFORM_BASE_URL')"""
 
-    config_path: str
+    config_path: str = ""
     """Dot-notation path to the value in global_settings (e.g., 'studio.platform_base_url')"""
 
     default: str = ""
     """Default value if the config path cannot be resolved"""
+
+    env_var: str = ""
+    """Process environment variable to read instead of global_settings (e.g., 'NHX_CODE_REVISION')"""
+
+    def __post_init__(self) -> None:
+        if bool(self.config_path) == bool(self.env_var):
+            raise ValueError(f"{self.marker}: set exactly one of config_path and env_var")
 
 
 # Define all environment variable mappings here
@@ -49,6 +60,7 @@ ENV_MAPPINGS: list[EnvMapping] = [
     EnvMapping(marker="STUDIO_UI_VITE_AUTH_SCOPES", config_path="auth.oidc.public_client.default_scopes"),
     EnvMapping(marker="STUDIO_UI_VITE_AUTH_SCOPE_PREFIX", config_path="auth.oidc.public_client.scope_prefix"),
     EnvMapping(marker="STUDIO_UI_VITE_DATA_STORE_MICROSERVICE_URL", config_path="studio.data_store_url"),
+    EnvMapping(marker="STUDIO_UI_VITE_DEFAULT_MODEL", config_path="studio.default_model"),
     EnvMapping(
         marker="STUDIO_UI_VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL", config_path="studio.nim_proxy_internal_url"
     ),
@@ -60,6 +72,10 @@ ENV_MAPPINGS: list[EnvMapping] = [
     EnvMapping(marker="STUDIO_UI_VITE_SANDBOX_ENABLED", config_path="studio.sandbox_enabled"),
     EnvMapping(marker="STUDIO_UI_VITE_STUDIO_FLYWHEEL_ENABLED", config_path="studio.flywheel_enabled"),
     EnvMapping(marker="STUDIO_UI_VITE_TELEMETRY_ENABLED", config_path="studio.telemetry_enabled", default="false"),
+    # The platform's code revision, which the API image sets at runtime (see
+    # nhx.platform_runner.version.get_revision). Injecting it here instead of at
+    # build time keeps the Studio UI build independent of the commit, so it caches.
+    EnvMapping(marker="STUDIO_UI_VITE_VERSION_SHA", env_var="NHX_CODE_REVISION"),
     # Feature Flags (VITE_FF_* prefix)
     EnvMapping(
         marker="STUDIO_UI_VITE_FF_AGENT_CONTAINER_DEPLOYMENTS_ENABLED",
@@ -112,11 +128,6 @@ ENV_MAPPINGS: list[EnvMapping] = [
         default="true",
     ),
     EnvMapping(
-        marker="STUDIO_UI_VITE_FF_FILESET_DETAILS_ENABLED",
-        config_path="studio.feature_flags.fileset_details_enabled",
-        default="false",
-    ),
-    EnvMapping(
         marker="STUDIO_UI_VITE_FF_FLAG_OVERRIDES_ENABLED",
         config_path="studio.feature_flags.flag_overrides_enabled",
         default="false",
@@ -125,11 +136,6 @@ ENV_MAPPINGS: list[EnvMapping] = [
         marker="STUDIO_UI_VITE_FF_GUARDRAILS_ENABLED",
         config_path="studio.feature_flags.guardrails_enabled",
         default="false",
-    ),
-    EnvMapping(
-        marker="STUDIO_UI_VITE_FF_INFERENCE_PROVIDER_ENABLED",
-        config_path="studio.feature_flags.inference_provider_enabled",
-        default="true",
     ),
     EnvMapping(
         marker="STUDIO_UI_VITE_FF_INTAKE_ENABLED", config_path="studio.feature_flags.intake_enabled", default="true"
@@ -156,5 +162,10 @@ ENV_MAPPINGS: list[EnvMapping] = [
         marker="STUDIO_UI_VITE_FF_OPTIMIZER_ENABLED",
         config_path="studio.feature_flags.optimizer_enabled",
         default="true",
+    ),
+    EnvMapping(
+        marker="STUDIO_UI_VITE_FF_TASKSETS_ENABLED",
+        config_path="studio.feature_flags.tasksets_enabled",
+        default="false",
     ),
 ]

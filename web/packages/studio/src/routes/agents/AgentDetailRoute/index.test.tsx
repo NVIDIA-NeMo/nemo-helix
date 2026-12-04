@@ -85,8 +85,13 @@ describe('AgentDetailRoute', () => {
     expect(screen.getByRole('button', { name: 'Agent config' })).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Configuration' })).not.toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: 'Run Evaluation' })).toHaveLength(2);
+      expect(screen.getAllByRole('button', { name: 'Run Evaluation' })).toHaveLength(1);
     });
+    // The overview's experiments panel now offers the registry's create action, which
+    // opens the same Run Evaluation modal — submitting an evaluation is how an
+    // experiment comes into being.
+    // The panel shows a skeleton until the evaluations query settles, so wait for it.
+    expect(await screen.findByRole('button', { name: 'Create Experiment' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Deploy' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -132,7 +137,9 @@ describe('AgentDetailRoute', () => {
 
     await user.click(await screen.findByRole('tab', { name: 'Deployment' }));
 
-    expect(await screen.findByText(/does not have a configuration/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Add the agent’s code or config to deploy it from Studio/)
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Deploy' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Deploy this Agent' })).not.toBeInTheDocument();
 
@@ -149,6 +156,16 @@ describe('AgentDetailRoute', () => {
 
     expect(deploy).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Upload' })).not.toBeInTheDocument();
+  });
+
+  it('keeps Optimize disabled on the optimizations tab while the agent is still loading', async () => {
+    const user = userEvent.setup();
+    server.use(http.get(`${agentsUrl}/:name`, () => delay('infinite')));
+    renderDetail();
+
+    await user.click(await screen.findByRole('tab', { name: /Optimizations/ }));
+
+    expect(await screen.findByRole('button', { name: 'Optimize' })).toBeDisabled();
   });
 
   it('switches to the chat tab', async () => {

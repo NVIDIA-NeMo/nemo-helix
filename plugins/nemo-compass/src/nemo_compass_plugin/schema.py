@@ -4,36 +4,48 @@
 """Request/response schemas for Compass plugin HTTP API.
 
 These live here rather than beside their routes so the SDK resources can share
-them: importing :mod:`nemo_compass_plugin.analysis_runs` from an SDK client
-would drag FastAPI and the whole Compass agent stack in with it.
+them without importing FastAPI and the routes' dependencies.
 """
 
 from datetime import datetime
-from typing import Annotated, Any
 
 from nemo_compass_plugin.entities import (
     AnalysisConfig,
     AnalysisConfigStatus,
-    AnalysisRun,
     AnalysisRunStatus,
     Insight,
+    InsightFields,
     InsightStatus,
+    NullableCompassId,
     NullableInsightDate,
     NullableInsightRating,
 )
-from nemo_compass_plugin.evidence import EvidenceCompatibility, TraceEvidence
-from nemo_helix_plugin.jobs.schemas import HelixJobStatus
+from nemo_compass_plugin.evidence import TraceEvidence
 from nemo_helix_plugin.schema import NemoListResponse
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, model_validator
 
 
-class CreateInsightRequest(EvidenceCompatibility):
+class _InsightWriteRequest(InsightFields):
+    @model_validator(mode="before")
+    @classmethod
+    def reject_resolution_id(cls, value: object) -> object:
+        if isinstance(value, dict) and value.get("resolved_by_evaluation_id") is not None:
+            raise ValueError("resolved_by_evaluation_id is server-assigned; supply resolved_by_evaluation instead")
+        return value
+
+
+class CreateInsightRequest(_InsightWriteRequest):
     """Body for ``POST /insights``.
 
     ``status`` defaults to :attr:`InsightStatus.OPEN`; callers that want to
     mint an insight already in another lifecycle state set it explicitly.
     """
 
+    compass_id: NullableCompassId = Field(
+        default=None,
+        min_length=1,
+        description="Original standalone Compass insight ID, scoped to this workspace and agent; immutable after creation.",
+    )
     title: str = Field(
         description=(
             "A short, human-readable sentence naming the core issue. The full "
@@ -54,8 +66,12 @@ class CreateInsightRequest(EvidenceCompatibility):
     evidence: list[TraceEvidence] = Field(default_factory=list)
 
 
-class UpdateInsightRequest(EvidenceCompatibility):
-    """Body for ``PATCH /insights/{insight_id}``. Omitted fields are unchanged."""
+class UpdateInsightRequest(_InsightWriteRequest):
+    """Partial Insight update. While resolved, omit resolution fields to preserve them or send null to clear.
+
+    Changing status to open or deleted clears the evidence. Non-null evidence requires resolved status.
+    A null server-assigned evaluation ID is ignored on input.
+    """
 
     title: str | None = None
     agent: str | None = None
@@ -96,77 +112,6 @@ class UpdateAnalysisConfigRequest(BaseModel):
     enabled: bool | None = None
 
 
-NonBlankString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
-class CreateAnalysisRunRequest(BaseModel):
-    """Client-facing request to run Compass through ``agents.execute``."""
-
-    agent: NonBlankString = Field(description="Agent whose telemetry should be analyzed.")
-    default_model: NonBlankString = Field(
-        description=(
-            "Model Entity Compass uses for analysis work, as a name or a "
-            "'<workspace>/<name>' ref; a bare name resolves in the run's workspace and is "
-            "stored qualified. Required: the model pair is the operator's choice and is not "
-            "persisted anywhere the Platform process can read it."
-        ),
-    )
-    fast_model: NonBlankString = Field(
-        description=(
-            "Model Entity used for context summarization, in the same form as default_model. "
-            "Required for the same reason."
-        ),
-    )
-    ethos: NonBlankString | None = Field(
-        default=None,
-        description=(
-            "Optional Ethos Markdown for the agent under test. Sent inline rather than as a "
-            "reference: the execute job's Fabric adapter has no Files access."
-        ),
-    )
-    since: datetime | None = Field(
-        default=None,
-        description="Optional lower bound enforced on Compass's trace/span reads.",
-    )
-    evaluation_id: NonBlankString | None = Field(
-        default=None,
-        description="Optional run scope AND-pinned onto every span read.",
-    )
-    timeout_seconds: float | None = Field(default=None, gt=0, description="Optional execute job timeout.")
-
-
-class AnalysisRunResponse(BaseModel):
-    """An analysis run plus the live state of the job backing it."""
-
-    run: AnalysisRun
-    job: dict[str, Any] | None = Field(
-        default=None,
-        description=(
-            "The backing execute-agent job, or null when no job exists under the run's name — "
-            "meaning submission never landed and the run can be resubmitted."
-        ),
-    )
-
-    @property
-    def job_status(self) -> str | None:
-        """Status of the backing job, or None when no job exists under the run's name."""
-        if self.job is None:
-            return None
-        status = self.job.get("status")
-        return str(status) if status else None
-
-    @property
-    def job_is_terminal(self) -> bool:
-        """Whether the backing job has finished, successfully or not.
-
-        A run with no job is *not* terminal: it never landed and can be
-        resubmitted, which is a different outcome from a job that ran and
-        failed.
-        """
-        status = self.job_status
-        return status in {terminal.value for terminal in HelixJobStatus.terminals()}
-
-
 class UpdateAnalysisRunStatusRequest(BaseModel):
     """Body for ``PATCH /analysis-run-statuses/{agent}``."""
 
@@ -179,5 +124,4 @@ class UpdateAnalysisRunStatusRequest(BaseModel):
 
 
 AnalysisConfigPage = NemoListResponse[AnalysisConfig]
-AnalysisRunPage = NemoListResponse[AnalysisRun]
 AnalysisRunStatusPage = NemoListResponse[AnalysisRunStatus]

@@ -265,22 +265,24 @@ def test_authentik_static_ci_prepares_envoy_validation_inputs() -> None:
 def test_cpu_smoke_image_build_is_required_in_ci_without_e2e_opt_in() -> None:
     ci = _load_yaml(Path(".github/workflows/ci.yaml"))
     e2e = _load_yaml(Path(".github/workflows/e2e.yaml"))
-    job = ci["jobs"]["build-cpu-smoke-images"]
-
-    assert job["needs"] == ["changes"]
-    assert job["if"].strip() == (
-        "!cancelled() && (\n"
-        "  github.event_name == 'workflow_dispatch' ||\n"
-        "  needs.changes.outputs.cpu-smoke == 'true' ||\n"
-        "  needs.changes.outputs.auth-idp == 'true' ||\n"
-        "  needs.changes.outputs.customization-auth == 'true' ||\n"
-        "  needs.changes.outputs.builder-e2e == 'true'\n"
-        ")"
-    )
-    assert "build-cpu-smoke-images" in ci["jobs"]["ci-status"]["needs"]
-    assert "build-cpu-smoke-images" in ci["jobs"]["post-merge-image-status"]["needs"]
-    assert job["steps"] == e2e["jobs"]["build-cpu-smoke-images"]["steps"]
-    assert job["permissions"] == e2e["jobs"]["build-cpu-smoke-images"]["permissions"]
+    families = {
+        "build-api-images": ("api", "cpu-api"),
+        "build-task-images": ("tasks", "cpu-tasks"),
+        "build-tooling-images": ("build-tools", "cpu-build-tools"),
+        "build-gym-host-image": ("gym-host", "cpu-gym-host"),
+    }
+    for job_id, (family, filter_name) in families.items():
+        job = ci["jobs"][job_id]
+        e2e_job = e2e["jobs"][job_id]
+        assert job["needs"] == ["changes"]
+        assert f"needs.changes.outputs.{filter_name} == 'true'" in job["if"]
+        assert job_id in ci["jobs"]["ci-status"]["needs"]
+        assert job_id in ci["jobs"]["post-merge-image-status"]["needs"]
+        assert job_id in e2e["jobs"]["post-merge-e2e-status"]["needs"]
+        assert job["uses"] == e2e_job["uses"] == "./.github/workflows/build-cpu-smoke-images.yaml"
+        assert job["with"] == {**e2e_job["with"], "write_cache": True}
+        assert job["with"]["family"] == family
+        assert job["permissions"] == e2e_job["permissions"]
 
 
 def test_builder_e2e_moves_to_opt_in_workflow_with_both_auth_modes() -> None:
@@ -294,15 +296,18 @@ def test_builder_e2e_moves_to_opt_in_workflow_with_both_auth_modes() -> None:
     assert "kind-builder-e2e" not in ci["jobs"]["ci-status"]["needs"]
     assert "kind-builder-e2e" not in ci["jobs"]["post-merge-image-status"]["needs"]
     assert "kind-builder-e2e" in e2e["jobs"]["post-merge-e2e-status"]["needs"]
-    assert job["needs"] == ["eligibility", "build-cpu-smoke-images"]
-    assert job["if"] == "needs.build-cpu-smoke-images.outputs.publish_images == 'true'"
+    assert job["needs"] == ["eligibility", "build-api-images", "build-task-images", "build-tooling-images"]
+    assert job["if"] == "needs.build-api-images.outputs.publish_images == 'true'"
     assert job["strategy"]["matrix"]["auth"] == ["off", "on"]
     assert "needs.changes.outputs" not in block
     steps = {step["name"]: step for step in job["steps"]}
     run = steps["Run builder e2e tests"]["run"]
     assert "e2e/test_builder.py" in run
     assert "features+=(--feature auth --config e2e/quickstart/auth.yaml)" in run
-    assert "if tests == 0 or skipped:" in run
+    assert (
+        "uv run --no-cache .github/scripts/check_junit_no_skips.py \\\n"
+        '  report-kubernetes-builder-e2e.xml --label "builder e2e"\n'
+    ) in run
     assert steps["Finalize Kind builder e2e"]["if"] == "always()"
 
 
@@ -315,10 +320,11 @@ def test_authentik_e2e_ci_requires_published_nhx_api_image() -> None:
     assert set(runtime_job["needs"]) == {
         "eligibility",
         "policy-wasm",
-        "build-cpu-smoke-images",
+        "build-api-images",
+        "build-task-images",
         "python-auth-idp-static-test",
     }
-    assert runtime_job["if"] == "needs.build-cpu-smoke-images.outputs.publish_images == 'true'"
+    assert runtime_job["if"] == "needs.build-api-images.outputs.publish_images == 'true'"
     assert '--image "${IMAGE_REGISTRY}/nhx-api:${BAKE_TAG}"' in job
 
 
@@ -1359,7 +1365,7 @@ def test_authentik_kubernetes_runner_uses_helm_not_kustomize() -> None:
     assert "--skip-image-load" in run_sh
     expected_skip_image_load_line = (
         "NHX_AUTHENTIK_K8S_SKIP_IMAGE_LOAD: "
-        "${{ needs.build-cpu-smoke-images.outputs.publish_images == 'true' && '1' || '0' }}"
+        "${{ needs.build-api-images.outputs.publish_images == 'true' && '1' || '0' }}"
     )
     assert expected_skip_image_load_line in ci_workflow
     assert "namespace: nemo-authentik" in ci_workflow
@@ -2091,3 +2097,44 @@ def test_authentik_helm_demo_does_not_inject_legacy_workload_token_envs() -> Non
     assert "NEMO_WORKLOAD_TOKEN" not in combined
     assert "NEMO_WORKLOAD_TOKEN_FILE" not in combined
     assert WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR not in combined
+
+
+def _deep_contains(outer: object, inner: object) -> bool:
+    if isinstance(inner, dict):
+        return isinstance(outer, dict) and all(k in outer and _deep_contains(outer[k], v) for k, v in inner.items())
+    return outer == inner
+
+
+def test_authentik_taskset_runs_overlay_extends_the_demo_and_the_kind_values() -> None:
+    """The nightly's auth-on-exchange-true overlay repeats the demo's lists (Helm replaces lists) and the kind row's values."""
+    overlay = yaml.safe_load(Path("e2e/k8s/values/authentik-taskset-runs.yaml").read_text())["nemo-helix"]
+    demo = yaml.safe_load((HELM_DIR / "values.yaml").read_text())["nemo-helix"]
+
+    assert overlay["api"]["services"] == [*demo["api"]["services"], "evals", "builder"]
+    assert overlay["core"]["controller"]["controllers"] == [
+        *demo["core"]["controller"]["controllers"],
+        "evals-taskset-runs",
+        "builder-queue",
+    ]
+    for kind_values in ("e2e/k8s/values/builder.yaml", "e2e/k8s/values/taskset-runs.yaml"):
+        assert _deep_contains(overlay, yaml.safe_load(Path(kind_values).read_text())), kind_values
+
+
+def test_nightly_taskset_run_matrix_covers_only_supported_auth_modes() -> None:
+    workflow = _load_yaml(Path(".github/workflows/nightly-taskset-runs-e2e.yaml"))
+    matrix = workflow["jobs"]["kind-taskset-runs-e2e"]["strategy"]["matrix"]
+    # Plan picks the auth axis: both when the revision has the auth-row harness, as this one does.
+    assert matrix["auth"] == "${{ fromJSON(needs.plan.outputs.auths) }}"
+    (select_rows,) = [step for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "rows"]
+    assert """auths='["off", "on"]'""" in select_rows["run"]
+    rows = {
+        (auth, exchange)
+        for auth in ("off", "on")
+        for exchange in matrix["workload_token_exchange"]
+        if not any(
+            {"auth": auth, "workload_token_exchange": exchange}.items() >= exclusion.items()
+            for exclusion in matrix.get("exclude", [])
+        )
+    }
+
+    assert rows == {("off", False), ("on", False), ("on", True)}

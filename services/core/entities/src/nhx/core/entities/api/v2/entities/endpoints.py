@@ -38,6 +38,7 @@ from nhx.core.entities.api.dependencies import (
 )
 from nhx.core.entities.api.v2.entities.schemas import EntityCreateInput, EntityUpdate
 from nhx.core.entities.api.v2.entity_access import (
+    get_control_entity_list_workspaces,
     require_control_entity_access,
     require_entity_read_access,
     require_relationship_access,
@@ -375,11 +376,14 @@ async def list_entities(
     ),
 ) -> EntitiesPage:
     """List entities with filtering, supporting cross-workspace queries."""
-    await require_control_entity_access(auth_client, workspace, entity_type, "list")
+    if workspace != ALL_WORKSPACES:
+        await require_control_entity_access(auth_client, workspace, entity_type, "list")
     await require_relationship_access(auth_client, filter)
-    # Handle cross-workspace query (workspace = "*")
     if workspace == ALL_WORKSPACES:
         accessible_workspaces = await get_accessible_workspaces(repository)
+        accessible_workspaces = await get_control_entity_list_workspaces(
+            auth_client, workspace_repository, entity_type, accessible_workspaces
+        )
         # Build combined filter for workspace access and user's filter
         query_workspace = ALL_WORKSPACES
         effective_filter = add_workspace_filtering(accessible_workspaces, filter, field="workspace")
@@ -442,6 +446,7 @@ async def list_entities(
     summary="Get entity by name",
     responses={
         403: {"description": "Not allowed to read entities in the requested workspace."},
+        409: {"description": "Task image build Job binding is pending."},
         404: {"model": ErrorResponse, "description": "Entity or workspace not found"},
     },
     description=textwrap.dedent("""
@@ -481,6 +486,36 @@ async def get_entity_by_name(
     )
     if entity is None:
         raise HTTPException(status_code=404, detail="Entity not found")
+    resolved = auth_client.resolved_bearer_token
+    if (
+        entity.entity_type == "task_image_build"
+        and auth_client.auth_enabled
+        and resolved is not None
+        and resolved.token_kind == "workload_access_token"
+        and auth_client.principal.id.startswith("system:serviceaccount:")
+        and not await auth_client.check_permissions(
+            entity.workspace,
+            actor=["entities.read"],
+            subject=[] if auth_client.principal.on_behalf_of else None,
+        )
+    ):
+        claims = resolved.claims.raw_claims
+        job_uid = claims.get("nhx_workload_job_uid")
+        if (
+            not isinstance(job_uid, str)
+            or not job_uid
+            or claims.get("nhx_workload_job") != entity.data.get("job")
+            or claims.get("nhx_workload_workspace") != entity.workspace
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")
+        if entity.data.get("job_id") is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail={"code": "task_image_build_binding_pending", "message": "Task image build binding pending"},
+                headers={"Retry-After": "1"},
+            )
+        if job_uid != entity.data["job_id"]:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")
     return entity
 
 
@@ -543,6 +578,55 @@ async def _update_entity_target(
 ) -> Entity:
     """Apply the existing update policy to an immutable target."""
     workspace, entity_type, name = target.workspace, target.entity_type, target.name
+    resolved = auth_client.resolved_bearer_token
+    if (
+        entity_type == "task_image_build"
+        and auth_client.auth_enabled
+        and resolved is not None
+        and resolved.token_kind == "workload_access_token"
+        and auth_client.principal.id.startswith("system:serviceaccount:")
+        and not await auth_client.check_permissions(
+            workspace,
+            actor=["entities.update"],
+            subject=[] if auth_client.principal.on_behalf_of else None,
+        )
+    ):
+        # With only the builder grant, a worker may report its own build's
+        # progress, but cannot change its task, revision, project, or owning job.
+        claims = resolved.claims.raw_claims
+        job = claims.get("nhx_workload_job")
+        job_uid = claims.get("nhx_workload_job_uid")
+        if (
+            not isinstance(job, str)
+            or job != target.data.get("job")
+            or not isinstance(job_uid, str)
+            or not job_uid
+            or job_uid != target.data.get("job_id")
+            or claims.get("nhx_workload_workspace") != workspace
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")
+        if entity_data.expected_db_version is not None and entity_data.expected_db_version != target.db_version:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"Entity {target.id!r} was modified by another request.")
+        progress_fields = {"status", "images", "error"}
+        if (
+            any(
+                key not in progress_fields and (key not in target.data or value != target.data[key])
+                for key, value in entity_data.data.items()
+            )
+            or (entity_data.new_name is not None and entity_data.new_name != target.name)
+            or (entity_data.project is not None and entity_data.project != target.project)
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload cannot change protected task image build fields")
+        progress = {key: value for key, value in entity_data.data.items() if key in progress_fields}
+        entity_data = entity_data.model_copy(
+            update={
+                "data": {**target.data, **progress},
+                "new_name": None,
+                "project": target.project,
+                # The ownership check and preserved fields came from this snapshot.
+                "expected_db_version": target.db_version,
+            }
+        )
     await _invalidate_target_bindings(target)
 
     # Validate project exists if specified

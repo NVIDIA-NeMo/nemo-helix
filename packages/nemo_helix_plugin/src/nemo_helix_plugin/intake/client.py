@@ -18,6 +18,7 @@ from nemo_helix_plugin.intake.types import (
     ListAnnotationsQueryParams,
     ListSpanGroupsQueryParams,
     ListSpansQueryParams,
+    RetrieveSpanQueryParams,
     Span,
     SpanGroup,
     SpanGroupsPage,
@@ -42,6 +43,7 @@ class _IntakeMethods:
     update_experiment = method(endpoints.update_experiment)
     create_evaluation = method(endpoints.create_evaluation)
     create_evaluator_result = method(endpoints.create_evaluator_result)
+    compare_evaluations = method(endpoints.compare_evaluations)
     list_evaluations = method(endpoints.list_evaluations)
     get_evaluation = method(endpoints.get_evaluation)
     update_evaluation = method(endpoints.update_evaluation)
@@ -171,8 +173,13 @@ class _SpansCompat:
             query_params=_list_spans_params(page=page, page_size=page_size, sort=sort, filter=filter, mode=mode),
         )
 
-    def retrieve(self, span_id: str, *, workspace: str | None = None) -> Span:
-        return self._client.get_span(span_id=span_id, workspace=workspace).data()
+    def retrieve(self, span_id: str, *, workspace: str | None = None, session_id: str | None = None) -> Span:
+        query_params: RetrieveSpanQueryParams | None = {"session_id": session_id} if session_id is not None else None
+        return self._client.get_span(
+            span_id=span_id,
+            workspace=workspace,
+            query_params=query_params,
+        ).data()
 
 
 class _AsyncSpansCompat:
@@ -202,8 +209,15 @@ class _AsyncSpansCompat:
             query_params=_list_spans_params(page=page, page_size=page_size, sort=sort, filter=filter, mode=mode),
         )
 
-    async def retrieve(self, span_id: str, *, workspace: str | None = None) -> Span:
-        return (await self._client.get_span(span_id=span_id, workspace=workspace)).data()
+    async def retrieve(self, span_id: str, *, workspace: str | None = None, session_id: str | None = None) -> Span:
+        query_params: RetrieveSpanQueryParams | None = {"session_id": session_id} if session_id is not None else None
+        return (
+            await self._client.get_span(
+                span_id=span_id,
+                workspace=workspace,
+                query_params=query_params,
+            )
+        ).data()
 
 
 class _SpanGroupsCompat:

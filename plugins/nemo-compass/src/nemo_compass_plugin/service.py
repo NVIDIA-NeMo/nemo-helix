@@ -8,11 +8,12 @@ Discovered by the platform via the ``nemo.services`` entry-point.
 """
 
 import logging
+import re
 from typing import ClassVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from nemo_compass_plugin._perms import AnalysisConfigPerms, AnalysisRunStatusPerms, InsightPerms
-from nemo_compass_plugin.analysis_runs import router as analysis_runs_router
+from nemo_compass_plugin.analyst import CompassAnalyst
 from nemo_compass_plugin.authz import scope
 from nemo_compass_plugin.entities import (
     AnalysisConfig,
@@ -31,8 +32,18 @@ from nemo_compass_plugin.schema import (
     UpdateAnalysisRunStatusRequest,
     UpdateInsightRequest,
 )
+from nemo_helix_plugin.agents.client import AsyncAgentsClient
+from nemo_helix_plugin.agents.types import PluginManagedAgentSpec, RegisterAgentRequest
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import (
+    ConflictError,
+    NemoHTTPError,
+    NemoResponseValidationError,
+    NemoTransportError,
+)
+from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import (
     EntityValidationError as NemoEntityValidationError,
 )
@@ -42,6 +53,9 @@ from nemo_helix_plugin.entity_client import (
     NemoEntityNotFoundError,
     get_entity_client,
 )
+from nemo_helix_plugin.entity_naming import NAME_PATTERN
+from nemo_helix_plugin.intake.client import AsyncIntakeClient
+from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import PaginationData
 from nemo_helix_plugin.service import NemoService, RouterSpec
 from nhx.intake.entities.experiments import ExperimentGroup
@@ -89,12 +103,6 @@ class CompassService(NemoService):
                 description="Machine-written state for periodic insights analysis.",
                 prefix="/v2/workspaces/{workspace}",
             ),
-            RouterSpec(
-                analysis_runs_router,
-                tag="Compass Analysis Runs",
-                description="Submit Compass analysis runs backed by generic execute-agent jobs.",
-                prefix="/v2/workspaces/{workspace}",
-            ),
         ]
 
 
@@ -103,6 +111,61 @@ class CompassService(NemoService):
 # A principal-only rule would deny those calls whenever authz is enforced.
 # Delete stays principal-only: the job never removes an Insight.
 _COMPASS_CALLERS = [CallerKind.PRINCIPAL, CallerKind.SERVICE_PRINCIPAL]
+
+
+async def _apply_resolution(
+    client: AsyncNemoClient, insight: Insight, body: CreateInsightRequest | UpdateInsightRequest
+) -> None:
+    status = body.status or insight.status
+    if status != InsightStatus.RESOLVED:
+        if body.resolved_by_evaluation is not None or body.resolution_note is not None:
+            raise HTTPException(status_code=422, detail="Resolution metadata requires resolved status.")
+        insight.resolved_by_evaluation = insight.resolved_by_evaluation_id = insight.resolution_note = None
+        return
+
+    if "resolved_by_evaluation" in body.model_fields_set:
+        name = body.resolved_by_evaluation
+        evaluation_id = None
+        if name is not None:
+            if not re.fullmatch(NAME_PATTERN, name):
+                raise HTTPException(status_code=422, detail="Expected a workspace-local evaluation name.")
+            # Use the request-scoped client: the caller must be allowed to read this evaluation.
+            try:
+                evaluation = (
+                    await AsyncIntakeClient.from_client(client).get_evaluation(workspace=insight.workspace, name=name)
+                ).data()
+            except NemoHTTPError as exc:
+                if exc.status_code == 403:
+                    raise HTTPException(status_code=403, detail="You cannot read the resolving evaluation.") from exc
+                if exc.status_code == 404:
+                    raise HTTPException(
+                        status_code=404, detail="Resolving evaluation not found in this workspace."
+                    ) from exc
+                logger.warning(
+                    "Intake returned HTTP %s reading resolution evidence in workspace '%s'",
+                    exc.status_code,
+                    sanitize_for_log(insight.workspace),
+                )
+                raise HTTPException(status_code=502, detail="Intake could not read the resolving evaluation.") from exc
+            except NemoTransportError as exc:
+                logger.warning(
+                    "Intake request for resolution evidence failed in workspace '%s'",
+                    sanitize_for_log(insight.workspace),
+                )
+                raise HTTPException(status_code=503, detail="Intake is unavailable.") from exc
+            except NemoResponseValidationError as exc:
+                logger.warning(
+                    "Intake returned invalid resolution evidence in workspace '%s'",
+                    sanitize_for_log(insight.workspace),
+                )
+                raise HTTPException(status_code=502, detail="Intake returned an invalid evaluation response.") from exc
+            if evaluation.workspace != insight.workspace or evaluation.name != name:
+                raise HTTPException(status_code=404, detail="Resolving evaluation not found in this workspace.")
+            evaluation_id = evaluation.id
+        insight.resolved_by_evaluation = name
+        insight.resolved_by_evaluation_id = evaluation_id
+    if "resolution_note" in body.model_fields_set:
+        insight.resolution_note = body.resolution_note
 
 
 def _build_insights_router() -> APIRouter:
@@ -119,11 +182,13 @@ def _build_insights_router() -> APIRouter:
     async def create_insight(
         workspace: str,
         body: CreateInsightRequest,
+        client: AsyncNemoClient = Depends(get_nemo_client),
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
     ) -> Insight:
         """Create a new Insight. The store auto-generates the slug name."""
         insight = Insight(
             workspace=workspace,
+            compass_id=body.compass_id,
             title=body.title,
             agent=body.agent,
             description=body.description,
@@ -133,6 +198,7 @@ def _build_insights_router() -> APIRouter:
             severity=body.severity,
             confidence=body.confidence,
         )
+        await _apply_resolution(client, insight, body)
         try:
             saved = await entity_client.create(insight)
         except NemoEntityValidationError as exc:
@@ -245,11 +311,13 @@ def _build_insights_router() -> APIRouter:
         workspace: str,
         insight_id: str,
         body: UpdateInsightRequest,
+        client: AsyncNemoClient = Depends(get_nemo_client),
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
     ) -> Insight:
         """Partially update an Insight by id. Omitted fields are unchanged."""
         insight = await _get_insight(entity_client, workspace=workspace, insight_id=insight_id)
 
+        await _apply_resolution(client, insight, body)
         if body.title is not None:
             insight.title = body.title
         if body.agent is not None:
@@ -398,6 +466,37 @@ async def _get_or_create_analysis_run_status(
         return await entity_client.get(AnalysisRunStatus, name=agent, workspace=workspace)
 
 
+async def _ensure_compass_agent(client: AsyncNemoClient, *, workspace: str) -> None:
+    """Create the workspace's Compass agent, as the caller, unless it has one.
+
+    Saving an analysis config is how a workspace starts using Compass, so the
+    CLI and Studio share this one path to the agent its runs need. Best effort:
+    a caller who may configure analysis but not create agents still gets the
+    config saved, and the scheduler reports the missing agent on the config's
+    run status.
+    """
+    try:
+        if await CompassAnalyst.find_agent(workspace=workspace, client=client) is not None:
+            return
+        await AsyncAgentsClient.from_client(client).register_agent(
+            workspace=workspace,
+            body=RegisterAgentRequest(
+                name=CompassAnalyst.default_name,
+                plugin_managed_agent=PluginManagedAgentSpec(type=CompassAnalyst.type_id),
+            ),
+        )
+    except ConflictError:
+        # Created concurrently, or the name is taken by another agent; in the
+        # latter case the scheduler reports the missing Compass agent.
+        logger.info("Compass agent not created in workspace '%s': conflict", sanitize_for_log(workspace))
+    except (NemoHTTPError, NemoTransportError) as exc:
+        logger.warning(
+            "Could not create the Compass agent in workspace '%s': %s",
+            sanitize_for_log(workspace),
+            sanitize_for_log(exc),
+        )
+
+
 def _build_analysis_configs_router() -> APIRouter:
     router = APIRouter()
 
@@ -413,8 +512,15 @@ def _build_analysis_configs_router() -> APIRouter:
         agent: str,
         body: EnableAnalysisConfigRequest,
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
+        client: AsyncNemoClient = Depends(get_nemo_client),
     ) -> AnalysisConfig:
-        """Enable periodic insights analysis for one agent."""
+        """Enable periodic insights analysis for one agent.
+
+        Also creates the workspace's Compass agent (`compass.analyst`) if it has none.
+        That is best effort: if the caller may not create agents, the config is still
+        saved, and the scheduler reports the missing agent on the analysis status.
+        """
+        await _ensure_compass_agent(client, workspace=workspace)
         config, created = await _get_or_create_analysis_config(
             entity_client,
             workspace=workspace,
@@ -534,8 +640,14 @@ def _build_analysis_configs_router() -> APIRouter:
         agent: str,
         body: UpdateAnalysisConfigRequest,
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
+        client: AsyncNemoClient = Depends(get_nemo_client),
     ) -> AnalysisConfig:
-        """Partially update periodic analysis state for one agent."""
+        """Partially update periodic analysis state for one agent.
+
+        Also creates the workspace's Compass agent (`compass.analyst`) if it has none.
+        That is best effort: if the caller may not create agents, the config is still
+        saved, and the scheduler reports the missing agent on the analysis status.
+        """
         try:
             config = await entity_client.get(AnalysisConfig, name=agent, workspace=workspace)
         except NemoEntityNotFoundError as exc:
@@ -546,6 +658,7 @@ def _build_analysis_configs_router() -> APIRouter:
 
         for field, value in body.model_dump(exclude_unset=True).items():
             setattr(config, field, value)
+        await _ensure_compass_agent(client, workspace=workspace)
 
         try:
             return await entity_client.update(config)

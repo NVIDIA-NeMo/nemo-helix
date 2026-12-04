@@ -9,7 +9,7 @@ Two images for the **nhx-automodel** customization backend, plus the shared **`n
 
 | Image | Dockerfile | Role |
 |-------|------------|------|
-| `nhx-automodel-base` | `docker/automodel/Dockerfile.nhx-automodel-base` | PyTorch 26.07 + Automodel + `mamba-ssm` / `causal-conv1d` / `magi-attention` wheels |
+| `nhx-automodel-base` | `docker/automodel/Dockerfile.nhx-automodel-base` | PyTorch 26.09 + Automodel v0.7.0 + cu13.4 `mamba-ssm` / `causal-conv1d` / `magi-attention` wheels |
 | `nhx-customizer-tasks` | `docker/Dockerfile.nhx-customizer-tasks` | Shared CPU tasks (`file_io`, `model_entity`, `model_spec`, LoRA sidecar) |
 | `nhx-automodel-training` | `docker/automodel/Dockerfile.nhx-automodel-training` | Training (`nhx.automodel.tasks.training`) and retrieval mining (`nhx.automodel.tasks.retrieval_mine`) |
 
@@ -82,13 +82,13 @@ Override registry: `export WHEELS_REGISTRY=...` and `export IMAGE_REGISTRY=...` 
 
 ## Tasks / training runtime (platform glue)
 
-**Base (`nhx-automodel-base`):** NGC PyTorch 26.07, Automodel `uv sync --locked`, pinned `transformers`/`torch`.
+**Base (`nhx-automodel-base`):** NGC PyTorch 26.09, Automodel v0.7.0 `uv sync --locked`, pinned `transformers`/`torch`.
 
-**Media dependencies:** The base syncs only the Automodel extras text training needs (`extra`, `delta-databricks`). Since r0.6.0, Automodel keeps `opencv-python-headless` and FFmpeg-bearing wheels (`av`, `imageio-ffmpeg`, `decord`) in the opt-in `vlm-media` / `diffusion-media` extras, so they are not installed. Earlier releases needed a local cherry-pick (`3d98f6e3.diff`) to get the same result.
+**Media dependencies:** The base syncs only the Automodel extras training needs (`extra`, `delta-databricks`, `vlm`, and `tracking` for W&B and MLflow, which are optional extras since v0.7.0). Since r0.6.0, Automodel keeps `opencv-python-headless` and FFmpeg-bearing wheels (`av`, `imageio-ffmpeg`, `decord`) in the opt-in `vlm-media` / `diffusion-media` extras, so they are not installed. Earlier releases needed a local cherry-pick (`3d98f6e3.diff`) to get the same result.
 
 **Customizer tasks image (`nhx-customizer-tasks`):** `uv sync --package nhx-customization-common --package nhx-models --no-dev --inexact` from the customizer workspace slice (`docker/customizer/`). Hosts shared CPU steps (`file_io`, `model_entity`, `model_spec`, LoRA sidecar) for all customization backends.
 
-**Training image (`nhx-automodel-training`):** GPU training (`nhx.automodel.tasks.training`) and retrieval mining (`nhx.automodel.tasks.retrieval_mine`). NeMo Helix glue is installed with `uv pip install --overrides /app/docker/automodel/no_override_requirements.txt -e "/app/services/automodel[training]"` (alongside its platform dependencies), then `uv pip install --no-deps -e /opt/Automodel` re-pins `nemo_automodel` from the base clone (not PyPI). `uv sync` is not used here: it upgrades `transformers` and breaks `PreTrainedModel`.
+**Training image (`nhx-automodel-training`):** GPU training (`nhx.automodel.tasks.training`), LoRA merging (`nhx.automodel.tasks.merge_adapter`), and retrieval mining (`nhx.automodel.tasks.retrieval_mine`). NeMo Helix glue is installed with `uv pip install --overrides /app/docker/automodel/no_override_requirements.txt -e "/app/services/automodel[training]"` (alongside its platform dependencies), then `uv pip install --no-deps -e /opt/Automodel` re-pins `nemo_automodel` from the base clone (not PyPI). `uv sync` is not used here: it upgrades `transformers` and breaks `PreTrainedModel`.
 
 **Retrieval mining:** Data Designer's `retrieval-prepare` stages the encoder into shared job storage with `nhx-customizer-tasks`, then the training image loads it with `HF_HUB_OFFLINE=1`. All retrieval steps share one container-backed profile (`data_designer.job_executor_profile`, or `--profile`).
 

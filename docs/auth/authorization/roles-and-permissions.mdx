@@ -46,6 +46,13 @@ NeMo Helix provides human-facing roles for interactive users and a separate work
 - Does not include Viewer, Editor, or Admin permissions
 - Should be granted alongside the minimum human-facing role the workload needs, such as Viewer when the workload only reads workspace resources
 
+**TaskImageBuildRunner** - For Kubernetes service accounts running task-image-build jobs.
+
+- Requires an explicit role binding for the actor in the build's workspace; it is not granted automatically.
+- Allows verified task-image-build jobs to read task inputs and report progress on their own build record.
+- The creator must also have `evaluator.tasks.read` and `evaluator.tasks.image-builds.create` in that workspace.
+- Does not grant generic entity access or permission to change the build's task, revision, job, or project.
+
 ## Service Entity Storage
 
 `ServiceEntityStore` grants direct service principals `entities.create`,
@@ -134,6 +141,8 @@ Workspace creation is controlled by the `WorkspaceCreator` role in the `system` 
 <Note>
 
 JobRunner can upload logs from workload containers but does not grant job creation, job management, or workspace read access by itself.
+
+Docker jobs using workload token exchange have a unique actor identity and the verified actor group `nhx:docker:jobs:<workspace>`. Grant that group JobRunner in the matching workspace to enable log uploads. This group is asserted only after validating a live Docker job delegation; it receives no automatic role grants. Granting JobRunner to the submitting user or IdP group alone does not authorize the job actor. Deployment delegations do not receive this job group.
 
 </Note>
 

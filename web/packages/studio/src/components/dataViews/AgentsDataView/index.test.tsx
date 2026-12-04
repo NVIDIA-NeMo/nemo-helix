@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ENTITY_EMPTY_STATES } from '@nemo/common/src/components/EntityEmptyState/registry';
+import { AGENT_SOURCE_LABEL_KEY, AgentSource } from '@studio/api/agents/agentSource';
 import { AgentsTable } from '@studio/components/dataViews/AgentsDataView';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
@@ -51,6 +52,7 @@ describe('CombinedAgentsTable', () => {
       expect(screen.getByRole('columnheader', { name: 'Model' })).toBeInTheDocument();
       expect(screen.getByRole('columnheader', { name: 'Deployments' })).toBeInTheDocument();
       expect(screen.getByRole('columnheader', { name: 'Created' })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: 'Type' })).toBeInTheDocument();
     });
 
     it('renders the agent model name from config.llms', async () => {
@@ -117,6 +119,61 @@ describe('CombinedAgentsTable', () => {
         })
       ).toBeInTheDocument();
       expect(screen.getByText(ENTITY_EMPTY_STATES.agents.subheading)).toBeInTheDocument();
+    });
+  });
+
+  describe('type column', () => {
+    const agent = (name: string, fields: Record<string, unknown>) => ({
+      name,
+      workspace: WORKSPACE,
+      config: { workflow: { _type: 'react_agent' } },
+      created_at: '2026-04-01T00:00:00Z',
+      ...fields,
+    });
+
+    const mockAgents = (agents: Record<string, unknown>[]) => {
+      server.use(
+        http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/agents`, () =>
+          HttpResponse.json({
+            data: agents,
+            pagination: {
+              page: 1,
+              page_size: 50,
+              current_page_size: agents.length,
+              total_pages: 1,
+              total_results: agents.length,
+            },
+          })
+        )
+      );
+    };
+
+    const typeCellOf = (name: string): HTMLElement => {
+      const row = screen.getByRole('row', { name: new RegExp(`\\b${name}\\b`) });
+      const headers = screen.getAllByRole('columnheader');
+      const typeIndex = headers.findIndex((header) => header.textContent === 'Type');
+      if (typeIndex === -1) {
+        throw new Error(`No Type cell for ${name}`);
+      }
+      return within(row).getAllByRole('cell')[typeIndex] as HTMLElement;
+    };
+
+    it('shows how each agent was registered, guessing for agents without a source label', async () => {
+      mockAgents([
+        agent('uploaded', { labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.Upload } }),
+        agent('from-github', { labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub } }),
+        agent('traced', { config: {} }),
+        agent('compass', { plugin_managed_agent: { type: 'compass.analyst' } }),
+        agent('from-cli', {}),
+      ]);
+      renderTable();
+      await screen.findByText('uploaded');
+
+      expect(typeCellOf('uploaded')).toHaveTextContent('Code upload');
+      expect(typeCellOf('from-github')).toHaveTextContent('GitHub');
+      expect(typeCellOf('traced')).toHaveTextContent('Traces');
+      expect(typeCellOf('compass')).toHaveTextContent('Plugin-managed');
+      expect(typeCellOf('from-cli')).toHaveTextContent('-');
     });
   });
 
@@ -408,9 +465,11 @@ describe('CombinedAgentsTable', () => {
       const deleteItems = await screen.findAllByRole('menuitem', { name: 'Delete' });
       await user.click(deleteItems[0]);
 
-      expect(await screen.findByText('Delete Agent')).toBeInTheDocument();
       expect(
-        screen.getByText('Are you sure you want to delete this agent and all its deployments?')
+        await screen.findByRole('heading', { name: /^Delete agent 'react-agent2?'\?$/ })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("The agent and all of its deployments are deleted and can't be restored.")
       ).toBeInTheDocument();
     });
 
@@ -476,7 +535,7 @@ describe('CombinedAgentsTable', () => {
       await user.click(deleteItems[0]);
 
       const confirmDialog = await screen.findByRole('dialog');
-      await user.click(within(confirmDialog).getByRole('button', { name: 'Delete' }));
+      await user.click(within(confirmDialog).getByRole('button', { name: 'Delete Agent' }));
 
       // Deployment is deleted before the agent.
       await waitFor(() => expect(order).toContain('agent:react-agent'));
@@ -556,7 +615,7 @@ describe('CombinedAgentsTable', () => {
       await user.click(screen.getAllByRole('button', { name: /actions/i })[0]);
       await user.click((await screen.findAllByRole('menuitem', { name: 'Delete' }))[0]);
       const dialog = await screen.findByRole('dialog');
-      await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Delete Agent' }));
 
       await waitFor(() => expect(order).toContain('agent:react-agent'));
       // Only the target agent's deployment (from page 2) is deleted, before the agent.
@@ -616,7 +675,7 @@ describe('CombinedAgentsTable', () => {
       await user.click(screen.getAllByRole('button', { name: /actions/i })[0]);
       await user.click((await screen.findAllByRole('menuitem', { name: 'Delete' }))[0]);
       const dialog = await screen.findByRole('dialog');
-      await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Delete Agent' }));
 
       expect(await screen.findByTestId('mock-toast-error')).toBeInTheDocument();
       expect(agentDeleteCalled).toBe(false);
@@ -700,8 +759,8 @@ describe('CombinedAgentsTable', () => {
       // The selection bar's Delete button opens the confirmation.
       await user.click(await screen.findByRole('button', { name: 'Delete selected agents' }));
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('Delete 2 Agents')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      expect(within(dialog).getByRole('heading', { name: 'Delete 2 agents?' })).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Delete 2 Agents' }));
 
       await waitFor(() =>
         expect([...deletedAgents].sort()).toEqual(['react-agent', 'react-agent2'])
@@ -773,7 +832,7 @@ describe('CombinedAgentsTable', () => {
 
       await user.click(await screen.findByRole('button', { name: 'Delete selected agents' }));
       const dialog = await screen.findByRole('dialog');
-      await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Delete 2 Agents' }));
 
       // The succeeded agent is still deleted; the failure is surfaced as a summary toast.
       await waitFor(() => expect(deletedAgents).toEqual(['react-agent']));

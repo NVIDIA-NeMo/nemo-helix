@@ -365,6 +365,7 @@ def _insight_to_record(insight: Insight, *, workspace: str) -> dict:
     """
     return {
         "id": insight.id,
+        "compass_id": insight.compass_id,
         "workspace": workspace,
         "name": insight.name,
         "title": insight.title,

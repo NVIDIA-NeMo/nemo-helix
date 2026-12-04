@@ -9,6 +9,7 @@ the agents service routes, so no live platform or agent-hardener install is need
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,10 +29,12 @@ from nemo_agent_hardener_plugin.agent_resolver import (
     detect_custom_components,
     gateway_backend,
     inject_gateway_url,
+    inspect_agent,
     materialize_agent_package,
     parse_agent_ref,
     parse_backends,
     parse_secret_specs,
+    require_fabric_agent,
     require_guardable_harness,
     resolve_agent_to_manifest,
     sandbox_reachable,
@@ -298,6 +301,27 @@ def test_resolve_missing_agent_raises(tmp_path):
         )
 
 
+@pytest.mark.parametrize("entry", ["resolve", "inspect"])
+def test_a_legacy_nat_agent_is_rejected_before_anything_is_built(tmp_path, entry):
+    """A NAT workflow registers and would resolve, then fail Fabric's AgentConfig when the victim starts."""
+    nat = {"config": {"workflow": {"_type": "react_agent"}, "llms": {}}, "config_format": "nat-workflow-v1"}
+    client = _client(nat)
+    with pytest.raises(AgentResolutionError, match="'nat-workflow-v1'.*--project-dir"):
+        if entry == "resolve":
+            resolve_agent_to_manifest(
+                "calc", client=client, base_url="http://h:8080", default_workspace="default", manifest_dir=tmp_path
+            )
+        else:
+            inspect_agent("calc", client=client, default_workspace="default")
+    assert not (tmp_path / ".agent-hardener-agents").exists()
+
+
+def test_an_agent_reporting_no_config_format_is_the_legacy_default() -> None:
+    with pytest.raises(AgentResolutionError, match="'nat-workflow-v1'"):
+        require_fabric_agent({"config": {"name": "x"}}, "ws/x")
+    require_fabric_agent(_agent(), "ws/x")  # the Fabric spec passes
+
+
 # --------------------------------------------------------------------------- platform telemetry
 
 
@@ -401,6 +425,13 @@ def test_the_manifest_carries_the_harness() -> None:
     assert manifest["agent"]["env"] == {"EXAMPLE": "value"}
 
 
+def test_the_manifest_reads_traces_from_relay() -> None:
+    """The guardrails defender writes each rail from the attack's execution trace, which Relay records."""
+    manifest = build_manifest_dict(agent_name="a", project_dir=".", port=8000, secrets=[])
+
+    assert manifest["traces"] == {"provider": "relay"}
+
+
 @pytest.mark.parametrize("install_dir", ["/custom/python", None, "$PYTHON_ROOT"])
 def test_registered_hermes_uses_image_paths_and_agent_overrides(tmp_path, monkeypatch, install_dir):
     dockerfile = (
@@ -469,6 +500,66 @@ def test_network_mcp_servers_and_model_endpoints_are_allow_listed() -> None:
         "inference-api.nvidia.com:443",
         "ledger-tools.internal:443",
     ]
+
+
+def test_harness_model_discovery_retains_custom_credentials() -> None:
+    """The Hermes model lives under its harness, not the shared models table."""
+    config = {
+        "harnesses": {
+            "hermes": {
+                "model": {
+                    "base_url": "https://inference-api.nvidia.com/v1",
+                    "api_key_env": "CUSTOM_MODEL_KEY",
+                    "api_key": "dummy-inline-value",
+                }
+            }
+        }
+    }
+    original = deepcopy(config)
+
+    assert derive_egress(config) == ["inference-api.nvidia.com:443"]
+    assert derive_secret_names(config) == ["CUSTOM_MODEL_KEY"]
+    assert config == original
+
+
+def test_model_and_mcp_discovery_deduplicates_and_ignores_non_mapping_models() -> None:
+    model = {"base_url": "https://model.example/v1", "api_key_env": "MODEL_KEY"}
+    config = {
+        "models": {"shared": model, "invalid": None},
+        "harnesses": {
+            "hermes": {"model": model},
+            "reference": {"model": "shared"},
+            "invalid": None,
+        },
+        "mcp": {
+            "servers": {
+                "remote": {
+                    "transport": "streamable-http",
+                    "url": "https://mcp.example/mcp",
+                    "env": {"TOKEN": "${MCP_KEY}", "INLINE": "dummy-inline-value"},
+                },
+                "local": {"transport": "stdio", "url": "/usr/bin/python"},
+            }
+        },
+    }
+
+    assert derive_egress(config) == ["mcp.example:443", "model.example:443"]
+    assert derive_secret_names(config, ["MODEL_KEY", "EXTRA_KEY"]) == ["EXTRA_KEY", "MCP_KEY", "MODEL_KEY"]
+
+
+@pytest.mark.parametrize("location", ["shared", "harness"])
+@pytest.mark.parametrize("base_url", [None, "https://explicit.example/v1"])
+def test_legacy_model_endpoint_matches_packaged_config(location: str, base_url: str | None) -> None:
+    """Fabric promotes settings.base_url only when base_url is absent or None."""
+    model = {"base_url": base_url, "settings": {"base_url": "http://legacy.example:8080/v1"}}
+    config = {"models": {"default": model}} if location == "shared" else {"harnesses": {"hermes": {"model": model}}}
+    original = deepcopy(config)
+    packaged = inject_gateway_url(config, "default", "https://platform.example")
+    expected = ["explicit.example:443"] if base_url is not None else ["legacy.example:8080"]
+
+    assert derive_egress(config) == expected
+    assert derive_egress(config) == derive_egress(packaged)
+    assert config == original
 
 
 def test_a_stdio_server_contributes_no_egress() -> None:

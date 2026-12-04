@@ -17,6 +17,8 @@ The deep spec types live in sibling modules:
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Any, NotRequired, Optional, Self, TypedDict
@@ -245,6 +247,23 @@ class JobDryRunCheck(BaseModel):
     message: str = Field(description="What the check found; on failure, what to fix.")
 
 
+@dataclass(frozen=True)
+class StoredJobSpec:
+    """The spec a new job stores in place of its canonical spec (see ``NemoJob.store_spec``).
+
+    Attributes:
+        spec: The spec the job record stores, an instance of the job's stored spec schema. When storing wrote
+            something outside the record, ``spec`` should bind it with a digest that the job's reader checks
+            before using it, as agent-evaluate's ``frozen_tasks.digest`` does.
+        discard: Undoes what storing the spec wrote outside the record. The job route calls it when the Jobs
+            service refuses the job with a 4xx, or when the create's connection never opened, so no job will own
+            those writes. A 5xx or a lost reply leaves the job's existence unknown, so the route doesn't call it.
+    """
+
+    spec: BaseModel
+    discard: Callable[[], Awaitable[None]] | None = None
+
+
 class JobDryRunFailureDetail(BaseModel):
     """What a dry run whose checks fail returns in ``detail``."""
 
@@ -270,7 +289,7 @@ class HelixJobResponse(BaseModel):
     """Response model for a platform job."""
 
     id: str
-    attempt_id: str
+    attempt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     name: str
     workspace: str = Field(..., description="Workspace identifier")
     project: Optional[str] = Field(default=None, description="Project URN")
@@ -282,7 +301,7 @@ class HelixJobResponse(BaseModel):
         default_factory=JobControl,
         description="Mutable job behavior. This is not part of the execution spec.",
     )
-    fileset: str = Field(..., description="Fileset ID for storing job artifacts")
+    fileset: str = Field(..., description="Fileset name for storing job artifacts")
     output_location: Optional[str] = Field(
         default=None, description="Caller-supplied artifact fileset; None when the fileset was auto-created"
     )
@@ -549,3 +568,45 @@ class JobLogsQueryParams(TypedDict, total=False):
     step_id: NotRequired[str]
     task_id: NotRequired[str]
     tail: NotRequired[int]
+
+
+class ListUserConcurrencyLimitsQueryParams(TypedDict, total=False):
+    page: NotRequired[int]
+    page_size: NotRequired[int]
+
+
+class CreateUserConcurrencyLimitRequest(BaseModel):
+    """Grant a user a non-default concurrency limit."""
+
+    user_id: str = Field(
+        ...,
+        min_length=1,
+        description=(
+            "Identity of the user this limit applies to. Must match the submitting user's identity exactly "
+            "(including case). Cannot contain '/' or leading/trailing whitespace."
+        ),
+    )
+    max_concurrent_jobs: int = Field(..., ge=1, description="Maximum active jobs this user may have at once")
+
+    @field_validator("user_id")
+    @classmethod
+    def _user_id_is_path_safe(cls, value: str) -> str:
+        # The id is a single URL path segment on the item routes, and authz matches one segment per placeholder.
+        if "/" in value or value != value.strip():
+            raise ValueError("user_id cannot contain '/' or leading/trailing whitespace")
+        return value
+
+
+class UpdateUserConcurrencyLimitRequest(BaseModel):
+    """Change a user's concurrency limit."""
+
+    max_concurrent_jobs: int = Field(..., ge=1, description="Maximum active jobs this user may have at once")
+
+
+class UserConcurrencyLimitResponse(BaseModel):
+    """A user's concurrency limit override."""
+
+    user_id: str
+    max_concurrent_jobs: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None

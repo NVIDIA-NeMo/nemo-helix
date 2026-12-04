@@ -1,6 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import {
+  MODEL_CAPABILITY_OPTIONS,
+  MODEL_INPUT_MODALITY_OPTIONS,
+  MODEL_SIZE_OPTIONS,
+  type ModelFilterValues,
+} from '@nemo/common/src/api/models/modelFilters';
 import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/useModels';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type {
@@ -155,6 +161,36 @@ export const WithModelTypeToggle: Story = {
   render: WithModelTypeToggleRender,
 };
 
+const WithFiltersRender = (args: ModelSelectProps) => {
+  const [value, setValue] = useState<ModelSelection | null>(null);
+  const [filters, setFilters] = useState<ModelFilterValues>({});
+
+  return (
+    <ModelSelect
+      {...args}
+      value={value}
+      onValueChange={setValue}
+      groups={mockGroups}
+      modelFilters={{
+        values: filters,
+        onChange: setFilters,
+        providerOptions: mockGroups.map(({ workspace }) => ({
+          value: workspace,
+          label: `${workspace}-build`,
+        })),
+        capabilityOptions: MODEL_CAPABILITY_OPTIONS,
+        inputModalityOptions: MODEL_INPUT_MODALITY_OPTIONS,
+        sizeOptions: MODEL_SIZE_OPTIONS,
+        providersLoading: false,
+      }}
+    />
+  );
+};
+
+export const WithFilters: Story = {
+  render: WithFiltersRender,
+};
+
 const WithParamsRender = (args: ModelSelectProps) => {
   const [value, setValue] = useState<ModelSelection | null>(null);
   const [inferenceParams, setInferenceParams] = useState<Partial<InferenceParams>>({});
@@ -173,6 +209,54 @@ const WithParamsRender = (args: ModelSelectProps) => {
 
 export const WithParams: Story = {
   render: WithParamsRender,
+};
+
+/** A caller whose request only carries some params, with its own bounds (as Studio's chat does). */
+const WithParamSubsetRender = (args: ModelSelectProps) => {
+  const [value, setValue] = useState<ModelSelection | null>(null);
+  const [inferenceParams, setInferenceParams] = useState<Partial<InferenceParams>>({});
+  return (
+    <ModelSelect
+      {...args}
+      value={value}
+      onValueChange={setValue}
+      groups={mockGroups}
+      showParams
+      paramsFields={['temperature', 'max_tokens']}
+      paramsFieldMetadata={{
+        temperature: { min: 0, max: 2, step: 0.05, default: 0.7 },
+        max_tokens: { min: 32, max: 4096, step: 32, default: 512 },
+      }}
+      inferenceParams={inferenceParams}
+      onInferenceParamsChange={setInferenceParams}
+    />
+  );
+};
+
+export const WithParamSubset: Story = {
+  render: WithParamSubsetRender,
+};
+
+/** The model is pinned (e.g. a locked chat panel) but its params stay editable. */
+const LockedModelEditableParamsRender = (args: ModelSelectProps) => {
+  const [inferenceParams, setInferenceParams] = useState<Partial<InferenceParams>>({});
+  return (
+    <ModelSelect
+      {...args}
+      value={{ model: 'nvidia/llama-3.1-8b-instruct' }}
+      onValueChange={() => {}}
+      groups={mockGroups}
+      disabled
+      showParams
+      paramsDisabled={false}
+      inferenceParams={inferenceParams}
+      onInferenceParamsChange={setInferenceParams}
+    />
+  );
+};
+
+export const LockedModelEditableParams: Story = {
+  render: LockedModelEditableParamsRender,
 };
 
 const WithAllFeaturesRender = (args: ModelSelectProps) => {

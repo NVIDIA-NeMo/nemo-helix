@@ -8,12 +8,10 @@ import {
   useCreateAnnotation,
   useDeleteAnnotation,
 } from '@nemo/sdk/generated/platform/annotations';
-import {
-  AnnotationKind,
-  FeedbackAnnotationInputKind,
-  type FeedbackAnnotationInputValue,
-  NoteAnnotationInputKind,
-} from '@nemo/sdk/generated/platform/schema';
+import type { FeedbackAnnotationInputValue } from '@nemo/sdk/generated/platform/schema';
+import { AnnotationKind } from '@nemo/sdk/generated/platform/schema/AnnotationKind';
+import { FeedbackAnnotationInputKind } from '@nemo/sdk/generated/platform/schema/FeedbackAnnotationInputKind';
+import { NoteAnnotationInputKind } from '@nemo/sdk/generated/platform/schema/NoteAnnotationInputKind';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
 
@@ -66,7 +64,7 @@ export const useSpanAnnotationActions = (
         const existing = await listAnnotations(workspace, {
           page: 1,
           page_size: 100,
-          filter: { span_id: spanId, kind: AnnotationKind.feedback },
+          filter: { session_id: sessionId, span_id: spanId, kind: AnnotationKind.feedback },
         });
         await Promise.all(
           existing.data

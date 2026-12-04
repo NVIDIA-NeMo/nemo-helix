@@ -321,6 +321,37 @@ async def test_failed_and_non_finite_scores_publish_as_failed_rows() -> None:
     assert report.published_trials[0].evaluator_result_count == 3
 
 
+async def test_publishes_failed_outputs_from_retained_metric_declarations() -> None:
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
+    from nhx_evals_sdk.metrics.runner_rewards import GymRewardMetric
+
+    result = _result(
+        trials=[_trial("t-1")],
+        scores=[
+            _score("t-1", "judge", [], status=AgentEvalScoreStatus.FAILED),
+            _score("t-1", "gym_reward", [], status=AgentEvalScoreStatus.FAILED),
+        ],
+    )
+    result.tasks = [AgentEvalTask(id="task-1", intent="test", inputs={}, metrics=[GymRewardMetric()])]
+    intake = InMemoryIntakeService()
+    await publish_to_intake(
+        result,
+        client=intake.client(),
+        experiment_id="exp-1",
+        retained_output_names={
+            ("task-1", "judge"): ["accuracy", "relevance"],
+            ("other-task", "judge"): ["other"],
+            ("task-1", "gym_reward"): ["stale"],
+        },
+    )
+
+    assert {(row["name"], row["status"], row.get("value")) for row in intake.evaluator_result_requests} == {
+        ("judge.accuracy", "FAILED", None),
+        ("judge.relevance", "FAILED", None),
+        ("gym_reward.reward", "FAILED", None),
+    }
+
+
 async def test_one_trial_failure_does_not_block_others_and_is_reported() -> None:
     # Partial uploads are acceptable (intake has no rollback), so a single trial's failure must NOT
     # abort the others — every trial that can land should land, leaving less for an idempotent retry.
@@ -723,7 +754,7 @@ async def test_a_gym_rollout_whose_agent_never_ran_publishes_a_failed_root_span(
         + "\n",
         encoding="utf-8",
     )
-    trials = trials_from_rollouts(rollouts, tasks, index_map)
+    trials = trials_from_rollouts(rollouts, tasks, index_map, run_id="run-1")
     intake = InMemoryIntakeService()
 
     await publish_to_intake(_result(trials, []), client=intake.client(), experiment_id="exp-1", agent_name="a")
@@ -1623,3 +1654,35 @@ async def test_otlp_trial_total_tokens_preserves_missing_and_recorded_values(tok
         assert "gen_ai.usage.total_tokens" not in root
     else:
         assert root["gen_ai.usage.total_tokens"].int_value == tokens
+
+
+async def test_republishing_retained_otlp_preserves_ids_parents_and_links() -> None:
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+    child_id = "1112131415161718"
+    child = {
+        "traceId": _OTLP_TRACE_ID,
+        "spanId": child_id,
+        "parentSpanId": _OTLP_SPAN_ID,
+        "name": "model call",
+        "links": [{"traceId": _OTLP_TRACE_ID, "spanId": _OTLP_SPAN_ID}],
+    }
+    result = _result([_otlp_trial(extra_spans=[child])], [])
+    original = result.model_dump_json()
+    intake = InMemoryIntakeService()
+    client = intake.client()
+
+    for _ in range(2):
+        report = await publish_to_intake(result, client=client, experiment_id="exp-1", agent_name="a")
+        assert report.published_trials[0].span_id == _OTLP_SPAN_ID
+
+    for request in intake.otlp_requests:
+        sent = ExportTraceServiceRequest.FromString(request["body"])
+        root, published_child = sent.resource_spans[0].scope_spans[0].spans
+        assert root.trace_id.hex() == published_child.trace_id.hex() == _OTLP_TRACE_ID
+        assert root.span_id.hex() == published_child.parent_span_id.hex() == _OTLP_SPAN_ID
+        assert published_child.span_id.hex() == child_id
+        assert published_child.links[0].trace_id == root.trace_id
+        assert published_child.links[0].span_id == root.span_id
+    assert len(intake.otlp_requests) == 2
+    assert result.model_dump_json() == original

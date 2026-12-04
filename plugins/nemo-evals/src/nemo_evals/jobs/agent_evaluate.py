@@ -40,22 +40,22 @@ from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.harbor.resolution import map_with_limited_concurrency
 from nemo_evals.harbor.trial_credentials import TrialCredentialIssuer, gateway_job_scope
+from nemo_evals.harbor.trial_progress import TrialProgressReporter
 from nemo_evals.jobs.agent_compiler import (
     _compile_agent_eval_cpu_job,
     _secret_refs,
     compile_agent_eval_job,
 )
-from nemo_evals.jobs.agent_files_snapshot import (
-    discard_registered_agent_files,
-    discard_registered_agent_files_sync,
-)
+from nemo_evals.jobs.agent_files_snapshot import discard_registered_agent_files
 from nemo_evals.jobs.agent_spec import (
     AgentEvalInputSpec,
+    AgentEvalOutputSpec,
     AgentEvalSpec,
     AgentEvalTaskInput,
     AgentTarget,
     FabricRunnerTarget,
     FilesetTaskSource,
+    FrozenTasksRef,
     GymRunnerTarget,
     HarborRunnerTarget,
     ModelTarget,
@@ -66,9 +66,9 @@ from nemo_evals.jobs.agent_spec import (
     registered_agent_files_receipt,
     validate_task_collection,
 )
-from nemo_evals.jobs.attempt_tasks import load_attempt_tasks
+from nemo_evals.jobs.attempt_tasks import discard_frozen_tasks_file, freeze_tasks_in_file, load_attempt_tasks
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
-from nemo_evals.jobs.fileset_tasks import load_task_inputs, publish_snapshot
+from nemo_evals.jobs.fileset_tasks import authorize_snapshot_publish, load_task_inputs, publish_snapshot
 from nemo_evals.jobs.gateway_models import (
     TrialRoute,
     add_gateway_key_placeholder,
@@ -98,9 +98,12 @@ from nemo_evals.jobs.kinds.registry import KIND_ADAPTERS, get_adapter
 from nemo_evals.jobs.kinds.types import PrepareContext, SubmitContext, TaskKindAdapter
 from nemo_evals.jobs.metric_resolution import gateway_models_as_job
 from nemo_evals.jobs.publication import publish_agent_eval_result
+from nemo_evals.jobs.registered_agent_cleanup import discard_snapshot_sync
 from nemo_evals.jobs.registered_agent_resolution import (
     expand_mcp_secret_env,
+    has_pending_files_snapshot,
     resolve_registered_agent,
+    take_registered_agent_files_snapshot,
     upgrade_registered_agent_config,
 )
 from nemo_evals.jobs.result_persistence import persist_agent_eval_result
@@ -110,9 +113,11 @@ from nemo_evals.jobs.run_outcome import (
     agent_eval_outcome,
     report_run_outcome,
     report_status_details,
+    status_details_writer,
 )
 from nemo_evals.jobs.secret_env import JobEnvSecretSource, build_task_environment
 from nemo_evals.jobs.token_usage import capture_agent_evaluation_usage, capture_evaluator_request_logs
+from nemo_evals.jobs.trial_counter import GymTrialCounter, TrialCounter
 from nemo_evals.jobs.utils import async_client_from_sync_client, require_platform_client
 from nemo_evals.source_authorization import SourceReadAuthorizer
 from nemo_evals.task_refs import (
@@ -122,6 +127,7 @@ from nemo_evals.task_refs import (
     validate_execution_support,
     validate_scoring,
 )
+from nemo_evals.taskset_runs.plan_storage import PlanStoragePermissionDeniedError
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import (
@@ -136,6 +142,7 @@ from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.api_factory import (
     CPUExecutionProviderSpec,
+    DeferredWrite,
     DeferWrite,
     HelixJobSpec,
     SubprocessExecutionProviderSpec,
@@ -148,9 +155,12 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     VolcanoJobExecutionProfile,
 )
 from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
+from nemo_helix_plugin.jobs.types import StoredJobSpec
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+from nhx_evals_sdk.agent_eval.progress import TrialProgressListener
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.runtimes.fabric.runtime import FabricAgentRuntime
+from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborJobScope, HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget
@@ -259,6 +269,10 @@ class _AgentEvalJobBase(NemoJob):
     container: ClassVar[str] = "cpu-tasks"
     input_spec_schema: ClassVar[type[BaseModel] | None] = AgentEvalInputSpec
     spec_schema: ClassVar[type[BaseModel] | None] = AgentEvalSpec
+    #: What replies show: the job's settings, its task count and the file that holds its tasks, kept out of the
+    #: record (see :meth:`store_spec`). A job keeps the definition it was accepted with, so its spec can't be
+    #: replaced; a changed evaluation is a new job.
+    stored_spec_schema: ClassVar[type[BaseModel] | None] = AgentEvalOutputSpec
     job_collection_path: ClassVar[str | None] = "/agent-evaluate/jobs"
     adapters: ClassVar[Mapping[str, TaskKindAdapter]] = KIND_ADAPTERS
     #: Delete a registered agent's files snapshot after a successful run. A taskset run's task Jobs
@@ -283,8 +297,10 @@ class _AgentEvalJobBase(NemoJob):
         """Resolve each task's metric references into inline metrics for the canonical spec.
 
         ``authorize``, when set, checks each stored task, metric and model as the caller before it is read.
-        ``defer``, when set, receives a FileSet source's snapshot publication, which the job route runs only
-        once compilation has also passed; without it the snapshot is published here, after every check.
+        ``defer``, when set, receives the submission's writes: the registered agent's files snapshot, then a
+        FileSet source's snapshot publication. The job route runs them only once compilation has also passed,
+        and a dry run never does. Without it they run here, after every check. Either way, the caller's
+        permission for them is checked with every other check.
         """
         del is_local
         submit_spec = (
@@ -319,7 +335,16 @@ class _AgentEvalJobBase(NemoJob):
         loaded_tasks = await load_tasks(selection, ctx)
         resolved_tasks = await map_with_limited_concurrency(lambda task: snapshot_task(task, ctx), loaded_tasks)
         validate_task_collection(resolved_tasks)
-        target = await resolve_registered_agent(submit_spec.target, workspace=workspace, async_sdk=async_sdk)
+        # With ``defer``, the agent's files are only named here: the route snapshots them once compilation has
+        # passed too, and a dry run never does.
+        target = await resolve_registered_agent(
+            submit_spec.target,
+            workspace=workspace,
+            async_sdk=async_sdk,
+            authorize=authorize,
+            snapshot_files=defer is None,
+        )
+        writes: list[DeferredWrite] = []
         try:
             await check_gateway_model(target, async_sdk=async_sdk, authorize=authorize)
             await require_closed_book_route(target, async_sdk=async_sdk, authorize=authorize)
@@ -331,37 +356,92 @@ class _AgentEvalJobBase(NemoJob):
                 tasks=resolved_tasks, target=target, **submit_spec.model_dump(exclude={"tasks", "target"})
             )
             add_gateway_key_placeholder(build_task_environment(_secret_refs(spec)), spec.target)
-            if fileset_source is None or fileset_source.snapshot is None:
-                return spec
-            source = fileset_source
 
-            async def publish(canonical: BaseModel) -> BaseModel:
-                # Publishing is the submission's only write, so it runs after every check.
-                assert isinstance(canonical, AgentEvalSpec)
-                try:
-                    pinned = await publish_snapshot(
-                        source,
-                        file_inputs,
-                        canonical.tasks,
-                        source_sha256=source_sha256,
-                        workspace=workspace,
-                        async_client=require_platform_client(async_sdk, "publishing a FileSet task snapshot"),
-                        authorize=authorize,
-                    )
-                except Exception:
-                    await _discard_resolved_agent_files(canonical.target, async_sdk)
-                    raise
-                return canonical.model_copy(update={"tasks": pinned})
+            # Only a snapshot this resolution named: a stored legacy source also has files and no ID, but its
+            # snapshot exists. Submission refuses a target that carries files, so that's defense in depth.
+            if has_pending_files_snapshot(spec.target) and not has_pending_files_snapshot(submit_spec.target):
 
+                async def snapshot_agent_files(canonical: BaseModel) -> BaseModel:
+                    assert isinstance(canonical, AgentEvalSpec)
+                    taken = await take_registered_agent_files_snapshot(canonical.target, async_sdk=async_sdk)
+                    return canonical.model_copy(update={"target": taken})
+
+                writes.append(snapshot_agent_files)
+            if fileset_source is not None and fileset_source.snapshot is not None:
+                source = fileset_source
+                # Checked now, so a dry run, which defers the publish and never runs it, is refused as well.
+                await authorize_snapshot_publish(source, file_inputs, workspace=workspace, authorize=authorize)
+
+                async def publish(canonical: BaseModel) -> BaseModel:
+                    # Writes run after every check; this one runs last.
+                    assert isinstance(canonical, AgentEvalSpec)
+                    try:
+                        pinned = await publish_snapshot(
+                            source,
+                            file_inputs,
+                            canonical.tasks,
+                            source_sha256=source_sha256,
+                            workspace=workspace,
+                            async_client=require_platform_client(async_sdk, "publishing a FileSet task snapshot"),
+                        )
+                    except Exception:
+                        # The route undoes no earlier write, so this one deletes the agent's files snapshot.
+                        await _discard_resolved_agent_files(canonical.target, async_sdk)
+                        raise
+                    return canonical.model_copy(update={"tasks": pinned})
+
+                writes.append(publish)
             if defer is not None:
-                defer(publish)
+                for write in writes:
+                    defer(write)
                 return spec
         except Exception:
             # Resolution may have snapshotted the agent's files; a submission that fails after that owns no job
             # to clean the snapshot up, so it goes here.
             await _discard_resolved_agent_files(target, async_sdk)
             raise
-        return await publish(spec)
+        stored: BaseModel = spec
+        for write in writes:
+            stored = await write(stored)
+        return stored
+
+    @classmethod
+    async def store_spec(
+        cls,
+        spec: BaseModel,
+        *,
+        workspace: str,
+        job_name: str | None,
+        async_sdk: AsyncNemoClient,
+    ) -> StoredJobSpec:
+        """Keep the job's resolved tasks and trials in a file, so its record doesn't grow with them.
+
+        The job stores its settings, its task count and the file, ``tasks.json`` in a new fileset with a random name
+        (:func:`~nemo_evals.jobs.attempt_tasks.freeze_tasks_in_file`). Its replies show that file. The worker
+        deletes the fileset once the job succeeds; a job that fails or is cancelled keeps it.
+
+        The returned ``discard``, which the route calls when the job is refused, deletes that fileset and the
+        registered agent's files snapshot resolution took, since no job will own either.
+        """
+        assert isinstance(spec, AgentEvalSpec)
+        try:
+            stored = await freeze_tasks_in_file(spec, workspace=workspace, job_name=job_name, async_client=async_sdk)
+        except Exception as exc:
+            # As in ``compile``: a submission that fails here creates no job to own the agent's files snapshot.
+            await _discard_resolved_agent_files(spec.target, async_sdk)
+            if isinstance(exc, PlanStoragePermissionDeniedError):
+                raise PermissionError(str(exc)) from exc
+            raise
+        discard_tasks_file = stored.discard
+
+        async def discard() -> None:
+            try:
+                if discard_tasks_file is not None:
+                    await discard_tasks_file()
+            finally:
+                await _discard_resolved_agent_files(spec.target, async_sdk)
+
+        return StoredJobSpec(spec=stored.spec, discard=discard)
 
     @classmethod
     async def compile(
@@ -409,7 +489,7 @@ class _AgentEvalJobBase(NemoJob):
             if staged:
                 assert evaluator_config is not None
                 try:
-                    require_fileset_environment_sandboxed(canonical_spec.target, evaluator_config)
+                    require_fileset_environment_sandboxed(canonical_spec.target, evaluator_config, profile=profile)
                     require_fileset_sandbox_storage_identity(
                         canonical_spec.target,
                         evaluator_config,
@@ -522,7 +602,12 @@ class _AgentEvalJobBase(NemoJob):
         return None
 
     @staticmethod
-    def _build_evaluator(client: NemoClient | AsyncNemoClient, target: Target | None) -> AgentEvaluator:
+    def _build_evaluator(
+        client: NemoClient | AsyncNemoClient,
+        target: Target | None,
+        *,
+        progress: TrialProgressListener | None = None,
+    ) -> AgentEvaluator:
         """Construct the evaluator, forwarding the job's platform identity to online inference.
 
         Online generation against a *platform-routed* Model/Agent target must act as the job's
@@ -533,7 +618,8 @@ class _AgentEvalJobBase(NemoJob):
         third-party endpoint (or a runner with no HTTP endpoint) gets *no* identity headers, so the
         delegated identity — which includes the user's email and group PII — never leaves the platform.
         External providers authenticate via their own api key and don't need it anyway. Isolated so
-        tests can inject a fake inference seam.
+        tests can inject a fake inference seam. ``progress`` receives a model or agent target's trials as
+        they finish.
 
         ``client`` is the SDK handle injected into ``run`` — a typed platform client in a submitted
         job (built by ``get_task_nemo_client``, threading ``NHX_PRINCIPAL`` as on-behalf-of). A
@@ -552,7 +638,7 @@ class _AgentEvalJobBase(NemoJob):
                 for key, value in headers.items()
                 if key in _FORWARDED_IDENTITY_HEADERS and isinstance(value, str)
             }
-        return AgentEvaluator(default_headers=identity_headers or None)
+        return AgentEvaluator(default_headers=identity_headers or None, progress=progress)
 
     @staticmethod
     def _resolve_target(
@@ -563,6 +649,8 @@ class _AgentEvalJobBase(NemoJob):
         fabric_gateway_origin: str | None = None,
         trial_issuer: TrialCredentialIssuer | None = None,
         trial_progress: Callable[[HarborRuntimeConfig], HarborJobScope | None] | None = None,
+        gym_progress: RolloutProgress | None = None,
+        fabric_progress: TrialProgressListener | None = None,
     ) -> tuple[AgentEvalTarget | None, str | dict[str, Any] | None, RunConfigOnline | RunConfigOnlineModel | None]:
         """Resolve a target spec to ``(runtime target, prompt_template, params)`` for the SDK run config.
 
@@ -570,7 +658,9 @@ class _AgentEvalJobBase(NemoJob):
         shapes its own request, so it contributes neither a prompt template nor inference params.
         ``configure_harbor`` adjusts a Harbor runner's config last (a Kubernetes task Job selects its
         sandbox environment there). ``trial_issuer`` issues each trial of a Harbor agent that calls a gateway
-        model its own gateway key. ``trial_progress`` gives the scope that reports a Harbor job's trials as they run.
+        model its own gateway key. ``trial_progress`` gives the scope that reports a Harbor job's trials as they run;
+        ``gym_progress`` receives a Gym run's rollouts as they finish, and ``fabric_progress`` a Fabric runner's
+        trials.
         """
         if isinstance(target, ModelTarget):
             return target.model, target.prompt_template, target.params or RunConfigOnlineModel()
@@ -590,10 +680,11 @@ class _AgentEvalJobBase(NemoJob):
                 base_dir=_staged_agent_files(target, ctx),
                 env_secrets=target.env_secrets,
                 secret_resolver=JobEnvSecretSource(workspace=ctx.workspace),
+                progress=fabric_progress,
             )
             return fabric_runtime, None, None
         if isinstance(target, GymRunnerTarget):
-            return gym_runtime_target(target, ctx), None, None
+            return gym_runtime_target(target, ctx, progress=gym_progress), None, None
         if isinstance(target, HarborRunnerTarget):
             target = upgrade_registered_agent_config(target)
             agent_kwargs = dict(target.agent_kwargs)
@@ -702,6 +793,7 @@ class _AgentEvalJobBase(NemoJob):
         )
         run_id = self._run_id() or f"agent-eval-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
         trial_issuer = _trial_credential_issuer(spec, ctx, platform_client, async_client, run_id)
+        trial_counter = TrialCounter(status_details_writer(ctx, async_client))
         with proxy as fabric_gateway_origin:
             target, prompt_template, params = self._resolve_target(
                 spec.target,
@@ -710,6 +802,12 @@ class _AgentEvalJobBase(NemoJob):
                 fabric_gateway_origin=fabric_gateway_origin,
                 trial_issuer=trial_issuer,
                 trial_progress=lambda harbor_config: self._trial_progress_scope(harbor_config, ctx, async_client),
+                gym_progress=(
+                    GymTrialCounter(status_details_writer(ctx, async_client), reward_key=spec.target.reward_key)
+                    if isinstance(spec.target, GymRunnerTarget)
+                    else None
+                ),
+                fabric_progress=trial_counter if isinstance(spec.target, FabricRunnerTarget) else None,
             )
             bundle_dir = ctx.storage.persistent / AGENT_BUNDLE_DIR
             if bundle_dir.exists():
@@ -723,7 +821,11 @@ class _AgentEvalJobBase(NemoJob):
                 work_dir=bundle_dir,
                 run_id=run_id,
             )
-            evaluator = self._build_evaluator(platform_client, spec.target)
+            evaluator = self._build_evaluator(
+                platform_client,
+                spec.target,
+                progress=trial_counter if isinstance(spec.target, ModelTarget | AgentTarget) else None,
+            )
             include_trial_measurements = not isinstance(spec.target, ModelTarget | AgentTarget)
             endpoint = target if isinstance(target, Model | AgentBase) else None
             with (
@@ -746,11 +848,12 @@ class _AgentEvalJobBase(NemoJob):
                 result.metadata.target.config["url"] = endpoint.url
 
         files = self._write_result_files(result, ctx.storage.persistent)
+        # Stage the bundle: agent runtimes can still change files under its evidence while it uploads.
         artifact = None
         bundle_error: Exception | None = None
         try:
             artifact = ctx.results.save(
-                DEFAULT_RESULT_NAME, files.bundle_dir, ignore_patterns=spec.result_ignore_patterns
+                DEFAULT_RESULT_NAME, files.bundle_dir, ignore_patterns=spec.result_ignore_patterns, stage=True
             )
         except Exception as error:
             error.add_note(f"Failed to save result {DEFAULT_RESULT_NAME!r}")
@@ -812,15 +915,11 @@ class _AgentEvalJobBase(NemoJob):
                 async_client=async_client,
             )
 
-        # The run is complete and its bundle durable; the files snapshot taken at submit has served its
-        # purpose (the staged copy stays on job storage). A failed run keeps it for the retry.
-        snapshot = (
-            registered_agent_files_receipt(spec.target)
-            if isinstance(spec.target, (FabricRunnerTarget, HarborRunnerTarget, GymRunnerTarget))
-            else None
-        )
-        if snapshot is not None and self.discard_agent_files:
-            discard_registered_agent_files_sync(platform_client, snapshot)
+        # The run is complete and its bundle durable, so the files snapshot taken at submit has served its
+        # purpose. A run that scored nothing ends the job in error, and a rerun stages the agent's files from
+        # the snapshot again, so it stays, as it does for a run that raised.
+        if self.discard_agent_files and not outcome.failed:
+            discard_snapshot_sync(spec.target, platform_client)
 
         return output
 
@@ -838,8 +937,11 @@ class _AgentEvalJobBase(NemoJob):
     def _trial_progress_scope(
         self, config: HarborRuntimeConfig, ctx: JobContext, async_client: AsyncNemoClient | None
     ) -> HarborJobScope | None:
-        """Hook: a scope that reports the Harbor job's trials as they run. None by default: nothing reads them."""
-        return None
+        """Hook: a scope that reports the Harbor job's trials as they run, counted by phase."""
+        reporter = TrialProgressReporter(
+            status_details_writer(ctx, async_client), reward_key=config.reward_key, report_trials=False
+        )
+        return reporter.job_scope()
 
 
 def _trial_credential_issuer(
@@ -952,6 +1054,18 @@ def _trial_gateway(target: Target | None) -> tuple[ModelRef, list[str]] | None:
     return None
 
 
+def _discard_tasks_file_after_success(
+    tasks_file: FrozenTasksRef | None, output: dict, client: NemoClient | AsyncNemoClient
+) -> None:
+    """Delete the job's tasks file once its run has succeeded.
+
+    The evaluation is the job's last step. A run that scored nothing returns ``status: failed``, which ends the job
+    in error, and the Jobs service reruns such a job from the same tasks, so the file stays for it.
+    """
+    if tasks_file is not None and output.get("status") == "completed":
+        discard_frozen_tasks_file(client, tasks_file)
+
+
 class AgentEvalJob(_AgentEvalJobBase):
     """Public/local agent-evaluation job that runs through sync typed clients."""
 
@@ -963,7 +1077,10 @@ class AgentEvalJob(_AgentEvalJobBase):
         client: NemoClient,
     ) -> dict:
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
-        return self._run_sync(load_attempt_tasks(config, ctx=ctx, client=client), ctx=ctx, client=client)
+        loaded = load_attempt_tasks(config, ctx=ctx, client=client)
+        output = self._run_sync(loaded.config, ctx=ctx, client=client)
+        _discard_tasks_file_after_success(loaded.tasks_file, output, client)
+        return output
 
 
 class AsyncAgentEvalJob(_AgentEvalJobBase):
@@ -977,5 +1094,7 @@ class AsyncAgentEvalJob(_AgentEvalJobBase):
         async_client: AsyncNemoClient,
     ) -> dict:
         """Run the agent evaluation in a task container and persist async side effects."""
-        config = load_attempt_tasks(config, ctx=ctx)
-        return self._run_with_client(config, ctx=ctx, platform_client=async_client, async_client=async_client)
+        loaded = load_attempt_tasks(config, ctx=ctx)
+        output = self._run_with_client(loaded.config, ctx=ctx, platform_client=async_client, async_client=async_client)
+        _discard_tasks_file_after_success(loaded.tasks_file, output, async_client)
+        return output

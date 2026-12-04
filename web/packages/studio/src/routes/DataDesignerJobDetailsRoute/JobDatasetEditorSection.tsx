@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
+import { EDITOR_MAX_BYTES } from '@nemo/common/src/utils/fileContent';
 import {
   Card,
   Flex,
@@ -13,10 +14,7 @@ import {
   Spinner,
   Stack,
 } from '@nvidia/foundations-react-core';
-import {
-  EDITOR_MAX_BYTES,
-  useDatasetFileContent,
-} from '@studio/api/datasets/useDatasetFileContent';
+import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
 import { useDatasetFilesUpload } from '@studio/api/datasets/useDatasetFilesUpload';
 import { Empty } from '@studio/components/Empty';
 import { FileRowEditor } from '@studio/components/FileRowEditor';

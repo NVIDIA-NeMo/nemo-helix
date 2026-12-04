@@ -12,7 +12,8 @@ import { useCustomizationCancelAutomodelJob } from '@nemo/sdk/generated/customiz
 import { useCustomizationCancelRlJob } from '@nemo/sdk/generated/customizer/rl-jobs';
 import { useCustomizationCancelUnslothJob } from '@nemo/sdk/generated/customizer/unsloth-jobs';
 import { getJobsGetJobQueryKey } from '@nemo/sdk/generated/platform/jobs';
-import { HelixJobStatus, type HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
+import type { HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
+import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
 import { Flex } from '@nvidia/foundations-react-core';
 import { getCustomizationJobStatusQueryKey } from '@studio/hooks/useCustomizationJobStatus';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -29,14 +30,10 @@ interface DetailActionsProps {
   status?: HelixJobStatus;
   /** Training backend of this job, needed to target the correct per-backend cancel endpoint. */
   backend?: CustomizationBackend;
-  /** Job name (from the route). */
   name: string;
   job?: CustomizationJob;
 }
 
-/**
- * This component renders the primary top-level CTAs for the customization job details page.
- */
 export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, job }) => {
   const toast = useToast();
   const navigate = useNavigate();
@@ -130,7 +127,6 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
                 {
                   label: isCancelling ? 'Cancelling…' : 'Cancel Job',
                   icon: <Cancel />,
-                  danger: !isCancelling,
                   disabled: isCancelling || !backend,
                   onSelect: cancelJob,
                 },

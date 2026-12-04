@@ -64,6 +64,12 @@ class ImageBuilder(Protocol):
         ...
 
 
+async def published_platform(builder: ImageBuilder, image: str) -> str | None:
+    """The Linux platform ``image`` is published for when it is published for just one, else None."""
+    published = [p for p in await builder.image_platforms(image) if p.startswith("linux/")]
+    return published[0] if len(published) == 1 else None
+
+
 def builder_name(*, context_digest: str, dockerfile: str, platform: str | None = None) -> str:
     """Builder build-set name for an image built from a context holding ``context_digest``'s files, for one platform.
 
@@ -150,7 +156,11 @@ async def adopt_or_build(
             submitted = await builder.submit(
                 name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform, mounts=mounts
             )
-        except ConflictError:
+        except ConflictError as exc:
+            # Builder also answers 409 when it refuses the request before writing anything (no registry, unusable
+            # execution profiles, missing secrets). A lost race leaves the winner's revision behind; a refusal doesn't.
+            if await builder.get_image(f"{name}-{revision}") is None:
+                raise RuntimeError(f"Builder refused build {name}-{revision}: {exc.detail}") from exc
             logger.info("Another request submitted %s-%d first; using its build", name, revision)
             continue
         return submitted.images[0]

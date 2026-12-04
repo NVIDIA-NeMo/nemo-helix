@@ -6,7 +6,8 @@
 Container image builds for NeMo Helix. You submit Dockerfiles whose build context is in a Files
 fileset. The plugin builds them with kaniko, in a sandbox pod that holds no credentials. Then it
 pushes each image to the deployment's registry, signs it with your workspace's key, and records it
-as a `ContainerImage` you can pin by digest.
+as a `ContainerImage` you can pin by digest. With the [remote backend](#remote-backend), a build
+service outside the cluster builds and publishes the images instead.
 
 **Status: proof of concept.** It runs end to end, installed with the platform's Helm chart, on minikube
 and on a shared multi-node cluster publishing to Harbor, and it has the [limitations](#limitations)
@@ -34,11 +35,12 @@ image the build steps run in; and `nhx-kaniko`, the sandbox's. On an x86 machine
 instead of `linux/arm64`.
 
 ```bash
-# The Studio UI is stubbed out; the builder doesn't use it
-mkdir -p /tmp/empty-studio/artifacts && touch /tmp/empty-studio/artifacts/.keep
+# The Studio and plugin UIs are stubbed out; the builder doesn't use them
+mkdir -p /tmp/empty-studio/artifacts /tmp/empty-plugin-ui && touch /tmp/empty-studio/artifacts/.keep
 docker buildx bake -f docker-bake.hcl nhx-api-docker nhx-builder-tasks-docker nhx-kaniko-docker --load \
-  --allow=fs.read=/tmp/empty-studio --set '*.platform=linux/arm64' \
-  --set nhx-api-docker.contexts.nhx-studio-ui=/tmp/empty-studio
+  --allow=fs.read=/tmp/empty-studio --allow=fs.read=/tmp/empty-plugin-ui --set '*.platform=linux/arm64' \
+  --set nhx-api-docker.contexts.nhx-studio-ui=/tmp/empty-studio \
+  --set nhx-api-docker.contexts.nhx-plugin-ui=/tmp/empty-plugin-ui
 
 minikube image load my-registry/nhx-api:local
 minikube image load my-registry/nhx-builder-tasks:local
@@ -280,8 +282,8 @@ it too. Use a credential you can rotate.
 
 **If the push fails with `401`** on crane's first `HEAD`, rather than at login, check the username
 and password: Harbor answers bad credentials with an anonymous token, so the failure shows up only
-once crane uses it. Fix the secret, then submit with the next `revision`: the failed image's row stays
-`pending` (see [Reliability](#reliability)).
+once crane uses it. Fix the secret, then submit with the next `revision`: the failed image's row fails
+once its job has ended (see [Reliability](#reliability)).
 
 `helm uninstall` deletes `$NS-builds` and its work volume. The images stay in the registry.
 
@@ -323,6 +325,7 @@ job, and each spec becomes one `ContainerImage` row.
 | `dockerfile` | Path relative to the context, or an absolute path to a file inside one of the spec's `mounts`. `..` is rejected. Defaults to `Dockerfile`. A copy takes none. |
 | `mounts` | Optional. Files the build's `RUN` instructions read that the context mustn't hold: see [Mounting files into a build](#mounting-files-into-a-build). A copy takes none. |
 | `platform` | Passed to kaniko. Defaults to `linux/amd64`. |
+| `labels` | Optional string map, passed as it is to the build service's client with `backend: remote`; the in-cluster build ignores it. `role` is `main`, the default, or `helper`, for an image that isn't a workload's main container, such as a sidecar. |
 | `output.repository`, `output.tag` | Optional. Where the image is published, within your workspace's part of the registry. Tags containing `--` or starting with `sha256-` are reserved for system tags and signatures. |
 
 A misspelt field is a `422`, never silently ignored.
@@ -380,22 +383,21 @@ credential for every workload.
 A successful submit returns `201` with the job's name and the `pending` rows. Poll the rows, not the
 job: images in a set finish independently.
 
-With `max_concurrent_builds` set (see [Configuration](#configuration)), the rows come back `queued` and
-the job isn't created yet. The `builder-queue` controller creates it on behalf of the user who submitted
-the build, once fewer than `max_concurrent_builds` builds run across the deployment, oldest submit first,
-and moves the rows to `pending`. If Jobs then
-refuses the job, the rows are failed with the reason in `status_detail` rather than the submit
-returning `403` or `409`.
+Jobs starts each of the job's steps once that step's [execution profile](#jobs-execution-profiles)
+has room: the chart's `builder.maxConcurrentBuilds` sets each build profile's `max_active_jobs`, so at
+most that many steps run on each profile at once, and Jobs queues the rest, one user's at a time. That
+caps the sandboxes, not the builds in flight (see the profiles section). While a step waits, the job's
+status is `queued` and the rows stay `pending`.
 
 | Status | When |
 |---|---|
 | `201` | Rows created and job submitted, or the same request was submitted before and these are its rows and job. |
 | `400` | Two specs would publish the same `repository:tag`, or the workspace name can't be a repository path component. Or an image to copy doesn't resolve to a public image for its platform. |
 | `401` | Platform auth is on and the request names no one. |
-| `403` | You may not submit builds in the workspace, or read Jobs' execution profiles, which every user can by default. Or you may, but may not create jobs there: the rows were already written, and stay `pending`. Or you're a service that isn't acting for a person. |
+| `403` | You may not submit builds in the workspace, or read Jobs' execution profiles, which every user can by default. Or you may, but may not create jobs there: the rows were already written, and fail five minutes on. Or you're a service that isn't acting for a person. |
 | `409` | An image to copy is on a registry the deployment doesn't allow. Or the deployment can't build: `registry` is unset, or the build's [Jobs execution profiles](#jobs-execution-profiles) are missing, aren't on Kubernetes, or disagree. Or the push step's secrets don't exist in the workspace, or you can't read them. Or this `name` and `revision` were already submitted with a different request, or the job's name is held by a job this request didn't create; the request's rows are then failed. |
 | `422` | The body failed validation: for example a path outside the context or fileset, a set or spec name that doesn't fit, more than 100 specs, duplicate spec names, a `revision` below 1, a repository or tag that isn't valid or is reserved, or an unknown field such as `output.registry`. |
-| `502` | Another platform service refused the build. If Jobs refused the job, the rows were already written, and stay `pending`. Or the registry of an image to copy couldn't be reached. |
+| `502` | Another platform service refused the build. If Jobs refused the job, the rows were already written, and fail five minutes on. Or the registry of an image to copy couldn't be reached. |
 | `500` | Anything else. |
 
 ### Read the results: `GET /container-images` and `GET /container-images/{name}`
@@ -411,13 +413,14 @@ service on its own permissions, so the service checks its user may read images h
 
 | Field | Meaning |
 |---|---|
-| `status` | `queued`, `pending`, `ready` or `failed`. `queued` means the build waits for a slot under `max_concurrent_builds`. `ready` is written once the push step has pushed and signed the image; `failed` only when the submit that wrote the row was refused. The builder's routes never change either (but see [Security](#security)). |
+| `status` | `pending`, `ready` or `failed` (or `queued`, deprecated: see [Upgrading from 0.10](#upgrading-from-010)). `ready` is written once the push step has pushed and signed the image. `failed` is written when the submit that wrote the row was refused, or once the image is found abandoned: its job ended without completing it, or it is five minutes old and has no job (see [Reliability](#reliability)). The builder's routes never change either (but see [Security](#security)). |
 | `status_detail` | Why a row failed. |
 | `registry`, `repository` | Where the image lives. |
 | `digest` | The digest the push step pushed and signed, set when the row becomes `ready`. |
 | `image_ref` | `<registry>/<repository>@<digest>`, the reference to pin. Null until the row is `ready`. |
 | `runtime_config` | How the image starts by default: its `entrypoint`, `cmd` and `working_dir`, read from the image's config when the row becomes `ready`, including what it inherits from its base image. A runtime that replaces the container's entrypoint, such as OpenSandbox, uses it to start the image's own. Null for a row completed before the builder recorded it, or whose config couldn't be read. |
 | `provenance` | The build set, revision, spec and job that produced the image, and `request_digest`, the digest of the request. `spec` is null for the unnamed spec. |
+| `labels` | The spec's `labels`, written at submit, so a reader can tell what the image was built as: `role: helper` for one built as a helper. Empty when the spec set none (`role: main` is the default and is never recorded), and on a row written before the builder recorded them. |
 
 Names come from the request:
 
@@ -554,7 +557,7 @@ sequenceDiagram
    in one write.
 
 One failed Dockerfile, or one sandbox that can't run, doesn't stop the rest of the set: the other
-images still build, push and complete. The failed image's row stays `pending` (see
+images still build, push and complete. The failed image's row fails once the job has ended (see
 [Reliability](#reliability)). If every image in a set fails, `push` never runs.
 
 | | Runs as | Holds | Work volume | Runs your code |
@@ -658,6 +661,7 @@ Operator settings live under `builder:` in the platform config, which with the c
 
 ```yaml
 builder:
+  backend: in-cluster                            # the default; remote: see Remote backend
   registry: us-central1-docker.pkg.dev           # a host only, never host/path; http://host for plain HTTP
   repository_prefix: my-project/my-repo          # images land at <prefix>/<workspace>/...
   # The push step's platform secrets, in the submitting workspace. These are the defaults; null turns one off.
@@ -668,9 +672,6 @@ builder:
   import_registries: [docker.io, ghcr.io, nvcr.io, quay.io]
   # The platform for a spec that names none. Set it to the nodes' architecture; this is the default.
   default_platform: linux/amd64
-  # Most builds running at once, across workspaces; later submits queue. Null, the default, never queues.
-  # The chart sets it from builder.maxConcurrentBuilds (3).
-  max_concurrent_builds: 3
 ```
 
 `registry` has no default; while it is unset, submits fail with a `409` rather than as builds that
@@ -688,6 +689,9 @@ without logging in; set both or neither. With `signing_key_secret` `null`, it pu
 unsigned. Both suit a local registry rather than a shared one: anything that can reach a registry
 open to anonymous pushes can overwrite any workspace's images, and an unsigned image can be checked
 only against the digest its row records.
+
+The settings above, `sandbox` and the build profiles are the in-cluster backend's. The remote
+backend reads `default_platform` and its own `remote` section: see [Remote backend](#remote-backend).
 
 `config/minikube-values.yaml` is the quickstart's chart values. They work, but they are local-only in
 the ways their header lists, auth being off among them; don't start a shared deployment from them.
@@ -737,6 +741,166 @@ volume and `node_selector`, so the profiles must agree with each other:
   steps name their image, so `default_task_image` doesn't apply
 - with a `ReadWriteOnce` work volume, every `node_selector` names the one node all build pods run on
 
+Each profile's `max_active_jobs` caps the builds at that step: Jobs starts a step there only while fewer
+than that many run, and queues the rest. The chart sets all three from `builder.maxConcurrentBuilds`.
+A build runs one step at a time and holds its sandboxes only during `build`, so size the build
+namespace's ResourceQuota for that many sandboxes and that many step pods per profile. Jobs' per-user
+and per-workspace limits apply too.
+
+The limits count steps, not builds: a build between two steps holds no slot, so nothing caps how many
+builds are started and not yet finished. In a burst, `fetch` runs ahead of `build`, and most of the
+burst's contexts land on the work volume while `build` works through them that many at a time. Size
+the work volume for the largest burst, not for `builder.maxConcurrentBuilds` builds. A cap on whole
+builds needs a Jobs limit per group of jobs, which Jobs doesn't offer yet.
+
+### Upgrading from 0.10
+
+0.10's builder capped builds with its own queue; 0.11 leaves that to the build profiles'
+`max_active_jobs`. What 0.10 left behind still works, but is deprecated and goes in a later release:
+
+- **The `builder-queue` controller** is now a name for `builder-settle`, which it runs, and it logs a
+  warning as it starts. Select `builder-settle` instead. Under a controller group, such as `all`, both
+  run, and each pass settles twice; that's safe, since every write is conditional.
+- **`builder.max_concurrent_builds`** is accepted and ignored, with a warning. The chart's
+  `builder.maxConcurrentBuilds` keeps its name, and sets the build profiles' `max_active_jobs`
+  instead.
+- **The `queued` status** is still read, and still filters a listing, but nothing writes it.
+  `builder-settle` settles the images 0.10 left `queued` as it does `pending` ones: one whose job 0.10's
+  queue created completes or fails with it, and one whose job it never created fails, five minutes
+  after it was submitted, with a `status_detail` saying to submit the next revision.
+- **The queued builds 0.10 stored** are deleted by `builder-settle`, since each holds its submitter's
+  principal.
+
+## Remote backend
+
+Set `backend: remote` to have a build service outside the cluster build and publish images instead
+of the in-cluster sandboxes. The builder doesn't know which service: you supply a step image that
+holds its client.
+
+```yaml
+builder:
+  backend: remote
+  remote:
+    registry: registry.example.com      # where the service publishes (host only)
+    repository: builds/images           # images go under <repository>/<workspace>/<set>/<name>
+    per_workspace: true                 # false for a service that publishes to `repository` only
+    profile: build-remote               # Jobs cpu profile that runs the build step
+    image: registry.example.com/tools/remote-build:1.0
+    command: [remote-build]
+    credential_secret: build-service-token   # platform secret; null to use the pod's own identity
+    platforms: [linux/amd64]
+    build_timeout_seconds: 1800
+    settings: {endpoint: https://builds.example.com}   # passed as-is to the client
+```
+
+Submit returns `409` if `remote` or its profile is missing, or if a request uses a copy, `mounts`,
+an `output`, an unsupported platform, or a Dockerfile other than `Dockerfile` at the context root.
+With `per_workspace: false`, every workspace's images share `remote.repository`, so anyone who can
+pull from it can pull them all.
+
+**Writing a client.** The step image's console script calls `step_main` from
+`nemo_builder_plugin.run.remote`:
+
+```python
+def main() -> int:
+    return step_main(lambda config, credential: MyService(config.settings, credential))
+```
+
+`MyService` implements `RemoteBuildService`: `upload_context`, `start`, `status` (returning
+`Running`, `Failed` or `Succeeded`) and `cancel`. Each call must finish in bounded time. Raise
+`RetryableError` for failures worth retrying and `PermanentError` for the rest. `upload_context`
+and `start` must be safe to repeat with the same `key`. The context arrives as a `.tar.gz` of plain
+files and directories with `Dockerfile` at the root. If the service takes its own timeout, pass it
+`timeout_seconds`. `labels` are the spec's: `role: helper` marks an image such as a sidecar.
+Ignore labels you don't know.
+
+**The GKE client.** `nhx-build remote-gke`, in the builder's own `nhx-builder-tasks` image, builds
+with Google Cloud Build and publishes to Artifact Registry. It uploads each context to
+`gs://<bucket>/<prefix>/<sha256>.tar.gz` (only if absent), creates a build that runs `docker build`
+on it and pushes the target, reads the digest the build reports, and cancels the build when the
+driver gives up on it. Each build is tagged with a hash of its key, so a retried or rerun step
+rejoins a build still running or succeeded rather than start another. It authenticates as the step
+pod's Google service account (Workload Identity), never a key.
+
+```yaml
+builder:
+  backend: remote
+  remote:
+    registry: us-central1-docker.pkg.dev
+    repository: my-project/my-repo
+    profile: build-remote
+    image: <registry>/nhx-builder-tasks:<tag>
+    command: [nhx-build, remote-gke]
+    credential_secret: null             # must be null: the client uses Workload Identity
+    platforms: [linux/amd64]
+    settings:
+      project: my-project               # the project that runs the builds
+      bucket: my-bucket                 # where contexts are uploaded
+      prefix: nhx-build-contexts        # optional
+      service_account: builds@my-project.iam.gserviceaccount.com   # optional; the account builds run as, from any project
+      region: us-central1               # optional; Cloud Build's regional endpoint, else the global one
+      machine_type: E2_HIGHCPU_8        # optional; Cloud Build's machine type
+      disk_size_gb: "200"               # optional, up to 4000; disk for the base image and layers
+```
+
+Unknown `settings` keys are refused; `prefix` is a plain object path, with no `.` or `..` segment.
+Two identities:
+
+- The step pod's Google service account, through Workload Identity: `roles/storage.objectCreator` and
+  `roles/storage.objectViewer` on the bucket (or a custom role with `storage.objects.create` and
+  `storage.objects.get`: it looks a context up before uploading it), `roles/cloudbuild.builds.editor` on
+  the project, and `roles/iam.serviceAccountUser` on the account builds run as: `service_account`, or,
+  unset, the project's default build account (not needed when that is the legacy Cloud Build account).
+- The build's service account, `service_account`: `roles/storage.objectViewer` on the bucket,
+  `roles/artifactregistry.writer` on the repository, and `roles/logging.logWriter` on the project.
+  Set it to an account of its own: unset, builds run as the project's default build account (the
+  legacy Cloud Build account or the Compute Engine default account), which usually holds broad rights
+  across the project.
+  It can't be the legacy Cloud Build account, which a build can't name. An account from another
+  project also needs the `iam.disableCrossProjectServiceAccountUsage` organization policy not enforced
+  on its project (it is by default), and `roles/iam.serviceAccountTokenCreator` on it for the build
+  project's Cloud Build service agent, `service-<project number>@gcp-sa-cloudbuild.iam.gserviceaccount.com`.
+
+The build runs a plain `docker build`, without `--network=cloudbuild`, so its `RUN` steps aren't
+given the build account's token; the push of `images` is Cloud Build's own. The build account itself
+can still read every context in the bucket and push to any tag in the repository, so `per_workspace`
+does not isolate workspaces here. Use one bucket, repository and build service account per group of
+users who trust each other. Let only the step's service account create objects under `prefix`: a
+context is found by its hash, and an object already there is not checked. Set a lifecycle rule on the
+bucket to delete old contexts.
+
+The step's Google identity belongs to the Kubernetes service account the profile's pods run as, not
+to the builder. Jobs can't yet limit a profile to one plugin, so anyone who can submit a job on
+`remote.profile` can run their own image there, get the same token from the metadata server, and use
+it: upload to the bucket and start any Cloud Build build the project allows. Such a build need not
+name `service_account`: it can run as the project's default build account, so a narrow
+`service_account` does not limit it. Give the step's account only the roles listed above, on its own
+bucket and repository, give the build's account nothing more than it needs, and take the roles the
+default build account doesn't need away from it, or run builds in a project where it has few.
+
+`build_timeout_seconds` may be at most 86400, Cloud Build's limit. Only `linux/amd64` is built:
+Cloud Build's workers are amd64 and the build sets up no emulation, so an image for another platform
+fails before its upload. The build applies the context's `.dockerignore`, but ignored files are still
+uploaded.
+
+Cloud Build's workers run Docker 20.10. The build uses BuildKit, so `RUN --mount` works, but the
+20.10 Dockerfile parser doesn't know heredocs: a Dockerfile that uses them needs a
+`# syntax=docker/dockerfile:1` first line.
+
+**What the driver does.** For each image still `queued` or `pending`, it uploads the context,
+starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels
+the build on timeout, on `SIGTERM`, or on any error after the start. It marks the row ready only if
+the service published to the row's own repository by digest. Images build one at a
+time, so size the profile's deadline for all of them.
+
+**Credentials and signing.** The credential comes only from the platform secret, so submit refuses
+anyone who can't read it. The step removes it from the environment before the client starts and
+masks it in logs (the exact string only). The builder doesn't push or sign remote builds; any
+signing is up to the service.
+
+**Known gaps.** Uploaded contexts aren't deleted from the service, `.dockerignore` isn't applied before upload, a failed row's `status_detail` is
+generic (the cause is in the step's log), and `Succeeded.attributes` is logged but not stored.
+
 ## Limitations
 
 ### Deployment
@@ -758,10 +922,17 @@ volume and `node_selector`, so the profiles must agree with each other:
 
 ### Reliability
 
-- **Nothing fails a row whose build fails.** Its row stays `pending`. So do the rows of a submit
-  that died, or that Jobs refused, between writing them and creating its job, and the rows of a job
-  whose push step never started, because a secret was deleted after the submit checked it. Poll
-  with a deadline. Submitting the same request again reuses its rows.
+- **A row whose build fails is failed by `builder-settle`, or when it's read.** Once a `pending`
+  image's job has ended, or once the image is five minutes old and has no job (a submit that died, or
+  that Jobs refused, between writing its rows and creating its job; or a job deleted before it
+  ended), it is written `failed`, with the reason in `status_detail`. The five minutes count from
+  the row's creation, not from when its job went missing: a job deleted when its image is four
+  minutes old fails the image within about a minute. The `builder-settle` controller does that
+  for every `pending` image every 30 seconds, and reading one image does it for that image at once.
+  Listing doesn't, so a listing's `status` lags by up to a pass, and without `builder-settle` such
+  rows stay `pending` in listings for good: the chart refuses a controller selection that leaves it
+  out. Within the five minutes, submitting the same request again creates its job; after them,
+  submit the next `revision`: the same one again would build images already failed.
 - **One unreadable fileset fails the whole set.** `fetch` copies every context in one step, so one
   that can't be read stops every image in the set.
 - **A sandbox has an hour.** The images from one context build one after another in one sandbox.
@@ -771,9 +942,13 @@ volume and `node_selector`, so the profiles must agree with each other:
   closes early, the sandbox's unfinished images fail. A retried `build` step fails while the
   previous attempt's sandbox still exists, and a sandbox whose `build` was killed is never deleted:
   it stays until someone deletes it.
-- **The work volume fills up.** Jobs deletes a job's directory only when the push step's profile
-  sets `cleanup_completed_jobs_immediately`, and only after the job's last step succeeds. The chart's
-  profiles set it, so a failed build's contexts and layouts stay until someone deletes them.
+- **A failed build holds its space for hours.** Jobs deletes a build's directory on the work
+  volume once its last step succeeds, when the push step's profile sets
+  `cleanup_completed_jobs_immediately`, as the chart's do. A failed build's contexts and layouts
+  stay for `jobs.storage.failed_storage_ttl_seconds` after its failed step stopped, 4 hours by
+  default, and a cancelled build's until Jobs' next retention pass, every 5 minutes by default.
+  Size the work volume for a burst of failures as well as for the burst itself (see
+  [Jobs execution profiles](#jobs-execution-profiles)).
 - **`fetch` reads each file of a fileset whole into memory.** A build context with very large files
   can exhaust the step's memory. An archive is streamed to the work volume instead.
 - **An archive unpacks to at most 4 GiB and 100,000 entries.** A larger one fails the whole set,
@@ -879,6 +1054,6 @@ lists what it needs to run against another cluster.
 | `entities.py` | `ContainerImage` |
 | `identity.py` | Registry hosts, repository paths and tags, and the system tag |
 | `config.py` | `BuilderConfig` |
-| `run/` | The programs: `fetch.py`, `supervise.py` and `push.py`; `main.py`, the `nhx-build` entry point; `utils.py`, what the steps share; and `tools.py`, which runs crane for `push` |
+| `run/` | The programs: `fetch.py`, `supervise.py` and `push.py`; `remote.py`, the remote backend's driver; `gke.py` and `gke_api.py`, its Cloud Build client for GKE (`nhx-build remote-gke`); `main.py`, the `nhx-build` entry point; `utils.py`, what the steps share; and `tools.py`, which runs crane for `push` |
 | `docker/builder/`, at the repository root | The `nhx-builder-tasks` and `nhx-kaniko` images |
 | `config/` | The chart values for the minikube quickstart |

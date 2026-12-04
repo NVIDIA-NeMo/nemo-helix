@@ -17,6 +17,12 @@ from typing import Any
 
 from nemo_automodel._transformers.registry import ModelRegistry
 from nhx.automodel.app.constants import PAUSE_SENTINEL_FILE_NAME, PAUSE_SIGNAL
+from nhx.automodel.tasks.training.backends.checkpoints import auto_torch_dtype, embedding_pooling
+from nhx.automodel.tasks.training.backends.registry import (
+    causal_reranker_class,
+    causal_reranker_collator,
+    is_causal_reranker_checkpoint,
+)
 from nhx.automodel.tasks.training.backends.vlm import CONVERSATION_DATASET_TARGET, rewrite_fileset_rows
 from nhx.automodel.tasks.training.chat_templates import resolve_chat_template
 from nhx.automodel.tasks.training.datasets.preparation import (
@@ -45,10 +51,9 @@ from nhx.automodel.tasks.training.sequence_packing import (
     estimate_dataset_sequence_lengths,
 )
 from nhx.customization_common.schemas.checkpoint import (
-    VLM_LORA_EXCLUDE_MODULES,
     CheckpointTraits,
-    lora_uses_default_targets,
     traits_from_step_model,
+    vlm_lora_exclude_modules,
 )
 from nhx.customization_common.service.context import NHXJobContext
 
@@ -155,7 +160,7 @@ def _compile_retrieval_config(
     by default,
     inline retrieval data with its own collator, and no sequence packing or LM loss.
     """
-    if customizer_config.training.training_type == TrainingType.DISTILLATION:
+    if customizer_config.training.training_type.is_distillation:
         raise ValueError(
             f"Knowledge distillation is not supported by the '{recipe.value}' recipe; "
             "use the 'sft' recipe or drop the teacher model."
@@ -171,7 +176,10 @@ def _compile_retrieval_config(
     # Retrieval recipes construct StatefulRNG from the seed internally, so they
     # take a bare seed rather than the LLM recipe's full rng config object.
     cfg["seed"] = seed
-    cfg["temperature"] = 0.02 if is_bi_encoder else 1.0
+    if retrieval_config.temperature is not None:
+        cfg["temperature"] = retrieval_config.temperature
+    else:
+        cfg["temperature"] = 0.02 if is_bi_encoder else 1.0
 
     _build_base_model(cfg, customizer_config)
     cfg["model"].update(
@@ -187,18 +195,38 @@ def _compile_retrieval_config(
         }
     )
     if is_bi_encoder:
-        cfg["model"]["l2_normalize"] = True
+        # The job's pooling, else the base's own. Sent explicitly so the compiled config shows it.
+        cfg["model"]["pooling"], cfg["model"]["l2_normalize"] = embedding_pooling(customizer_config)
         cfg["model"]["do_distributed_inbatch_negative"] = retrieval_config.do_distributed_inbatch_negative
     else:
         cfg["model"]["num_labels"] = 1
-        cfg["model"]["temperature"] = 1.0
+        if is_causal_reranker_checkpoint(
+            customizer_config.model.path, trust_remote_code=customizer_config.model.trust_remote_code
+        ):
+            # Automodel scores this causal LM by its yes/no next-token logits. That reranker
+            # has no classifier head to pool for, and takes the recipe's temperature (above).
+            del cfg["model"]["pooling"]
+            if customizer_config.model.precision is None:
+                # Its from_pretrained passes every kwarg through the config loader, which stores
+                # "auto" as the config dtype; transformers then fails to resolve it. Send the dtype
+                # "auto" would have resolved to instead.
+                cfg["model"]["torch_dtype"] = auto_torch_dtype(customizer_config.model.path)
+        else:
+            cfg["model"]["temperature"] = 1.0
     if customizer_config.model.attn_implementation:
         cfg["model"]["attn_implementation"] = customizer_config.model.attn_implementation
 
     cfg["tokenizer"] = {
         "_target_": "nemo_automodel._transformers.auto_tokenizer.NeMoAutoTokenizer.from_pretrained",
         "pretrained_model_name_or_path": customizer_config.model.path,
+        # Default to the checkpoint's Hugging Face tokenizer, the one Retriever/Ranking NIM and vLLM
+        # serve with. Automodel's own default prefers a tokenizer registered for the model type, which
+        # the checkpoint may not ship: Nemotron 3 Embed is model type ministral3, mapped to Mistral's
+        # tekken.json, but carries only tokenizer.json.
+        "tokenizer_backend": customizer_config.model.tokenizer_backend or "nemo_wrapped_auto",
     }
+    if freeze_config := _module_selector_freeze_config(customizer_config):
+        cfg["freeze_config"] = freeze_config
 
     _build_distributed(
         cfg,
@@ -293,6 +321,13 @@ def _compile_llm_config(
     _build_checkpoint(cfg, customizer_config, workspace_dir)
 
     _configure_datasets(cfg, customizer_config, prepared, effective_seq_length, seed, recipe, None)
+    if customizer_config.model.tokenizer_backend is not None:
+        # Only when asked: without this block Automodel builds its default tokenizer, as it always
+        # has. The recipe builds one tokenizer from it for both the training and validation loaders.
+        cfg["dataset"]["tokenizer"] = {
+            "pretrained_model_name_or_path": customizer_config.model.path,
+            "tokenizer_backend": customizer_config.model.tokenizer_backend,
+        }
 
     cfg["dataloader"] = {
         "_target_": "torchdata.stateful_dataloader.StatefulDataLoader",
@@ -305,6 +340,9 @@ def _compile_llm_config(
     }
 
     _build_peft(cfg, customizer_config)
+    if freeze_config := _module_selector_freeze_config(customizer_config):
+        cfg["freeze_config"] = freeze_config
+    _keep_full_weight_kd_student_in_fp32(cfg, customizer_config)
 
     cfg["loss_fn"] = {
         "_target_": "nemo_automodel.components.loss.masked_ce.MaskedCrossEntropy",
@@ -314,7 +352,7 @@ def _compile_llm_config(
     # configure backend/parallelizer settings.
     _configure_moe_backend(cfg, customizer_config)
 
-    if customizer_config.training.training_type == TrainingType.DISTILLATION:
+    if customizer_config.training.training_type.is_distillation:
         _configure_kd(cfg, customizer_config, trust_remote_code=trust_remote_code)
 
     _build_integrations(cfg, customizer_config, job_ctx)
@@ -332,7 +370,7 @@ def _compile_vlm_config(
     Text rows and image rows share this recipe. The causal-LM target cannot
     load an image-text checkpoint, and a mixed fileset cannot be two recipes.
     """
-    if customizer_config.training.training_type == TrainingType.DISTILLATION:
+    if customizer_config.training.training_type.is_distillation:
         raise ValueError(
             "Knowledge distillation is not supported for a vision-language checkpoint; "
             "use the 'sft' recipe without a teacher model."
@@ -365,17 +403,20 @@ def _compile_vlm_config(
         cfg["model"]["num_nextn_predict_layers"] = 0
 
     cfg["processor"] = {
+        **(customizer_config.model.processor_kwargs or {}),
+        # After the caller's arguments, so they cannot change what is loaded or the registered trust policy.
         "_target_": "transformers.AutoProcessor.from_pretrained",
         "pretrained_model_name_or_path": customizer_config.model.path,
         "trust_remote_code": trust_remote_code,
     }
-    freeze_config: dict[str, bool] = {
-        "freeze_embeddings": True,
+    freeze_config: dict[str, Any] = {
         "freeze_vision_tower": True,
         "freeze_language_model": False,
     }
     if traits.has_audio_tower:
         freeze_config["freeze_audio_tower"] = True
+    # Automodel applies the booleans first, then freeze_modules, then unfreeze_modules, which wins.
+    freeze_config.update(_module_selector_freeze_config(customizer_config))
     cfg["freeze_config"] = freeze_config
 
     _build_distributed(
@@ -453,11 +494,16 @@ def _apply_vlm_lora_excludes(cfg: dict[str, Any], customizer_config: TrainingSte
     lora = customizer_config.training.lora
     target = None if lora is None else lora.target_modules
     exclude = None if lora is None else lora.exclude_modules
-    if not lora_uses_default_targets(target, exclude):
+    # PeftConfig takes target_modules or exclude_modules, not both. A named target
+    # list is the caller's filter. An exclude list is unioned with the vision patterns.
+    if target and list(target) != ["*proj"]:
         return
     peft.pop("target_modules", None)
     peft["match_all_linear"] = False
-    peft["exclude_modules"] = list(VLM_LORA_EXCLUDE_MODULES)
+    peft["exclude_modules"] = vlm_lora_exclude_modules(
+        exclude,
+        checkpoint_model_name=customizer_config.model.checkpoint_model_name,
+    )
 
 
 def _configure_vlm_datasets(
@@ -500,8 +546,20 @@ def _configure_vlm_datasets(
         model_name=customizer_config.model.name,
         user_template=customizer_config.model.chat_template,
     )
-    cfg["dataset"] = {"_target_": CONVERSATION_DATASET_TARGET, "path_or_dataset": str(train_out)}
-    cfg["validation_dataset"] = {"_target_": CONVERSATION_DATASET_TARGET, "path_or_dataset": str(val_out)}
+    # max_length is Automodel's token cap. Setting it also enables the pretokenized
+    # wrapper, which truncates to this length and replaces a sample whose truncation
+    # would split image tokens.
+    seq_length = customizer_config.model.max_seq_length
+    cfg["dataset"] = {
+        "_target_": CONVERSATION_DATASET_TARGET,
+        "path_or_dataset": str(train_out),
+        "max_length": seq_length,
+    }
+    cfg["validation_dataset"] = {
+        "_target_": CONVERSATION_DATASET_TARGET,
+        "path_or_dataset": str(val_out),
+        "max_length": seq_length,
+    }
     if chat_template:
         cfg["dataset"]["chat_template"] = chat_template
         cfg["validation_dataset"]["chat_template"] = chat_template
@@ -538,7 +596,7 @@ def _build_base_model(cfg: dict[str, Any], customizer_config: TrainingStepConfig
     if mtp is not None:
         # Automodel reads these off the model block as model constructor arguments, and
         # support differs per model (``mtp_use_repeated_layer`` is Nemotron-H only in
-        # r0.6.0). Forward only what the caller set, so an unset field keeps the
+        # r0.7.0). Forward only what the caller set, so an unset field keeps the
         # checkpoint's own value instead of reaching a model that does not accept it.
         for field_name, model_key in _MTP_MODEL_KEYS.items():
             value = getattr(mtp, field_name)
@@ -715,8 +773,9 @@ def _build_schedule(
         "local_batch_size": customizer_config.batch.micro_batch_size,
         "max_steps": max_steps,
         "num_epochs": epochs,
-        # On this signal Automodel saves a checkpoint, skips validation, and stops, on every rank.
-        # The pause poller sends it to global rank 0.
+        # Automodel installs a preemption handler for this signal. A pause sets that handler's flag on
+        # global rank 0, and at the next step Automodel saves a checkpoint, skips validation, and stops
+        # on every rank.
         "preemption_signal": PAUSE_SIGNAL.name,
     }
 
@@ -777,6 +836,7 @@ def _build_optimizer(
         "weight_decay": customizer_config.optimizer.weight_decay,
         "betas": [customizer_config.optimizer.beta1, customizer_config.optimizer.beta2],
         "eps": customizer_config.optimizer.eps,  # Adam epsilon for numerical stability
+        **(customizer_config.optimizer.fused_adam.model_dump() if customizer_config.optimizer.fused_adam else {}),
     }
 
     cfg["lr_scheduler"] = {
@@ -811,7 +871,9 @@ def _build_peft(cfg: dict[str, Any], customizer_config: TrainingStepConfig) -> N
     """Write the LoRA adapter config for both unmerged and merged LoRA."""
     if customizer_config.training.training_type not in (
         TrainingType.SFT,
+        TrainingType.PARTIAL_SFT,
         TrainingType.DISTILLATION,
+        TrainingType.PARTIAL_DISTILLATION,
     ):
         return
     if customizer_config.training.finetuning_type not in (
@@ -855,6 +917,12 @@ def _build_integrations(
         framework="automodel",
     )
     if wandb_config:
+        # Automodel passes its own ``settings=`` to ``wandb.init``, so a ``settings`` entry here
+        # would raise a duplicate-keyword TypeError. A self-hosted server reaches the workers as
+        # WANDB_BASE_URL instead, which the launcher sets from ``_wandb_base_url``.
+        settings = wandb_config.pop("settings", None) or {}
+        if base_url := settings.get("base_url"):
+            cfg["_wandb_base_url"] = base_url
         cfg["wandb"] = wandb_config
         logger.info(f"WandB enabled: project={wandb_config.get('project')}")
 
@@ -1163,6 +1231,9 @@ def _configure_chat_dataset(
         "seq_length": seq_length,
         "padding": "do_not_pad" if not pp_enabled else "max_length",
     }
+    if customizer_config.dataset.mask_generation_prompt:
+        cfg["dataset"]["mask_generation_prompt"] = True
+        cfg["validation_dataset"]["mask_generation_prompt"] = True
 
     # Add chat template if available
     if chat_template:
@@ -1187,6 +1258,10 @@ def _configure_sft_dataset(
     seq_length: int,
 ) -> None:
     """Configure ColumnMappedTextInstructionDataset for SFT/custom format."""
+    if customizer_config.dataset.mask_generation_prompt:
+        raise ValueError(
+            "mask_generation_prompt applies to chat-format (messages) data; this dataset has prompt/completion rows."
+        )
     logger.info(
         f"Configuring SFT dataset with columns: question={question_col}, answer={answer_col}, seq_length={seq_length}"
     )
@@ -1250,11 +1325,19 @@ def _configure_retrieval_dataset(
     """
 
     model_type = "bi_encoder" if recipe == TrainingRecipe.BI_ENCODER else "cross_encoder"
-    collator_target = (
-        "nemo_automodel.components.datasets.llm.BiEncoderCollator"
-        if recipe == TrainingRecipe.BI_ENCODER
-        else "nemo_automodel.components.datasets.llm.CrossEncoderCollator"
+    causal_reranker = (
+        causal_reranker_class(customizer_config.model.path, trust_remote_code=customizer_config.model.trust_remote_code)
+        if recipe == TrainingRecipe.CROSS_ENCODER
+        else None
     )
+    if recipe == TrainingRecipe.BI_ENCODER:
+        collator_target = "nemo_automodel.components.datasets.llm.BiEncoderCollator"
+    elif causal_reranker is not None:
+        # The reranker's own prompt, so training reads the yes/no logits where the model and vLLM's
+        # template for it expect them. Resolved here so an unknown reranker fails before data loads.
+        collator_target = causal_reranker_collator(causal_reranker)
+    else:
+        collator_target = "nemo_automodel.components.datasets.llm.CrossEncoderCollator"
     logger.info(
         "Configuring %s dataset with train_n_passages=%s",
         model_type,
@@ -1263,12 +1346,15 @@ def _configure_retrieval_dataset(
 
     def collator_config(*, validation: bool = False) -> dict[str, Any]:
         if recipe == TrainingRecipe.CROSS_ENCODER:
-            return {
+            reranker: dict[str, Any] = {
                 "_target_": collator_target,
                 "rerank_max_length": retrieval_config.passage_max_length,
-                "prompt_template": "question:{query} \n \n passage:{passage}",
                 "pad_to_multiple_of": 8,
             }
+            if causal_reranker is None:
+                # A causal reranker's collator writes its own prompt and takes no prompt_template.
+                reranker["prompt_template"] = "question:{query} \n \n passage:{passage}"
+            return reranker
         result: dict[str, Any] = {
             "_target_": collator_target,
             "q_max_len": retrieval_config.query_max_length,
@@ -1354,6 +1440,34 @@ def _verify_tokenizer_compatibility(student_path: str, teacher_path: str, trust_
         # Log but don't fail for other tokenizer loading issues
         # (e.g., network issues, missing files) - the training will fail later with a clearer error
         logger.warning(f"Could not verify tokenizer compatibility: {e}")
+
+
+def _module_selector_freeze_config(customizer_config: TrainingStepConfig) -> dict[str, list[dict[str, str]]]:
+    """The job's freeze_modules / unfreeze_modules in Automodel's freeze_config form."""
+    training = customizer_config.training
+    freeze_config: dict[str, list[dict[str, str]]] = {}
+    for key, selectors in (
+        ("freeze_modules", training.freeze_modules),
+        ("unfreeze_modules", training.unfreeze_modules),
+    ):
+        if selectors:
+            freeze_config[key] = [selector.model_dump(exclude_none=True) for selector in selectors]
+    return freeze_config
+
+
+def _keep_full_weight_kd_student_in_fp32(cfg: dict[str, Any], customizer_config: TrainingStepConfig) -> None:
+    """Store a full-weight distillation student in fp32 when the job sets no precision.
+
+    torch.optim optimizers keep no fp32 master copy, so bf16 parameters mean bf16 updates and
+    Adam state. Automodel r0.6.0's KD recipe stored such a student in fp32; v0.7.0 dropped that.
+    """
+    if (
+        customizer_config.training.training_type.is_distillation
+        and "peft" not in cfg
+        and customizer_config.model.precision is None
+        and str(cfg["optimizer"]["_target_"]).startswith("torch.optim.")
+    ):
+        cfg["model"]["torch_dtype"] = "float32"
 
 
 def _configure_kd(cfg: dict[str, Any], customizer_config: TrainingStepConfig, trust_remote_code: bool = False) -> None:
