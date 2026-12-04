@@ -465,6 +465,7 @@ def built_host_spec(
     gym_target: GymRunnerTarget | None = None,
     *,
     persistent_storage_path: Path | None = None,
+    sandbox_id: str = "job-9",
 ):
     from sandboxed_gym import SandboxedGymServeConfig
     from sandboxed_gym.config import BrokerEndpoint
@@ -474,7 +475,7 @@ def built_host_spec(
         gym_target or target(),
         plan,
         job_id="job-9",
-        sandbox_id="job-9",
+        sandbox_id=sandbox_id,
         persistent_storage_path=persistent_storage_path,
     )
     broker = BrokerEndpoint(url="http://10.0.0.5:51234", host="10.0.0.5", port=51234, token="tok")
@@ -1646,3 +1647,38 @@ async def test_a_local_run_does_not_sweep_the_label_every_local_run_shares(
     await SessionBackedGymRunner(target=target(), plan=capable_plan(), job_id=job_id).run_tasks([])
 
     assert reaps == []
+
+
+def test_docker_plan_does_not_require_a_cluster_pvc(tmp_path: Path) -> None:
+    plan = resolve_sandbox_plan(
+        capable_config(sandbox_host_provider="docker", sandbox_job_storage_pvc_claim=None),
+        target(environment=FilesetRef(root="default/environment")),
+    )
+    assert plan is not None
+    assert plan.host_provider == "docker"
+    assert plan.job_storage_pvc_claim is None
+    spec = built_host_spec(
+        plan,
+        target(environment=FilesetRef(root="default/environment")),
+        persistent_storage_path=tmp_path / "job-storage",
+    )
+    assert spec.environment_mount.read_only is True
+    assert spec.workspace_mount.read_only is False
+    assert spec.environment_mount.pvc_claim == "job-storage"
+
+
+@pytest.mark.parametrize("provider", ["opensandbox", "unknown"])
+def test_non_docker_plans_keep_requiring_a_pvc(provider: str) -> None:
+    from pydantic import ValidationError
+
+    data = capable_plan().model_dump()
+    data.update(host_provider=provider, job_storage_pvc_claim=None)
+    with pytest.raises(ValidationError):
+        SandboxPlan.model_validate(data)
+
+
+def test_docker_without_a_fileset_uses_job_local_mounts_without_a_pvc() -> None:
+    plan = capable_plan(sandbox_host_provider="docker", sandbox_job_storage_pvc_claim=None)
+    spec = built_host_spec(plan, sandbox_id="unique-job-id")
+    assert spec.environment_mount.pvc_claim == "unique-job-id"
+    assert spec.workspace_mount.pvc_claim == "unique-job-id"

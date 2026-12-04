@@ -73,9 +73,9 @@ fail closed until the remaining Evaluator settings are configured.
 
 <Warning>
 
-`sandbox_job_storage_pvc_claim` must match the PVC configured on the Jobs execution profile.
-Evaluator rejects a FileSet-backed job when staging writes to one claim and OpenSandbox would mount
-another.
+For a host that mounts a PVC, set `sandbox_job_storage_pvc_claim` to the claim on the Jobs execution
+profile. Evaluator rejects a FileSet-backed job if the host would mount a different claim from the
+one used for staging.
 
 </Warning>
 
@@ -89,7 +89,7 @@ Jobs can select an execution profile. Enable sandboxing on every profile availab
 | `sandboxed_gym_profiles` | `{}` | Override the deployment default by execution profile name, for example `{"isolated": true}`. An omitted profile uses `default`; unlisted profiles inherit `sandboxed_gym_default`. |
 | `sandbox_cluster_capable` | `false` | Confirm that this Evaluator deployment can provision sandbox hosts. |
 | `sandbox_runtime_image` | unset | Fully qualified `nhx-gym-host` image containing NeMo Gym and the host runtime. |
-| `sandbox_job_storage_pvc_claim` | unset | Shared claim used for staged environments and Gym workspaces. |
+| `sandbox_job_storage_pvc_claim` | unset | Shared claim for staged environments and Gym workspaces. With the direct Docker host provider, you can leave this unset to use job-local directories. |
 | `sandbox_host_provider` | `opensandbox` | Host provider. `docker` is for local debugging and is not an isolation boundary. |
 | `sandbox_host_provider_options` | `{}` | Provider-specific connection options. Helm supplies the OpenSandbox protocol separately. |
 | `sandbox_environment_sub_path` | `environment` | Read-only environment location within job storage. |
