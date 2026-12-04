@@ -8,7 +8,7 @@ import {
   type SampleRow,
 } from '@nemo/common/src/components/FilesetPicker/fieldMapping';
 import { Badge, FormField, Select, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
-import { type FC, type ReactNode, useState } from 'react';
+import { type FC, type ReactNode, useId, useState } from 'react';
 
 export interface FilesetFieldMappingProps {
   /** A file is chosen and the form declares required columns (from useFieldMapping). Inactive renders nothing. */
@@ -78,14 +78,18 @@ const MappingField: FC<FieldProps> = ({
   const [previewed, setPreviewed] = useState<string | null>(null);
   // Whether the pointer or focus is on the closed field, whose preview shows only while closed.
   const [fieldHovered, setFieldHovered] = useState(false);
+  // Anchor names are document-wide, so each option's must be unique to its field and column.
+  const anchorPrefix = `--field-mapping-${useId().replaceAll(':', '')}`;
 
   const items =
     columns.length > 0
-      ? columns.map((column) => ({
+      ? columns.map((column, index) => ({
           value: column,
           children: (
             <Tooltip
               side="bottom"
+              // Anchor on the whole option row, so the preview centres on it with room around it.
+              positionAnchor={`${anchorPrefix}-${index}`}
               // The preview must never catch the pointer, or it blocks moving down the menu.
               className="pointer-events-none"
               open={previewed === column}
@@ -98,6 +102,7 @@ const MappingField: FC<FieldProps> = ({
           ),
           attributes: {
             SelectItem: {
+              style: { anchorName: `${anchorPrefix}-${index}` },
               onFocus: () => setPreviewed(column),
               onBlur: () => setPreviewed(null),
               onPointerEnter: () => setPreviewed(column),
