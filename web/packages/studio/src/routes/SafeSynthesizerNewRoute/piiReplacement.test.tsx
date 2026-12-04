@@ -11,7 +11,7 @@ import userEvent from '@testing-library/user-event';
 
 const WORKSPACE = 'test-workspace';
 const PROVIDER_REF = `${WORKSPACE}/pii-provider`;
-const MODEL_OPTION = `nvidia/nemotron (${PROVIDER_REF})`;
+const MODEL_OPTION = 'nvidia/nemotron';
 const mockMutate = vi.fn();
 
 vi.mock('@studio/hooks/useWorkspaceFromPath', () => ({
@@ -70,6 +70,9 @@ describe('SafeSynthesizerNewRoute PII discovery model', () => {
 
     expect(await screen.findByText(PII_MODEL_REQUIRED)).toBeInTheDocument();
     expect(mockMutate).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('button', { name: 'Model not listed? Enter a provider and model ID' })
+    ).toBeInTheDocument();
   });
 
   it('shows the PII model select without opening the advanced parameters', async () => {

@@ -105,17 +105,32 @@ describe('PiiReplacementSettings', () => {
     await user.click(await modelSelect());
     await waitFor(() => {
       expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-        'nvidia/nemotron (test-workspace/pii-provider)',
-        'meta/llama (shared/nim-provider)',
+        'nvidia/nemotron',
+        'meta/llama',
       ]);
     });
-    await user.click(screen.getByRole('option', { name: 'meta/llama (shared/nim-provider)' }));
+    await user.click(screen.getByRole('option', { name: 'meta/llama' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('pii-model-provider')).toHaveTextContent('shared/nim-provider');
     });
     expect(screen.getByTestId('pii-model-id')).toHaveTextContent('meta/llama');
     expect(screen.queryByRole('textbox', { name: /^Model ID/ })).not.toBeInTheDocument();
+    expect(await modelSelect()).toHaveTextContent('meta/llama (shared/nim-provider)');
+  });
+
+  it('narrows the models by provider name when searching', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.click(await modelSelect());
+    await user.type(await screen.findByPlaceholderText('Search models or providers...'), 'nim');
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+        'meta/llama',
+      ]);
+    });
   });
 
   it('hides the model fields when PII replacement is turned off', async () => {
