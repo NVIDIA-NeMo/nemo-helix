@@ -87,15 +87,15 @@ def _to_fabric_invocation_request(
     request: ChatCompletionRequest,
     *,
     session_id: str | None,
+    latest_turn_only: bool = False,
 ) -> FabricInvocationRequest:
-    """Translate the chat transcript into a Platform-owned Fabric request."""
+    """Translate the chat transcript, or only its final user turn, into a Platform-owned Fabric request."""
     messages = request.messages
-    # Interim behavior to get multi-turn in Studio chat.
-    input_text = (
-        messages[0].content
-        if len(messages) == 1
-        else "\n\n".join(f"{message.role}: {message.content}" for message in messages)
-    )
+    if latest_turn_only or len(messages) == 1:
+        input_text = messages[-1].content
+    else:
+        # A runtime without earlier turns needs the caller's transcript replayed into it.
+        input_text = "\n\n".join(f"{message.role}: {message.content}" for message in messages)
     caller_context = {"session_id": session_id} if session_id is not None else {}
     relay_session_root = None
     if session_id is not None:
@@ -434,9 +434,12 @@ def create_fabric_serving_app(
             except FabricSessionStartError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
             invocation_request = _to_fabric_invocation_request(request, session_id=session.session_id)
+            latest_turn_request = _to_fabric_invocation_request(
+                request, session_id=session.session_id, latest_turn_only=True
+            )
             response_headers = _session_headers(session.session_id)
-            invoke = partial(app.state.session_manager.invoke_session, session)
-            stream = partial(app.state.session_manager.stream_session, session)
+            invoke = partial(app.state.session_manager.invoke_session, session, latest_turn_request=latest_turn_request)
+            stream = partial(app.state.session_manager.stream_session, session, latest_turn_request=latest_turn_request)
 
         if request.stream:
             stream_context = stream(invocation_request)

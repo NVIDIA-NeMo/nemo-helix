@@ -8,7 +8,7 @@ import json
 import subprocess
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -21,11 +21,13 @@ from nemo_agents_plugin.fabric import environment, server, session_manager
 from nemo_agents_plugin.fabric.runtime import (
     FabricInvocationRequest,
     FabricOneShotRequest,
+    FabricRuntimeExecutionError,
     FabricRuntimeResult,
     FabricRuntimeStream,
 )
 from nemo_agents_plugin.fabric.session_manager import FabricSessionManager
 from nemo_agents_plugin.fabric.session_registry import (
+    FabricRuntimeSession,
     FabricSessionNotFoundError,
     FabricSessionRegistry,
 )
@@ -929,12 +931,12 @@ async def test_stream_session_refreshes_activity(
         base_dir=tmp_path,
         session_registry=registry,
     )
-    stream = object()
+    stream = SimpleNamespace(succeeded=True)
     refresh_calls: list[Any] = []
 
     def stream_fabric_runtime(
         runtime: Any, request: FabricInvocationRequest, *, streaming_method: StreamingMethod
-    ) -> object:
+    ) -> SimpleNamespace:
         assert streaming_method is method
         return stream
 
@@ -948,6 +950,252 @@ async def test_stream_session_refreshes_activity(
         assert resolved_stream is stream
 
     assert refresh_calls == [session]
+
+
+def _turn_requests(turn: str) -> dict[str, FabricInvocationRequest]:
+    return {
+        "request": FabricInvocationRequest(input=f"{turn} transcript"),
+        "latest_turn_request": FabricInvocationRequest(input=f"{turn} only"),
+    }
+
+
+async def _registered_manager(tmp_path: Path) -> tuple[FabricSessionManager, FabricRuntimeSession]:
+    registry = FabricSessionRegistry()
+    session = await registry.register(cast(Any, _FakeRuntime()), session_id="session-1")
+    return FabricSessionManager(_agent_config(), base_dir=tmp_path, session_registry=registry), session
+
+
+@pytest.mark.asyncio
+async def test_invoke_session_sends_only_the_latest_turn_after_a_successful_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, session = await _registered_manager(tmp_path)
+    sent_inputs: list[str] = []
+
+    async def invoke_fabric_runtime(runtime: Any, request: FabricInvocationRequest) -> FabricRuntimeResult:
+        sent_inputs.append(request.input)
+        return FabricRuntimeResult(status="succeeded", response="ok")
+
+    monkeypatch.setattr(session_manager, "invoke_fabric_runtime", invoke_fabric_runtime)
+
+    await manager.invoke_session(session, **_turn_requests("first"))
+    await manager.invoke_session(session, **_turn_requests("second"))
+
+    assert sent_inputs == ["first transcript", "second only"]
+
+
+@pytest.mark.asyncio
+async def test_invoke_session_without_latest_turn_request_always_sends_the_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, session = await _registered_manager(tmp_path)
+    sent_inputs: list[str] = []
+
+    async def invoke_fabric_runtime(runtime: Any, request: FabricInvocationRequest) -> FabricRuntimeResult:
+        sent_inputs.append(request.input)
+        return FabricRuntimeResult(status="succeeded", response="ok")
+
+    monkeypatch.setattr(session_manager, "invoke_fabric_runtime", invoke_fabric_runtime)
+
+    await manager.invoke_session(session, FabricInvocationRequest(input="first"))
+    await manager.invoke_session(session, FabricInvocationRequest(input="second"))
+
+    assert sent_inputs == ["first", "second"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first_outcome",
+    [
+        FabricRuntimeExecutionError("invoke failed"),
+        FabricRuntimeResult(status="failed", error={"message": "boom"}),
+        asyncio.CancelledError(),
+    ],
+)
+async def test_invoke_session_resends_the_transcript_after_an_unsuccessful_first_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first_outcome: BaseException | FabricRuntimeResult,
+) -> None:
+    manager, session = await _registered_manager(tmp_path)
+    succeeded = FabricRuntimeResult(status="succeeded", response="ok")
+    outcomes = [first_outcome, succeeded, succeeded]
+    sent_inputs: list[str] = []
+
+    async def invoke_fabric_runtime(runtime: Any, request: FabricInvocationRequest) -> FabricRuntimeResult:
+        sent_inputs.append(request.input)
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(session_manager, "invoke_fabric_runtime", invoke_fabric_runtime)
+
+    with suppress(FabricRuntimeExecutionError, asyncio.CancelledError):
+        await manager.invoke_session(session, **_turn_requests("first"))
+    await manager.invoke_session(session, **_turn_requests("second"))
+    await manager.invoke_session(session, **_turn_requests("third"))
+
+    assert sent_inputs == ["first transcript", "second transcript", "third only"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_invocations_send_the_transcript_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, session = await _registered_manager(tmp_path)
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    sent_inputs: list[str] = []
+
+    async def invoke_fabric_runtime(runtime: Any, request: FabricInvocationRequest) -> FabricRuntimeResult:
+        sent_inputs.append(request.input)
+        if request.input == "first transcript":
+            first_started.set()
+            await release_first.wait()
+        return FabricRuntimeResult(status="succeeded", response="ok")
+
+    monkeypatch.setattr(session_manager, "invoke_fabric_runtime", invoke_fabric_runtime)
+
+    first = asyncio.create_task(manager.invoke_session(session, **_turn_requests("first")))
+    await first_started.wait()
+    second = asyncio.create_task(manager.invoke_session(session, **_turn_requests("second")))
+    await asyncio.sleep(0)
+    release_first.set()
+    await asyncio.gather(first, second)
+
+    assert sent_inputs == ["first transcript", "second only"]
+
+
+@pytest.mark.asyncio
+async def test_stream_session_sends_only_the_latest_turn_after_a_successful_stream(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, session = await _registered_manager(tmp_path)
+    sent_inputs: list[str] = []
+
+    def stream_fabric_runtime(
+        runtime: Any, request: FabricInvocationRequest, *, streaming_method: StreamingMethod
+    ) -> SimpleNamespace:
+        sent_inputs.append(request.input)
+        return SimpleNamespace(succeeded=True)
+
+    monkeypatch.setattr(session_manager, "stream_fabric_runtime", stream_fabric_runtime)
+
+    async with manager.stream_session(session, **_turn_requests("first")):
+        pass
+    async with manager.stream_session(session, **_turn_requests("second")):
+        pass
+
+    assert sent_inputs == ["first transcript", "second only"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_outcome", ["start error", "failed result", "body error"])
+async def test_stream_session_resends_the_transcript_after_an_unsuccessful_first_stream(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first_outcome: str,
+) -> None:
+    manager, session = await _registered_manager(tmp_path)
+    sent_inputs: list[str] = []
+
+    def stream_fabric_runtime(
+        runtime: Any, request: FabricInvocationRequest, *, streaming_method: StreamingMethod
+    ) -> SimpleNamespace:
+        sent_inputs.append(request.input)
+        if len(sent_inputs) > 1:
+            return SimpleNamespace(succeeded=True)
+        if first_outcome == "start error":
+            raise FabricRuntimeExecutionError("stream rejected")
+        return SimpleNamespace(succeeded=first_outcome == "body error")
+
+    monkeypatch.setattr(session_manager, "stream_fabric_runtime", stream_fabric_runtime)
+
+    with suppress(FabricRuntimeExecutionError):
+        async with manager.stream_session(session, **_turn_requests("first")):
+            if first_outcome == "body error":
+                raise FabricRuntimeExecutionError("client went away")
+    async with manager.stream_session(session, **_turn_requests("second")):
+        pass
+    async with manager.stream_session(session, **_turn_requests("third")):
+        pass
+
+    assert sent_inputs == ["first transcript", "second transcript", "third only"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_streams_send_the_transcript_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, session = await _registered_manager(tmp_path)
+    sent_inputs: list[str] = []
+
+    def stream_fabric_runtime(
+        runtime: Any, request: FabricInvocationRequest, *, streaming_method: StreamingMethod
+    ) -> SimpleNamespace:
+        sent_inputs.append(request.input)
+        return SimpleNamespace(succeeded=True)
+
+    monkeypatch.setattr(session_manager, "stream_fabric_runtime", stream_fabric_runtime)
+
+    async def stream_second() -> None:
+        async with manager.stream_session(session, **_turn_requests("second")):
+            pass
+
+    first = manager.stream_session(session, **_turn_requests("first"))
+    await first.__aenter__()
+    second = asyncio.create_task(stream_second())
+    await asyncio.sleep(0)
+
+    assert sent_inputs == ["first transcript"]
+
+    await first.__aexit__(None, None, None)
+    await second
+
+    assert sent_inputs == ["first transcript", "second only"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_recreated_after_idle_expiration_receives_the_transcript(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_manager, "translate_agent_config", lambda config: _FakeFabricConfig())
+    first_runtime = _FakeRuntime()
+    second_runtime = _FakeRuntime()
+    manager = FabricSessionManager(
+        _agent_config(),
+        base_dir=tmp_path,
+        session_registry=FabricSessionRegistry(),
+        fabric=cast(Any, _SequenceFabric([first_runtime, second_runtime])),
+    )
+    sent: list[tuple[Any, str]] = []
+
+    async def invoke_fabric_runtime(runtime: Any, request: FabricInvocationRequest) -> FabricRuntimeResult:
+        sent.append((runtime, request.input))
+        return FabricRuntimeResult(status="succeeded", response="ok")
+
+    monkeypatch.setattr(session_manager, "invoke_fabric_runtime", invoke_fabric_runtime)
+
+    first_session = await manager.resolve_session("session-1")
+    await manager.invoke_session(first_session, **_turn_requests("first"))
+    await manager.invoke_session(first_session, **_turn_requests("second"))
+    first_session.last_accessed_at = float("-inf")
+    assert await manager.expire_idle_sessions(idle_timeout_seconds=30.0) == 1
+    second_session = await manager.resolve_session("session-1")
+    await manager.invoke_session(second_session, **_turn_requests("third"))
+
+    assert sent == [
+        (first_runtime, "first transcript"),
+        (first_runtime, "second only"),
+        (second_runtime, "third transcript"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -1030,7 +1278,7 @@ async def test_stream_session_holds_lock_until_cleanup_finishes(
     ) -> FabricRuntimeStream:
         assert streaming_method is method
         invocation_order.append(request.input)
-        return cast(FabricRuntimeStream, SimpleNamespace(aclose=close_stream))
+        return cast(FabricRuntimeStream, SimpleNamespace(aclose=close_stream, succeeded=False))
 
     monkeypatch.setattr(session_manager, "stream_fabric_runtime", stream_fabric_runtime)
 
