@@ -11,13 +11,18 @@ import from here, so there is one source of truth.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, NotRequired, Self, TypedDict
+from typing import Annotated, Any, NotRequired, Self, TypedDict
 
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN, NAME_PATTERN_DESCRIPTION
 from nemo_helix_plugin.files.metadata import FilesetMetadata
-from nemo_helix_plugin.files.storage_config import GitLookupStorageConfig, StorageConfig
+from nemo_helix_plugin.files.storage_config import (
+    GithubStorageConfig,
+    GitLookupStorageConfig,
+    StorageConfig,
+    StorageConfigType,
+)
 from nemo_helix_plugin.schema import Page
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, field_validator, model_validator
 
 
 class FilesetPurpose(StrEnum):
@@ -209,30 +214,80 @@ class SshHostKey(BaseModel):
     )
 
 
+FIND_FILES_MAX_READS = 20
+FIND_FILES_MAX_READ_BYTES = 64 * 1024
+
+_FILE_NAME_PATTERN = r"^[^/]+$"
+
+
+def _repository_storage_type(value: Any) -> str:
+    # Git storage was the only kind before GitHub, so a storage without a type is still git.
+    found = value.get("type") if isinstance(value, dict) else getattr(value, "type", None)
+    return str(found or StorageConfigType.GIT)
+
+
+RepositoryLookupStorage = Annotated[
+    Annotated[GitLookupStorageConfig, Tag(StorageConfigType.GIT.value)]
+    | Annotated[GithubStorageConfig, Tag(StorageConfigType.GITHUB.value)],
+    Discriminator(_repository_storage_type),
+]
+
+
 class FindGitRepositoryFilesRequest(BaseModel):
-    storage: GitLookupStorageConfig = Field(
-        description="The storage a git fileset would be created with. Leave known_hosts empty to get the host's "
-        "keys; that needs only the url."
+    storage: RepositoryLookupStorage = Field(
+        description="The storage a git or GitHub fileset would be created with. For git, leave known_hosts empty "
+        "to get the host's keys; that needs only the url."
     )
     file_name: str | None = Field(
         default=None,
         min_length=1,
-        pattern=r"^[^/]+$",
+        pattern=_FILE_NAME_PATTERN,
         description="A file name, without a directory, to look for anywhere under the storage path. "
-        "Required with known_hosts.",
+        "This or file_patterns is required to read the repository.",
     )
+    file_patterns: list[Annotated[str, Field(min_length=1, pattern=_FILE_NAME_PATTERN)]] = Field(
+        default_factory=list,
+        max_length=10,
+        description="Glob patterns matched, ignoring case, against a file's name without its directory, "
+        "e.g. '*.yaml'. With file_name, a directory holding file_name contributes only that file.",
+    )
+    exclude: list[Annotated[str, Field(min_length=1, pattern=_FILE_NAME_PATTERN)]] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Glob patterns matched against each directory and file name in a path; a file is skipped "
+        "when any of them matches, e.g. '.*' for hidden files and directories.",
+    )
+    read_limit: int = Field(
+        default=0,
+        ge=0,
+        le=FIND_FILES_MAX_READS,
+        description="Return the text of up to this many matches, shallowest directory first and a directory's "
+        f"matches all or none. Files over {FIND_FILES_MAX_READ_BYTES // 1024} KiB are not read. "
+        "Reading a GitHub repository costs one GitHub API request per file.",
+    )
+
+    @field_validator("storage")
+    @classmethod
+    def send_the_storage_type(
+        cls, storage: GitLookupStorageConfig | GithubStorageConfig
+    ) -> GitLookupStorageConfig | GithubStorageConfig:
+        # Clients serialize with exclude_unset, which would drop a defaulted type and read GitHub storage as git.
+        storage.model_fields_set.add("type")
+        return storage
 
     @model_validator(mode="after")
     def require_what_reading_needs(self) -> Self:
-        if not self.storage.known_hosts.strip():
+        storage = self.storage
+        if isinstance(storage, GitLookupStorageConfig) and not storage.known_hosts.strip():
             return self
-        missing = [
-            name
-            for name, value in (("storage.ssh_key_secret", self.storage.ssh_key_secret), ("file_name", self.file_name))
-            if value is None
-        ]
+        missing = []
+        if isinstance(storage, GitLookupStorageConfig) and storage.ssh_key_secret is None:
+            missing.append("storage.ssh_key_secret")
+        if self.file_name is None and not self.file_patterns:
+            missing.append("file_name (or file_patterns)")
         if missing:
-            raise ValueError(f"{' and '.join(missing)} must be set when storage.known_hosts is set")
+            when = "when storage.known_hosts is set" if isinstance(storage, GitLookupStorageConfig) else "to read"
+            raise ValueError(f"{' and '.join(missing)} must be set {when}")
         return self
 
 
@@ -248,6 +303,11 @@ class FindGitRepositoryFilesResponse(BaseModel):
     )
     paths: list[str] = Field(
         default_factory=list,
-        description="Paths of every file with that name, relative to the storage path. Empty when host_keys is set: "
+        description="Paths of every matching file, relative to the storage path. Empty when host_keys is set: "
         "the repository was not read, so an empty list then says nothing about its files.",
+    )
+    contents: dict[str, str] = Field(
+        default_factory=dict,
+        description="The text of the matches that were read, by path. A path missing here was not read: "
+        "read_limit was reached, the file is too large, or it is not UTF-8 text.",
     )
