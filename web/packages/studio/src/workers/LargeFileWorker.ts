@@ -3,8 +3,8 @@
 
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { toError } from '@nemo/common/src/utils/logger';
-import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
 import { setRuntimeConfig } from '@nemo/runtime-config';
+import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
 import axios from 'axios';
 
 export interface LargeFileWorkerMessage {

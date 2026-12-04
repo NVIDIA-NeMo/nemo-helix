@@ -27,6 +27,7 @@ COPY web/package.json package.json
 
 # Copy package.json from each workspace package for dependency resolution.
 COPY web/packages/sdk/package.json packages/sdk/package.json
+COPY web/packages/runtime-config/package.json packages/runtime-config/package.json
 COPY web/packages/common/package.json packages/common/package.json
 COPY web/packages/testing/package.json packages/testing/package.json
 COPY web/packages/studio/package.json packages/studio/package.json
@@ -54,6 +55,7 @@ RUN pnpm install --frozen-lockfile
 # ---- Source files (changes more frequently) ----
 # Copy workspace package source files.
 COPY web/packages/sdk packages/sdk
+COPY web/packages/runtime-config packages/runtime-config
 COPY web/packages/common packages/common
 COPY web/packages/testing packages/testing
 

@@ -307,7 +307,7 @@ class StudioService(Service[StudioConfig]):
                 SPAStaticFiles(
                     directory=str(static_path),
                     html=True,
-                    runtime_config=self._get_config().runtime_config,
+                    runtime_config=self._get_config().browser_runtime_config,
                     csp_header=self._build_csp_header(),
                 ),
                 name="studio-static",

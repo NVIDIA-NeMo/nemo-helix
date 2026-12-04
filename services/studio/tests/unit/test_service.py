@@ -576,6 +576,32 @@ class TestStudioConfigRuntimeConfig:
         assert "VITE_TELEMETRY_ENABLED" in settings
         assert settings["VITE_TELEMETRY_ENABLED"] == "true"
 
+    def test_browser_runtime_config_leaves_out_service_only_settings(self, monkeypatch: pytest.MonkeyPatch):
+        """URLs only the CSP uses stay out of the page; settings the UI reads stay in."""
+        mock_settings = {
+            "studio": {
+                "platform_base_url": "http://test.example.com",
+                "data_store_url": "https://ds.example.com/path?x=1",
+                "nim_proxy_url": "https://nim.example.com/v1",
+                "nim_proxy_internal_url": "http://nim-proxy.internal:8000",
+            },
+        }
+        from nhx.common import config as common_config
+
+        monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: mock_settings)
+
+        config = StudioConfig()
+        page_settings = config.browser_runtime_config
+
+        assert page_settings["VITE_PLATFORM_BASE_URL"] == "http://test.example.com"
+        for key in (
+            "VITE_DATA_STORE_MICROSERVICE_URL",
+            "VITE_NIM_PROXY_MICROSERVICE_URL",
+            "VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL",
+        ):
+            assert key not in page_settings
+            assert config.runtime_config[key]
+
     @pytest.mark.parametrize(
         ("source", "server_sessions", "expected"),
         [

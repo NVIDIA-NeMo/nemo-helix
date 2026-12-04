@@ -43,6 +43,10 @@ class EnvMapping:
     field_path: str = ""
     """Dot-notation path on StudioConfig for a derived value"""
 
+    browser: bool = True
+    """Whether the UI reads this setting. Settings only the service uses (such as URLs that
+    feed the Content-Security-Policy) stay out of the page, which any visitor can read."""
+
     def __post_init__(self) -> None:
         if sum(bool(source) for source in (self.config_path, self.field_path, self.env_var)) != 1:
             raise ValueError(f"{self.key}: set exactly one of config_path, field_path, or env_var")
@@ -64,10 +68,12 @@ ENV_MAPPINGS: list[EnvMapping] = [
     ),
     EnvMapping(key="VITE_AUTH_SCOPES", config_path="auth.oidc.public_client.default_scopes"),
     EnvMapping(key="VITE_AUTH_SCOPE_PREFIX", config_path="auth.oidc.public_client.scope_prefix"),
-    EnvMapping(key="VITE_DATA_STORE_MICROSERVICE_URL", config_path="studio.data_store_url"),
+    EnvMapping(key="VITE_DATA_STORE_MICROSERVICE_URL", config_path="studio.data_store_url", browser=False),
     EnvMapping(key="VITE_DEFAULT_MODEL", config_path="studio.default_model"),
-    EnvMapping(key="VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL", config_path="studio.nim_proxy_internal_url"),
-    EnvMapping(key="VITE_NIM_PROXY_MICROSERVICE_URL", config_path="studio.nim_proxy_url"),
+    EnvMapping(
+        key="VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL", config_path="studio.nim_proxy_internal_url", browser=False
+    ),
+    EnvMapping(key="VITE_NIM_PROXY_MICROSERVICE_URL", config_path="studio.nim_proxy_url", browser=False),
     EnvMapping(key="VITE_OTEL_COLLECTOR_URL", config_path="studio.otel.collector_url"),
     EnvMapping(key="VITE_OTEL_SERVICE_NAME", config_path="studio.otel.service_name", default="nemo-studio-ui"),
     EnvMapping(key="VITE_SANDBOX_ENABLED", config_path="studio.sandbox_enabled"),
