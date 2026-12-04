@@ -7,12 +7,12 @@ import {
   useCommandRegistryState,
 } from '@studio/components/CommandPalette/hooks';
 import { ShortcutKeys } from '@studio/components/CommandPalette/ShortcutKeys';
-import { ariaKeyShortcut } from '@studio/components/CommandPalette/shortcuts';
+import { ariaKeyShortcut, isShortcutActive } from '@studio/components/CommandPalette/shortcuts';
 import { COMMAND_SECTIONS } from '@studio/components/CommandPalette/types';
 import { useMemo, type FC } from 'react';
 
 export const CommandPalette: FC = () => {
-  const { commands, paletteOpen, isMac } = useCommandRegistryState();
+  const { commands, paletteOpen, isMac, singleKeyShortcutsEnabled } = useCommandRegistryState();
   const actions = useCommandRegistryActions();
 
   const items = useMemo<CommandEntry[]>(
@@ -22,24 +22,27 @@ export const CommandPalette: FC = () => {
         slotHeading: section,
         items: commands
           .filter((command) => command.section === section && !command.hidden)
-          .map((command) => ({
-            children: command.title,
-            filterValue: [command.title, ...(command.keywords ?? [])].join(' '),
-            slotStart: command.icon,
-            slotEnd: command.shortcut ? (
-              <ShortcutKeys shortcut={command.shortcut} isMac={isMac} />
-            ) : undefined,
-            onSelect: command.perform,
-            attributes: {
-              CommandItem: {
-                'aria-keyshortcuts': command.shortcut
-                  ? ariaKeyShortcut(command.shortcut, isMac)
-                  : undefined,
+          .map((command) => {
+            // A shortcut the user turned off is not advertised, so the hint never lies.
+            const shortcut =
+              command.shortcut && isShortcutActive(command.shortcut, singleKeyShortcutsEnabled)
+                ? command.shortcut
+                : undefined;
+            return {
+              children: command.title,
+              filterValue: [command.title, ...(command.keywords ?? [])].join(' '),
+              slotStart: command.icon,
+              slotEnd: shortcut ? <ShortcutKeys shortcut={shortcut} isMac={isMac} /> : undefined,
+              onSelect: command.perform,
+              attributes: {
+                CommandItem: {
+                  'aria-keyshortcuts': shortcut ? ariaKeyShortcut(shortcut, isMac) : undefined,
+                },
               },
-            },
-          })),
+            };
+          }),
       })).filter((section) => section.items.length > 0),
-    [commands, isMac]
+    [commands, isMac, singleKeyShortcutsEnabled]
   );
 
   return (

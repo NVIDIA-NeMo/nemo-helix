@@ -7,7 +7,7 @@ import {
   useCommandRegistryState,
 } from '@studio/components/CommandPalette/hooks';
 import { ShortcutKeys } from '@studio/components/CommandPalette/ShortcutKeys';
-import { isSingleKeyShortcut } from '@studio/components/CommandPalette/shortcuts';
+import { isShortcutActive } from '@studio/components/CommandPalette/shortcuts';
 import { COMMAND_SECTIONS } from '@studio/components/CommandPalette/types';
 import type { FC } from 'react';
 
@@ -36,27 +36,43 @@ export const ShortcutsHelpModal: FC = () => {
                 {section}
               </Text>
               {sectionCommands.map((command) => {
-                const disabled =
-                  !singleKeyShortcutsEnabled &&
-                  command.shortcut !== undefined &&
-                  isSingleKeyShortcut(command.shortcut);
+                if (!command.shortcut) return null;
+                const off = !isShortcutActive(command.shortcut, singleKeyShortcutsEnabled);
                 return (
-                  <Flex key={command.id} justify="between" align="center" gap="density-md">
-                    <Text kind="body/regular/md" color={disabled ? 'secondary' : undefined}>
+                  <Flex
+                    key={command.id}
+                    justify="between"
+                    align="center"
+                    gap="density-md"
+                    data-testid={`shortcut-${command.id}`}
+                    data-off={off || undefined}
+                  >
+                    <Text kind="body/regular/md" color={off ? 'secondary' : undefined}>
                       {command.title}
                     </Text>
-                    {command.shortcut && <ShortcutKeys shortcut={command.shortcut} isMac={isMac} />}
+                    {/* Still shown when off, so turning the switch back on restores known keys. */}
+                    <span className={off ? 'opacity-40 line-through' : undefined}>
+                      <ShortcutKeys shortcut={command.shortcut} isMac={isMac} />
+                      {/* The dimming is visual only; screen readers hear this instead. */}
+                      {off && <span className="sr-only"> (off)</span>}
+                    </span>
                   </Flex>
                 );
               })}
             </section>
           </Stack>
         ))}
-        <Switch
-          slotLabel="Single-key shortcuts (such as G then D)"
-          checked={singleKeyShortcutsEnabled}
-          onCheckedChange={(checked) => setSingleKeyShortcutsEnabled(checked === true)}
-        />
+        <Stack gap="density-xs">
+          <Switch
+            slotLabel="Single-key shortcuts"
+            checked={singleKeyShortcutsEnabled}
+            onCheckedChange={(checked) => setSingleKeyShortcutsEnabled(checked === true)}
+          />
+          <Text kind="body/regular/sm" color="secondary">
+            Shortcuts without {isMac ? '⌘' : 'Ctrl'}, such as G then D. Turn them off if you use
+            speech input or trigger them by accident.
+          </Text>
+        </Stack>
       </Stack>
     </Modal>
   );

@@ -12,7 +12,7 @@ import {
   isEditableTarget,
   isInsideDialog,
   isMacPlatform,
-  isSingleKeyShortcut,
+  isShortcutActive,
   normalizeStep,
   SEQUENCE_TIMEOUT_MS,
 } from '@studio/components/CommandPalette/shortcuts';
@@ -74,7 +74,7 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
   shortcutsRef.current = useMemo(
     () =>
       commands.flatMap((command) =>
-        command.shortcut && (singleKeyShortcutsEnabled || !isSingleKeyShortcut(command.shortcut))
+        command.shortcut && isShortcutActive(command.shortcut, singleKeyShortcutsEnabled)
           ? [{ command, steps: command.shortcut.map((s) => normalizeStep(s, isMac)) }]
           : []
       ),

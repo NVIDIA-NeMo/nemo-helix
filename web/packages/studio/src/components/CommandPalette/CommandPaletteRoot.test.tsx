@@ -7,7 +7,7 @@ import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import { getWorkspaceDashboardRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
-import { act, fireEvent, renderRoute, screen, waitFor } from '@studio/tests/util/render';
+import { act, fireEvent, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
 import { SINGLE_KEY_SHORTCUTS_KEY } from '@studio/util/localStorage';
 import { useMemo, type FC } from 'react';
 
@@ -99,6 +99,33 @@ describe('CommandPaletteRoot', () => {
     await screen.findByTestId(LOCATION_DISPLAY_TEST_ID);
     press({ key: 'x' });
     expect(perform).not.toHaveBeenCalled();
+  });
+
+  it('shows turned-off shortcuts as off, in the sheet and the palette', async () => {
+    window.localStorage.setItem(SINGLE_KEY_SHORTCUTS_KEY, 'false');
+    renderPalette();
+    await screen.findByTestId(LOCATION_DISPLAY_TEST_ID);
+
+    press({ key: 'k', ctrlKey: true });
+    const option = await screen.findByRole('option', { name: /Do the thing/ });
+    expect(option).not.toHaveAttribute('aria-keyshortcuts');
+    expect(within(option).queryByText('X')).not.toBeInTheDocument();
+    press({ key: 'k', ctrlKey: true });
+    await waitFor(() => expect(screen.queryByRole('option')).not.toBeInTheDocument());
+
+    // `?` is single-key too, so the sheet is opened from the palette instead.
+    press({ key: 'k', ctrlKey: true });
+    fireEvent.click(await screen.findByRole('option', { name: /Keyboard shortcuts/ }));
+    await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+    const row = screen.getByTestId('shortcut-test.chord');
+    expect(row).toHaveAttribute('data-off', 'true');
+    expect(within(row).getByText('(off)')).toHaveClass('sr-only');
+    // The palette opener keeps working, so it is not marked.
+    expect(screen.getByTestId('shortcut-palette.toggle')).not.toHaveAttribute('data-off');
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Single-key shortcuts' }));
+    await waitFor(() => expect(row).not.toHaveAttribute('data-off'));
+    expect(within(row).queryByText('(off)')).not.toBeInTheDocument();
   });
 
   it('opens the palette with Mod+K, even from a field, and runs the chosen command', async () => {

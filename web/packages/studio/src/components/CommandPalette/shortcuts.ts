@@ -89,6 +89,10 @@ export const isSingleKeyShortcut = (shortcut: Shortcut): boolean =>
     return !(modifiers.has('Control') || modifiers.has('Alt') || modifiers.has('Meta'));
   });
 
+/** Whether a shortcut responds to the keyboard, given the user's single-key setting. */
+export const isShortcutActive = (shortcut: Shortcut, singleKeyShortcutsEnabled: boolean): boolean =>
+  singleKeyShortcutsEnabled || !isSingleKeyShortcut(shortcut);
+
 /**
  * Focus is somewhere typing belongs: a field, rich text, or a code editor. Plain-key shortcuts
  * stay quiet there.
