@@ -34,6 +34,7 @@ export const AGENT_OPTIMIZATIONS_ENABLED = featureFlags.agentOptimizationsEnable
 export const AGENT_OPTIMIZATION_FORM_ENABLED = featureFlags.agentOptimizationFormEnabled !== false;
 export const ANONYMIZER_ENABLED = featureFlags.anonymizerEnabled !== false;
 export const ASSISTANT_STUDIO_ENABLED = featureFlags.assistantStudioEnabled !== false;
+export const COMMAND_PALETTE_ENABLED = featureFlags.commandPaletteEnabled !== false;
 export const CUSTOMIZER_ENABLED = featureFlags.customizerEnabled !== false;
 export const DASHBOARD_SANDBOX_ENABLED = featureFlags.dashboardSandboxEnabled !== false;
 // The /dashboard route is reachable if either variant behind it is enabled — kept as one derived
