@@ -4,6 +4,7 @@
 import { getEntityReference } from '@nemo/common/src/namedEntity';
 import type { ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { ModelCapability } from '@nemo/sdk/generated/platform/schema/ModelCapability';
+import { ModelModality } from '@nemo/sdk/generated/platform/schema/ModelModality';
 import { NER_DETECTOR_PATTERNS } from '@studio/routes/AnonymizerBuilderRoute/constants';
 
 export interface ServedModelOption {
@@ -27,11 +28,26 @@ const NON_CHAT_CAPABILITIES: readonly ModelCapability[] = [
   ModelCapability.reranking,
 ];
 
-// Most embedding models carry no capability metadata, so their names are the only signal.
-const NON_CHAT_NAME_PATTERNS: readonly RegExp[] = [...NER_DETECTOR_PATTERNS, /embed/i, /rerank/i];
+// Embedding and image models often carry no or wrong metadata, so their names are the only signal.
+const NON_CHAT_NAME_PATTERNS: readonly RegExp[] = [
+  ...NER_DETECTOR_PATTERNS,
+  /embed/i,
+  /rerank/i,
+  /flux/i,
+  /image/i,
+];
 
-/** PII discovery calls a chat LLM, so drop models that are known not to chat. */
-export const isKnownNonChatModel = (model: ModelEntity): boolean =>
+const hasNonChatCapability = (model: ModelEntity): boolean =>
   Boolean(
     model.metadata?.capabilities?.some((capability) => NON_CHAT_CAPABILITIES.includes(capability))
-  ) || NON_CHAT_NAME_PATTERNS.some((pattern) => pattern.test(model.name));
+  );
+
+const lacksTextOutput = (model: ModelEntity): boolean => {
+  const outputs = model.metadata?.output_modalities ?? [];
+  return outputs.length > 0 && !outputs.includes(ModelModality.text);
+};
+
+export const isKnownNonChatModel = (model: ModelEntity): boolean =>
+  hasNonChatCapability(model) ||
+  lacksTextOutput(model) ||
+  NON_CHAT_NAME_PATTERNS.some((pattern) => pattern.test(model.name));

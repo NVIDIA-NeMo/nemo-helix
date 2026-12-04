@@ -117,12 +117,21 @@ describe('isKnownNonChatModel', () => {
     ['snowflake-arctic-embed-l', {}],
     ['nvidia-rerank-qa', {}],
     ['plain-name', { metadata: { capabilities: ['embedding'] } }],
+    ['flux-3-image-klein', { metadata: { output_modalities: ['text'] } }],
+    ['plain-painter', { metadata: { output_modalities: ['image'] } }],
   ] as const)('drops %s', (name, overrides) => {
     expect(isKnownNonChatModel(model(name, overrides as Partial<ModelEntity>))).toBe(true);
   });
 
   it('keeps chat models, including ones without metadata', () => {
     expect(isKnownNonChatModel(model('claude-opus-5-5'))).toBe(false);
+    expect(
+      isKnownNonChatModel(
+        model('google-diffusiongemma-26b', {
+          metadata: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+        })
+      )
+    ).toBe(false);
     expect(
       isKnownNonChatModel(
         model('nvidia-nemotron', { metadata: { capabilities: ['tool_calling'] } })
