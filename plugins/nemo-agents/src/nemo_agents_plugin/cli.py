@@ -98,6 +98,7 @@ from nemo_helix_plugin.agents.types import (
     CreateEnvironmentRequest,
     CreateEnvironmentSpecRequest,
     CreateSessionRequest,
+    CreateSkillRequest,
     DeploymentModeList,
     Labels,
     ListAgentsQueryParams,
@@ -238,6 +239,13 @@ _COMPUTE_SPEC_LIST_COLUMNS = [
     Column("description"),
     Column("created_at"),
 ]
+_SKILL_LIST_COLUMNS = [
+    Column("name"),
+    Column("workspace"),
+    Column("source"),
+    Column("description"),
+    Column("created_at"),
+]
 
 
 _AGENT_CLI_PANEL = "Additional commands from plugins"
@@ -351,6 +359,7 @@ class AgentsCLI(NemoCLI):
         _register_local_commands(app)
         _register_platform_commands(app)
         _register_environment_commands(app)
+        _register_skill_commands(app)
         _register_post_run_action_commands(app)
         _register_plugin_managed_agent_commands(app)
         _register_job_commands(app)
@@ -2585,6 +2594,103 @@ def _register_environment_commands(app: typer.Typer) -> None:
             lambda: client.delete_compute_spec(workspace=workspace, name=name).data(),
         )
         typer.echo(f"Compute-spec '{name}' deleted.")
+
+
+def _register_skill_commands(app: typer.Typer) -> None:
+    """Register the ``skills`` sub-group.
+
+    A Skill names where an agent skill's files live: a folder of a FileSet that holds a ``SKILL.md``.
+    A run that names the skill copies the files from there when it is submitted.
+    """
+    skill_app = typer.Typer(name="skills", help="Manage agent skills.", no_args_is_help=True)
+    app.add_typer(skill_app, rich_help_panel="Agent Resources")
+
+    @skill_app.command(name="create")
+    def skill_create(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Unique skill name. It is the folder an agent finds the skill under."),
+        fileset: str = typer.Option(
+            ..., "--fileset", help="FileSet that holds the skill, as 'workspace/name', or 'name' in the workspace."
+        ),
+        path: Optional[str] = typer.Option(
+            None, "--path", help="Folder of the FileSet that holds the skill's SKILL.md. Default: the whole FileSet."
+        ),
+        description: str = typer.Option("", "--description", help="Human-readable description of the skill."),
+        workspace: WorkspaceOption = None,
+    ) -> None:
+        """Create a skill that points at a folder of a FileSet.
+
+        The files need not exist yet: a run that names the skill checks them when it is submitted. Upload them
+        with, for example, `nemo files upload ./code-review/ review-skills`.
+        """
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        base_url = _resolve_base_url()
+        body = {"name": name, "description": description, "source": {"fileset": fileset, "path": path}}
+        client = _agents_client(base_url, workspace)
+        resp = _run_sdk(
+            "POST agent API",
+            lambda: _json_from_response(
+                client.create_skill(workspace=workspace, body=CreateSkillRequest.model_validate(body))
+            ),
+        )
+        typer.echo(json.dumps(resp, indent=2))
+
+    @skill_app.command(name="list")
+    @collect_warnings
+    def skill_list(
+        ctx: typer.Context,
+        workspace: WorkspaceOption = None,
+        output_format: ListOutputFormatOption = None,
+        no_truncate: NoTruncateOption = None,
+        columns: OutputColumnsOption = None,
+        all_pages: AllPagesOption = False,
+    ) -> None:
+        """List skills."""
+        workspace = resolve_cli_workspace(ctx, workspace)
+        base_url = _resolve_base_url()
+        client = _agents_client(base_url, workspace)
+        _print_list(
+            ctx,
+            client,
+            "list_skills",
+            {"workspace": workspace},
+            default_columns=_SKILL_LIST_COLUMNS,
+            output_format=output_format,
+            no_truncate=no_truncate,
+            columns=columns,
+            all_pages=all_pages,
+        )
+
+    @skill_app.command(name="get")
+    def skill_get(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Skill name."),
+        workspace: WorkspaceOption = None,
+        output_format: EntityOutputFormatOption = None,
+    ) -> None:
+        """Get a skill by name."""
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        base_url = _resolve_base_url()
+        client = _agents_client(base_url, workspace)
+        _print_entity(typer_ctx, client, "get_skill", {"workspace": workspace, "name": name}, output_format)
+
+    @skill_app.command(name="delete")
+    def skill_delete(
+        typer_ctx: typer.Context,
+        name: str = typer.Argument(..., help="Skill name."),
+        workspace: WorkspaceOption = None,
+        yes: YesOption = False,
+    ) -> None:
+        """Delete a skill by name. The files its source names are left as they are."""
+        workspace = resolve_cli_workspace(typer_ctx, workspace)
+        base_url = _resolve_base_url()
+        confirm_destructive(f"Delete skill '{name}'?", yes=yes)
+        client = _agents_client(base_url, workspace)
+        _run_sdk(
+            "DELETE agent API",
+            lambda: client.delete_skill(workspace=workspace, name=name).data(),
+        )
+        typer.echo(f"Skill '{name}' deleted.")
 
 
 # ---------------------------------------------------------------------------

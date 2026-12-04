@@ -793,10 +793,11 @@ in its own configuration, and an imported agent takes neither.
   `SKILL.md`. A run names Skills only, never the files themselves.
   - Create the FileSet with `nemo files filesets create review-skills`, then upload a local folder of
     skills to it with `nemo files upload ./skills/ review-skills`.
-  - Register each skill with `POST /apis/agents/v2/workspaces/{workspace}/skills` and the body
-    `{"name": "code-review", "source": {"fileset": "review-skills", "path": "code-review"}}`. Without
-    `path`, the skill is the whole FileSet. From Python, the same call is
+  - Register each skill with
+    `nemo agents skills create code-review --fileset review-skills --path code-review`. Without
+    `--path`, the skill is the whole FileSet. From Python, the same call is
     `AgentsClient.from_client(client).create_skill(workspace=..., body=CreateSkillRequest(...))`.
+    `nemo agents skills list`, `get` and `delete` manage the Skills you have registered.
   - A Skill can be registered before its files exist: registering one doesn't read its source.
     Submit does, and refuses a run whose Skill points to a FileSet or a `SKILL.md` that isn't there
     yet.
