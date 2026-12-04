@@ -134,8 +134,8 @@ kind delete cluster --name "${KIND_CLUSTER_NAME:-nhx-authentik-reuse}"
 - **`run.sh` registers a NeMo CLI context.** It adds `authentik-k8s` to your `nemo` config.
 - **The password grant rejects a user's own password.** Authentik accepts an app password instead. The token
   script mints one through the Authentik API, with the bootstrap token, and caches it in the state directory.
-- **No demo user is the platform admin.** The chart sets `auth.admin_email: admin@example.com`, so the setup gives
-  that email to `nemo-setup`. The builder's `system` secrets need a platform admin.
+- The taskset test overlay seeds the platform admin role for the signed `nemo-setup` subject. This identity
+  provisions the builder's secrets in `system`. The tests submit runs as the non-admin `nemo-user`.
 - **`helm --wait` can hang.** It waits out a hook's whole timeout even when every pod is ready, so the setup waits
   on `kubectl rollout status` instead.
 - **A failed image build is slow to surface.** It looks like a submit timeout, of 240 s or 900 s depending on the

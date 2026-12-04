@@ -54,6 +54,13 @@ def test_evaluator_authz_derivation_has_no_problems() -> None:
         assert binding.callers == [CallerKind.PRINCIPAL]
         assert binding.scopes == ["evaluator:read", "platform:read"]
 
+    build_runtime = "/apis/evals/v2/workspaces/{workspace}/job-runtime/tasks/{task}/revisions/{revision_digest}/image-builds/{attempt}"
+    for verb, action in [("get", "read"), ("put", "write")]:
+        binding = contrib.endpoints[build_runtime][verb]
+        assert binding.callers == [CallerKind.PRINCIPAL]
+        assert binding.scopes == [f"evaluator:{action}", f"platform:{action}"]
+        assert binding.permissions == []
+
     # Every mounted route carries a valid rule (none falls through to deny).
     assert contrib.endpoints
     for methods in contrib.endpoints.values():

@@ -26,7 +26,12 @@ from nemo_evals.image_builds.models import (
     build_entity_name,
     build_job_name,
 )
-from nemo_evals.image_builds.runner import TaskImageBuildSpec, read_task_archive, run_task_image_build
+from nemo_evals.image_builds.runner import (
+    EntityBuildRecords,
+    TaskImageBuildSpec,
+    read_task_archive,
+    run_task_image_build,
+)
 from nemo_evals.image_builds.service import BuildJob, ImageBuildService
 from nemo_evals.jobs.task_image_build import is_job_for, task_image_build_job_request
 from nemo_evals.revisions import apply_tag, get_revision, publish_revision
@@ -183,7 +188,7 @@ async def _stored_task_definition(entity_store, spec: TaskImageBuildSpec) -> Har
 
 async def _run(entity_store, spec: TaskImageBuildSpec, builder: _Builder, **kwargs) -> TaskImageBuildEntity:
     return await run_task_image_build(
-        spec, entities=entity_store, files=Mock(), builder=builder, sleep=_no_sleep, **kwargs
+        records=EntityBuildRecords(entity_store, spec), files=Mock(), builder=builder, sleep=_no_sleep, **kwargs
     )
 
 
@@ -365,12 +370,17 @@ async def test_revisions_with_the_same_contents_share_one_build(entity_store, st
 
 
 @pytest.mark.parametrize(("status", "job_status"), [("ready", "completed"), ("failed", "failed")])
-def test_job_fails_when_the_build_fails(monkeypatch, status: str, job_status: str) -> None:
+@pytest.mark.parametrize("token_exchange", [True, False])
+def test_job_fails_when_the_build_fails(monkeypatch, status: str, job_status: str, token_exchange: bool) -> None:
     """The Job's exit status is what Jobs shows, so a failed build must not exit as success."""
+    from nemo_evals.image_builds.runtime import RuntimeBuildRecords
     from nemo_evals.jobs.task_image_build import TaskImageBuildJob
     from nemo_helix_plugin.client.client import AsyncNemoClient
 
-    async def run(spec, **clients):
+    monkeypatch.setattr("nemo_evals.jobs.task_image_build.is_workload_identity_token_file_set", lambda: token_exchange)
+
+    async def run(*, records, **clients):
+        assert isinstance(records, RuntimeBuildRecords if token_exchange else EntityBuildRecords)
         return Mock(status=status)
 
     monkeypatch.setattr("nemo_evals.jobs.task_image_build.run_task_image_build", run)

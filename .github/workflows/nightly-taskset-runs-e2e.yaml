@@ -11,7 +11,7 @@
 #   runs until workload token exchange is finished.
 # - auth-on-exchange-true: the Authentik demo (contrib/auth/authentik) with workload token exchange, as a non-admin
 #   OIDC user, so Jobs run as the nemo-helix-jobs ServiceAccount on behalf of the user; the only mode that reaches
-#   Job-identity bugs such as NVBug 7083853. Red until that is fixed on main. The demo's own services authenticate
+#   Job-identity regressions such as NVBug 7083853. The demo's own services authenticate
 #   through the exchange, so it has no exchange-off row.
 # Steps for the platform chart run when workload_token_exchange is false, the Authentik ones when it is true.
 

@@ -19,6 +19,7 @@ from nemo_evals.config import get_config
 from nemo_evals.image_builds.service import ImageBuildService, JobsServiceBuildJobs, builder_authorizer
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_helix_plugin.auth import current_auth_context
+from nemo_helix_plugin.auth.workload_identity import is_workload_identity_token_exchange_enabled
 from nemo_helix_plugin.client.adapter import AsyncHelixClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client_provider import get_async_nemo_client
@@ -135,10 +136,21 @@ def get_image_build_service(
     async_client: AsyncNemoClient = Depends(get_nemo_client),
     authorize: RequestAuthorizer = Depends(get_request_authorizer),
 ) -> ImageBuildService:
-    """Provide an ImageBuildService whose task-builder Jobs are created as the caller."""
+    """Keep caller authorization while recording Evals as the submitter of delegated builds."""
+    jobs = AsyncJobsClient.from_client(async_client)
+
+    @asynccontextmanager
+    async def submission_client() -> AsyncGenerator[AsyncJobsClient, None]:
+        if not is_workload_identity_token_exchange_enabled():
+            yield jobs
+            return
+        await authorize("POST", f"/apis/jobs/v2/workspaces/{quote(workspace, safe='')}/jobs")
+        async with delegated_service_client(async_client) as service_client:
+            yield AsyncJobsClient.from_client(service_client)
+
     return ImageBuildService(
         entity_client,
-        JobsServiceBuildJobs(AsyncJobsClient.from_client(async_client), workspace=workspace),
+        JobsServiceBuildJobs(jobs, workspace=workspace, submission_client=submission_client),
         builder_authorizer(authorize),
     )
 
@@ -167,7 +179,9 @@ def get_taskset_service(
 
 
 @asynccontextmanager
-async def delegated_service_client(request_client: AsyncHelixClient) -> AsyncGenerator[AsyncHelixClient, None]:
+async def delegated_service_client[ClientT: AsyncHelixClient](
+    request_client: ClientT,
+) -> AsyncGenerator[ClientT | AsyncNemoClient, None]:
     """Yield a client that calls the platform as the evals service, delegating the request's caller.
 
     Use it for calls only a service principal may make, such as reading a secret value; the target

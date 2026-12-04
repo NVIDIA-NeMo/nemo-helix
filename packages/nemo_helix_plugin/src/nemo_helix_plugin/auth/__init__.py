@@ -97,6 +97,28 @@ def current_auth_client(request: Request) -> RuntimeAuthClient:
     return get_auth_client(request)
 
 
+def verified_workload_delegation_id(request: Request) -> str | None:
+    """Return the grant ID from a verified workload token bound to this request's principal."""
+    from nhx.common.auth.dependencies import get_auth_client
+
+    auth = get_auth_client(request)
+    principal = auth.principal
+    token = auth.resolved_bearer_token
+    if (
+        not principal.verified_workload_delegation
+        or token is None
+        or token.token_kind != "workload_access_token"
+        or token.claims.actor is None
+        or token.claims.actor.subject != principal.id
+        or token.claims.subject != principal.on_behalf_of
+    ):
+        return None
+    services = token.claims.raw_claims.get("nhx_service_attributes")
+    attributes = services.get("auth") if isinstance(services, dict) else None
+    delegation_id = attributes.get("delegation_id") if isinstance(attributes, dict) else None
+    return delegation_id if isinstance(delegation_id, str) and delegation_id else None
+
+
 class AuthContext(BaseModel):
     """Auth context captured at resource creation for delegated access."""
 
@@ -321,4 +343,5 @@ __all__ = [
     "is_service_principal_id",
     "platform_auth_enabled",
     "verified_access_key_claims",
+    "verified_workload_delegation_id",
 ]

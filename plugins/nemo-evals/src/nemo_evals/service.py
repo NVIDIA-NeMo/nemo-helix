@@ -9,6 +9,7 @@ from typing import ClassVar
 
 from fastapi import APIRouter
 from nemo_evals.api.v2 import image_builds as image_builds_routes
+from nemo_evals.api.v2 import job_runtime
 from nemo_evals.api.v2 import live as live_routes
 from nemo_evals.api.v2 import metrics as metrics_routes
 from nemo_evals.api.v2 import results as results_routes
@@ -152,6 +153,12 @@ class EvaluatorPluginService(NemoService):
                 router=image_builds_routes.router,
                 tag="Evals Plugin Task Image Build Routes",
                 description="Container image builds of stored Harbor task revisions.",
+                prefix="/v2/workspaces/{workspace}",
+            ),
+            RouterSpec(
+                router=job_runtime.router,
+                tag="Evals Task Image Build Runtime",
+                description="Build inputs and progress for the assigned task-builder job.",
                 prefix="/v2/workspaces/{workspace}",
             ),
             RouterSpec(
