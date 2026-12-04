@@ -78,9 +78,7 @@ const PiiDiscoveryModelSelect = () => {
   );
 
   let help: string | undefined;
-  if (selected) {
-    help = `Served by ${selected.provider}`;
-  } else if (!isLoading && options.length === 0) {
+  if (!isLoading && options.length === 0) {
     help = NO_SERVED_MODELS;
   }
 

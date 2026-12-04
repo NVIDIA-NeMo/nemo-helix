@@ -166,7 +166,6 @@ describe('PiiReplacementSettings', () => {
       expect(screen.getByTestId('pii-model-provider')).toHaveTextContent('shared/nim-provider');
     });
     expect(screen.getByTestId('pii-model-id')).toHaveTextContent('meta/llama');
-    expect(screen.getByText('Served by shared/nim-provider')).toBeInTheDocument();
   });
 
   it('hides the model fields when PII replacement is turned off', async () => {
@@ -188,7 +187,6 @@ describe('PiiReplacementSettings', () => {
     renderSettings(defaults);
 
     expect(await modelSelect()).toHaveTextContent('Select a model');
-    expect(screen.queryByText(/^Served by/)).not.toBeInTheDocument();
   });
 
   it.each([
