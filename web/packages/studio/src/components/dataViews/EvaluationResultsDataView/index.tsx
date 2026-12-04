@@ -25,6 +25,7 @@ import {
 import type { EvaluateJob, EvaluateJobsListFilter } from '@nemo/sdk/generated/evals/schema';
 import { EvaluateJobsSortField } from '@nemo/sdk/generated/evals/schema/EvaluateJobsSortField';
 import { Flex } from '@nvidia/foundations-react-core';
+import { NOT_AGENT_TRIGGERED } from '@studio/api/evaluation/modelEvaluationFilter';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
 import { EvalRunOutcomeBadge } from '@studio/components/evaluation/EvalRunOutcomeBanner';
 import { STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
@@ -37,16 +38,6 @@ const STATUS_OPTIONS_WITH_ALL = [{ value: '', label: 'All' }, ...STATUS_FILTER_O
 
 const SORTABLE_FIELDS = Object.values(EvaluateJobsSortField).filter((v) => !v.startsWith('-'));
 const DEFAULT_SORT = EvaluateJobsSortField['-created_at'];
-
-const AGENT_TARGET_FORMATS = ['generic', 'nemo_agent_toolkit'];
-
-// `$nin` alone drops runs whose spec names no target, so the null branch keeps those.
-const NOT_AGENT_TRIGGERED: FilterTree<EvaluateJobsListFilter> = {
-  $or: [
-    { 'spec.target.format': { $nin: AGENT_TARGET_FORMATS } },
-    { 'spec.target.format': { $eq: null } },
-  ],
-};
 
 const buildFilter = (
   apiFilter: ApiFilter<EvaluateJobsListFilter>,

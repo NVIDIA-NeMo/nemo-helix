@@ -10,6 +10,7 @@ import {
 import { filterAndGroupCommands } from '@studio/components/CommandPalette/filterCommands';
 import { collectNavIds, navItemsToCommands } from '@studio/components/CommandPalette/navCommands';
 import type { CommandItem } from '@studio/components/CommandPalette/types';
+import { useEntitySearchCommands } from '@studio/components/CommandPalette/useEntitySearchCommands';
 import { useGlobalShortcuts } from '@studio/hooks/useGlobalShortcuts';
 import { useWorkspaceNavItems } from '@studio/routes/WorkspaceLayout/useWorkspaceNavItems';
 import { type FC, lazy, type ReactNode, Suspense, useCallback, useMemo, useState } from 'react';
@@ -31,7 +32,8 @@ export interface CommandPaletteProviderProps {
 
 /**
  * Hosts the workspace command palette: owns its open state and query, listens for ⌘K / Ctrl+K,
- * builds the page and action commands from the side-nav config, and runs whatever is picked.
+ * builds the page and action commands from the side-nav config, adds name matches from the
+ * workspace's entity lists, and runs whatever is picked.
  */
 export const CommandPaletteProvider: FC<CommandPaletteProviderProps> = ({
   workspace,
@@ -47,14 +49,16 @@ export const CommandPaletteProvider: FC<CommandPaletteProviderProps> = ({
   const closeNewDataset = useCallback(() => setNewDatasetOpen(false), []);
 
   const navItems = useWorkspaceNavItems(workspace);
+  const entitySearch = useEntitySearchCommands(workspace, query, isOpen && !disabled);
   const commands = useMemo<CommandItem[]>(
     () => [
       ...navItemsToCommands(navItems),
       ...buildActionCommands(workspace, collectNavIds(navItems), {
         onCreateDataset: openNewDataset,
       }),
+      ...entitySearch.commands,
     ],
-    [navItems, workspace, openNewDataset]
+    [navItems, workspace, openNewDataset, entitySearch.commands]
   );
   const groups = useMemo(() => filterAndGroupCommands(commands, query), [commands, query]);
 
@@ -102,6 +106,7 @@ export const CommandPaletteProvider: FC<CommandPaletteProviderProps> = ({
           query={query}
           onQueryChange={setQuery}
           groups={groups}
+          isSearching={entitySearch.isSearching}
           onActivate={handleActivate}
         />
       )}
