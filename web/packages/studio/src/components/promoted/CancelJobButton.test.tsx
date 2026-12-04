@@ -14,6 +14,7 @@ import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 
 const JOB_NAME = 'test-job-abc123';
+const TITLE = `Cancel job '${JOB_NAME}'?`;
 
 const renderButton = (status?: HelixJobStatus) =>
   render(
@@ -31,9 +32,9 @@ describe('CancelJobButton', () => {
 
   it.each([HelixJobStatus.created, HelixJobStatus.pending, HelixJobStatus.active])(
     'renders cancel button when status is %s',
-    (status) => {
+    async (status) => {
       renderButton(status);
-      expect(screen.getByRole('button', { name: 'Cancel Job' })).toBeEnabled();
+      expect(await screen.findByRole('button', { name: 'Cancel Job' })).toBeEnabled();
     }
   );
 
@@ -45,9 +46,9 @@ describe('CancelJobButton', () => {
     }
   );
 
-  it('shows disabled "Cancelling..." button when status is cancelling', () => {
+  it('shows disabled "Cancelling..." button when status is cancelling', async () => {
     renderButton(HelixJobStatus.cancelling);
-    const button = screen.getByRole('button', { name: 'Cancelling...' });
+    const button = await screen.findByRole('button', { name: 'Cancelling...' });
     expect(button).toBeDisabled();
   });
 
@@ -57,7 +58,7 @@ describe('CancelJobButton', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cancel Job' }));
 
-    expect(screen.getByText(`Cancel ${JOB_NAME}`)).toBeInTheDocument();
+    expect(screen.getByText(TITLE)).toBeInTheDocument();
     expect(
       screen.getByText(
         "Cancelling stops this job and can't be undone. A cancelled job can't be resumed or rerun, but it can still be deleted. It may show as Cancelling briefly before it stops."
@@ -126,10 +127,11 @@ describe('CancelJobButton', () => {
     const user = userEvent.setup();
     renderButton(HelixJobStatus.active);
     await openAndGetSubmit(user);
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }).focus();
 
     await user.keyboard('{Escape}');
 
-    await waitFor(() => expect(screen.queryByText(`Cancel ${JOB_NAME}`)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument());
     expect(posts).toBe(0);
   });
 
@@ -148,18 +150,16 @@ describe('CancelJobButton', () => {
 
     await user.dblClick(modalSubmit);
 
-    await waitFor(() => expect(screen.queryByText(`Cancel ${JOB_NAME}`)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument());
     expect(posts).toBe(1);
   });
 
-  it('shows a 409 detail inside the open dialog and closes after a successful retry', async () => {
+  it('closes and shows a 409 detail as an error toast', async () => {
     let posts = 0;
     server.use(
       http.post(CANCEL_URL, () => {
         posts += 1;
-        return posts === 1
-          ? HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
-          : HttpResponse.json({ name: JOB_NAME, status: HelixJobStatus.cancelled });
+        return HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 });
       })
     );
     const user = userEvent.setup();
@@ -168,13 +168,11 @@ describe('CancelJobButton', () => {
 
     await user.click(modalSubmit);
 
-    const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('Job is already finishing')).toBeInTheDocument();
-
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
-
-    await waitFor(() => expect(screen.queryByText(`Cancel ${JOB_NAME}`)).not.toBeInTheDocument());
-    expect(posts).toBe(2);
+    expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+      'Job is already finishing'
+    );
+    await waitFor(() => expect(screen.queryByText(TITLE)).not.toBeInTheDocument());
+    expect(posts).toBe(1);
   });
 
   it('announces the request, then the result once the job reaches cancelled', async () => {

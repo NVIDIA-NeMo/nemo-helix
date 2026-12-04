@@ -3,7 +3,8 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { withOperators } from '@nemo/common/src/api/filterOperators';
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import {
@@ -404,11 +405,13 @@ export const GenerateJobsDataView: FC = () => {
       )}
 
       {cancelTarget && (
-        <CancelJobModal
+        <CancelConfirmationModal
           open
-          jobName={cancelTarget.name ?? ''}
+          entity="Safe Synthesizer job"
+          id={cancelTarget.name ?? ''}
+          description={CANCEL_JOB_DESCRIPTION}
           onClose={() => setCancelTarget(undefined)}
-          onConfirm={async () => {
+          onCancel={async () => {
             if (cancelTarget.workspace && cancelTarget.name) {
               await cancelJobMutation.mutateAsync({
                 workspace: cancelTarget.workspace,

@@ -208,7 +208,7 @@ describe('AnonymizerJobsDataView', () => {
 
       const dialog = await selectCancel(user);
 
-      expect(within(dialog).getByText(`Cancel ${JOB}`)).toBeInTheDocument();
+      expect(within(dialog).getByText(`Cancel Anonymizer job '${JOB}'?`)).toBeInTheDocument();
       expect(getPosts()).toBe(0);
     });
 
@@ -233,30 +233,27 @@ describe('AnonymizerJobsDataView', () => {
       );
       const dialog = await selectCancel(user);
 
-      await user.dblClick(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      await user.dblClick(within(dialog).getByRole('button', { name: 'Cancel Anonymizer Job' }));
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       expect(getPosts()).toBe(1);
     });
 
-    it('shows a 409 detail in the open dialog and closes after a successful retry', async () => {
+    it('closes and shows a 409 detail as an error toast', async () => {
       const { user, handler, getPosts } = await setup();
       server.use(
-        handler((n) =>
-          n === 1
-            ? HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
-            : HttpResponse.json({ name: JOB, status: HelixJobStatus.cancelled })
-        )
+        handler(() => HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 }))
       );
       const dialog = await selectCancel(user);
 
-      await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Anonymizer Job' }));
 
-      expect(await within(dialog).findByText('Job is already finishing')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+        'Job is already finishing'
+      );
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-      expect(getPosts()).toBe(2);
+      expect(getPosts()).toBe(1);
     });
 
     it('shows no Cancel item for a completed job (guard)', async () => {

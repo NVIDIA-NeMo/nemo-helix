@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import {
   type QuickActionItem,
@@ -114,11 +115,13 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
         deleteAction={{ onSelect: () => setShowDeleteModal(true) }}
       />
       {showCancelModal && (
-        <CancelJobModal
+        <CancelConfirmationModal
           open
-          jobName={job.name ?? ''}
+          entity="Anonymizer job"
+          id={job.name ?? ''}
+          description={CANCEL_JOB_DESCRIPTION}
+          onCancel={handleCancel}
           onClose={() => setShowCancelModal(false)}
-          onConfirm={handleCancel}
         />
       )}
       {showDeleteModal && (
