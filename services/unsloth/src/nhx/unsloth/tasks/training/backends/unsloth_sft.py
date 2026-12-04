@@ -19,10 +19,13 @@ Unsloth monkey-patches transformer modules at import time. Out-of-order
 imports silently degrade performance.
 """
 
+import json
 import logging
 import os
+import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Literal
 
 from nemo_helix_plugin.job_context import JobContext
@@ -30,6 +33,8 @@ from nhx.customization_common.dataset_files import select_split_files
 from nhx.customization_common.schemas.values import TrainingPhase
 from nhx.customization_common.service.context import NHXJobContext
 from nhx.customization_common.training.chat_export_metadata import apply_chat_export_metadata
+from nhx.customization_common.training.lora import TRAINED_WEIGHTS_FILE, merge_lora_adapter, split_trained_modules
+from nhx.customization_common.training.lora_shard_merge import read_safetensors_header
 from nhx.customization_common.training.pause import (
     PausePoller,
     check_resumed_from_pause,
@@ -421,7 +426,7 @@ def train_sft(
         progress.report_phase(
             TrainingPhase.FINALIZING_CHECKPOINT if spec.output.save_method == "lora" else TrainingPhase.MERGING_ADAPTER
         )
-        saved_path = _save_model(model, tokenizer, output_dir, spec)
+        saved_path = _save_model(model, tokenizer, output_dir, spec, resolved_model)
         progress.reporter.report_completed("Training completed")
     finally:
         progress.close()
@@ -567,12 +572,45 @@ def _render_chat_template(raw: Any, spec: UnslothJobOutput, tokenizer: Any) -> A
     return raw.map(_render)
 
 
-def _save_model(model: Any, tokenizer: Any, output_dir: Any, spec: UnslothJobOutput) -> Any:
+def _adapter_has_modules_to_save(model: Any) -> bool:
+    return any(getattr(config, "modules_to_save", None) for config in getattr(model, "peft_config", {}).values())
+
+
+def _untie_word_embeddings(checkpoint: Path) -> None:
+    """Mark the checkpoint's ``lm_head.weight`` as its own tensor, so a load does not tie it back to the embedding."""
+    path = checkpoint / "config.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    for section in (config, config.get("text_config")):
+        if isinstance(section, dict) and section.get("tie_word_embeddings"):
+            section["tie_word_embeddings"] = False
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+
+def _merge_with_trained_modules(model: Any, tokenizer: Any, output_dir: Path, base_path: str, spec: Any) -> None:
+    """Merge a LoRA adapter that also trained whole modules (``modules_to_save``, e.g. an unfrozen ``lm_head``).
+
+    Unsloth's own merge counts a tied ``lm_head`` twice and fails (or drops the trained head). Here the LoRA tensors
+    merge shard by shard and the trained modules are written over the checkpoint's tensors. A trained ``lm_head``
+    unties the embeddings in the output config, because it is no longer the embedding's copy.
+    """
+    with tempfile.TemporaryDirectory(dir=output_dir.parent) as scratch:
+        adapter = Path(scratch)
+        model.save_pretrained(str(adapter))
+        split_trained_modules(adapter)
+        merge_lora_adapter(adapter, base_path, output_dir, spec.model.trust_remote_code, allow_new_weights=True)
+        trained = adapter / TRAINED_WEIGHTS_FILE
+        if trained.is_file() and "lm_head.weight" in read_safetensors_header(trained):
+            _untie_word_embeddings(output_dir)
+    tokenizer.save_pretrained(str(output_dir))
+
+
+def _save_model(model: Any, tokenizer: Any, output_dir: Any, spec: UnslothJobOutput, base_path: str) -> Any:
     """Dispatch on save_method; returns the path actually written to.
 
     Unsloth's recipes use three methods:
     - ``"lora"``         → ``model.save_pretrained(output_dir)`` (adapter only)
-    - ``"merged_16bit"`` → ``model.save_pretrained_merged(..., save_method="merged_16bit")``
+    - ``"merged_16bit"`` → ``model.save_pretrained_merged(..., save_method="merged_16bit")``, or the shard merge
+      when the adapter trained whole modules and the base is a local checkpoint
     - ``"merged_4bit"``  → ``model.save_pretrained_merged(..., save_method="merged_4bit")``
     """
     if spec.output.save_method == "lora":
@@ -581,12 +619,13 @@ def _save_model(model: Any, tokenizer: Any, output_dir: Any, spec: UnslothJobOut
         return output_dir
 
     # merged_16bit or merged_4bit
-    model.save_pretrained_merged(
-        str(output_dir),
-        tokenizer,
-        save_method=spec.output.save_method,
-    )
-    from pathlib import Path
-
+    if spec.output.save_method == "merged_16bit" and _adapter_has_modules_to_save(model) and Path(base_path).is_dir():
+        _merge_with_trained_modules(model, tokenizer, Path(output_dir), base_path, spec)
+    else:
+        model.save_pretrained_merged(
+            str(output_dir),
+            tokenizer,
+            save_method=spec.output.save_method,
+        )
     apply_chat_export_metadata(Path(output_dir))
     return output_dir
