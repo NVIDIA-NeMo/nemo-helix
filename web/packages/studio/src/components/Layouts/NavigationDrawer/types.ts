@@ -15,6 +15,8 @@ export interface NavSubItem {
   slotIcon?: ReactNode;
   href?: string;
   active?: boolean;
+  /** Starts loading the page `href` opens. Runs on hover and focus, so it must be idempotent. */
+  prefetch?: () => Promise<void>;
   attributes?: {
     VerticalNavItem?: Omit<ComponentPropsWithoutRef<typeof VerticalNavItem>, 'children'>;
     VerticalNavSubListItem?: ComponentPropsWithoutRef<typeof VerticalNavSubListItem>;
@@ -29,6 +31,8 @@ export interface NavItem {
   active?: boolean;
   /** Whether a parent's sub-list starts expanded. Defaults to open. */
   defaultOpen?: boolean;
+  /** Starts loading the page `href` opens. Runs on hover and focus, so it must be idempotent. */
+  prefetch?: () => Promise<void>;
   subItems?: NavSubItem[];
   attributes?: {
     VerticalNavItem?: Omit<ComponentPropsWithoutRef<typeof VerticalNavItem>, 'children'>;
