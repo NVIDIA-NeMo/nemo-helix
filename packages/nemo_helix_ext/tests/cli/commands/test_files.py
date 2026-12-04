@@ -1124,11 +1124,27 @@ def test_find_files_trusts_a_key_from_known_hosts_file_and_searches_with_it(know
     assert recorder.calls() == [("POST", "/apis/files/v2/workspaces/default/git-repositories/find-files")] * 2
     scan, search = (json.loads(request.content) for request in recorder.requests)
     assert scan["storage"]["known_hosts"] == ""
-    assert search["storage"] == {**scan["storage"], "known_hosts": RSA_LINE}
+    assert "ssh_key_secret" not in scan["storage"]
+    assert search["storage"]["ssh_key_secret"] == "deploy-key"
+    assert search["storage"]["known_hosts"] == RSA_LINE
     assert search["storage"]["revision"] == "main"
     assert search["file_name"] == "agent.yaml"
     assert json.loads(result.stdout)["paths"] == FOUND["paths"]
     assert f"known_hosts: {RSA_LINE}" in result.stderr
+
+
+def test_find_files_scans_the_host_with_only_the_url(known_hosts: Path) -> None:
+    known_hosts.write_text(RSA_LINE + "\n")
+    recorder = Recorder([httpx.Response(200, json=HOST_KEYS), httpx.Response(200, json=FOUND)])
+    runner, state = make_runner(recorder)
+
+    result = runner.invoke(app, [*FIND_FILES, str(known_hosts), "--revision", "main", "--path", "agents"], obj=state)
+
+    assert result.exit_code == 0, result.output
+    scan, search = (json.loads(request.content) for request in recorder.requests)
+    assert scan == {"storage": {"url": "git@gitlab.example.com:org/repo.git", "known_hosts": ""}}
+    assert search["storage"]["revision"] == "main"
+    assert search["storage"]["path"] == "agents"
 
 
 def test_find_files_unknown_host_without_a_terminal_stops_before_reading(known_hosts: Path) -> None:

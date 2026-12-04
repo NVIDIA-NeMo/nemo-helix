@@ -144,10 +144,10 @@ def trust_git_host[Storage: GitLookupStorageConfig](
     host_key: str | None,
     known_hosts_file: Path | None = None,
 ) -> Storage:
-    """Return *storage* with ``known_hosts`` set to the one scanned key the caller trusts."""
+    """Return *storage* with ``known_hosts`` set to the one scanned key the caller trusts; the scan sends only the url."""
     scan = files_client.find_git_repository_files(
         workspace=workspace,
-        body=FindGitRepositoryFilesRequest(storage=storage.model_copy(update={"known_hosts": ""})),
+        body=FindGitRepositoryFilesRequest(storage=GitLookupStorageConfig(url=storage.url, known_hosts="")),
     ).data()
     chosen = choose_host_key(scan.host_keys, storage.remote, host_key=host_key, known_hosts_file=known_hosts_file)
     return storage.model_copy(update={"known_hosts": chosen.known_hosts_line})
