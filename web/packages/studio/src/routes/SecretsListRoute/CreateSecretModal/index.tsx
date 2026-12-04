@@ -25,7 +25,7 @@ import type { FC } from 'react';
 
 interface CreateSecretModalProps extends Pick<
   BaseProps,
-  'open' | 'onClose' | 'instruction' | 'initialValues' | 'valueHelp'
+  'open' | 'onClose' | 'instruction' | 'initialValues' | 'valueHelp' | 'multilineValue'
 > {
   workspace: string;
   /** Optional. After create, called with the new secret name (e.g. create-dataset flow sets the Secret Key field). */

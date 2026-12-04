@@ -1014,10 +1014,10 @@ describe('NewAgentModal Git import', () => {
   it('waits for the repository field to be left before looking up a new host', async () => {
     const user = userEvent.setup();
     mockHelix();
-    const scans: unknown[] = [];
+    const scans: Request[] = [];
     server.use(
-      onHostKeyLookup(async ({ request }) => {
-        scans.push(await request.json());
+      onHostKeyLookup(({ request }) => {
+        scans.push(request);
         return HttpResponse.json({ host_keys: [] });
       })
     );
@@ -1033,11 +1033,12 @@ describe('NewAgentModal Git import', () => {
     await user.clear(repository);
     await user.type(repository, 'git@other.example.com:acme/agents.git');
     expect(within(dialog).queryByText('Fetching host key…')).not.toBeInTheDocument();
+    expect(scans).toHaveLength(1);
 
     await user.tab();
 
     await waitFor(() => expect(scans).toHaveLength(2));
-    expect(scans[1]).toMatchObject({
+    expect(await scans[1].json()).toMatchObject({
       storage: { url: 'git@other.example.com:acme/agents.git' },
     });
   });
@@ -1449,6 +1450,37 @@ describe('NewAgentModal Git import', () => {
     const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
     expect(within(secretDialog).getByRole('textbox', { name: 'Name' })).toHaveValue('ssh-calc_bot');
     expect(within(secretDialog).getByText(/including its BEGIN and END lines/)).toBeInTheDocument();
+  });
+
+  it('keeps the line breaks of a pasted SSH private key', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    const secrets: { value?: string }[] = [];
+    server.use(
+      http.post(SECRETS_URL, async ({ request }) => {
+        const body = (await request.json()) as { name?: string; value?: string };
+        secrets.push(body);
+        return HttpResponse.json({ name: body.name, workspace });
+      })
+    );
+    const key =
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nQyNTUxOQAAACD\n-----END OPENSSH PRIVATE KEY-----\n';
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await user.click(within(dialog).getAllByRole('combobox')[0] as HTMLElement);
+    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+
+    const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
+    await user.click(within(secretDialog).getByRole('textbox', { name: 'Value' }));
+    await user.paste(key);
+    await user.click(within(secretDialog).getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => expect(secrets).toHaveLength(1));
+    expect(secrets[0]?.value).toBe(key);
   });
 
   const serveRepository = (

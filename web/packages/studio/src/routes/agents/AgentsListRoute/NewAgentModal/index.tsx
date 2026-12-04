@@ -1046,6 +1046,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
               ? sshKeySecretDefaults(repoSource.source)
               : githubTokenSecretDefaults(repoSource?.source)
           }
+          multilineValue={isSsh}
           valueHelp={
             isSsh ? undefined : (
               <Anchor
