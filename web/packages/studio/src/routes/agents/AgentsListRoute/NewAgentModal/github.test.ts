@@ -31,6 +31,20 @@ describe('parseGitHubSource', () => {
     expect(parseGitHubSource(input)).toEqual(expected);
   });
 
+  it.each([
+    'git@github.com.:owner/repo.git',
+    'ssh://git@github.com./owner/repo.git',
+    'https://github.com./owner/repo',
+    'github.com./owner/repo',
+  ])('reads a fully qualified GitHub host with a trailing dot: %s', (input) => {
+    expect(parseGitHubSource(input)).toEqual({
+      owner: 'owner',
+      repo: 'repo',
+      ref: undefined,
+      path: '',
+    });
+  });
+
   it('does not read the git@ userinfo as a ref', () => {
     expect(parseGitHubSource('git@github.com:owner/repo').ref).toBeUndefined();
     expect(parseGitHubSource('https://user@github.com/owner/repo').ref).toBeUndefined();

@@ -5,6 +5,7 @@ import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import type { GitStorageConfig } from '@nemo/sdk/generated/platform/schema';
 import {
   dropGitSuffix,
+  normalizeHost,
   trimSlashes,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/github';
 
@@ -115,7 +116,7 @@ export const sshKeySecretDefaults = (source: GitAgentSource | undefined) => ({
 export const sshHostOf = (url: string): string | undefined => {
   const match = (url.includes('://') ? SSH_URL : SCP_REMOTE).exec(url);
   // Normalized as the server's allowlist key is: no trailing dot, and the port as a number.
-  const host = match?.[1]?.toLowerCase().replace(/\.$/, '');
+  const host = match?.[1] ? normalizeHost(match[1]) : undefined;
   if (!host) {
     return undefined;
   }

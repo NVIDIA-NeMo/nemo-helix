@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { SshHostKey } from '@nemo/sdk/generated/platform/schema';
-import { useSshHostKeys } from '@studio/api/files/useSshHostKeys';
+import { SSH_HOST_KEYS_QUERY_KEY, useSshHostKeys } from '@studio/api/files/useSshHostKeys';
 import { sshHostOf } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/git';
-import type { UseQueryResult } from '@tanstack/react-query';
+import { type UseQueryResult, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
 
 export interface SshHostTrust {
@@ -28,7 +28,11 @@ export const useSshHostTrust = (workspace: string, url: string | undefined): Ssh
     (next: boolean) => setTrustedLine(next ? (shownLine ?? null) : null),
     [shownLine]
   );
-  const reset = useCallback(() => setTrustedLine(null), []);
+  const queryClient = useQueryClient();
+  const reset = useCallback(() => {
+    setTrustedLine(null);
+    queryClient.removeQueries({ queryKey: [SSH_HOST_KEYS_QUERY_KEY] });
+  }, [queryClient]);
   return {
     hostKeys,
     settled,

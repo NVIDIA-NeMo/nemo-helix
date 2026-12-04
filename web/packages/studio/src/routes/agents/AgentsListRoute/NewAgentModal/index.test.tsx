@@ -1166,6 +1166,60 @@ describe('NewAgentModal Git import', () => {
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
+  it('scans the host again when reopened, so a rotated key is the one shown', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    const fingerprints = ['SHA256:before', 'SHA256:after'];
+    let scans = 0;
+    server.use(
+      onHostKeyLookup(() =>
+        HttpResponse.json({
+          host_keys: [
+            {
+              key_type: 'ssh-ed25519',
+              fingerprint: fingerprints[scans++],
+              known_hosts_line: HOST_KEY_LINE,
+            },
+          ],
+        })
+      )
+    );
+    const ReopenableModal = () => {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <Button type="button" onClick={() => setOpen(true)}>
+            Reopen
+          </Button>
+          <NewAgentModal
+            open={open}
+            onClose={() => setOpen(false)}
+            workspace={workspace}
+            initialTab="git"
+          />
+        </>
+      );
+    };
+
+    renderRoute(undefined, {
+      history: getAgentsListRoute(workspace),
+      routes: [{ path: ROUTES.workspace.agentsList, element: <ReopenableModal /> }],
+    });
+    const modalName = { name: /Register an agent/ };
+    let dialog = await screen.findByRole('dialog', modalName);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    expect(await within(dialog).findByText(/SHA256:before/, {}, { timeout: 3000 })).toBeVisible();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', modalName)).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Reopen' }));
+    dialog = await screen.findByRole('dialog', modalName);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+
+    expect(await within(dialog).findByText(/SHA256:after/, {}, { timeout: 3000 })).toBeVisible();
+    expect(within(dialog).queryByText(/SHA256:before/)).not.toBeInTheDocument();
+  });
+
   it('suggests a name and explains the key when creating an SSH key secret', async () => {
     const user = userEvent.setup();
     mockHelix();

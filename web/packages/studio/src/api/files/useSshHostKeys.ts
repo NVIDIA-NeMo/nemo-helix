@@ -11,11 +11,13 @@ export interface SshHostKeysLookup {
   settled: boolean;
 }
 
+export const SSH_HOST_KEYS_QUERY_KEY = 'ssh-host-keys';
+
 /** The keys an SSH remote's host presents: find-files without known_hosts reads nothing and returns them. */
 export const useSshHostKeys = (workspace: string, url: string | undefined): SshHostKeysLookup => {
   const host = url ? sshHostOf(url) : undefined;
   const scan = useQuery({
-    queryKey: ['ssh-host-keys', workspace, host],
+    queryKey: [SSH_HOST_KEYS_QUERY_KEY, workspace, host],
     queryFn: async ({ signal }) => {
       const { host_keys } = await filesFindGitRepositoryFiles(
         workspace,

@@ -45,6 +45,9 @@ export const trimSlashes = (value: string): string => value.replace(SURROUNDING_
 
 export const dropGitSuffix = (value: string): string => value.replace(GIT_SUFFIX, '');
 
+/** Lowercased, without the root-label dot, so `GitHub.com.` and `github.com` are one host. */
+export const normalizeHost = (host: string): string => host.toLowerCase().replace(/\.$/, '');
+
 /**
  * Where the host ends. An `@` before this is `user@host` userinfo; one after it opens a ref,
  * which may itself contain slashes.
@@ -68,7 +71,7 @@ const githubPathSegments = (locator: string): string[] | undefined => {
     } catch {
       return undefined;
     }
-    return GITHUB_HOSTS.has(url.hostname.toLowerCase())
+    return GITHUB_HOSTS.has(normalizeHost(url.hostname))
       ? trimSlashes(url.pathname).split('/')
       : undefined;
   }
@@ -77,13 +80,17 @@ const githubPathSegments = (locator: string): string[] | undefined => {
   const colon = locator.indexOf(':');
   if (colon !== -1) {
     const host = locator.slice(0, colon).split('@').pop() ?? '';
-    if (!GITHUB_HOSTS.has(host.toLowerCase())) return undefined;
+    if (!GITHUB_HOSTS.has(normalizeHost(host))) {
+      return undefined;
+    }
     return trimSlashes(locator.slice(colon + 1)).split('/');
   }
 
   const segments = trimSlashes(locator).split('/');
-  const first = segments[0]?.toLowerCase() ?? '';
-  if (GITHUB_HOSTS.has(first)) return segments.slice(1);
+  const first = normalizeHost(segments[0] ?? '');
+  if (GITHUB_HOSTS.has(first)) {
+    return segments.slice(1);
+  }
   // A GitHub owner is alphanumerics and hyphens, so a dot here is a host — and not ours.
   return first.includes('.') ? undefined : segments;
 };

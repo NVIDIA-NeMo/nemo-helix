@@ -145,6 +145,8 @@ describe('parseRepositorySource', () => {
     ['git@GitHub.com:acme/agents.git@release/1.0#calc', 'release/1.0', 'calc'],
     ['ssh://git@github.com/acme/agents.git', undefined, ''],
     ['ssh://git@www.github.com:22/acme/agents.git@v2', 'v2', ''],
+    ['git@github.com.:acme/agents.git@v2#calc', 'v2', 'calc'],
+    ['ssh://git@GitHub.com./acme/agents.git', undefined, ''],
   ])('reads the GitHub SSH remote %s through the GitHub API', (input, ref, path) => {
     expect(parseRepositorySource(input)).toEqual({
       kind: 'github',
