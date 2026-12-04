@@ -1,0 +1,45 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- $oidc := dig "auth" "oidc" (dict) $config | default dict -}}
+{{- $workload := $oidc.workload | default dict -}}
+{{- if and .Values.api.enabled (include "nemo-helix.authEnabled" .) $workload -}}
+{{- $namespaces := list .Release.Namespace -}}
+{{- if .Values.builder.enabled -}}
+{{- $namespaces = append $namespaces (include "nemo-helix.builder.namespace" .) -}}
+{{- end -}}
+{{- $name := printf "%s-workload-pod-reader" (include "nemo-helix.fullname" .) -}}
+{{- range $namespace := $namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace | quote }}
+  labels:
+    {{- include "nemo-helix.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace | quote }}
+  labels:
+    {{- include "nemo-helix.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "nhx-api.apiServiceAccountName" $ | quote }}
+    namespace: {{ $.Release.Namespace | quote }}
+{{- end }}
+{{- end }}
