@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# CI validates by running: helm template nemo-helix . -f ci/37-controller-openshell-registration-key.yaml
+# Exercises core.controller.openshellCredentials.registrationKeySecret: an init container stages the
+# OpenShell registration key from the openshell-nemo-registration-key Secret as a private file at
+# /run/nhx-openshell-credentials/registration.key, which gateway_credentials.registration_key_file names.
+# platformConfig lists replace the base config, so restate local-k8s.
+
+core:
+  controller:
+    openshellCredentials:
+      registrationKeySecret:
+        name: openshell-nemo-registration-key
+        key: REGISTRATION_KEY
+    extraVolumes:
+      - name: openshell-client-tls
+        secret:
+          secretName: openshell-client-tls
+    extraVolumeMounts:
+      - name: openshell-client-tls
+        mountPath: /etc/openshell-tls/client
+        readOnly: true
+platformConfig:
+  agents:
+    deployments:
+      openshell_executor: openshell
+  deployments:
+    executors:
+      - name: local-k8s
+        backend: k8s
+        config:
+          default_namespace: "{{ .Release.Namespace }}"
+      - name: openshell
+        backend: openshell
+        config:
+          gateway_endpoint: https://openshell.openshell.svc.cluster.local:8080
+          tls:
+            ca_cert_path: /etc/openshell-tls/client/ca.crt
+            client_cert_path: /etc/openshell-tls/client/tls.crt
+            client_key_path: /etc/openshell-tls/client/tls.key
+          platform_egress:
+            host: '{{ include "nhx-api.api-servicename" . }}.{{ .Release.Namespace }}.svc'
+            port: 8080
+          gateway_credentials:
+            gateway_id: openshell-gateway
+            registration_key_file: /run/nhx-openshell-credentials/registration.key
+            renewal_mode: helix
+            credential_refresh_verified: false
+            profiles:
+              service-read:
+                workspaces: [default]
+                credential_keys: [API_TOKEN]
+    default_executor: local-k8s

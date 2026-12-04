@@ -1391,6 +1391,16 @@ core:
     extraVolumeMounts: []
     # -- Additional volumes to add to the controller pod.
     extraVolumes: []
+    # -- OpenShell credential settings for the controller.
+    # @default -- This object has the following default values for the OpenShell credential configuration.
+    openshellCredentials:
+      # -- Secret holding the OpenShell registration key that the controller shares with the NeMo credential driver. The controller only reads the key from a regular file it owns with mode 0600, which a Secret volume cannot provide. When `name` is set, an init container copies the key into a memory-backed emptyDir as a 0600 file owned by the controller user and mounts it read-only at `/run/nhx-openshell-credentials/registration.key`. Set the OpenShell executor's `gateway_credentials.registration_key_file` to that path.
+      # @default -- This object has the following default values for the registration key Secret.
+      registrationKeySecret:
+        # -- Name of the Secret in the release namespace. Empty disables key staging.
+        name: ""
+        # -- Key in the Secret that holds the registration key.
+        key: registration.key
     # -- Node selector configuration for the controller service.
     nodeSelector: {}
     # -- Affinity configuration for the controller service.
