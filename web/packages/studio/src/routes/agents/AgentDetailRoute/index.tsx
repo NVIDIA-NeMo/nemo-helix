@@ -53,6 +53,7 @@ import {
   TAB_SEARCH_PARAM,
   VIEW_SEARCH_PARAM,
 } from '@studio/routes/agents/AgentDetailRoute/tabs';
+import { RequiresAgentSource } from '@studio/routes/agents/AgentDetailRoute/tracesOnly/RequiresAgentSource';
 import { TracesTab } from '@studio/routes/agents/AgentDetailRoute/TracesTab';
 import { useAgentDetails } from '@studio/routes/agents/AgentDetailRoute/useAgentDetails';
 import { deriveWalkthroughStep } from '@studio/routes/agents/AgentDetailRoute/walkthrough';
@@ -182,10 +183,12 @@ export const AgentDetailRoute: FC = () => {
 
   const modelNames = useMemo(() => getAgentModelNames(agent?.config), [agent?.config]);
   const canDeploy = hasAgentConfig(agent?.config);
+  const isTracesOnly = !!agent && !canDeploy;
+  const completeRegistration = () => setUploadOpen(true);
   // An agent with no config has nothing to deploy; the same buttons upload one instead.
-  const onDeploy = () => (canDeploy ? setCreateDeploymentOpen(true) : setUploadOpen(true));
+  const onDeploy = () => (canDeploy ? setCreateDeploymentOpen(true) : completeRegistration());
   // Narrower than canDeploy: NAT workflows package from a source checkout.
-  const canPackage = agent?.config_format === FABRIC_CONFIG_FORMAT;
+  const canPackage = canDeploy && agent?.config_format === FABRIC_CONFIG_FORMAT;
   // Survives closing the deploy modal, but not a change of agent: the route is
   // reused across agentName, so an unscoped tag would deploy one agent's image
   // under another's name.
@@ -233,7 +236,7 @@ export const AgentDetailRoute: FC = () => {
       return;
     }
     const optimizeRequested =
-      actionFromUrl === 'optimize' && AGENT_OPTIMIZATIONS_ENABLED && !!agent;
+      actionFromUrl === 'optimize' && AGENT_OPTIMIZATIONS_ENABLED && !!agent && !isTracesOnly;
     if (optimizeRequested && !AGENT_OPTIMIZATION_FORM_ENABLED) setLaunchOptimizeOpen(true);
     setSearchParams(
       (current) => {
@@ -256,6 +259,7 @@ export const AgentDetailRoute: FC = () => {
     agentName,
     workspace,
     navigate,
+    isTracesOnly,
   ]);
 
   const displayName = agent?.name ?? agentName ?? 'Agent details';
@@ -276,13 +280,15 @@ export const AgentDetailRoute: FC = () => {
         title={displayName}
         slotBadges={
           <>
-            <HeaderDeploymentSelect
-              deployments={agentDeployments}
-              selected={selectedDeployment}
-              canCreate={!!agentName && !isDeploying && !isAgentPending}
-              onSelect={setSelectedDeploymentName}
-              onCreate={onDeploy}
-            />
+            {isTracesOnly ? null : (
+              <HeaderDeploymentSelect
+                deployments={agentDeployments}
+                selected={selectedDeployment}
+                canCreate={!!agentName && !isDeploying && !isAgentPending}
+                onSelect={setSelectedDeploymentName}
+                onCreate={onDeploy}
+              />
+            )}
             {agent?.id ? (
               <button
                 type="button"
@@ -332,7 +338,7 @@ export const AgentDetailRoute: FC = () => {
               isAgentPending={isAgentPending}
               canRunEvaluation={canRunEvaluation}
               isDeploying={isDeploying}
-              canOptimize={!isCreatingOptimization}
+              canOptimize={!isCreatingOptimization && canDeploy}
               deployButtonRef={deployButtonRef}
               onDeploy={onDeploy}
               onRunEvaluation={runEvaluation}
@@ -355,26 +361,38 @@ export const AgentDetailRoute: FC = () => {
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="evaluations">
-          <EvaluationsTab
-            workspace={workspace}
-            agentName={agentName}
-            evals={agentEvals}
-            jobs={agentJobs}
-          />
+          <RequiresAgentSource
+            tab="evaluations"
+            isTracesOnly={isTracesOnly}
+            onCompleteRegistration={completeRegistration}
+          >
+            <EvaluationsTab
+              workspace={workspace}
+              agentName={agentName}
+              evals={agentEvals}
+              jobs={agentJobs}
+            />
+          </RequiresAgentSource>
         </TabsContent>
 
         {AGENT_OPTIMIZATIONS_ENABLED && (
           <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="optimizations">
-            <OptimizationsTab
-              agentName={agentName}
-              evals={agentEvals}
-              isEvalsPending={isAgentEvalsPending}
-              view={optimizationView}
-              onOptimize={openOptimize}
-              onViewChange={setOptimizationView}
-              onUploadConfig={() => setLaunchOptimizeOpen(true)}
-              onRunStrategy={setLaunchStrategy}
-            />
+            <RequiresAgentSource
+              tab="optimizations"
+              isTracesOnly={isTracesOnly}
+              onCompleteRegistration={completeRegistration}
+            >
+              <OptimizationsTab
+                agentName={agentName}
+                evals={agentEvals}
+                isEvalsPending={isAgentEvalsPending}
+                view={optimizationView}
+                onOptimize={openOptimize}
+                onViewChange={setOptimizationView}
+                onUploadConfig={() => setLaunchOptimizeOpen(true)}
+                onRunStrategy={setLaunchStrategy}
+              />
+            </RequiresAgentSource>
           </TabsContent>
         )}
 
@@ -395,62 +413,80 @@ export const AgentDetailRoute: FC = () => {
         )}
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="deployments">
-          <DeploymentsTab
-            agentName={agentName}
-            deployments={agentDeployments}
-            isDeploymentsLoading={isDeploymentsLoading}
-            isDeploying={isDeploying}
-            onDeploy={onDeploy}
-            onChat={switchToChat}
-            onDelete={setDeleteDeploymentTarget}
-            onViewLogs={viewLogs}
-            canDeploy={canDeploy}
-            isAgentPending={isAgentPending}
-            specSource={specSource}
-            workspace={workspace}
-            canPackage={canPackage}
-            isAgentLoading={isAgentLoading}
-            onImageBuilt={(image) => {
-              rememberBuiltImage(image);
-              setCreateDeploymentOpen(true);
-            }}
-            onImageAvailable={rememberBuiltImage}
-            pendingBuild={pendingBuildForAgent}
-          />
+          <RequiresAgentSource
+            tab="deployments"
+            isTracesOnly={isTracesOnly}
+            onCompleteRegistration={completeRegistration}
+          >
+            <DeploymentsTab
+              agentName={agentName}
+              deployments={agentDeployments}
+              isDeploymentsLoading={isDeploymentsLoading}
+              isDeploying={isDeploying}
+              onDeploy={onDeploy}
+              onChat={switchToChat}
+              onDelete={setDeleteDeploymentTarget}
+              onViewLogs={viewLogs}
+              canDeploy={canDeploy}
+              isAgentPending={isAgentPending}
+              specSource={specSource}
+              workspace={workspace}
+              canPackage={canPackage}
+              isAgentLoading={isAgentLoading}
+              onImageBuilt={(image) => {
+                rememberBuiltImage(image);
+                setCreateDeploymentOpen(true);
+              }}
+              onImageAvailable={rememberBuiltImage}
+              pendingBuild={pendingBuildForAgent}
+            />
+          </RequiresAgentSource>
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="logs">
-          <DeploymentLogsView workspace={workspace} deployment={selectedDeployment} />
+          <RequiresAgentSource
+            tab="logs"
+            isTracesOnly={isTracesOnly}
+            onCompleteRegistration={completeRegistration}
+          >
+            <DeploymentLogsView workspace={workspace} deployment={selectedDeployment} />
+          </RequiresAgentSource>
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-hidden p-0 py-6" value="chat">
-          <Flex gap="density-2xl" className="h-full min-h-0 w-full">
-            <Stack
-              gap="density-2xl"
-              className="hidden h-full w-90 shrink-0 overflow-y-auto lg:flex"
-            >
-              <AgentRuntimePanel deployment={selectedDeployment} modelNames={modelNames} />
-              <AgentToolsPanel
-                workspace={workspace}
-                config={agent?.config}
-                deployment={selectedDeployment}
-              />
-            </Stack>
-            <Block className="h-full min-w-0 flex-1 overflow-hidden rounded-xl border border-base bg-surface-raised">
-              <ChatPlaygroundContent
-                workspace={workspace}
-                agentName={agentName}
-                deployment={selectedDeployment}
-                hasHealthyDeployments={healthyDeployments.length > 0}
-                isDeploymentsLoading={isDeploymentsLoading}
-                isDeploying={isDeploying}
-                chatAreaRef={chatAreaRef}
-                onDeploy={onDeploy}
-                canDeploy={canDeploy}
-                isAgentPending={isAgentPending}
-              />
-            </Block>
-          </Flex>
+          <RequiresAgentSource
+            tab="chat"
+            isTracesOnly={isTracesOnly}
+            onCompleteRegistration={completeRegistration}
+          >
+            <Flex gap="density-2xl" className="h-full min-h-0 w-full">
+              <Stack
+                gap="density-2xl"
+                className="hidden h-full w-90 shrink-0 overflow-y-auto lg:flex"
+              >
+                <AgentRuntimePanel deployment={selectedDeployment} modelNames={modelNames} />
+                <AgentToolsPanel
+                  workspace={workspace}
+                  config={agent?.config}
+                  deployment={selectedDeployment}
+                />
+              </Stack>
+              <Block className="h-full min-w-0 flex-1 overflow-hidden rounded-xl border border-base bg-surface-raised">
+                <ChatPlaygroundContent
+                  workspace={workspace}
+                  agentName={agentName}
+                  deployment={selectedDeployment}
+                  hasHealthyDeployments={healthyDeployments.length > 0}
+                  isDeploymentsLoading={isDeploymentsLoading}
+                  isDeploying={isDeploying}
+                  chatAreaRef={chatAreaRef}
+                  onDeploy={onDeploy}
+                  canDeploy={canDeploy}
+                  isAgentPending={isAgentPending}
+                />
+              </Block>
+            </Flex>
+          </RequiresAgentSource>
         </TabsContent>
       </DetailPageLayout>
       <AgentConfigPanel

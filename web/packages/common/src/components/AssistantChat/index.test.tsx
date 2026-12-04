@@ -1285,4 +1285,25 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     },
     interactionTimeoutMs
   );
+
+  it(
+    'aborts the in-flight completion on unmount',
+    async () => {
+      mocks.createChatCompletion.mockImplementationOnce(() => new Promise(() => {}));
+      const { unmount } = renderAssistantChat(
+        <AssistantChat model="test-model" workspace="default" />
+      );
+
+      await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Hello model');
+      await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+      await waitFor(() => expect(mocks.createChatCompletion).toHaveBeenCalled());
+      const request = mocks.createChatCompletion.mock.calls[0]?.[0] as CompletionRequestWithSignal;
+      expect(request.signal?.aborted).toBe(false);
+
+      unmount();
+
+      expect(request.signal?.aborted).toBe(true);
+    },
+    interactionTimeoutMs
+  );
 });
