@@ -448,7 +448,12 @@ async def _stream_log_lines(
         await asyncio.to_thread(fh.close)
 
 
-@router.get("/deployments/{name}/logs/stream", tags=["Agent Deployments"])
+@router.get(
+    "/deployments/{name}/logs/stream",
+    tags=["Agent Deployments"],
+    response_class=StreamingResponse,
+    responses={200: {"description": "Server-sent events, one per log line.", "content": {"text/event-stream": {}}}},
+)
 @scope.read
 @path_rule(
     callers=[CallerKind.PRINCIPAL],
