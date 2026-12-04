@@ -38,6 +38,10 @@ Studio, and opens your shell when run interactively. On Linux, use `make`
 for the commands above. The full lint target needs Bash 4 or newer on `PATH`.
 Gum is optional and styles the welcome when available.
 
+After bootstrap, run `make install-hooks` once from a durable checkout.
+Shell entry does not install Git hooks; see [Git worktrees](#git-worktrees)
+for how the shared hook launchers depend on that checkout's Python environment.
+
 Run `mise trust` from the checkout before first use. Trust is local to your
 Mise state directory; a new machine, separate clone, or reset state needs a
 new grant. Trusting the main checkout also covers its linked worktrees.
@@ -79,8 +83,8 @@ if status is-interactive
 end
 ```
 
-The entry hook runs in interactive shells. It syncs the worktree's Python environment when needed
-and installs missing Git hooks. Run `mise run sync-python` after pulling or
+The entry hook runs in interactive shells and syncs the worktree's Python environment when needed.
+Run `mise run sync-python` after pulling or
 switching branches with Python dependency changes. Bash, Zsh, and Fish prompts show
 `(NeMo Helix)` while the environment is active. Leaving the checkout restores
 the previous environment. Hooks run at shell prompts; dependency-file changes
@@ -144,7 +148,7 @@ Automatic tool installation is disabled. Update a tool pin with `mise lock`
 and install it explicitly. After changing a Python requirement, update
 `uv.lock` with the pinned uv, then run `mise run sync-python`.
 
-Git hook launchers can be shared between linked worktrees and refer to the
+Git hook launchers are shared between linked worktrees and refer to the
 Python interpreter that installed them. Install hooks from a durable checkout
 with `make install-hooks` and keep its `.venv` available. A separate clone
 has independent hook metadata. The ceiling applies to worktrees that contain
@@ -281,9 +285,10 @@ Test running is generally done with `uv run pytest <path>`, at a basic level. Se
 
 ### Pre-commit
 
-Run pre-commit with `uv run pre-commit -a` to target all files in the repository
+Run `uv run --frozen pre-commit run -a` to check all files in the repository.
 
-If you run `pre-commit install` in the repo it will setup git hooks as needed
+Install hooks explicitly with `make install-hooks` from a durable checkout;
+see [Git worktrees](#git-worktrees). Shell activation does not install them.
 
 ### IDE Setup
 

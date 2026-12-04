@@ -33,7 +33,8 @@ def mise_test_env(tmp_path: Path) -> dict[str, str]:
     return env
 
 
-def test_file_tasks_sync_before_preparing_the_checkout(tmp_path: Path) -> None:
+@pytest.mark.parametrize("existing_hooks", [False, True])
+def test_file_tasks_prepare_without_installing_git_hooks(tmp_path: Path, existing_hooks: bool) -> None:
     mise = shutil.which("mise")
     if not mise or not shutil.which("git"):
         pytest.skip("mise and git are required for task integration tests")
@@ -48,6 +49,11 @@ def test_file_tasks_sync_before_preparing_the_checkout(tmp_path: Path) -> None:
     uv.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> task.log\n')
     uv.chmod(0o755)
     subprocess.run(["git", "init", "-q", str(project)], check=True, capture_output=True, timeout=10)
+    hook_paths = [project / ".git" / "hooks" / name for name in ["pre-commit", "pre-push", "commit-msg"]]
+    if existing_hooks:
+        for hook in hook_paths:
+            hook.write_text("#!/bin/sh\n# Existing shared hook\n")
+            hook.chmod(0o755)
     result = subprocess.run(
         [mise, "-C", str(project), "run", "prepare-dev"],
         cwd=tmp_path,
@@ -58,10 +64,13 @@ def test_file_tasks_sync_before_preparing_the_checkout(tmp_path: Path) -> None:
         timeout=15,
     )
     assert result.returncode == 0, result.stderr
-    assert (project / "task.log").read_text().splitlines() == [
-        "sync --frozen --all-packages --inexact",
-        "run --frozen pre-commit install",
-    ]
+    assert (project / "task.log").read_text().splitlines() == ["sync --frozen --all-packages --inexact"]
+    for hook in hook_paths:
+        if existing_hooks:
+            assert hook.read_text() == "#!/bin/sh\n# Existing shared hook\n"
+            assert os.access(hook, os.X_OK)
+        else:
+            assert not hook.exists()
     assert "NeMo Helix" in result.stdout
     assert "[prepare-dev]" not in result.stderr
     assert "[sync-python]" not in result.stderr

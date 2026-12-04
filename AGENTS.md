@@ -110,7 +110,8 @@ When working with the NeMo CLI (`nemo`), always check available skills first bef
 - Run `make check-github-scripts` to test, lint, and format-check GitHub JavaScript helpers locally.
 - Run `mise exec -- actionlint` to validate GitHub workflow and action syntax.
 - Mise 2026.11.15 or newer reads the worktree boundary from `.miserc.toml`.
-- Activate with `eval "$(mise activate)"` in Bash or Zsh. In Fish, use `mise activate | source`. Activation enables dependency sync and missing Git-hook installation. `make dev-shell` activates the selected shell. `mise exec` provides the pinned tools for Make and CI without running entry hooks.
+- Activate with `eval "$(mise activate)"` in Bash or Zsh. In Fish, use `mise activate | source`. Activation enables dependency sync. `make dev-shell` activates the selected shell. `mise exec` provides the pinned tools for Make and CI without running entry hooks.
+- Install Git hooks explicitly with `make install-hooks` from a durable checkout. Linked worktrees share hooks, and pre-commit embeds the installing checkout's `.venv` interpreter; shell entry must not install them automatically.
 - Run `mise run sync-python` after Python dependency changes. Run `pnpm install --frozen-lockfile` from `web/` after web dependency changes.
 - The [developer toolchain guide](CONTRIBUTING.md#developer-toolchain) owns Mise setup, activation, worktrees, and troubleshooting. Keep other setup docs brief and link there.
 - Runnable Mise tasks live in `.mise/tasks/`; Make helpers live in `tools/dev/`. Shell hooks must source their helpers: tasks or child processes cannot update the caller's PATH, venv, prompt, or exit-restoration state.
