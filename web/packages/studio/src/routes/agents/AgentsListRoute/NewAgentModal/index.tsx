@@ -7,13 +7,16 @@ import { ControlledTextInput } from '@nemo/common/src/components/form/Controlled
 import { FormModal } from '@nemo/common/src/components/FormModal';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
+import type { AgentConfig } from '@nemo/common/src/utils/agents';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
+import { toSentence } from '@nemo/common/src/utils/formatters';
 import { hasModelProvider } from '@nemo/common/src/utils/models';
 import {
   getAgentsListAgentsQueryKey,
   useAgentsRegisterAgent,
 } from '@nemo/sdk/generated/agents/agents';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
+import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import {
   Anchor,
   Banner,
@@ -44,6 +47,7 @@ import { TraceImportSkillPrompt } from '@studio/components/ImportTracesModal/Tra
 import { useTraceFileImport } from '@studio/components/ImportTracesModal/useTraceFileImport';
 import { DEFAULT_MODEL, PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
+import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { agentIntegrationPrompt } from '@studio/routes/agents/AgentDetailRoute/overview/codingAgentPrompts';
 import {
   AGENT_CONFIG_FILENAME,
@@ -74,6 +78,7 @@ import { useRegisteredAgentNames } from '@studio/routes/agents/AgentsListRoute/N
 import { useTraceAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useTraceAgentNames';
 import {
   agentNameFromConfig,
+  bindDefaultModel,
   collectAgentEntries,
   containsDefaultModelPlaceholder,
   DEFAULT_MODEL_PLACEHOLDER,
@@ -142,6 +147,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const [repoBlurred, setRepoBlurred] = useState(false);
   const [tracedAgent, setTracedAgent] = useState('');
   const [uploadNeedsModel, setUploadNeedsModel] = useState(false);
+  // Kept so the models it names can be checked before it is registered.
+  const [uploadConfig, setUploadConfig] = useState<RegisterAgentRequestConfig | null>(null);
   // GitHub's agent.yaml is only read during registration, so the need surfaces as that attempt's error.
   const [modelRequiredForRepo, setModelRequiredForRepo] = useState<string | null>(null);
   // Set on submit, so an agent created from traces, which has no config to run, is never deployed.
@@ -280,7 +287,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const agentNameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
   const watchedRepoUrl = useWatch({ control, name: 'repoUrl' });
   const watchedSecretKey = useWatch({ control, name: 'secretKey' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
   const watchedDefaultModel = useWatch({ control, name: 'defaultModel' });
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
@@ -320,6 +326,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setImportTarget(ImportTarget.Existing);
     setNewTracedName('');
     setUploadNeedsModel(false);
+    setUploadConfig(null);
     setModelRequiredForRepo(null);
     onClose();
   };
@@ -335,6 +342,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setSelectionError(undefined);
     setReplaceArmedFor(null);
     setUploadNeedsModel(false);
+    setUploadConfig(null);
     return () => selection !== selectionSeq.current;
   };
 
@@ -375,6 +383,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       shouldValidate: true,
     });
     setUploadNeedsModel(containsDefaultModelPlaceholder(resolution.config));
+    setUploadConfig(resolution.config);
     setConfigPath(resolution.path);
     setEntries(collected);
   };
@@ -557,8 +566,28 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }, [errorMessage]);
 
   const busy = isPending || isCreatingTraced || deployOnCreate.isDeploying;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.isLoading;
   const awaitingModel = needsModel && !watchedDefaultModel;
+
+  // A warning, never a block: the model may be created, or its provider recovered, after registering.
+  // Gated on open: a file read that settles after closing must not start lookups behind it.
+  const pickedModel =
+    open && (onUploadTab || onGitHubTab) && needsModel
+      ? watchedDefaultModel || undefined
+      : undefined;
+  // A GitHub agent.yaml is only read on submit, so only an upload's own models can be checked here.
+  const configToCheck = useMemo((): AgentConfig | undefined => {
+    if (!open || !onUploadTab || !uploadConfig) return undefined;
+    if (!uploadNeedsModel) return uploadConfig as AgentConfig;
+    return pickedModel ? (bindDefaultModel(uploadConfig, pickedModel) as AgentConfig) : undefined;
+  }, [open, onUploadTab, uploadConfig, uploadNeedsModel, pickedModel]);
+  const modelsStatus = useAgentModelsChatStatus(configToCheck, pickedModel ? [pickedModel] : []);
+  const modelWarning =
+    modelsStatus.status === 'disabled'
+      ? `${toSentence(modelsStatus.reason ?? 'A model this agent uses is unavailable.')} The agent will fail until it is available, but you can still register it.`
+      : modelsStatus.status === 'pending'
+        ? "The provider serving this agent's model is still starting. The agent will fail until it is ready, but you can still register it."
+        : undefined;
 
   const defaultModelField = needsModel ? (
     <Controller
@@ -592,7 +621,6 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const deployFields = (
     <DeployOnCreateFields
       deployOnCreate={deployOnCreate}
-      deployControllerProps={{ control, name: 'deploy' }}
       modeControllerProps={{ control, name: 'deploymentMode' }}
     />
   );
@@ -844,6 +872,11 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             />
           </TabsContent>
         </TabsRoot>
+        {(onUploadTab || onGitHubTab) && modelWarning && (
+          <Banner kind="inline" status="warning" data-testid="agent-model-warning">
+            {modelWarning}
+          </Banner>
+        )}
         {onCreateTab && errorMessage && (
           <Banner ref={errorBannerRef} kind="inline" status="error">
             {errorMessage}

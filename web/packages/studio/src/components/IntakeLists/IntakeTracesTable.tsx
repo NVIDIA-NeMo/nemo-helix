@@ -2,22 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
-import { EditColumnsMenu } from '@nemo/common/src/components/DataView/internal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
 import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParamWithWhitelist } from '@nemo/common/src/utils/query';
-import { LayoutColumns } from '@nemo/icons/icons';
 import type { Trace, TraceFilter, TraceSortField } from '@nemo/sdk/generated/platform/schema';
 import { useListTraces } from '@nemo/sdk/generated/platform/traces';
+import { Text } from '@nvidia/foundations-react-core';
 import {
   isDefaultStartedAtFilter,
   makeDefaultStartedAtFilter,
   type StartedAtFilterEntry,
   useSeededStartedAtFilter,
 } from '@studio/components/IntakeLists/defaultStartedAtFilter';
+import { IntakeColumnsMenu } from '@studio/components/IntakeLists/IntakeColumnsMenu';
 import { IntakeTelemetryDataView } from '@studio/components/IntakeLists/IntakeTelemetryDataView';
 import { makeIntakeTraceColumns } from '@studio/components/IntakeLists/intakeTraceColumns';
 import { getIntakeTraceRowId } from '@studio/components/IntakeLists/intakeTraceRowId';
@@ -28,18 +28,21 @@ import { type FC, useState } from 'react';
 
 // Module-level so its identity is stable: DataView rebuilds columns, and remounts every cell,
 // whenever makeColumns changes.
-const makeTraceColumns = makeIntakeTraceColumns({
+const traceColumnOptions = {
   traceIdFilter: true,
   sessionIdFilter: true,
   statusFilter: true,
-  agentNameFilter: true,
   startedAtSort: true,
   startedAtFilter: true,
-});
+};
+const makeTraceColumns = makeIntakeTraceColumns({ ...traceColumnOptions, agentNameFilter: true });
+const makePinnedTraceColumns = makeIntakeTraceColumns(traceColumnOptions);
 
 export interface IntakeTracesTableProps {
   workspace?: string;
   slotEndPortalTargetId?: string;
+  /** Pins every request to this agent and drops the agent-name column filter. */
+  agentName?: string;
 }
 
 export const IntakeTracesTable: FC<IntakeTracesTableProps> = (props) => {
@@ -55,7 +58,7 @@ export const IntakeTracesTable: FC<IntakeTracesTableProps> = (props) => {
 
 const SeededIntakeTracesTable: FC<
   IntakeTracesTableProps & { defaultStartedAtFilter: StartedAtFilterEntry }
-> = ({ workspace: workspaceProp, slotEndPortalTargetId, defaultStartedAtFilter }) => {
+> = ({ workspace: workspaceProp, slotEndPortalTargetId, agentName, defaultStartedAtFilter }) => {
   const openRow = useRowNavigation();
   const routeWorkspace = useWorkspaceFromPathIfExists();
   const workspace = workspaceProp ?? routeWorkspace;
@@ -80,7 +83,10 @@ const SeededIntakeTracesTable: FC<
   } = useListTraces(
     requestWorkspace,
     {
-      filter: (dataViewState.apiFilter.filter ?? {}) as TraceFilter,
+      filter: {
+        ...((dataViewState.apiFilter.filter ?? {}) as TraceFilter),
+        ...(agentName ? { agent_name: agentName } : {}),
+      },
       mode: 'preview',
       page: dataViewState.pagination.state.pageIndex + 1,
       page_size: dataViewState.pagination.state.pageSize,
@@ -110,20 +116,9 @@ const SeededIntakeTracesTable: FC<
   return (
     <IntakeTelemetryDataView<Trace>
       dataViewState={dataViewState}
-      makeColumns={makeTraceColumns}
+      makeColumns={agentName ? makePinnedTraceColumns : makeTraceColumns}
       slotEndPortalTargetId={slotEndPortalTargetId}
-      toolbarSlotEnd={
-        <EditColumnsMenu
-          kind="secondary"
-          showChevron={false}
-          slotContent={<div aria-hidden className="h-0 w-[230px]" />}
-        >
-          <>
-            <LayoutColumns />
-            <span className="hide-mobile">Columns</span>
-          </>
-        </EditColumnsMenu>
-      }
+      toolbarSlotEnd={<IntakeColumnsMenu />}
       onRowClick={(trace, _index, event) =>
         openRow(event, getIntakeSessionTraceRoute(requestWorkspace, trace.session_id, trace.id))
       }
@@ -143,11 +138,18 @@ const SeededIntakeTracesTable: FC<
                 onClearFilters={dataViewState.resetFilters}
               />
             ) : (
-              <EntityEmptyState
-                entity="telemetryTraces"
-                variant="first-use"
-                workspace={workspace}
-              />
+              <>
+                <EntityEmptyState
+                  entity="telemetryTraces"
+                  variant="first-use"
+                  workspace={workspace}
+                />
+                {agentName && (
+                  <Text kind="body/regular/sm" className="mt-4 text-center text-secondary">
+                    {`Traces match on agent name ${agentName}.`}
+                  </Text>
+                )}
+              </>
             ),
         },
       }}

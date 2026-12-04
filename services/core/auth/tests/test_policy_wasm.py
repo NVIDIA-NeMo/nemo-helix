@@ -52,6 +52,36 @@ def test_ensure_builds_missing_wasm_from_source_checkout(tmp_path: Path, monkeyp
     )
 
 
+@pytest.mark.parametrize("overrides", [None, {"OPA_DOWNLOAD_MAX_TIME": "60"}])
+def test_ensure_keeps_the_download_limits_within_its_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overrides: dict[str, str] | None
+):
+    """A raised limit exported for an image build doesn't reach this build; an explicit override still does."""
+    repo_root = tmp_path / "repo"
+    build_script = repo_root / "script" / "build_policy_wasm.sh"
+    wasm = tmp_path / "out" / "policy.wasm"
+    build_script.parent.mkdir(parents=True)
+    build_script.write_text("#!/usr/bin/env sh\n")
+    monkeypatch.setenv("OPA_DOWNLOAD_MAX_TIME", "180")
+    monkeypatch.setenv("OPA_DOWNLOAD_RETRY_MAX_TIME", "240")
+    seen: dict[str, str] = {}
+
+    def fake_run(*args, **kwargs):
+        seen.update(kwargs["env"])
+        wasm.parent.mkdir(parents=True)
+        wasm.write_bytes(b"wasm")
+        return subprocess.CompletedProcess(args[0], 0, stdout="built", stderr="")
+
+    monkeypatch.setattr(policy_wasm, "run", fake_run)
+
+    ensure_embedded_policy_wasm(
+        wasm_path=wasm, repo_root=repo_root, discover_source_checkout=False, env_overrides=overrides
+    )
+
+    assert seen.get("OPA_DOWNLOAD_MAX_TIME") == (overrides or {}).get("OPA_DOWNLOAD_MAX_TIME")
+    assert "OPA_DOWNLOAD_RETRY_MAX_TIME" not in seen
+
+
 def test_ensure_raises_when_auto_build_disabled(tmp_path: Path):
     with pytest.raises(PolicyWasmError, match="make build-policy"):
         ensure_embedded_policy_wasm(

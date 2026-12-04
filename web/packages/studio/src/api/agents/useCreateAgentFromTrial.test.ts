@@ -54,7 +54,6 @@ const params = (replaceOrphanedFileset = false) => ({
     name: 'hermes',
     description: 'Hermes',
     config_format: 'nemo-agents-spec-v1',
-    labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub },
   },
   config: { name: 'hermes-trial-4' },
   replaceOrphanedFileset,
@@ -92,7 +91,7 @@ describe('createAgentFromTrial', () => {
       description: 'Hermes',
       config: { name: 'hermes-trial-4' },
       config_format: 'nemo-agents-spec-v1',
-      labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub },
+      labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.Optimization },
     });
   });
 

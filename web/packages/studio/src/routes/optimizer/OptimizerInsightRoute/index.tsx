@@ -35,7 +35,7 @@ import { InsightTracesTable } from '@studio/routes/optimizer/InsightTracesTable'
 import { InsightExperiments } from '@studio/routes/optimizer/OptimizerInsightRoute/InsightExperiments';
 import { getOptimizerRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import type { FC } from 'react';
+import { type FC, useEffect } from 'react';
 import { Link, useParams } from 'react-router';
 
 export const OptimizerInsightRoute: FC = () => {
@@ -64,12 +64,18 @@ export const OptimizerInsightRoute: FC = () => {
     updateInsight({ workspace, insightId, data: { status: target } });
   };
 
-  useBreadcrumbs({
-    items: [
-      { href: getOptimizerRoute(workspace), slotLabel: 'Insights' },
-      { slotLabel: insight?.title ?? insightId },
-    ],
-  });
+  // The Insights link depends on the insight's agent: wait for the load so it never points at a stale target.
+  const { setBreadcrumbs } = useBreadcrumbs();
+  const agentName = insight?.agent;
+  const title = insight?.title ?? insightId;
+  useEffect(() => {
+    if (isLoading) return;
+    setBreadcrumbs([
+      { href: getOptimizerRoute(workspace, { agentName }), slotLabel: 'Insights' },
+      { slotLabel: title },
+    ]);
+    return () => setBreadcrumbs([]);
+  }, [setBreadcrumbs, isLoading, workspace, agentName, title]);
 
   if (isLoading && !insight) {
     return <Loading description="Loading insight..." />;
@@ -87,7 +93,7 @@ export const OptimizerInsightRoute: FC = () => {
                 <Button type="button" kind="tertiary" onClick={() => refetch()}>
                   Retry
                 </Button>
-                <Link to={getOptimizerRoute(workspace)}>
+                <Link to={getOptimizerRoute(workspace, { agentName })}>
                   <Button kind="secondary">Back to Optimizer</Button>
                 </Link>
               </Flex>

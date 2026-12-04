@@ -21,8 +21,12 @@ describe('PackageAgentControl on a Kubernetes platform', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Build image' }));
     const dialog = screen.getByRole('dialog');
 
-    await waitFor(() => expect(dialog).toHaveTextContent(/--mode k8s --image IMAGE/));
+    await waitFor(() =>
+      expect(dialog).toHaveTextContent(
+        /--platform linux\/amd64 --nemo-version 0\.10\.0 --publish --registry REGISTRY/
+      )
+    );
     expect(within(dialog).getByRole('button', { name: 'Build image' })).toBeDisabled();
-    expect(dialog).toHaveTextContent(/to deploy it with Kubernetes\./);
+    expect(dialog).toHaveTextContent(/Then click Deploy/);
   });
 });

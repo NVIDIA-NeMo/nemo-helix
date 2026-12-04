@@ -28,6 +28,9 @@ const AGENT_URL = `${AGENTS_URL}/:name`;
 const DEPLOYMENTS_URL = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/deployments`;
 const SECRETS_URL = `${PLATFORM_BASE_URL}/apis/secrets/v2/workspaces/:workspace/secrets`;
 const DEPLOYMENT_MODES_URL = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/deployment-modes`;
+const VIRTUAL_MODEL_URL = `${PLATFORM_BASE_URL}/apis/inference-gateway/v2/workspaces/:workspace/virtual-models/:name`;
+const MODEL_URL = `${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models/:name`;
+const PROVIDER_URL = `${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/providers/:name`;
 
 const FABRIC_YAML = `config_format: nemo-agents-spec-v1
 name: calc
@@ -111,9 +114,18 @@ const DEFAULT_FILES = [
 interface Scenario {
   filesetExists?: boolean;
   agentExists?: boolean;
+  /** `workspace/name` models with no VirtualModel; every other model exists. */
+  missingModels?: string[];
+  /** Status of the provider serving every model. */
+  providerStatus?: string;
 }
 
-const mockHelix = ({ filesetExists = false, agentExists = false }: Scenario = {}) => {
+const mockHelix = ({
+  filesetExists = false,
+  agentExists = false,
+  missingModels = [],
+  providerStatus = 'READY',
+}: Scenario = {}) => {
   const uploaded: string[] = [];
   const created: {
     name?: string;
@@ -123,6 +135,7 @@ const mockHelix = ({ filesetExists = false, agentExists = false }: Scenario = {}
   const filesets: { storage?: unknown }[] = [];
   const deleted: string[] = [];
   const deployments: { agent?: string; deployment_mode?: string }[] = [];
+  const providerLookups: string[] = [];
 
   server.use(
     http.get(FILESET_URL, ({ params }) =>
@@ -157,10 +170,23 @@ const mockHelix = ({ filesetExists = false, agentExists = false }: Scenario = {}
       const body = (await request.json()) as { agent?: string; deployment_mode?: string };
       deployments.push(body);
       return HttpResponse.json({ ...body, name: `${body.agent}-dep`, workspace }, { status: 201 });
+    }),
+    http.get(VIRTUAL_MODEL_URL, ({ params }) => {
+      const ref = `${params['workspace']}/${params['name']}`;
+      return missingModels.includes(ref)
+        ? HttpResponse.json({ detail: 'not found' }, { status: 404 })
+        : HttpResponse.json({ ...params, default_model_entity: ref });
+    }),
+    http.get(MODEL_URL, ({ params }) =>
+      HttpResponse.json({ ...params, model_providers: [`${params['workspace']}/build`] })
+    ),
+    http.get(PROVIDER_URL, ({ params }) => {
+      providerLookups.push(`${params['workspace']}/${params['name']}`);
+      return HttpResponse.json({ ...params, status: providerStatus, status_message: 'bad key' });
     })
   );
 
-  return { uploaded, created, filesets, deleted, deployments };
+  return { uploaded, created, filesets, deleted, deployments, providerLookups };
 };
 
 const AgentDetailStub = () => {
@@ -509,6 +535,85 @@ describe('NewAgentModal upload tab', () => {
   });
 });
 
+describe('NewAgentModal model availability', () => {
+  const GATEWAY_MODEL_YAML = `${FABRIC_YAML}models:
+  default:
+    provider: nvidia
+    model: llama
+    base_url: ${PLATFORM_BASE_URL}/apis/inference-gateway/v2/workspaces/${workspace}/model/llama/-/v1
+`;
+
+  it('warns when the chosen model does not exist, but still registers', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix({ missingModels: [`${workspace}/gone`] });
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog, [makeFile('calc-agent/agent.yaml', DEFAULT_MODEL_YAML)]);
+    fireEvent.change(await within(dialog).findByLabelText('Model'), {
+      target: { value: `${workspace}/gone` },
+    });
+
+    expect(await within(dialog).findByTestId('agent-model-warning')).toHaveTextContent(
+      `Model ${workspace}/gone does not exist.`
+    );
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled();
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+  });
+
+  it('does not warn when the chosen model is served', async () => {
+    const { providerLookups } = mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog, [makeFile('calc-agent/agent.yaml', DEFAULT_MODEL_YAML)]);
+    fireEvent.change(await within(dialog).findByLabelText('Model'), {
+      target: { value: `${workspace}/fine` },
+    });
+
+    // Register does not wait on the lookups, so wait for the last one before checking.
+    await waitFor(() => expect(providerLookups).toContain(`${workspace}/build`));
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
+    );
+    expect(within(dialog).queryByTestId('agent-model-warning')).not.toBeInTheDocument();
+  });
+
+  it("warns with the provider's reason when a model the upload names has a failed provider", async () => {
+    mockHelix({ providerStatus: 'ERROR' });
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog, [makeFile('calc-agent/agent.yaml', GATEWAY_MODEL_YAML)]);
+
+    expect(await within(dialog).findByTestId('agent-model-warning')).toHaveTextContent(
+      `Provider ${workspace}/build is ERROR: bad key.`
+    );
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled();
+  });
+
+  it('drops the warning once the upload is replaced', async () => {
+    mockHelix({ missingModels: [`${workspace}/llama`] });
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openUploadTab(dialog);
+    pickDirectory(dialog, [makeFile('calc-agent/agent.yaml', GATEWAY_MODEL_YAML)]);
+    await within(dialog).findByTestId('agent-model-warning');
+
+    pickDirectory(dialog);
+
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId('agent-model-warning')).not.toBeInTheDocument()
+    );
+  });
+});
+
 describe('NewAgentModal with a platform default model', () => {
   const PLATFORM_MODEL = `${workspace}/platform-model`;
 
@@ -563,6 +668,24 @@ describe('NewAgentModal with a platform default model', () => {
     await waitFor(() => expect(created).toHaveLength(1));
     expect(created[0]?.config?.models?.default?.model).toBe(PLATFORM_MODEL);
     expect(deleted).toHaveLength(0);
+  });
+
+  it('warns when the preselected model does not exist for a repository, but still registers', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix({ missingModels: [PLATFORM_MODEL] });
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(DEFAULT_MODEL_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+
+    expect(await within(dialog).findByTestId('agent-model-warning')).toHaveTextContent(
+      `Model ${PLATFORM_MODEL} does not exist.`
+    );
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
   });
 
   it('leaves a repository model that agent.yaml names explicitly alone', async () => {
@@ -1685,7 +1808,7 @@ describe('NewAgentModal deploy after create', () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
-    expect(within(dialog).getByRole('checkbox', { name: 'Deploy after creating' })).toBeChecked();
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
     await submit(dialog, user);
 
     await waitFor(() =>
@@ -1716,21 +1839,6 @@ describe('NewAgentModal deploy after create', () => {
 
     release?.();
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
-  });
-
-  it('creates without deploying when the box is cleared', async () => {
-    const user = userEvent.setup();
-    const { created, deployments } = mockHelix();
-
-    renderModal();
-    const dialog = await screen.findByRole('dialog');
-    await pickAgent(dialog);
-    await user.click(within(dialog).getByRole('checkbox', { name: 'Deploy after creating' }));
-    await submit(dialog, user);
-
-    expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
-    expect(created).toHaveLength(1);
-    expect(deployments).toEqual([]);
   });
 
   const serveModeList = (modes: { mode: string; enabled: boolean; requires_image: boolean }[]) =>
@@ -1794,10 +1902,9 @@ describe('NewAgentModal deploy after create', () => {
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
     await waitFor(() =>
-      expect(
-        within(dialog).queryByRole('checkbox', { name: 'Deploy after creating' })
-      ).not.toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
     );
+    expect(within(dialog).queryByRole('combobox', { name: 'Runtime' })).not.toBeInTheDocument();
     await submit(dialog, user);
 
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
@@ -1830,7 +1937,7 @@ describe('NewAgentModal deploy after create', () => {
     await waitFor(() => expect(register).toBeEnabled());
   });
 
-  it('holds Register when the runtimes cannot be read until deploying is unchecked', async () => {
+  it('creates without deploying when the runtimes cannot be read', async () => {
     const user = userEvent.setup();
     server.use(http.get(DEPLOYMENT_MODES_URL, () => HttpResponse.json({}, { status: 403 })));
     const { created, deployments } = mockHelix();
@@ -1838,14 +1945,10 @@ describe('NewAgentModal deploy after create', () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
-    expect(
-      await within(dialog).findByText(/Could not load the available runtimes/)
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText(/created without being deployed/)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled();
 
-    await user.click(within(dialog).getByRole('checkbox', { name: 'Deploy after creating' }));
-    expect(within(dialog).queryByText(/Could not load the available runtimes/)).toBeNull();
     await submit(dialog, user);
 
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
@@ -1870,13 +1973,13 @@ describe('NewAgentModal deploy after create', () => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await pickAgent(dialog);
-    const register = within(dialog).getByRole('button', { name: 'Register' });
     await user.click(await within(dialog).findByRole('button', { name: 'Retry' }));
-    expect(register).toBeDisabled();
 
     failModes = false;
     await user.click(await within(dialog).findByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(register).toBeEnabled());
+    await waitFor(() =>
+      expect(within(dialog).queryByText(/Could not load the available runtimes/)).toBeNull()
+    );
     await submit(dialog, user);
 
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();

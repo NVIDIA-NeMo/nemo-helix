@@ -11,6 +11,8 @@ export const AgentSource = {
   Upload: 'upload',
   GitHub: 'github',
   Traces: 'traces',
+  Clone: 'clone',
+  Optimization: 'optimization',
   PluginManaged: 'plugin-managed',
 } as const;
 
@@ -22,6 +24,8 @@ export const AGENT_SOURCE_LABELS: Record<AgentSource, string> = {
   [AgentSource.Upload]: 'Code upload',
   [AgentSource.GitHub]: 'GitHub',
   [AgentSource.Traces]: 'Traces',
+  [AgentSource.Clone]: 'Clone',
+  [AgentSource.Optimization]: 'Optimization',
   [AgentSource.PluginManaged]: 'Plugin-managed',
 };
 
@@ -29,6 +33,8 @@ const RECORDED_SOURCES: ReadonlySet<string> = new Set<RecordedAgentSource>([
   AgentSource.Upload,
   AgentSource.GitHub,
   AgentSource.Traces,
+  AgentSource.Clone,
+  AgentSource.Optimization,
 ]);
 
 const isRecordedSource = (value: string | undefined): value is RecordedAgentSource =>

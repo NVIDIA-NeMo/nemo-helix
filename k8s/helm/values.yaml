@@ -280,6 +280,10 @@ networkPolicies:
     modelPullers:
       # -- Enable ingress from Models-controller weight-puller pods.
       enabled: true
+    # -- Allow Models-controller serving pods with LoRA sidecars in the same namespace to reach the Models and Files APIs.
+    modelAdapters:
+      # -- Enable ingress from Models-controller serving pods with LoRA sidecars.
+      enabled: true
     # -- Extra NetworkPolicy ingress rules appended to the API policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
     extraIngress: []
 
@@ -888,6 +892,10 @@ ingress:
           pathType: Prefix
           service: '{{ include "nemo-helix.ingressBackendService" . }}'
           port: '{{ include "nemo-helix.ingressBackendPort" . }}'
+        - path: /plugin-ui
+          pathType: Prefix
+          service: '{{ include "nemo-helix.ingressBackendService" . }}'
+          port: '{{ include "nemo-helix.ingressBackendPort" . }}'
         - path: /cluster-info
           pathType: Exact
           service: '{{ include "nemo-helix.ingressBackendService" . }}'
@@ -928,6 +936,8 @@ httpRoute:
         - path: /apis
           type: PathPrefix
         - path: /studio
+          type: PathPrefix
+        - path: /plugin-ui
           type: PathPrefix
         - path: /cluster-info
           type: Exact

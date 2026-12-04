@@ -11678,7 +11678,7 @@ interface PaginatedResponse<T> {
   data?: T[];
   pagination?: {
     total_pages?: number;
-  };
+  } | null;
 }
 interface FetchAllPagesOptions {
   pageSize?: number;

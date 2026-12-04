@@ -11,14 +11,17 @@ import {
 const CONFIG = { name: 'calc' };
 
 describe('agentSource', () => {
-  it.each([AgentSource.Upload, AgentSource.GitHub, AgentSource.Traces])(
-    'reads the %s source label',
-    (source) => {
-      expect(agentSource({ labels: { [AGENT_SOURCE_LABEL_KEY]: source }, config: CONFIG })).toBe(
-        source
-      );
-    }
-  );
+  it.each([
+    AgentSource.Upload,
+    AgentSource.GitHub,
+    AgentSource.Traces,
+    AgentSource.Clone,
+    AgentSource.Optimization,
+  ])('reads the %s source label', (source) => {
+    expect(agentSource({ labels: { [AGENT_SOURCE_LABEL_KEY]: source }, config: CONFIG })).toBe(
+      source
+    );
+  });
 
   it('prefers the label over the empty-config guess', () => {
     expect(

@@ -124,27 +124,10 @@ describe('CloneAgentModal', () => {
     expect(captured.body.name).toMatch(/^react-agent-[a-z0-9]{6}$/);
     expect(captured.body.description).toBe('A demo agent');
     expect(captured.body.config_format).toBe('nat');
-    expect(captured.body.labels).toBeUndefined();
+    expect(captured.body.labels).toEqual({ [AGENT_SOURCE_LABEL_KEY]: AgentSource.Clone });
     // Only the workflow's primary llm is retargeted; the embedding llm is untouched.
     expect(captured.body.config?.llms?.llm.model_name).toBe('old-model');
     expect(captured.body.config?.llms?.embedding.model_name).toBe('embed-model');
-  });
-
-  it("carries the source agent's registration source over", async () => {
-    const user = userEvent.setup();
-    mockModels(['old-model']);
-    const captured = captureCreate();
-
-    renderModal({ ...SOURCE_AGENT, source: AgentSource.GitHub });
-    const dialog = await getDialog();
-    await waitFor(() =>
-      expect(within(dialog).getByRole('combobox')).toHaveTextContent('old-model')
-    );
-    await user.click(within(dialog).getByRole('button', { name: 'Clone' }));
-
-    await waitFor(() =>
-      expect(captured.body.labels).toEqual({ [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub })
-    );
   });
 
   it('uses the entered name when one is provided', async () => {

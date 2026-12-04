@@ -376,15 +376,22 @@ class EvaluatorConfig(NemoConfig):
     # --- Sandboxed Gym execution -------------------------------------------------------------
     #
     # Whether a Gym evaluation runs its environment inside a sandbox is a property of the
-    # deployment, not of the job: the same submitted `GymRunnerTarget` runs colocated on a trusted
-    # dev box and sandboxed on a shared cluster. Customizer settled the same question the same way
-    # for GRPO (`NHX_RL_SANDBOXED_GYM_DEFAULT`), so the submit contract stays identical across both.
+    # deployment and selected execution profile, not a job-level sandbox switch: the same target
+    # runs colocated on a trusted dev box and sandboxed on a shared cluster. Profile overrides
+    # preserve one submit contract while administrators select each profile's execution policy.
 
     sandboxed_gym_default: bool = Field(
         default=False,
         description="Run Gym evaluations inside a sandboxed Gym host instead of the job container. "
         "Defaults off, unlike the RL equivalent: an existing evaluator deployment has no OpenSandbox "
         "to provision against, so defaulting on would break every one of them.",
+    )
+    sandboxed_gym_profiles: dict[str, bool] = Field(
+        default_factory=dict,
+        description="Administrator overrides for Gym sandbox execution by execution-profile name. "
+        "An unlisted profile inherits sandboxed_gym_default; an omitted profile uses the name default. "
+        "These overrides select execution mode only and do not bypass sandbox capability, credential "
+        "or storage checks. Provider, runtime image and sandbox policy remain deployment settings.",
     )
     sandbox_cluster_capable: bool = Field(
         default=False,
@@ -477,6 +484,10 @@ class EvaluatorConfig(NemoConfig):
         "`jobs.executor_defaults.<backend>.env` as well. This setting is the access control: submitters "
         "choose their job's executor profile, so opting in only some profiles restricts nothing.",
     )
+
+    def sandboxed_gym_for_profile(self, profile: str | None) -> bool:
+        """Resolve administrator policy without changing the shared deployment configuration."""
+        return self.sandboxed_gym_profiles.get(profile or "default", self.sandboxed_gym_default)
 
 
 def get_config() -> EvaluatorConfig:

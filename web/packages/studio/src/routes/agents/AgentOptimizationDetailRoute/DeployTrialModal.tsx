@@ -11,7 +11,6 @@ import type { RunStrategyJob } from '@nemo/sdk/generated/agent-optimization/sche
 import { getAgentsListAgentsQueryKey, useAgentsGetAgent } from '@nemo/sdk/generated/agents/agents';
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import { Banner, CodeSnippet, Flex, Stack, Text } from '@nvidia/foundations-react-core';
-import { agentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
 import { useCreateAgentFromTrial } from '@studio/api/agents/useCreateAgentFromTrial';
 import {
@@ -138,7 +137,6 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
     mode: 'onTouched',
   });
   const watchedName = useWatch({ control, name: 'name' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === watchedName?.trim();
 
   const sourceName = sourceRef?.name;
@@ -190,7 +188,6 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
           ...sourceRef,
           description: sourceAgent.description,
           config_format: sourceAgent.config_format,
-          labels: agentSourceLabels(agentSource(sourceAgent)),
         },
         config: withAgentName(appliedConfig.config, name) as RegisterAgentRequestConfig,
         replaceOrphanedFileset: replaceOrphan,
@@ -215,7 +212,7 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
     (applied?.ok === false ? applied.error : undefined) ??
     (createError ? getErrorMessage(createError, 'Failed to create agent') : undefined);
   const isLoading = isLoadingAgent || isLoadingStudyConfig;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.isLoading;
 
   return (
     <FormModal
@@ -300,7 +297,6 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
       )}
       <DeployOnCreateFields
         deployOnCreate={deployOnCreate}
-        deployControllerProps={{ control, name: 'deploy' }}
         modeControllerProps={{ control, name: 'deploymentMode' }}
       />
     </FormModal>

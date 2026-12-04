@@ -44,10 +44,11 @@ from nemo_helix_plugin.agents.types import (
     LogLine,
     PluginManagedAgentTypeInfo,
     PostRunActionInfo,
+    RedeployLockQueryParams,
     RegisterAgentRequest,
     SampleAgentStreamEvent,
 )
-from nemo_helix_plugin.client.endpoint import delete, get, post
+from nemo_helix_plugin.client.endpoint import delete, get, patch, post, put
 from nemo_helix_plugin.client.types import BinaryContent, CursorPagination, Paginated, PreparedRequest, Stream
 
 _PREFIX = "/apis/agents/v2/workspaces/{workspace}"
@@ -103,12 +104,35 @@ def _get_agent_on_conflict(body: RegisterAgentRequest, workspace: str | None) ->
 
 @post(_AGENTS, get_on_conflict=_get_agent_on_conflict)
 @abstractmethod
-def register_agent(*, workspace: str | None = None, body: RegisterAgentRequest, exist_ok: bool = False) -> Agent: ...
+def register_agent(
+    *,
+    workspace: str | None = None,
+    body: RegisterAgentRequest,
+    exist_ok: bool = False,
+    query_params: RedeployLockQueryParams | None = None,
+) -> Agent: ...
 
 
 @delete(f"{_AGENTS}/{{name}}")
 @abstractmethod
-def delete_agent(*, workspace: str | None = None, name: str) -> None: ...
+def delete_agent(
+    *, workspace: str | None = None, name: str, query_params: RedeployLockQueryParams | None = None
+) -> None: ...
+
+
+@put(f"{_AGENTS}/{{name}}/redeploy-locks/{{lock_id}}")
+@abstractmethod
+def acquire_redeploy_lock(*, workspace: str | None = None, name: str, lock_id: str) -> None: ...
+
+
+@patch(f"{_AGENTS}/{{name}}/redeploy-locks/{{lock_id}}")
+@abstractmethod
+def renew_redeploy_lock(*, workspace: str | None = None, name: str, lock_id: str) -> None: ...
+
+
+@delete(f"{_AGENTS}/{{name}}/redeploy-locks/{{lock_id}}")
+@abstractmethod
+def release_redeploy_lock(*, workspace: str | None = None, name: str, lock_id: str) -> None: ...
 
 
 # ---------------------------------------------------------------------------
@@ -130,12 +154,19 @@ def list_deployments(
 
 @post(_DEPLOYMENTS)
 @abstractmethod
-def create_deployment(*, workspace: str | None = None, body: CreateAgentDeploymentRequest) -> AgentDeployment: ...
+def create_deployment(
+    *,
+    workspace: str | None = None,
+    body: CreateAgentDeploymentRequest,
+    query_params: RedeployLockQueryParams | None = None,
+) -> AgentDeployment: ...
 
 
 @delete(f"{_DEPLOYMENTS}/{{name}}")
 @abstractmethod
-def delete_deployment(*, workspace: str | None = None, name: str) -> None: ...
+def delete_deployment(
+    *, workspace: str | None = None, name: str, query_params: RedeployLockQueryParams | None = None
+) -> None: ...
 
 
 @get(f"{_PREFIX}/deployment-modes")
