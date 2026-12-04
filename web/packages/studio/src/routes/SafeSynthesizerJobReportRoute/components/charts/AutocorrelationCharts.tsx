@@ -17,6 +17,7 @@ import { Grid, Text } from '@nvidia/foundations-react-core';
 import {
   autocorrelationSummaryRows,
   DATASET_COLORS,
+  evenOffsets,
   HEAT_COLORS,
   heatColor,
   lagDifferenceRows,
@@ -47,7 +48,6 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import seedrandom from 'seedrandom';
 
 const CHART_HEIGHT = 300;
 const MARGIN = { top: 16, right: 16, bottom: 24, left: 8 };
@@ -177,18 +177,17 @@ interface PairDot {
 
 const pairDots = (profiles: AutocorrelationProfile[], columns: string[]) => {
   const rows = [...columns].reverse();
-  const random = seedrandom('0');
-  return columns.flatMap((column) =>
-    profiles
-      .filter((profile) => profile.column === column)
-      .map<PairDot>((profile) => ({
-        x: 10 * profile.similarity,
-        y: rows.indexOf(column) + (random() * 2 - 1) * PAIR_SCORE_JITTER,
-        column,
-        group: groupLabel(profile.group),
-        similarity: profile.similarity,
-      }))
-  );
+  return columns.flatMap((column) => {
+    const columnProfiles = profiles.filter((profile) => profile.column === column);
+    const offsets = evenOffsets(columnProfiles.length, PAIR_SCORE_JITTER);
+    return columnProfiles.map<PairDot>((profile, index) => ({
+      x: 10 * profile.similarity,
+      y: rows.indexOf(column) + offsets[index],
+      column,
+      group: groupLabel(profile.group),
+      similarity: profile.similarity,
+    }));
+  });
 };
 
 const PairScores: FC<{

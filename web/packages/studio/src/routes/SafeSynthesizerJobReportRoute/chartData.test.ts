@@ -8,6 +8,7 @@ import type {
 import {
   autoBinEdges,
   binnedRows,
+  evenOffsets,
   formatNumber,
   histogram,
   lagDifferenceRows,
@@ -53,6 +54,27 @@ describe('parseEvaluationReportData', () => {
 
   it.each(['not json', null, 7, { schema_version: 1 }])('rejects %j', (data) => {
     expect(parseEvaluationReportData(data)).toBeNull();
+  });
+});
+
+describe('evenOffsets', () => {
+  it('centres a single dot', () => {
+    expect(evenOffsets(1, 0.3)).toEqual([0]);
+  });
+
+  it('returns nothing for no dots', () => {
+    expect(evenOffsets(0, 0.3)).toEqual([]);
+  });
+
+  it('spreads three dots across the full range', () => {
+    expect(evenOffsets(3, 0.3)).toEqual([-0.3, 0, 0.3]);
+  });
+
+  it('keeps offsets distinct and within the spread', () => {
+    const offsets = evenOffsets(7, 0.3);
+
+    expect(new Set(offsets).size).toBe(7);
+    expect(offsets.every((offset) => Math.abs(offset) <= 0.3 + 1e-12)).toBe(true);
   });
 });
 
