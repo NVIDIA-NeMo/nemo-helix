@@ -105,6 +105,24 @@ Deployments and evaluations stage that fileset beside `agent.yaml`, so relative 
 working. The Python SDK registers the config only; use the CLI or Studio when the agent has other
 files.
 
+### Exclude Local Files
+
+For Fabric agents, `register` and `redeploy` skip these files and directories by default.
+
+- Files named `.env`
+- `.fabric/` run records in the workspace and artifacts directories, including `artifacts/pi/.fabric/`
+- `.nemo-deepagents/`, `conversation_history/`, and `large_tool_results/` at the workspace root, regardless of harness
+
+The CLI reads Git-style rules only from the `.helixignore` beside `agent.yaml`.
+Add your local Relay trace directory here if you want to skip it. Use `!` to include a file, even one excluded by default.
+
+```text
+/data/*
+!/data/product-catalog.csv
+```
+
+The CLI warns and skips non-UTF-8 files. Any symlink stops the upload, even in an ignored directory.
+
 ### Default Model
 
 An `agent.yaml` can set a model to `${NEMO_DEFAULT_MODEL}` (or `$NEMO_DEFAULT_MODEL`) instead of

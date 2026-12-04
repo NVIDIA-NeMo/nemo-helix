@@ -382,6 +382,7 @@ read authorization as the deployment and are also included in its `startup_logs`
 
 `redeploy` validates the new config before replacing the agent. It keeps the previous runtime flags
 and [labels](/documentation/agents/register-agents#label-agents). Use `--label` to replace labels or `--clear-labels` to remove them.
+For Fabric agents, redeploy uses the same [file exclusions as registration](/documentation/agents/register-agents#exclude-local-files).
 
 ```bash
 nemo agents redeploy --agent calculator-agent --agent-config ./calculator-agent/agent.yaml \
