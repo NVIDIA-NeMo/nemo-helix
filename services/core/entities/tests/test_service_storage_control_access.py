@@ -36,11 +36,14 @@ from nhx.core.entities.utils.relationships import Relationship
 @pytest.mark.parametrize("job_uid", ["own-id", "replacement-id", None, ""])
 @pytest.mark.parametrize("bound_id", ["own-id", None])
 async def test_workload_can_only_report_progress_on_its_own_task_image_build(
-    job: str, workspace: str, job_uid: str | None, bound_id: str | None
+    job: str, workspace: str, job_uid: str | None, bound_id: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    permission_check = AsyncMock(return_value=False)
+    monkeypatch.setattr(AuthClient, "check_permissions", permission_check)
     target = control_entity().model_copy(
         update={
             "entity_type": "task_image_build",
+            "project": "original-project",
             "data": {
                 "job": "task-image-build-own",
                 "job_id": bound_id,
@@ -70,9 +73,9 @@ async def test_workload_can_only_report_progress_on_its_own_task_image_build(
     repository = AsyncMock(spec=EntityRepositoryInterface)
     workspace_repository = AsyncMock(spec=WorkspaceRepositoryInterface)
     update = EntityUpdate(
-        data={"status": "running", "revision_digest": "changed", "job": "another-job", "job_id": "another-id"},
-        new_name="renamed-build",
-        project="another-project",
+        data={**target.data, "status": "running"},
+        new_name=target.name,
+        project=target.project,
     )
 
     if job != target.data["job"] or workspace != target.workspace or not job_uid or job_uid != bound_id:
@@ -87,6 +90,81 @@ async def test_workload_can_only_report_progress_on_its_own_task_image_build(
     assert repository.update_entity.await_args.kwargs["name"] is None
     assert repository.update_entity.await_args.kwargs["project"] == target.project
     assert repository.update_entity.await_args.kwargs["expected_db_version"] == target.db_version
+    permission_check.assert_awaited_once_with(target.workspace, actor=["entities.update"], subject=[])
+
+
+@pytest.mark.parametrize("claims", [{}, {"nhx_workload_job_uid": "another-job-id", "nhx_workload_job": "another-job"}])
+async def test_workload_with_ordinary_update_permission_keeps_full_entity_updates(claims, monkeypatch) -> None:
+    permission_check = AsyncMock(return_value=True)
+    monkeypatch.setattr(AuthClient, "check_permissions", permission_check)
+    target = control_entity().model_copy(
+        update={"entity_type": "task_image_build", "data": {"job": "builder", "job_id": "builder-id"}}
+    )
+    auth_client = AuthClient(
+        principal=Principal(id="system:serviceaccount:test:maintenance", on_behalf_of="creator"),
+        config=AuthConfig(enabled=True),
+        resolved_bearer_token=ResolvedBearerToken(
+            token_kind="workload_access_token",
+            claims=TokenClaims(subject="creator", email=None, groups=[], scopes=["platform:write"], raw_claims=claims),
+        ),
+    )
+    repository = AsyncMock(spec=EntityRepositoryInterface)
+    workspace_repository = AsyncMock(spec=WorkspaceRepositoryInterface)
+    update = EntityUpdate(data={"job": "changed", "revision_digest": "changed"}, new_name="renamed", project="other")
+
+    await endpoints._update_entity_target(target, update, repository, workspace_repository, auth_client)
+
+    permission_check.assert_awaited_once_with(target.workspace, actor=["entities.update"], subject=[])
+    stored = repository.update_entity.await_args.kwargs
+    assert stored["data"] == update.data
+    assert stored["name"] == update.new_name
+    assert stored["project"] == update.project
+    assert stored["expected_db_version"] is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"project": "other"},
+        {"new_name": "renamed"},
+        {"data": {"job": "other"}},
+        {"data": {"job_id": "other-id"}},
+        {"data": {"revision_digest": "changed"}},
+        {"data": {"unknown": None}},
+    ],
+)
+async def test_progress_only_workload_rejects_protected_changes(change, monkeypatch) -> None:
+    monkeypatch.setattr(AuthClient, "check_permissions", AsyncMock(return_value=False))
+    target = control_entity().model_copy(
+        update={"entity_type": "task_image_build", "data": {"job": "builder", "job_id": "builder-id"}}
+    )
+    auth_client = AuthClient(
+        principal=Principal(id="system:serviceaccount:test:builder", on_behalf_of="creator"),
+        config=AuthConfig(enabled=True),
+        resolved_bearer_token=ResolvedBearerToken(
+            token_kind="workload_access_token",
+            claims=TokenClaims(
+                subject="creator",
+                email=None,
+                groups=[],
+                scopes=["platform:write"],
+                raw_claims={
+                    "nhx_workload_job": "builder",
+                    "nhx_workload_job_uid": "builder-id",
+                    "nhx_workload_workspace": target.workspace,
+                },
+            ),
+        ),
+    )
+    repository = AsyncMock(spec=EntityRepositoryInterface)
+    workspace_repository = AsyncMock(spec=WorkspaceRepositoryInterface)
+    update = EntityUpdate(**{**change, "data": {"status": "running", **change.get("data", {})}})
+
+    with pytest.raises(HTTPException, match="cannot change protected") as caught:
+        await endpoints._update_entity_target(target, update, repository, workspace_repository, auth_client)
+
+    assert caught.value.status_code == 403
+    repository.update_entity.assert_not_awaited()
 
 
 @pytest.fixture

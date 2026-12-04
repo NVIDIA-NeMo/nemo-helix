@@ -42,7 +42,7 @@ from nemo_evals.image_builds.models import (
 )
 from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive, plan_images
 from nemo_evals.revisions import get_revision
-from nemo_helix_plugin.client.errors import InternalServerError, NemoClientError, NemoTransportError
+from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, NemoClientError, NemoTransportError
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from pydantic import BaseModel, ConfigDict
@@ -81,21 +81,31 @@ async def run_task_image_build(
     head = await entities.get(TaskEntity, name=spec.task, workspace=spec.workspace)
     # Any revision with this digest will do: they hold the same contents.
     revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
-    build = await entities.get(
-        TaskImageBuildEntity,
-        name=build_entity_name(spec.revision_digest, spec.attempt),
-        workspace=spec.workspace,
-        parent=head.id,
-    )
-    if job_uid is not None:
-        deadline = clock() + JOB_BINDING_TIMEOUT_SECONDS
-        while build.job_id is None:
-            if clock() >= deadline:
-                raise TimeoutError("Task image build has no trusted Job binding")
-            await sleep(1)
-            build = await entities.get(TaskImageBuildEntity, name=build.name, workspace=spec.workspace, parent=head.id)
-        if build.job_id != job_uid:
-            raise PermissionError("Job does not own this task image build")
+    deadline = clock() + JOB_BINDING_TIMEOUT_SECONDS
+    while True:
+        try:
+            build = await entities.get(
+                TaskImageBuildEntity,
+                name=build_entity_name(spec.revision_digest, spec.attempt),
+                workspace=spec.workspace,
+                parent=head.id,
+            )
+        except ConflictError as exc:
+            detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+            if (
+                job_uid is None
+                or not isinstance(detail, dict)
+                or detail.get("code") != "task_image_build_binding_pending"
+            ):
+                raise
+        else:
+            if job_uid is None or build.job_id is not None:
+                break
+        if clock() >= deadline:
+            raise TimeoutError("Task image build has no trusted Job binding")
+        await sleep(1)
+    if job_uid is not None and build.job_id != job_uid:
+        raise PermissionError("Job does not own this task image build")
     if build.status in TERMINAL_BUILD_STATUSES:
         return build
     try:
