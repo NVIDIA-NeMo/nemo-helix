@@ -26,7 +26,15 @@ Users
     Harbor runs some of its own steps as ``root``, such as making scripts executable. On a backend
     that never runs anything as root, those steps run as the sandbox's own user instead, with a
     single warning, because refusing them would fail every trial; a step that genuinely needs root
-    then fails by itself. A request for any other user the backend can't switch to is refused.
+    then fails by itself. A task whose agent or verifier is set to run as root is refused instead,
+    since running its tests as another user could fail them for the environment's sake. A request
+    for any other user the backend can't switch to is refused.
+
+Lifetime
+    A run with a hard deadline (``sandbox_expires_at``) needs a backend that deletes sandboxes itself
+    when their lifetime ends, because a runner that dies or keeps its sandboxes can't. ``start``
+    refuses one that doesn't, and works the lifetime out again just before creating the sandbox, so
+    a slow ``check`` can't carry it past the deadline.
 
 Network
     A ``public`` task gets the platform's own rules on a backend that applies the same rules to
@@ -35,7 +43,16 @@ Network
 
 Secrets
     The task's and the agent's environment variables are sent with each command and never put in
-    the spec, because specs can end up in records that other people can read.
+    the spec, because specs can end up in records that other people can read. A backend may still
+    keep a command's env in records of its own, so variables named like credentials (the names
+    Harbor itself masks) go only to a backend that declares ``confidential_exec_env``; on any other,
+    the command is refused.
+
+Files
+    Relative sandbox paths, such as a task's artifact paths, are taken from the working directory,
+    as ``docker exec`` does; backends themselves accept absolute paths only. A file listing cut
+    short by the backend is never trusted as complete: ``download_dir_filtered`` then downloads the
+    whole directory and filters it here.
 
 What isn't supported
     Compose tasks (backends can't run helper containers yet), GPU types (backends take a GPU count
@@ -52,11 +69,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shlex
+import shutil
 import stat
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, override
 
 from harbor.environments.base import BaseEnvironment, ExecResult
@@ -75,6 +95,9 @@ from nhx_sandbox.core.backend import (
     SandboxSpec,
     WorkloadNeeds,
 )
+from nhx_sandbox.core.backend import (
+    ExecResult as BackendExecResult,
+)
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressPolicy
 from nhx_sandbox.harbor_opensandbox_services import COMPOSE_FILENAMES
@@ -91,10 +114,19 @@ IMPORT_PATH = "nhx_sandbox.harbor_backend_environment:SandboxBackendEnvironment"
 DEFAULT_READY_TIMEOUT_SEC = 900.0
 # Where Harbor installs agents. Harbor writes here, so it has to be writable like the log directories.
 INSTALLED_AGENT_DIR = "/installed-agent"
+# Where Harbor uploads injected skills when the task doesn't name a skills directory.
+DEFAULT_SKILLS_DIR = "/harbor/skills"
 # How long the one-off check of the sandbox's own user may take.
 USER_PROBE_TIMEOUT_SEC = 60
-# How long creating Harbor's log directories may take.
-LOG_DIRS_TIMEOUT_SEC = 120
+# How long creating Harbor's log directories may take. It's instant; the bound only has to fit backends' ceilings.
+LOG_DIRS_TIMEOUT_SEC = 60
+# How long listing a directory for a filtered download may take.
+LIST_FILES_TIMEOUT_SEC = 60
+# The longest command this environment sends itself, which ``check`` weighs before anything is created.
+SETUP_COMMAND_TIMEOUT_SEC = max(USER_PROBE_TIMEOUT_SEC, LOG_DIRS_TIMEOUT_SEC, LIST_FILES_TIMEOUT_SEC)
+# Harbor's own test for a variable that holds a credential (``harbor.utils.env._SENSITIVE_KEY_RE``): it masks
+# these in ``config.json``, and NeMo Evals puts every credential under such a name. Copied because it's private.
+SENSITIVE_ENV_NAME = re.compile(r"(KEY|SECRET|TOKEN(?!S)|PASSWORD|CREDENTIAL|AUTH)", re.IGNORECASE)
 
 # The backend instances this process has created, keyed by backend name and options. They're shared by
 # every trial and never closed: the process exits when the Harbor run ends, and the OS closes their
@@ -272,26 +304,64 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """Where commands start: the task's workdir if it sets one, otherwise the image's, if the runner gave it."""
         return self.task_env_config.workdir or self._image_workdirs.get(self._image) or None
 
+    def _sandbox_path(self, path: str) -> str:
+        """``path`` made absolute against the working directory, as ``docker exec`` would resolve it.
+
+        Harbor accepts relative paths, such as a task's artifact paths, but backends take absolute ones only.
+
+        Raises:
+            ValueError: ``path`` is relative and neither the task nor the image sets a working directory.
+        """
+        if path.startswith("/"):
+            return path
+        if not self._workdir:
+            raise ValueError(
+                f"Can't resolve the relative sandbox path {path!r}: neither the task nor the image sets a working "
+                "directory"
+            )
+        return str(PurePosixPath(self._workdir) / path)
+
     def _log_dirs(self) -> list[str]:
-        """Harbor's log directories, which need to exist before the agent runs."""
-        return [
+        """Harbor's log directories, which need to exist before the agent runs.
+
+        Beyond the three every trial has, Harbor 0.24 names the rest in its mounts, such as
+        ``/logs/user-agent`` for a simulated user. Only mounts under ``/logs`` count: the others are the
+        task's own host mounts, which a remote sandbox can't have anyway. Harbor 0.20 passes no mounts.
+        """
+        logs_root = EnvironmentPaths.agent_dir.parent
+        mounted = [
+            str(mount["target"])
+            for mount in getattr(self, "_mounts", None) or []
+            if mount.get("target") and PurePosixPath(str(mount["target"])).is_relative_to(logs_root)
+        ]
+        defaults = [
             str(EnvironmentPaths.agent_dir),
             str(EnvironmentPaths.verifier_dir),
             str(EnvironmentPaths.artifacts_dir),
         ]
+        return list(dict.fromkeys([*defaults, *mounted]))
+
+    def _skills_dir(self) -> str:
+        """Where Harbor uploads injected skills: the task's absolute ``skills_dir``, or Harbor's default.
+
+        Harbor only injects skills into an absolute directory, so a relative one isn't written to.
+        """
+        configured = getattr(self.task_env_config, "skills_dir", None)
+        return configured if configured and configured.startswith("/") else DEFAULT_SKILLS_DIR
 
     def _writable_paths(self) -> tuple[str, ...]:
         """Every path Harbor writes to, plus any the runner added.
 
-        That's the log directories, the tests and solution Harbor uploads, where it installs agents,
-        and the working directory. Backends that restrict the filesystem make these writable or refuse
-        the task.
+        That's the log directories, the tests and solution Harbor uploads, where it installs agents
+        and skills, and the working directory. Backends that restrict the filesystem make these
+        writable or refuse the task.
         """
         paths = [
             *self._log_dirs(),
             str(EnvironmentPaths.tests_dir),
             str(EnvironmentPaths.solution_dir),
             INSTALLED_AGENT_DIR,
+            self._skills_dir(),
         ]
         if self._workdir and self._workdir != "/":
             paths.append(self._workdir)
@@ -353,15 +423,24 @@ class SandboxBackendEnvironment(BaseEnvironment):
             self.logger.warning("SandboxBackendEnvironment ignores force_build; it runs prebuilt images only.")
 
         backend = await _shared_backend(self._backend_name, self._backend_options)
-        ttl_s = self._ttl_s()
-        spec = self._spec(backend, ttl_s)
+        if self._sandbox_expires_at is not None and not backend.capabilities.server_ttl:
+            # Otherwise a runner that dies, or a trial that keeps its sandbox, leaves it running past the deadline.
+            raise UnsupportedOperation(
+                f"This task can't run on the {self._backend_name} sandbox backend: the run must end by "
+                f"{self._sandbox_expires_at.isoformat()}, and the backend doesn't delete sandboxes when their "
+                "lifetime ends"
+            )
+        spec = self._spec(backend, self._ttl_s())
 
         # Asked before create, so a task the backend can't run leaves nothing behind to clean up.
-        if reasons := await backend.check(spec, WorkloadNeeds(lifetime_s=ttl_s)):
+        needs = WorkloadNeeds(lifetime_s=spec.ttl_s, longest_command_s=SETUP_COMMAND_TIMEOUT_SEC)
+        if reasons := await backend.check(spec, needs):
             raise UnsupportedOperation(
                 f"This task can't run on the {self._backend_name} sandbox backend: {'; '.join(reasons)}"
             )
 
+        # Worked out again because ``check`` takes time, and a sandbox created late must still end by the run's expiry.
+        spec = spec.model_copy(update={"ttl_s": self._ttl_s()})
         self._backend = backend
         self._ref = await backend.create(spec)
         await self._create_log_dirs()
@@ -393,12 +472,15 @@ class SandboxBackendEnvironment(BaseEnvironment):
     async def stop(self, delete: bool) -> None:
         """Delete the sandbox if ``delete`` is set; otherwise leave it for whoever asked to keep it.
 
-        The backend itself stays open, because other trials in this process share it.
+        The sandbox is released only once ``delete`` succeeds, so a failed delete can be retried with
+        another ``stop``. The backend itself stays open, because other trials in this process share it.
         """
         backend, ref = self._backend, self._ref
-        self._backend, self._ref = None, None
-        if backend is not None and ref is not None and delete:
+        if backend is None or ref is None:
+            return
+        if delete:
             await backend.delete(ref)
+        self._backend, self._ref = None, None
 
     def _require(self) -> tuple[SandboxBackend, SandboxRef]:
         """The backend and sandbox, or an error if ``start`` hasn't created one or ``stop`` has released it."""
@@ -422,9 +504,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
     async def _user_for(self, backend: SandboxBackend, ref: SandboxRef, user: str | int | None) -> str | int | None:
         """The user to ask the backend for: the requested one, if the backend can switch to it.
 
-        A request for root on a backend that never runs as root becomes the sandbox's own user, with a
-        single warning, because Harbor asks for root for its own steps. Any other user the backend
-        can't switch to is refused.
+        Harbor asks for root on the call itself for its own steps, such as ``chmod``. On a backend that
+        never runs as root those become the sandbox's own user, with a single warning. Root that comes
+        from ``default_user`` is the task's agent or verifier identity, which Harbor sets for a whole
+        phase, so it's refused: running the tests as another user could fail them for the
+        environment's sake. Any other user the backend can't switch to is refused too.
         """
         resolved = self._resolve_user(user)
         if resolved is None:
@@ -437,6 +521,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
         if str(resolved) in await self._own_user_names(backend, ref):
             return None
 
+        if is_root and user is None:
+            raise UnsupportedOperation(
+                f"the task runs its agent or verifier as {resolved!r}, and the {self._backend_name} sandbox backend "
+                "never runs anything as root"
+            )
         if is_root:
             if not self._warned_root:
                 self._warned_root = True
@@ -461,29 +550,66 @@ class SandboxBackendEnvironment(BaseEnvironment):
         user: str | int | None = None,
     ) -> ExecResult:
         """Run a command in ``cwd``, or the working directory, with the task's and agent's environment variables."""
+        result = await self._exec(command, cwd=cwd, env=env, timeout_sec=timeout_sec, user=user)
+        return ExecResult(stdout=result.stdout, stderr=result.stderr, return_code=result.exit_code)
+
+    async def _exec(
+        self,
+        command: str,
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout_sec: float | None = None,
+        user: str | int | None = None,
+    ) -> BackendExecResult:
+        """``exec``, returning the backend's own result, which says whether the output was cut short."""
         backend, ref = self._require()
+        merged = self._merge_env(env) or {}
+        self._refuse_credentials(backend, merged)
         request = ExecRequest(
             command=command,
             cwd=cwd or self._workdir,
-            env=self._merge_env(env) or {},
+            env=merged,
             timeout_s=float(timeout_sec) if timeout_sec else None,
             user=await self._user_for(backend, ref, user),
         )
         result = await backend.exec(ref, request)
-        return ExecResult(stdout=result.stdout, stderr=result.stderr, return_code=result.exit_code)
+        if result.stdout_truncated or result.stderr_truncated:
+            dropped = " and ".join(
+                name for name, cut in (("stdout", result.stdout_truncated), ("stderr", result.stderr_truncated)) if cut
+            )
+            self.logger.warning("The %s sandbox backend kept only part of a command's %s", self._backend_name, dropped)
+        return result
+
+    def _refuse_credentials(self, backend: SandboxBackend, env: Mapping[str, str]) -> None:
+        """Refuse to send credentials to a backend that may keep a command's env where others can read it.
+
+        Raises:
+            UnsupportedOperation: ``env`` has a variable named like a credential, and the backend doesn't
+                declare ``confidential_exec_env``.
+        """
+        if backend.capabilities.confidential_exec_env:
+            return
+        if names := sorted(name for name in env if SENSITIVE_ENV_NAME.search(name)):
+            raise UnsupportedOperation(
+                f"The {self._backend_name} sandbox backend may keep a command's environment where others can read it, "
+                f"so it can't be sent credentials ({', '.join(names)})"
+            )
 
     @override
     async def upload_file(self, source_path: Path | str, target_path: str) -> None:
         """Upload one file, keeping its permission bits so scripts stay executable."""
         backend, ref = self._require()
         source = Path(source_path)
-        await backend.write_file(ref, target_path, source.read_bytes(), mode=stat.S_IMODE(source.stat().st_mode))
+        await backend.write_file(
+            ref, self._sandbox_path(target_path), source.read_bytes(), mode=stat.S_IMODE(source.stat().st_mode)
+        )
 
     @override
     async def upload_dir(self, source_dir: Path | str, target_dir: str) -> None:
         """Upload a directory tree as one archive, keeping modes, symlinks and empty directories."""
         backend, ref = self._require()
-        await upload_dir(backend, ref, Path(source_dir), target_dir)
+        await upload_dir(backend, ref, Path(source_dir), self._sandbox_path(target_dir))
 
     @override
     async def download_file(self, source_path: str, target_path: Path | str) -> None:
@@ -491,13 +617,54 @@ class SandboxBackendEnvironment(BaseEnvironment):
         backend, ref = self._require()
         target = Path(target_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(await backend.read_file(ref, source_path))
+        target.write_bytes(await backend.read_file(ref, self._sandbox_path(source_path)))
 
     @override
     async def download_dir(self, source_dir: str, target_dir: Path | str) -> None:
         """Download a directory tree. Archive entries that would land outside ``target_dir`` are refused."""
         backend, ref = self._require()
-        await download_dir(backend, ref, source_dir, Path(target_dir))
+        await download_dir(backend, ref, self._sandbox_path(source_dir), Path(target_dir))
+
+    @override
+    async def download_dir_filtered(
+        self,
+        *,
+        source_dir: str,
+        target_dir: Path | str,
+        include: Sequence[str] | None = None,
+        exclude: Sequence[str] | None = None,
+        protect: Sequence[str] | None = None,
+    ) -> None:
+        """Harbor's filtered download, unless the backend cuts the file listing short.
+
+        Harbor picks the files from a ``find`` listing and takes it as complete when ``find`` exits 0.
+        A backend that truncates output can end the listing at a whole line, so files would be left
+        out without any error. Then the whole directory is downloaded and filtered here instead.
+        """
+        source = self._sandbox_path(source_dir)
+        listing = await self._exec(
+            f"cd {shlex.quote(source)} && find . -type f", cwd="/", timeout_sec=LIST_FILES_TIMEOUT_SEC, user="root"
+        )
+        if not listing.stdout_truncated:
+            await super().download_dir_filtered(
+                source_dir=source, target_dir=target_dir, include=include, exclude=exclude, protect=protect
+            )
+            return
+
+        from harbor.utils.path_filter import filter_paths_by_patterns  # Harbor 0.24 only, like this method
+
+        target = Path(target_dir)
+        target.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as scratch:
+            whole = Path(scratch)
+            await self.download_dir(source, whole)
+            paths = [path.relative_to(whole).as_posix() for path in whole.rglob("*") if not path.is_dir()]
+            selected = filter_paths_by_patterns(paths, include=include, exclude=exclude)
+            selected += [path for path in paths if path in set(protect or ()) and path not in selected]
+            for relative in selected:
+                destination = target / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(whole / relative, destination, follow_symlinks=False)
 
 
 def _with_timezone(moment: datetime) -> datetime:

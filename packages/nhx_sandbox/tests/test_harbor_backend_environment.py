@@ -41,7 +41,7 @@ from nhx_sandbox.core.backend import (
     WorkloadNeeds,
     WorkloadUser,
 )
-from nhx_sandbox.core.errors import UnsupportedOperation
+from nhx_sandbox.core.errors import TransientBackendError, UnsupportedOperation
 from nhx_sandbox.egress import EgressPolicy
 from nhx_sandbox.harbor_backend_environment import SandboxBackendEnvironment
 
@@ -86,6 +86,10 @@ class FakeBackend:
         self.deleted: list[SandboxRef] = []
         self.phase = SandboxPhase.READY
         self.answer: Callable[[ExecRequest], ExecResult] = self._default_answer
+        #: How long ``check`` takes, so a test can make the run's expiry come closer during it.
+        self.check_delay_s = 0.0
+        #: How many ``delete`` calls fail before one succeeds.
+        self.delete_failures = 0
 
     @staticmethod
     def _default_answer(request: ExecRequest) -> ExecResult:
@@ -100,6 +104,7 @@ class FakeBackend:
 
     async def check(self, spec: SandboxSpec, needs: WorkloadNeeds = WorkloadNeeds()) -> list[str]:
         self.checked.append((spec, needs))
+        await asyncio.sleep(self.check_delay_s)
         return list(self.refusals)
 
     async def create(self, spec: SandboxSpec) -> SandboxRef:
@@ -115,6 +120,9 @@ class FakeBackend:
         return []
 
     async def delete(self, ref: SandboxRef) -> None:
+        if self.delete_failures:
+            self.delete_failures -= 1
+            raise TransientBackendError("the provider is busy")
         self.deleted.append(ref)
 
     async def exec(self, ref: SandboxRef, request: ExecRequest) -> ExecResult:
@@ -226,13 +234,38 @@ async def test_the_spec_carries_the_task_and_harbors_writable_paths(tmp_path: Pa
         "/tests",
         "/solution",
         "/installed-agent",
+        "/harbor/skills",
         "/app",
         "/data",
     )
 
 
+async def test_harbors_log_mounts_and_the_tasks_skills_directory_are_writable(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    """Harbor 0.24 names a simulated user's log directory in its mounts; a host mount elsewhere isn't Harbor's."""
+    environment = _environment(
+        tmp_path,
+        task={"skills_dir": "/skills"},
+        mounts=[
+            {"type": "bind", "source": "/host/user-agent", "target": "/logs/user-agent"},
+            {"type": "bind", "source": "/host/data", "target": "/data"},
+        ],
+    )
+
+    await environment.start(force_build=False)
+
+    writable = backend.specs[0].writable_paths
+    assert "/logs/user-agent" in writable and "/skills" in writable
+    assert "/data" not in writable
+    assert "mkdir -p /logs/agent /logs/verifier /logs/artifacts /logs/user-agent" in [
+        request.command for request in backend.requests
+    ]
+
+
 async def test_task_env_goes_with_each_command_never_into_the_spec(tmp_path: Path, backend: FakeBackend) -> None:
     """Specs can end up in records others read, and task env vars may hold keys."""
+    backend.capabilities = MANAGED.model_copy(update={"confidential_exec_env": True})
     environment = _environment(tmp_path, persistent_env={"OPENAI_API_KEY": "sk-secret"})
 
     await environment.start(force_build=False)
@@ -240,6 +273,20 @@ async def test_task_env_goes_with_each_command_never_into_the_spec(tmp_path: Pat
 
     assert "sk-secret" not in backend.specs[0].model_dump_json()
     assert backend.requests[-1].env == {"OPENAI_API_KEY": "sk-secret", "AGENT_TOKEN": "t"}
+
+
+async def test_credentials_never_reach_a_backend_that_may_keep_command_env(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    await environment.exec("true", env={"LANG": "C.UTF-8"})
+    sent = len(backend.requests)
+    with pytest.raises(UnsupportedOperation, match="OPENAI_API_KEY"):
+        await environment.exec("true", env={"OPENAI_API_KEY": "sk-secret"})
+
+    assert len(backend.requests) == sent, "the command was sent anyway"
 
 
 async def test_the_lifetime_is_cut_to_the_runs_expiry(tmp_path: Path, backend: FakeBackend) -> None:
@@ -250,7 +297,47 @@ async def test_the_lifetime_is_cut_to_the_runs_expiry(tmp_path: Path, backend: F
 
     ttl_s = backend.specs[0].ttl_s
     assert ttl_s is not None and 590 < ttl_s <= 600
-    assert backend.checked[0][1] == WorkloadNeeds(lifetime_s=ttl_s)
+    checked_spec, needs = backend.checked[0]
+    assert needs == WorkloadNeeds(
+        lifetime_s=checked_spec.ttl_s, longest_command_s=environment_module.SETUP_COMMAND_TIMEOUT_SEC
+    )
+
+
+async def test_the_lifetime_is_worked_out_again_after_a_slow_check(tmp_path: Path, backend: FakeBackend) -> None:
+    backend.check_delay_s = 0.3
+    expires_at = datetime.now(UTC) + timedelta(seconds=600)
+    environment = _environment(tmp_path, sandbox_expires_at=expires_at.isoformat())
+
+    await environment.start(force_build=False)
+
+    checked, created = backend.checked[0][0].ttl_s, backend.specs[0].ttl_s
+    assert checked is not None and created is not None and created <= checked - 0.25
+
+
+async def test_no_sandbox_is_created_once_the_expiry_passes_during_the_check(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    backend.check_delay_s = 0.3
+    expires_at = datetime.now(UTC) + timedelta(seconds=0.2)
+    environment = _environment(tmp_path, sandbox_expires_at=expires_at.isoformat())
+
+    with pytest.raises(RuntimeError, match="after the run's expiry"):
+        await environment.start(force_build=False)
+
+    assert backend.specs == []
+
+
+async def test_a_hard_deadline_needs_a_backend_that_deletes_sandboxes_itself(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    backend.capabilities = MANAGED.model_copy(update={"server_ttl": False})
+    expires_at = datetime.now(UTC) + timedelta(seconds=600)
+
+    with pytest.raises(UnsupportedOperation, match="doesn't delete sandboxes"):
+        await _environment(tmp_path, sandbox_expires_at=expires_at.isoformat()).start(force_build=False)
+    await _environment(tmp_path, sandbox_timeout_sec=600).start(force_build=False)
+
+    assert len(backend.specs) == 1, "only the run without a hard deadline gets a sandbox"
 
 
 async def test_without_a_timeout_the_backends_default_lifetime_applies(tmp_path: Path, backend: FakeBackend) -> None:
@@ -511,3 +598,80 @@ async def test_a_failed_backend_creation_is_retried_by_the_next_trial(tmp_path: 
 
     assert len(CREATIONS) == 2
     assert len(backend.specs) == 1
+
+
+async def test_a_failed_delete_can_be_retried(tmp_path: Path, backend: FakeBackend) -> None:
+    backend.delete_failures = 1
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    with pytest.raises(TransientBackendError):
+        await environment.stop(delete=True)
+    await environment.stop(delete=True)
+
+    assert [ref.id for ref in backend.deleted] == ["sb-1"]
+
+
+# -- users and files, continued ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("user", ["root", 0])
+async def test_a_task_that_runs_its_agent_or_verifier_as_root_is_refused_without_root(
+    tmp_path: Path, backend: FakeBackend, user: str | int
+) -> None:
+    """Harbor sets the task's agent or verifier user as ``default_user``; running the tests as someone else could
+    fail them for the environment's sake, unlike Harbor's own ``user="root"`` steps."""
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+    environment.default_user = user
+
+    with pytest.raises(UnsupportedOperation, match="agent or verifier"):
+        await environment.exec("bash /tests/test.sh")
+    await environment.exec("chmod +x /tests/test.sh", user="root")
+
+    assert backend.requests[-1].user is None
+
+
+async def test_relative_paths_are_taken_from_the_working_directory(tmp_path: Path, backend: FakeBackend) -> None:
+    """Harbor's artifact paths can be relative to the task's workdir, as they would be under ``docker exec``."""
+    environment = _environment(tmp_path, task={"workdir": "/app"})
+    await environment.start(force_build=False)
+    source = tmp_path / "output.txt"
+    source.write_text("result")
+
+    await environment.upload_file(source, "output.txt")
+    await environment.download_file("output.txt", tmp_path / "back" / "output.txt")
+
+    assert (backend.root / "app" / "output.txt").read_text() == "result"
+    assert (tmp_path / "back" / "output.txt").read_text() == "result"
+
+
+async def test_a_relative_path_without_a_working_directory_is_refused(tmp_path: Path, backend: FakeBackend) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    with pytest.raises(ValueError, match="relative sandbox path"):
+        await environment.download_file("output.txt", tmp_path / "output.txt")
+
+
+async def test_a_truncated_listing_downloads_the_whole_directory_and_filters_it_here(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    """A listing cut at a whole line still exits 0, so Harbor would download only the files it names."""
+    pytest.importorskip("harbor.utils.path_filter")
+    for name in ("reward.txt", "test-stdout.txt", "debug.log"):
+        (backend.root / "logs" / "verifier").mkdir(parents=True, exist_ok=True)
+        (backend.root / "logs" / "verifier" / name).write_text(name)
+    backend.answer = lambda request: (
+        ExecResult(exit_code=0, stdout="./debug.log\n", stderr="", stdout_truncated=True)
+        if "find . -type f" in request.command
+        else FakeBackend._default_answer(request)
+    )
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    await environment.download_dir_filtered(
+        source_dir="/logs/verifier", target_dir=tmp_path / "verifier", exclude=["*.log"], protect=["reward.txt"]
+    )
+
+    assert sorted(path.name for path in (tmp_path / "verifier").iterdir()) == ["reward.txt", "test-stdout.txt"]
