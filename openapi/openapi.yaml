@@ -1871,6 +1871,8 @@ paths:
                 $ref: '#/components/schemas/Entity'
         '403':
           description: Not allowed to read entities in the requested workspace.
+        '409':
+          description: Task image build Job binding is pending.
         '404':
           description: Entity or workspace not found
           content:

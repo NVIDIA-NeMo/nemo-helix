@@ -102,6 +102,7 @@ class TaskImageBuildEntity(EntityBase):
     attempt: int = Field(ge=1, description="1-based attempt for these contents. Ends the record's name.")
     status: BuildStatus = "pending"
     job: str = Field(description="Name of the task-builder Job that runs this attempt.")
+    job_id: str | None = Field(default=None, description="Immutable ID of the Job created for this attempt.")
     allowed_registries: list[str] = Field(default_factory=list)
     platform: str | None = Field(default=None, description="The platform the request asked for, if any.")
     rebuild: bool = Field(
