@@ -4,15 +4,35 @@
 import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSelect';
 import { ControlledSwitch } from '@nemo/common/src/components/form/ControlledSwitch';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
+import { TextInputSpinner } from '@nemo/common/src/components/form/TextInputSpinner';
 import { getEntityReference } from '@nemo/common/src/namedEntity';
 import { InfoCircle } from '@nemo/icons/icons';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
-import { Flex, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
+import type { ModelProvider } from '@nemo/sdk/generated/platform/schema';
+import {
+  Button,
+  Flex,
+  FormField,
+  Select,
+  Stack,
+  Text,
+  Tooltip,
+} from '@nvidia/foundations-react-core';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
-import type { SafeSynthesizerFormData } from '@studio/routes/SafeSynthesizerNewRoute/schema';
-import { useMemo } from 'react';
-import { useFormContext, useWatch } from 'react-hook-form';
+import {
+  PII_MODEL_REQUIRED,
+  type SafeSynthesizerFormData,
+} from '@studio/routes/SafeSynthesizerNewRoute/schema';
+import {
+  type ServedModelOption,
+  servedModelOptions,
+} from '@studio/routes/SafeSynthesizerNewRoute/servedModelOptions';
+import { useMemo, useState } from 'react';
+import { useFormContext, useFormState, useWatch } from 'react-hook-form';
+
+const PROVIDER_FIELD = 'spec.pii_model_provider';
+const MODEL_ID_FIELD = 'spec.config.replace_pii.llm.model_id';
 
 const FIELD_LAYOUT = {
   labelPosition: 'left',
@@ -22,70 +42,167 @@ const FIELD_LAYOUT = {
   },
 } as const;
 
+const labelWithInfo = (label: string, info: string) => (
+  <>
+    {label}
+    <Tooltip slotContent={info} side="bottom">
+      <InfoCircle className="inline ml-density-sm" />
+    </Tooltip>
+  </>
+);
+
+interface ServedModelSelectProps {
+  options: ServedModelOption[];
+  isLoading: boolean;
+  onEnterManually: () => void;
+}
+
+const ServedModelSelect = ({ options, isLoading, onEnterManually }: ServedModelSelectProps) => {
+  const { control, setValue } = useFormContext<SafeSynthesizerFormData>();
+  const { errors } = useFormState({ control, name: [PROVIDER_FIELD, MODEL_ID_FIELD] });
+  const provider = useWatch({ control, name: PROVIDER_FIELD });
+  const modelId = useWatch({ control, name: MODEL_ID_FIELD });
+
+  const selectedKey = options.find(
+    (option) => option.provider === provider && option.servedModelName === modelId
+  )?.key;
+  const items = useMemo(
+    () =>
+      options.map((option) => ({
+        value: option.key,
+        children: `${option.servedModelName} (${option.provider})`,
+      })),
+    [options]
+  );
+  const hasError = Boolean(
+    errors.spec?.pii_model_provider || errors.spec?.config?.replace_pii?.llm?.model_id
+  );
+
+  const handleValueChange = (key: string) => {
+    const option = options.find((entry) => entry.key === key);
+    if (!option) {
+      return;
+    }
+    setValue(PROVIDER_FIELD, option.provider, { shouldValidate: true });
+    setValue(MODEL_ID_FIELD, option.servedModelName, { shouldValidate: true });
+  };
+
+  return (
+    <FormField
+      {...FIELD_LAYOUT}
+      slotLabel={labelWithInfo(
+        'PII detection model',
+        'Model used to find PII in your data, served through an Inference Gateway model provider.'
+      )}
+      slotHelp={
+        <Button kind="tertiary" size="small" onClick={onEnterManually}>
+          Model not listed? Enter a provider and model ID
+        </Button>
+      }
+      status={hasError ? 'error' : undefined}
+      slotError={hasError ? PII_MODEL_REQUIRED : undefined}
+    >
+      <Select
+        items={items}
+        value={selectedKey ?? ''}
+        onValueChange={handleValueChange}
+        placeholder="Select a model"
+        slotEnd={isLoading ? <TextInputSpinner /> : undefined}
+      />
+    </FormField>
+  );
+};
+
+interface ManualModelFieldsProps {
+  providers: readonly ModelProvider[];
+  isLoading: boolean;
+  onPickServedModel?: () => void;
+}
+
+const ManualModelFields = ({ providers, isLoading, onPickServedModel }: ManualModelFieldsProps) => {
+  const { control } = useFormContext<SafeSynthesizerFormData>();
+  const providerItems = useMemo(
+    () =>
+      providers.map((provider) => {
+        const reference = getEntityReference(provider);
+        return { value: reference, children: reference };
+      }),
+    [providers]
+  );
+
+  let providerHelp: string | undefined;
+  if (!isLoading && providerItems.length === 0) {
+    providerHelp = 'No model providers in this workspace. Add one under Inference Providers.';
+  }
+
+  return (
+    <>
+      <ControlledSelect
+        useControllerProps={{ name: PROVIDER_FIELD, control }}
+        items={providerItems}
+        loading={isLoading}
+        placeholder="Select a model provider"
+        formFieldProps={{
+          ...FIELD_LAYOUT,
+          slotLabel: labelWithInfo(
+            'Model provider',
+            'Inference Gateway model provider that serves the LLM used to find PII in your data.'
+          ),
+          slotHelp: providerHelp,
+        }}
+      />
+      <ControlledTextInput
+        useControllerProps={{ name: MODEL_ID_FIELD, control }}
+        label={labelWithInfo(
+          'Model ID',
+          'Model the selected provider serves, used to find PII in your data.'
+        )}
+        formFieldProps={{
+          ...FIELD_LAYOUT,
+          slotHelp: onPickServedModel ? (
+            <Button kind="tertiary" size="small" onClick={onPickServedModel}>
+              Pick from served models
+            </Button>
+          ) : undefined,
+        }}
+      />
+    </>
+  );
+};
+
 const PiiDiscoveryModelFields = () => {
   const { control } = useFormContext<SafeSynthesizerFormData>();
   const workspace = useWorkspaceFromPath();
   const { data: providersPage, isLoading } = useModelsListProviders(workspace, {
     page_size: DEFAULT_LARGE_PAGE_SIZE,
   });
+  const providers = useMemo(() => providersPage?.data ?? [], [providersPage?.data]);
+  const options = useMemo(() => servedModelOptions(providers), [providers]);
+  const provider = useWatch({ control, name: PROVIDER_FIELD });
+  const modelId = useWatch({ control, name: MODEL_ID_FIELD });
+  const [manualEntry, setManualEntry] = useState<boolean>();
 
-  const providerItems = useMemo(
-    () =>
-      (providersPage?.data ?? []).map((provider) => {
-        const reference = getEntityReference(provider);
-        return { value: reference, children: reference };
-      }),
-    [providersPage?.data]
-  );
-  const noProviders = !isLoading && providerItems.length === 0;
+  const hasOptions = options.length > 0;
+  const holdsUnlistedModel =
+    Boolean(provider || modelId) &&
+    !options.some((option) => option.provider === provider && option.servedModelName === modelId);
+  const showManualFields = manualEntry ?? (!isLoading && (!hasOptions || holdsUnlistedModel));
 
+  if (showManualFields) {
+    return (
+      <ManualModelFields
+        providers={providers}
+        isLoading={isLoading}
+        onPickServedModel={hasOptions ? () => setManualEntry(false) : undefined}
+      />
+    );
+  }
   return (
-    <>
-      <ControlledSelect
-        useControllerProps={{
-          name: 'spec.pii_model_provider',
-          control,
-        }}
-        items={providerItems}
-        loading={isLoading}
-        placeholder="Select a model provider"
-        formFieldProps={{
-          ...FIELD_LAYOUT,
-          slotLabel: (
-            <>
-              Model provider
-              <Tooltip
-                slotContent="Inference Gateway model provider that serves the LLM used to find PII in your data."
-                side="bottom"
-              >
-                <InfoCircle className="inline ml-density-sm" />
-              </Tooltip>
-            </>
-          ),
-          slotHelp: noProviders
-            ? 'No model providers in this workspace. Add one under Inference Providers.'
-            : undefined,
-        }}
-      />
-      <ControlledTextInput
-        useControllerProps={{
-          name: 'spec.config.replace_pii.llm.model_id',
-          control,
-        }}
-        label={
-          <>
-            Model ID
-            <Tooltip
-              slotContent="Model the selected provider serves, used to find PII in your data."
-              side="bottom"
-            >
-              <InfoCircle className="inline ml-density-sm" />
-            </Tooltip>
-          </>
-        }
-        formFieldProps={FIELD_LAYOUT}
-      />
-    </>
+    <ServedModelSelect
+      options={options}
+      isLoading={isLoading}
+      onEnterManually={() => setManualEntry(true)}
+    />
   );
 };
 

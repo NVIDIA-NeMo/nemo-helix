@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ModelProvider } from '@nemo/sdk/generated/platform/schema';
+import type { ModelProvider, ServedModelMapping } from '@nemo/sdk/generated/platform/schema';
 import { listModelProvidersHandler } from '@studio/mocks/handlers/models';
 import { server } from '@studio/mocks/node';
 import { PiiReplacementSettings } from '@studio/routes/SafeSynthesizerNewRoute/components/PiiReplacementSettings';
@@ -9,6 +9,7 @@ import {
   type SafeSynthesizerFormData,
   getSafeSynthesizerFormDefaults,
 } from '@studio/routes/SafeSynthesizerNewRoute/schema';
+import { servedModelOptions } from '@studio/routes/SafeSynthesizerNewRoute/servedModelOptions';
 import { render, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
@@ -18,18 +19,32 @@ vi.mock('@studio/hooks/useWorkspaceFromPath', () => ({
   useWorkspaceFromPath: () => 'test-workspace',
 }));
 
-const provider = (workspace: string, name: string): ModelProvider => ({
+const served = (servedModelName: string): ServedModelMapping => ({
+  model_entity_id: `test-workspace/${servedModelName.replace('/', '-')}`,
+  served_model_name: servedModelName,
+});
+
+const provider = (
+  workspace: string,
+  name: string,
+  servedModels: ServedModelMapping[] = []
+): ModelProvider => ({
   workspace,
   name,
   host_url: 'https://example.com',
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
+  served_models: servedModels,
 });
 
-const FormWrapper = ({ children }: { children: ReactNode }) => {
-  const methods = useForm<SafeSynthesizerFormData>({
-    defaultValues: getSafeSynthesizerFormDefaults(),
-  });
+const FormWrapper = ({
+  children,
+  defaults,
+}: {
+  children: ReactNode;
+  defaults: SafeSynthesizerFormData;
+}) => {
+  const methods = useForm<SafeSynthesizerFormData>({ defaultValues: defaults });
   return <FormProvider {...methods}>{children}</FormProvider>;
 };
 
@@ -46,64 +61,114 @@ const PiiValuesProbe = () => {
   );
 };
 
-const renderSettings = () =>
+const renderSettings = (defaults = getSafeSynthesizerFormDefaults()) =>
   render(
-    <FormWrapper>
+    <FormWrapper defaults={defaults}>
       <PiiReplacementSettings />
       <PiiValuesProbe />
     </FormWrapper>
   );
 
-const providerSelect = () => screen.getByRole('combobox', { name: /^Model provider/ });
+const modelSelect = () => screen.findByRole('combobox', { name: /^PII detection model/ });
+
+describe('servedModelOptions', () => {
+  it('lists every served model of every provider with its provider reference', () => {
+    const options = servedModelOptions([
+      provider('ws', 'a', [served('nvidia/nemotron'), served('meta/llama')]),
+      provider('shared', 'b', [served('nvidia/nemotron')]),
+      provider('ws', 'empty'),
+    ]);
+
+    expect(options.map(({ provider: ref, servedModelName }) => [ref, servedModelName])).toEqual([
+      ['ws/a', 'nvidia/nemotron'],
+      ['ws/a', 'meta/llama'],
+      ['shared/b', 'nvidia/nemotron'],
+    ]);
+    expect(new Set(options.map((option) => option.key)).size).toBe(3);
+  });
+});
 
 describe('PiiReplacementSettings', () => {
   beforeEach(() => {
     server.use(
       listModelProvidersHandler([
-        provider('test-workspace', 'pii-provider'),
-        provider('shared', 'nim-provider'),
+        provider('test-workspace', 'pii-provider', [served('nvidia/nemotron')]),
+        provider('shared', 'nim-provider', [served('meta/llama')]),
       ])
     );
   });
 
-  it('shows the provider select and model ID input while PII replacement is on', async () => {
-    renderSettings();
-
-    expect(await screen.findByRole('switch', { name: 'Enable PII replacement' })).toBeChecked();
-    expect(providerSelect()).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: /^Model ID/ })).toBeInTheDocument();
-  });
-
-  it('hides the provider select and model ID input when PII replacement is turned off', async () => {
+  it('writes the provider and served model name when a model is picked', async () => {
     const user = userEvent.setup();
     renderSettings();
 
-    await user.click(await screen.findByRole('switch'));
-
-    await waitFor(() => {
-      expect(screen.queryByRole('combobox', { name: /^Model provider/ })).not.toBeInTheDocument();
-    });
-    expect(screen.queryByRole('textbox', { name: /^Model ID/ })).not.toBeInTheDocument();
-  });
-
-  it('lists workspace providers as workspace/name and writes the picks into the form', async () => {
-    const user = userEvent.setup();
-    renderSettings();
-
-    await user.click(providerSelect());
+    await user.click(await modelSelect());
     await waitFor(() => {
       expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-        'test-workspace/pii-provider',
-        'shared/nim-provider',
+        'nvidia/nemotron (test-workspace/pii-provider)',
+        'meta/llama (shared/nim-provider)',
       ]);
     });
-    await user.click(screen.getByRole('option', { name: 'shared/nim-provider' }));
-    await user.type(screen.getByRole('textbox', { name: /^Model ID/ }), 'nvidia/nemotron');
+    await user.click(screen.getByRole('option', { name: 'meta/llama (shared/nim-provider)' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('pii-model-provider')).toHaveTextContent('shared/nim-provider');
     });
-    expect(screen.getByTestId('pii-model-id')).toHaveTextContent('nvidia/nemotron');
+    expect(screen.getByTestId('pii-model-id')).toHaveTextContent('meta/llama');
+    expect(screen.queryByRole('textbox', { name: /^Model ID/ })).not.toBeInTheDocument();
+  });
+
+  it('hides the model fields when PII replacement is turned off', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await modelSelect();
+    await user.click(screen.getByRole('switch', { name: 'Enable PII replacement' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    });
+  });
+
+  it('switches to a provider select and model ID input for an unlisted model', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await modelSelect();
+    await user.click(
+      screen.getByRole('button', { name: 'Model not listed? Enter a provider and model ID' })
+    );
+    await user.click(screen.getByRole('combobox', { name: /^Model provider/ }));
+    await user.click(await screen.findByRole('option', { name: 'shared/nim-provider' }));
+    await user.type(screen.getByRole('textbox', { name: /^Model ID/ }), 'custom/model');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pii-model-provider')).toHaveTextContent('shared/nim-provider');
+    });
+    expect(screen.getByTestId('pii-model-id')).toHaveTextContent('custom/model');
+
+    await user.click(screen.getByRole('button', { name: 'Pick from served models' }));
+    expect(await modelSelect()).toBeInTheDocument();
+  });
+
+  it('starts in manual entry when no provider lists served models', async () => {
+    server.use(listModelProvidersHandler([provider('test-workspace', 'raw-endpoint')]));
+    renderSettings();
+
+    expect(await screen.findByRole('textbox', { name: /^Model ID/ })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /^Model provider/ })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Pick from served models' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('starts in manual entry when the form holds a model no provider lists', async () => {
+    const defaults = getSafeSynthesizerFormDefaults();
+    defaults.spec.pii_model_provider = 'shared/nim-provider';
+    defaults.spec.config.replace_pii = { llm: { model_id: 'custom/model' } };
+    renderSettings(defaults);
+
+    expect(await screen.findByRole('textbox', { name: /^Model ID/ })).toHaveValue('custom/model');
   });
 
   it('says so when the workspace has no model providers', async () => {
