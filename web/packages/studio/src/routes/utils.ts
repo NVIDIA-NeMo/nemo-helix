@@ -386,13 +386,15 @@ export const getExperimentDetailRoute = (workspace: string, experimentName: stri
 export const getEvaluationDetailRoute = (
   workspace: string,
   experimentName: string,
-  evaluationName: string
+  evaluationName: string,
+  evidenceId?: string
 ) => {
-  return generatePath(ROUTES.workspace.evaluationDetail, {
+  const path = generatePath(ROUTES.workspace.evaluationDetail, {
     workspace,
     experimentName: experimentName,
     evaluationName: evaluationName,
   });
+  return evidenceId ? `${path}?${new URLSearchParams({ evaluationId: evidenceId })}` : path;
 };
 
 export const getEvaluationSessionDetailRoute = (

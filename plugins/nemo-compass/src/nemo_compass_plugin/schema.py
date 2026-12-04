@@ -14,17 +14,27 @@ from nemo_compass_plugin.entities import (
     AnalysisConfigStatus,
     AnalysisRunStatus,
     Insight,
+    InsightFields,
     InsightStatus,
     NullableCompassId,
     NullableInsightDate,
     NullableInsightRating,
 )
-from nemo_compass_plugin.evidence import EvidenceCompatibility, TraceEvidence
+from nemo_compass_plugin.evidence import TraceEvidence
 from nemo_helix_plugin.schema import NemoListResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
-class CreateInsightRequest(EvidenceCompatibility):
+class _InsightWriteRequest(InsightFields):
+    @model_validator(mode="before")
+    @classmethod
+    def reject_resolution_id(cls, value: object) -> object:
+        if isinstance(value, dict) and value.get("resolved_by_evaluation_id") is not None:
+            raise ValueError("resolved_by_evaluation_id is server-assigned; supply resolved_by_evaluation instead")
+        return value
+
+
+class CreateInsightRequest(_InsightWriteRequest):
     """Body for ``POST /insights``.
 
     ``status`` defaults to :attr:`InsightStatus.OPEN`; callers that want to
@@ -56,8 +66,12 @@ class CreateInsightRequest(EvidenceCompatibility):
     evidence: list[TraceEvidence] = Field(default_factory=list)
 
 
-class UpdateInsightRequest(EvidenceCompatibility):
-    """Body for ``PATCH /insights/{insight_id}``. Omitted fields are unchanged."""
+class UpdateInsightRequest(_InsightWriteRequest):
+    """Partial Insight update. While resolved, omit resolution fields to preserve them or send null to clear.
+
+    Changing status to open or deleted clears the evidence. Non-null evidence requires resolved status.
+    A null server-assigned evaluation ID is ignored on input.
+    """
 
     title: str | None = None
     agent: str | None = None
