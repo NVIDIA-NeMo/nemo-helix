@@ -82,7 +82,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
     const handedOver = getBuildThenDeployRequest(location.state);
     if (!handedOver) return;
     setRequest(handedOver);
-    packageAgent({});
+    packageAgent(handedOver.registry ? { registry: handedOver.registry } : {});
     toast.info(
       `Building an image for "${agentName}". It deploys with ${deploymentModeLabel(handedOver.mode)} when the build finishes.`
     );

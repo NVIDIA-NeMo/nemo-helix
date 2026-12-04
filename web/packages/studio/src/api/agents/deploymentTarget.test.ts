@@ -4,6 +4,7 @@
 import {
   type DeploymentOptions,
   type DeploymentTargetFormData,
+  isMissingImage,
   listImageSources,
   planDeployment,
   resolveImageSource,
@@ -109,5 +110,21 @@ describe('planDeployment', () => {
       mode: 'docker',
       buildImage: false,
     });
+  });
+});
+
+describe('isMissingImage', () => {
+  it('flags an empty custom image only where the runtime has no default', () => {
+    const custom = { imageSource: 'custom' as const };
+    expect(isMissingImage(options(), choice({ ...custom, deploymentMode: 'k8s' }))).toBe(true);
+    expect(
+      isMissingImage(
+        options({ withoutImage: ['subprocess', 'k8s'] }),
+        choice({ ...custom, deploymentMode: 'k8s' })
+      )
+    ).toBe(false);
+    expect(isMissingImage(options(), choice({ ...custom, image: 'img:1' }))).toBe(false);
+    expect(isMissingImage(options(), choice({ imageSource: 'build' }))).toBe(false);
+    expect(isMissingImage(options(), choice({ deploymentMode: 'subprocess' }))).toBe(false);
   });
 });

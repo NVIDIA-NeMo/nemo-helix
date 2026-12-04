@@ -10,6 +10,7 @@ import {
   type DeploymentOptions,
   type DeploymentPlan,
   type ImageSource,
+  isMissingImage,
   listImageSources,
   planDeployment,
   resolveImageSource,
@@ -46,6 +47,8 @@ export interface DeploymentTarget {
   /** The agent is buildable but the platform has no job profile to build it on. */
   showLocalBuildSteps: boolean;
   blocksSubmit: (mode: DeploymentMode) => boolean;
+  /** A container runtime with no image to run: none built, chosen, or defaulted. */
+  missingImage: (choice: DeploymentTargetFormData) => boolean;
   plan: (choice: DeploymentTargetFormData) => DeploymentPlan;
 }
 
@@ -108,6 +111,7 @@ export const useDeploymentTarget = (
       blocksSubmit: (mode) =>
         modes.length === 0 || (resolveMode(modes, mode) !== 'subprocess' && isAgentLoading),
       plan: (choice) => planDeployment(options, choice),
+      missingImage: (choice) => isMissingImage(options, choice),
     };
   }, [
     modesData,

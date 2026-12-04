@@ -72,3 +72,16 @@ export const planDeployment = (
       : image.trim();
   return { mode, buildImage: false, ...(tag ? { image: tag } : {}) };
 };
+
+export const isMissingImage = (
+  options: DeploymentOptions,
+  choice: DeploymentTargetFormData
+): boolean => {
+  const plan = planDeployment(options, choice);
+  return (
+    plan.mode !== 'subprocess' &&
+    !plan.buildImage &&
+    !plan.image &&
+    !options.withoutImage.includes(plan.mode)
+  );
+};
