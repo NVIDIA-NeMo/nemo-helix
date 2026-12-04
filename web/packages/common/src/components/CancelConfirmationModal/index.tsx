@@ -30,7 +30,6 @@ export const CancelConfirmationModal: FC<CancelConfirmationModalProps> = ({
       await onCancel();
       return true;
     }}
-    closeOnConfirm
     submitButtonText={`Cancel ${capitalizeWords(entity)}`}
     submitButtonColor="danger"
     initialFocus="cancel"

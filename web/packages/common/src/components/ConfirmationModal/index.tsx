@@ -38,7 +38,6 @@ export interface ConfirmationModalProps extends Pick<
   submitButtonColor?: SubmitButtonColor;
   /** When true, success and error toasts from this modal are skipped (caller handles feedback). */
   suppressResultToasts?: boolean;
-  closeOnConfirm?: boolean;
   /** Where result messages go. Defaults to the surrounding ToastProvider; plugins pass `host.notifications.notify`. */
   onNotify?: NotifyFn;
   children?: ReactNode;
@@ -59,7 +58,6 @@ export const ConfirmationModal: FC<ConfirmationModalProps> = ({
   initialFocus,
   submitButtonColor,
   suppressResultToasts = false,
-  closeOnConfirm = false,
   onNotify,
   children,
 }) => {
@@ -74,13 +72,10 @@ export const ConfirmationModal: FC<ConfirmationModalProps> = ({
   });
   const [isPending, setIsPending] = useState(false);
   const activeSubmissionRef = useRef<object | null>(null);
-  const hasConfirmedRef = useRef(false);
   const notify = useNotify(onNotify);
 
   useEffect(() => {
-    if (open) {
-      hasConfirmedRef.current = false;
-    } else {
+    if (!open) {
       activeSubmissionRef.current = null;
       setIsPending(false);
     }
@@ -97,7 +92,10 @@ export const ConfirmationModal: FC<ConfirmationModalProps> = ({
     resetAndClose();
   };
 
-  const reportResult = async () => {
+  const onSubmit = async () => {
+    const submission = {};
+    activeSubmissionRef.current = submission;
+    setIsPending(true);
     try {
       const ok = await onConfirm();
       if (!suppressResultToasts) {
@@ -113,28 +111,6 @@ export const ConfirmationModal: FC<ConfirmationModalProps> = ({
       // — it drops the `detail` the service sent explaining what to do about it. Non-Error
       // throws carry no message to read, so those still fall back to `errorText`.
       notify(error instanceof Error ? getErrorMessage(error, errorText) : errorText, 'error');
-    }
-  };
-
-  const onSubmit = async () => {
-    if (closeOnConfirm) {
-      if (hasConfirmedRef.current) {
-        return;
-      }
-      hasConfirmedRef.current = true;
-      const settled = reportResult();
-      try {
-        resetAndClose();
-      } finally {
-        await settled;
-      }
-      return;
-    }
-    const submission = {};
-    activeSubmissionRef.current = submission;
-    setIsPending(true);
-    try {
-      await reportResult();
     } finally {
       if (activeSubmissionRef.current === submission) {
         activeSubmissionRef.current = null;

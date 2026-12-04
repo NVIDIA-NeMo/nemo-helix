@@ -8,30 +8,16 @@ import {
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders } from 'axios';
-import { useState } from 'react';
 
 const DESCRIPTION = "Cancelling stops this job and can't be undone.";
-
-const StatefulModal = ({ onClose, ...props }: Omit<CancelConfirmationModalProps, 'open'>) => {
-  const [open, setOpen] = useState(true);
-  return (
-    <CancelConfirmationModal
-      {...props}
-      open={open}
-      onClose={() => {
-        onClose();
-        setOpen(false);
-      }}
-    />
-  );
-};
 
 const renderModal = (props: Partial<CancelConfirmationModalProps> = {}) => {
   const onClose = vi.fn();
   const onNotify = vi.fn();
   const onCancel = vi.fn().mockResolvedValue(undefined);
-  const modal = (extra: Partial<CancelConfirmationModalProps> = {}) => (
-    <StatefulModal
+  render(
+    <CancelConfirmationModal
+      open
       onClose={onClose}
       onCancel={onCancel}
       onNotify={onNotify}
@@ -39,11 +25,9 @@ const renderModal = (props: Partial<CancelConfirmationModalProps> = {}) => {
       id="sft-run-1"
       description={DESCRIPTION}
       {...props}
-      {...extra}
     />
   );
-  const view = render(modal());
-  return { onClose, onNotify, onCancel, view, user: userEvent.setup() };
+  return { onClose, onNotify, onCancel, user: userEvent.setup() };
 };
 
 const submitButton = () => screen.getByRole('button', { name: 'Cancel Job' });
@@ -104,81 +88,18 @@ describe('CancelConfirmationModal', () => {
     expect(onNotify).not.toHaveBeenCalled();
   });
 
-  it('closes before the request settles', async () => {
+  it('blocks a second submit while pending but keeps the dismiss button enabled', async () => {
     const onCancel = vi.fn(() => new Promise<void>(() => {}));
-    const { onClose, onNotify, user } = renderModal({ onCancel });
+    const { onClose, user } = renderModal({ onCancel });
 
-    await user.click(submitButton());
+    const submit = submitButton();
+    await user.click(submit);
+    await waitFor(() => expect(submit).toBeDisabled());
+    await user.click(submit);
 
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(onCancel).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(onNotify).not.toHaveBeenCalled();
-  });
-
-  it('cancels once when the submit button is clicked twice', async () => {
-    const onCancel = vi.fn(() => new Promise<void>(() => {}));
-    const onClose = vi.fn();
-    const user = userEvent.setup();
-    render(
-      <CancelConfirmationModal
-        open
-        onClose={onClose}
-        onCancel={onCancel}
-        onNotify={vi.fn()}
-        entity="job"
-        id="sft-run-1"
-        description={DESCRIPTION}
-      />
-    );
-
-    await user.dblClick(submitButton());
-
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(onCancel).toHaveBeenCalledTimes(1);
-  });
-
-  it('toasts the error after the modal has closed', async () => {
-    let rejectRequest: (reason: unknown) => void = () => {};
-    const onCancel = vi.fn(
-      () =>
-        new Promise<void>((_, reject) => {
-          rejectRequest = reject;
-        })
-    );
-    const { onClose, onNotify, user } = renderModal({ onCancel });
-
-    await user.click(submitButton());
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(onNotify).not.toHaveBeenCalled();
-
-    rejectRequest(new Error('Job is already finishing.'));
-
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith('Job is already finishing.', 'error', undefined)
-    );
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('still toasts the error when the caller unmounts the modal on close', async () => {
-    let rejectRequest: (reason: unknown) => void = () => {};
-    const onCancel = vi.fn(
-      () =>
-        new Promise<void>((_, reject) => {
-          rejectRequest = reject;
-        })
-    );
-    const { onNotify, view, user } = renderModal({ onCancel });
-
-    await user.click(submitButton());
-    await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1));
-    view.unmount();
-
-    rejectRequest(new Error('Job is already finishing.'));
-
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith('Job is already finishing.', 'error', undefined)
-    );
+    expect(dismissButton()).toBeEnabled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('shows the API detail as an error toast when the cancel is rejected', async () => {

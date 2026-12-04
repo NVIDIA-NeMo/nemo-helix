@@ -34,14 +34,7 @@ const CancelConfirmationModalDemo = (args: StoryArgs) => {
   );
 };
 
-const DELAY_MS = 1500;
-
 const succeed = () => Promise.resolve();
-
-const failAfterDelay = (reason: unknown) => () =>
-  new Promise<void>((_, reject) => {
-    setTimeout(() => reject(reason), DELAY_MS);
-  });
 
 const meta: Meta<StoryArgs> = {
   title: 'Studio Common/CancelConfirmationModal',
@@ -78,14 +71,21 @@ export const LongId: Story = {
   },
 };
 
+export const Pending: Story = {
+  args: {
+    onCancel: () => new Promise<void>(() => {}),
+  },
+};
+
 export const Failure: Story = {
   args: {
-    onCancel: failAfterDelay(new Error('Job is already finishing and can no longer be cancelled.')),
+    onCancel: () =>
+      Promise.reject(new Error('Job is already finishing and can no longer be cancelled.')),
   },
 };
 
 export const FailureWithoutMessage: Story = {
   args: {
-    onCancel: failAfterDelay(undefined),
+    onCancel: () => Promise.reject(undefined),
   },
 };
