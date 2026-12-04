@@ -4,6 +4,7 @@
 import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import qs from 'qs';
+import { installAxiosConnectivityTracking } from '../../src/utils/connectivity';
 import { withHelixBrowserAuthAxios } from '../../src/utils/platformRequest';
 import { resolveBrowserBaseUrl } from '../../src/utils/url';
 
@@ -13,6 +14,10 @@ interface RequestOptions extends AxiosRequestConfig {
 
 // Add X-Source and the configured browser authentication to all requests.
 axios.interceptors.request.use((config) => withHelixBrowserAuthAxios(config));
+
+// Count network failures so Studio can tell the user when it can't reach the server.
+// Every generated fetcher runs this against the same global axios; it installs only once.
+installAxiosConnectivityTracking(axios);
 
 const getBaseUrl = (): string | undefined => {
   // TEMPLATE_BASE_URL_CHECKS_START
