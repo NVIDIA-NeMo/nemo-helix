@@ -19,7 +19,16 @@ import {
 import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { SINGLE_KEY_SHORTCUTS_KEY } from '@studio/util/localStorage';
-import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FC,
+  type ReactNode,
+} from 'react';
 
 type MatchResult = { exact?: StudioCommand; isPrefix: boolean };
 
@@ -44,11 +53,21 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [storedSingleKey = true, setSingleKeyShortcutsEnabled] = useLocalStorage<boolean>(
+  const [storedSingleKey = true, setStoredSingleKey] = useLocalStorage<boolean>(
     SINGLE_KEY_SHORTCUTS_KEY,
     true
   );
-  const singleKeyShortcutsEnabled = storedSingleKey !== false;
+  // Held in memory too: if storage is blocked, the write is dropped, and the opt-out must still
+  // work for this session (WCAG 2.1.4). Storage only carries the choice to the next visit.
+  const [sessionSingleKey, setSessionSingleKey] = useState<boolean>();
+  const singleKeyShortcutsEnabled = sessionSingleKey ?? storedSingleKey !== false;
+  const setSingleKeyShortcutsEnabled = useCallback(
+    (enabled: boolean) => {
+      setSessionSingleKey(enabled);
+      setStoredSingleKey(enabled);
+    },
+    [setStoredSingleKey]
+  );
   const isMac = useMemo(isMacPlatform, []);
 
   const commands = useMemo(() => [...sources.values()].flat(), [sources]);
@@ -71,7 +90,7 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
 
   // The listener is installed once and reads the latest shortcuts through a ref.
   const shortcutsRef = useRef<{ command: StudioCommand; steps: string[] }[]>([]);
-  shortcutsRef.current = useMemo(
+  const shortcuts = useMemo(
     () =>
       commands.flatMap((command) =>
         command.shortcut && isShortcutActive(command.shortcut, singleKeyShortcutsEnabled)
@@ -80,6 +99,11 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
       ),
     [commands, singleKeyShortcutsEnabled, isMac]
   );
+  // Written after commit, never during render: a render React discards must not change what the
+  // keyboard does.
+  useLayoutEffect(() => {
+    shortcutsRef.current = shortcuts;
+  }, [shortcuts]);
 
   useEffect(() => {
     let pending: string[] = [];
@@ -91,7 +115,13 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
 
     // Bubble phase, so a focused widget that handles a key itself can preventDefault first.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.repeat) return;
+      if (event.defaultPrevented || event.isComposing) {
+        // Another handler (or an IME) used this key, so it breaks any sequence in progress:
+        // `g`, then a key a grid handles, then `d` must not reach the dashboard.
+        resetPending();
+        return;
+      }
       const step = eventToStep(event);
       if (!step) return;
 

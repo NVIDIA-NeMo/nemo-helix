@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { useEntitiesListWorkspaces } from '@nemo/sdk/generated/platform/entity-store';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { useRegisterCommands } from '@studio/components/CommandPalette/hooks';
 import type { StudioCommand } from '@studio/components/CommandPalette/types';
@@ -8,8 +9,13 @@ import { getWorkspaceDashboardRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { act, fireEvent, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
-import { SINGLE_KEY_SHORTCUTS_KEY } from '@studio/util/localStorage';
+import { SINGLE_KEY_SHORTCUTS_KEY, WORKSPACE_DROPDOWN_RECENT_KEY } from '@studio/util/localStorage';
 import { useMemo, type FC } from 'react';
+
+vi.mock('@nemo/sdk/generated/platform/entity-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/sdk/generated/platform/entity-store')>()),
+  useEntitiesListWorkspaces: vi.fn(),
+}));
 
 const WORKSPACE = 'test-workspace';
 const perform = vi.fn();
@@ -30,9 +36,9 @@ const Probe: FC = () => {
   );
 };
 
-const renderPalette = () => {
+const renderPalette = ({ workspaceNav = true } = {}) => {
   const element = (
-    <CommandPaletteRoot>
+    <CommandPaletteRoot workspaceNav={workspaceNav}>
       <Probe />
     </CommandPaletteRoot>
   );
@@ -51,6 +57,13 @@ describe('CommandPaletteRoot', () => {
   beforeEach(() => {
     perform.mockClear();
     window.localStorage.clear();
+    vi.mocked(useEntitiesListWorkspaces).mockReturnValue({
+      data: { data: [{ name: WORKSPACE }, { name: 'other-workspace' }] },
+    } as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('runs a registered command from its shortcut', async () => {
@@ -91,6 +104,64 @@ describe('CommandPaletteRoot', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('drops a pending sequence when another handler uses the next key', async () => {
+    renderPalette();
+    const field = await screen.findByRole('textbox', { name: 'Search field' });
+    const consume = (event: Event) => event.preventDefault();
+    field.addEventListener('keydown', consume);
+    press({ key: 'g' });
+    press({ key: 'ArrowDown' }, field);
+    press({ key: 'd' });
+    expect(location()).toBe(`/workspaces/${WORKSPACE}/jobs`);
+    field.removeEventListener('keydown', consume);
+  });
+
+  it('leaves the workspace pages out while the side nav is hidden', async () => {
+    renderPalette({ workspaceNav: false });
+    await screen.findByTestId(LOCATION_DISPLAY_TEST_ID);
+    press({ key: 'g' });
+    press({ key: 'd' });
+    expect(location()).toBe(`/workspaces/${WORKSPACE}/jobs`);
+
+    press({ key: 'k', ctrlKey: true });
+    await screen.findByRole('option', { name: /Do the thing/ });
+    expect(screen.queryByRole('group', { name: 'Navigation' })).not.toBeInTheDocument();
+  });
+
+  it('offers only recent workspaces that still exist', async () => {
+    window.localStorage.setItem(
+      WORKSPACE_DROPDOWN_RECENT_KEY,
+      JSON.stringify([WORKSPACE, 'other-workspace', 'deleted-workspace'])
+    );
+    renderPalette();
+    await screen.findByTestId(LOCATION_DISPLAY_TEST_ID);
+    press({ key: 'k', ctrlKey: true });
+    expect(await screen.findByRole('option', { name: /Switch to other-workspace/ })).toBeVisible();
+    expect(
+      screen.queryByRole('option', { name: /Switch to deleted-workspace/ })
+    ).not.toBeInTheDocument();
+  });
+
+  it('turns single-key shortcuts off for the session even when storage rejects the write', async () => {
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError');
+    });
+    renderPalette();
+    await screen.findByTestId(LOCATION_DISPLAY_TEST_ID);
+    press({ key: 'k', ctrlKey: true });
+    fireEvent.click(await screen.findByRole('option', { name: /Keyboard shortcuts/ }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Single-key shortcuts' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('shortcut-test.chord')).toHaveAttribute('data-off', 'true')
+    );
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Keyboard shortcuts' }), {
+      key: 'Escape',
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    press({ key: 'x' });
+    expect(perform).not.toHaveBeenCalled();
   });
 
   it('honors the single-key opt-out', async () => {

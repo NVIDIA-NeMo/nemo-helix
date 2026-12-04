@@ -99,7 +99,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   );
   // The palette root adds no grid cells of its own: its dialogs portal out of the layout.
   const layout = COMMAND_PALETTE_ENABLED ? (
-    <CommandPaletteRoot>{content}</CommandPaletteRoot>
+    <CommandPaletteRoot workspaceNav={!hideSideNav}>{content}</CommandPaletteRoot>
   ) : (
     content
   );
