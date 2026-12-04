@@ -67,6 +67,8 @@ export const DEFAULT_MODEL = getEnvVar('VITE_DEFAULT_MODEL') ?? '';
 export const TELEMETRY_ENABLED = getEnvVar('VITE_TELEMETRY_ENABLED')?.toLowerCase() === 'true';
 const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
 export const OTEL_PROXY_URL = `${normalizedBaseUrl}/telemetry`;
+// Names the Studio build the server is serving (services/studio/src/nhx/studio/static_files.py).
+export const STUDIO_VERSION_URL = `${normalizedBaseUrl}/version.json`;
 export const OTEL_SERVICE_NAME = getEnvVar('VITE_OTEL_SERVICE_NAME');
 
 export const isLocalDevelopmentEnv = getEnvVar('VITE_IS_LOC_ENV')?.toLowerCase() === 'true';
@@ -81,3 +83,6 @@ export const AUTH_SCOPES = getEnvVar('VITE_AUTH_SCOPES');
 export const AUTH_SCOPE_PREFIX = getEnvVar('VITE_AUTH_SCOPE_PREFIX');
 
 export const VERSION_SHA = getEnvVar('VITE_VERSION_SHA');
+// The build this page loaded: a hash of its index.html, written in by the Studio service. Unset on
+// the Vite dev server and in tests, which turns the new-version check off.
+export const BUILD_ID: string | undefined = readEnv('VITE_BUILD_ID') || undefined;
