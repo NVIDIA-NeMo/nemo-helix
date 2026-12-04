@@ -431,8 +431,8 @@ async def test_published_trajectory_carries_the_request_before_the_output() -> N
     assert body["steps"][0]["message"] == "Answer with a number."
 
 
-async def test_a_generic_targets_rendered_body_is_the_user_step() -> None:
-    body = {"statement": "s", "contract": "c"}
+@pytest.mark.parametrize("body", [{"statement": "s", "contract": "c"}, {"messages": ["s"], "prompt": "c"}])
+async def test_a_generic_targets_rendered_body_is_the_user_step(body: dict[str, Any]) -> None:
     row = _row(
         sample={"output_text": "ok", "response": {"answer": "ok"}},
         requests=[{"request": body, "response": {"answer": "ok"}}],

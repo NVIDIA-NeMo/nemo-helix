@@ -148,13 +148,14 @@ def _request_steps(request: Mapping[str, Any]) -> list[dict[str, Any]]:
     """ATIF steps for what the target was sent: its chat messages, else the whole request body."""
     messages = request.get("messages")
     if isinstance(messages, list) and messages:
-        return [
+        steps = [
             {"source": _MESSAGE_SOURCES.get(str(message.get("role")), "user"), "message": _text(message.get("content"))}
             for message in messages
             if isinstance(message, Mapping)
         ]
-    prompt = request.get("prompt")
-    if isinstance(prompt, str):
+        if steps:
+            return steps
+    elif isinstance(prompt := request.get("prompt"), str):
         return [{"source": "user", "message": prompt}]
     # A generic target's rendered body is its request; the sampling settings ride along with it.
     return [{"source": "user", "message": _text(dict(request))}]
