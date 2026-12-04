@@ -19,7 +19,7 @@ from nemo_deployments_plugin.backends.base import (
 )
 from nemo_deployments_plugin.backends.docker.backend import DockerDeploymentBackend
 from nemo_deployments_plugin.backends.registry import (
-    BACKEND_CLASS_PATHS,
+    BACKEND_LOADERS,
     ExecutorNotFoundError,
     ExecutorRegistry,
     ExecutorSpec,
@@ -230,7 +230,7 @@ def test_registry_missing_dependency_default_executor_fails(
         )
 
 
-@pytest.mark.parametrize("backend", sorted(BACKEND_CLASS_PATHS))
+@pytest.mark.parametrize("backend", sorted(BACKEND_LOADERS))
 def test_backend_class_paths_load(backend: str) -> None:
     assert issubclass(load_backend_class(backend), DeploymentBackend)
 

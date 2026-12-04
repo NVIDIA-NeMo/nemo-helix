@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-import importlib
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -15,17 +15,35 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 
 logger = logging.getLogger(__name__)
 
+
+def _docker_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.docker.backend import DockerDeploymentBackend
+
+    return DockerDeploymentBackend
+
+
+def _k8s_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
+
+    return K8sDeploymentBackend
+
+
+def _openshell_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.openshell.backend import OpenShellDeploymentBackend
+
+    return OpenShellDeploymentBackend
+
+
 # Imported on use: the k8s and openshell backends pull in kubernetes and grpc.
-BACKEND_CLASS_PATHS: dict[str, str] = {
-    "docker": "nemo_deployments_plugin.backends.docker.backend:DockerDeploymentBackend",
-    "k8s": "nemo_deployments_plugin.backends.k8s.backend:K8sDeploymentBackend",
-    "openshell": "nemo_deployments_plugin.backends.openshell.backend:OpenShellDeploymentBackend",
+BACKEND_LOADERS: dict[str, Callable[[], type[DeploymentBackend]]] = {
+    "docker": _docker_backend,
+    "k8s": _k8s_backend,
+    "openshell": _openshell_backend,
 }
 
 
 def load_backend_class(backend: str) -> type[DeploymentBackend]:
-    module_path, class_name = BACKEND_CLASS_PATHS[backend].split(":")
-    return getattr(importlib.import_module(module_path), class_name)
+    return BACKEND_LOADERS[backend]()
 
 
 @dataclass(frozen=True)
@@ -74,7 +92,7 @@ class ExecutorRegistry:
         default_executor: str | None = None,
         backend_classes: dict[str, type[DeploymentBackend]] | None = None,
     ) -> Self:
-        known_backends = backend_classes.keys() if backend_classes is not None else BACKEND_CLASS_PATHS.keys()
+        known_backends = backend_classes.keys() if backend_classes is not None else BACKEND_LOADERS.keys()
         if len({spec.name for spec in specs}) != len(specs):
             raise ValueError("Duplicate executor names are not allowed.")
         executors: dict[str, DeploymentBackend] = {}

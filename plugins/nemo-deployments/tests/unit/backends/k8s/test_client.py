@@ -14,7 +14,7 @@ from kubernetes import config
 from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.k8s.client import KubernetesClients, build_api_client
 from nemo_deployments_plugin.backends.registry import (
-    BACKEND_CLASS_PATHS,
+    BACKEND_LOADERS,
     ExecutorRegistry,
     ExecutorSpec,
     load_backend_class,
@@ -32,7 +32,7 @@ def _reset_kubernetes_modules_cache() -> Iterator[None]:
 
 
 def test_k8s_backend_registered() -> None:
-    assert "k8s" in BACKEND_CLASS_PATHS
+    assert "k8s" in BACKEND_LOADERS
     assert load_backend_class("k8s") is K8sDeploymentBackend
 
 
