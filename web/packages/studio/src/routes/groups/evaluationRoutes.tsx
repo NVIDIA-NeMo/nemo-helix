@@ -6,6 +6,7 @@ import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { EVALS_ENABLED, TASKSETS_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import {
   gateEvaluationBenchmarksRoutes,
   gateEvaluationRoutes,
@@ -15,51 +16,50 @@ import {
   getTasksetsRoute,
   getTasksRoute,
 } from '@studio/routes/utils';
-import { lazy } from 'react';
 import { Navigate, type RouteObject } from 'react-router';
 
-const EvaluationLayout = lazy(() =>
+const EvaluationLayout = lazyRoute(() =>
   import('@studio/routes/evaluation/EvaluationLayout').then((module) => ({
     default: module.EvaluationLayout,
   }))
 );
-const EvaluationResultsLayout = lazy(() =>
+const EvaluationResultsLayout = lazyRoute(() =>
   import('@studio/routes/evaluation/EvaluationResultsLayout').then((module) => ({
     default: module.EvaluationResultsLayout,
   }))
 );
-const EvaluationResultsRoute = lazy(() =>
+const EvaluationResultsRoute = lazyRoute(() =>
   import('@studio/routes/evaluation/EvaluationResultsRoute').then((module) => ({
     default: module.EvaluationResultsRoute,
   }))
 );
-const EvaluationResultDetailsRoute = lazy(() =>
+const EvaluationResultDetailsRoute = lazyRoute(() =>
   import('@studio/routes/evaluation/EvaluationResultDetailsRoute').then((module) => ({
     default: module.EvaluationResultDetailsRoute,
   }))
 );
-const EvaluationNewRoute = lazy(() =>
+const EvaluationNewRoute = lazyRoute(() =>
   import('@studio/routes/evaluation/EvaluationNewRoute').then((module) => ({
     default: module.EvaluationNewRoute,
   }))
 );
 
-const TaskListRoute = lazy(() =>
+const TaskListRoute = lazyRoute(() =>
   import('@studio/routes/evaluation/tasks/TaskListRoute').then((module) => ({
     default: module.TaskListRoute,
   }))
 );
-const TaskDetailRoute = lazy(() =>
+const TaskDetailRoute = lazyRoute(() =>
   import('@studio/routes/evaluation/tasks/TaskDetailRoute').then((module) => ({
     default: module.TaskDetailRoute,
   }))
 );
-const TasksetListRoute = lazy(() =>
+const TasksetListRoute = lazyRoute(() =>
   import('@studio/routes/evaluation/tasksets/TasksetListRoute').then((module) => ({
     default: module.TasksetListRoute,
   }))
 );
-const TasksetDetailRoute = lazy(() =>
+const TasksetDetailRoute = lazyRoute(() =>
   import('@studio/routes/evaluation/tasksets/TasksetDetailRoute').then((module) => ({
     default: module.TasksetDetailRoute,
   }))

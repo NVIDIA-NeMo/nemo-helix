@@ -6,35 +6,35 @@ import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import {
   gateCustomizationRoutes,
   gateModelDetailsRoutes,
   getWorkspaceCustomizationJobListRoute,
 } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const NewCustomizationRoute = lazy(() =>
+const NewCustomizationRoute = lazyRoute(() =>
   import('@studio/routes/NewCustomizationRoute/index').then((module) => ({
     default: module.NewCustomizationRoute,
   }))
 );
-const NewCustomizationFormRoute = lazy(() =>
+const NewCustomizationFormRoute = lazyRoute(() =>
   import('@studio/routes/NewCustomizationFormRoute/index').then((module) => ({
     default: module.NewCustomizationFormRoute,
   }))
 );
-const CustomizationJobListRoute = lazy(() =>
+const CustomizationJobListRoute = lazyRoute(() =>
   import('@studio/routes/CustomizationJobListRoute').then((module) => ({
     default: module.CustomizationJobListRoute,
   }))
 );
-const CustomizationJobDetailsRoute = lazy(() =>
+const CustomizationJobDetailsRoute = lazyRoute(() =>
   import('@studio/routes/CustomizationJobDetailsRoute').then((module) => ({
     default: module.CustomizationJobDetailsRoute,
   }))
 );
-const ModelDetailRoute = lazy(() =>
+const ModelDetailRoute = lazyRoute(() =>
   import('@studio/routes/ModelDetailRoute').then((module) => ({
     default: module.ModelDetailRoute,
   }))

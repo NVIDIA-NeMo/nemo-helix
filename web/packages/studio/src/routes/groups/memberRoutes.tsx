@@ -3,11 +3,11 @@
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ROUTES } from '@studio/constants/routes';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { gateMembersRoutes } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const WorkspaceMembersRoute = lazy(() =>
+const WorkspaceMembersRoute = lazyRoute(() =>
   import('@studio/routes/WorkspaceMembersRoute').then((module) => ({
     default: module.WorkspaceMembersRoute,
   }))

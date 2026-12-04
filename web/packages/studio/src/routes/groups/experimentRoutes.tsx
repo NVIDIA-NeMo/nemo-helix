@@ -6,26 +6,26 @@ import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { EXPERIMENT_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { gateExperimentRoutes, getExperimentRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const ExperimentRoute = lazy(() =>
+const ExperimentRoute = lazyRoute(() =>
   import('@studio/routes/ExperimentRoute').then((module) => ({
     default: module.ExperimentRoute,
   }))
 );
-const ExperimentDetailRoute = lazy(() =>
+const ExperimentDetailRoute = lazyRoute(() =>
   import('@studio/routes/ExperimentDetailRoute').then((module) => ({
     default: module.ExperimentDetailRoute,
   }))
 );
-const EvaluationDetailRoute = lazy(() =>
+const EvaluationDetailRoute = lazyRoute(() =>
   import('@studio/routes/EvaluationDetailRoute').then((module) => ({
     default: module.EvaluationDetailRoute,
   }))
 );
-const EvaluationSessionDetailRoute = lazy(() =>
+const EvaluationSessionDetailRoute = lazyRoute(() =>
   import('@studio/routes/EvaluationSessionDetailRoute').then((module) => ({
     default: module.EvaluationSessionDetailRoute,
   }))

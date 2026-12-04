@@ -10,30 +10,31 @@ import {
 } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import {
   gateAssistantStudioRoutes,
   gateDashboardRoutes,
   getWorkspaceDashboardRoute,
 } from '@studio/routes/utils';
-import { lazy, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { RouteObject } from 'react-router';
 
-const DashboardLandingRoute = lazy(() =>
+const DashboardLandingRoute = lazyRoute(() =>
   import('@studio/routes/DashboardLandingRoute').then((module) => ({
     default: module.DashboardLandingRoute,
   }))
 );
-const WorkspaceDashboardRoute = lazy(() =>
+const WorkspaceDashboardRoute = lazyRoute(() =>
   import('@studio/routes/WorkspaceDashboardRoute').then((module) => ({
     default: module.WorkspaceDashboardRoute,
   }))
 );
-const WorkspaceDashboardHomeRoute = lazy(() =>
+const WorkspaceDashboardHomeRoute = lazyRoute(() =>
   import('@studio/routes/WorkspaceDashboardHomeRoute').then((module) => ({
     default: module.WorkspaceDashboardHomeRoute,
   }))
 );
-const AssistantChatRoute = lazy(() =>
+const AssistantChatRoute = lazyRoute(() =>
   import('@studio/routes/agents/AssistantChatRoute').then((module) => ({
     default: module.AssistantChatRoute,
   }))
