@@ -261,6 +261,7 @@ runs:
             - 'docs/**'
           tools:
             - 'tools/**'
+            - '.mise/tasks/**'
             - 'packages/nemo_helix_ext/**'
             - 'packages/nemo_helix_plugin/**'
             - 'packages/nhx_common/**'

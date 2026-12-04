@@ -283,25 +283,7 @@ endif
 .PHONY: verify-toolchain
 verify-toolchain: ## Verify Mise or the system toolchain is available
 ifeq ($(TOOLCHAIN),mise)
-	@command -v mise >/dev/null || { echo "Install Mise or use TOOLCHAIN=system." >&2; exit 1; }
-	@version=$$(mise --version | awk '$$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$$/ { print $$1; exit }'); \
-	if ! awk -v actual="$$version" -v required="$(MISE_MIN_VERSION)" 'BEGIN { \
-		if (split(actual, a, ".") != 3 || split(required, r, ".") != 3) exit 1; \
-		for (i = 1; i <= 3; i++) { \
-			if (a[i] + 0 > r[i] + 0) exit 0; \
-			if (a[i] + 0 < r[i] + 0) exit 1; \
-		} \
-	}'; then \
-		echo "Mise $(MISE_MIN_VERSION) or newer is required; found $${version:-an unrecognized version}." >&2; \
-		echo "Upgrade Mise before bootstrap (Homebrew: brew update, then brew upgrade mise)." >&2; \
-		exit 1; \
-	fi
-	@project_config="$$(pwd -P)/mise.toml"; \
-	if ! mise config ls --json | grep -Fq "\"$$project_config\""; then \
-		echo "Mise did not load $$project_config; refusing to install unconfigured tools." >&2; \
-		echo "Run mise doctor and check ignored configs, MISE_* overrides, and the checkout path." >&2; \
-		exit 1; \
-	fi
+	@bash tools/dev/verify-mise.sh "$(MISE_MIN_VERSION)"
 else
 	@bash script/verify-system-toolchain.sh
 endif
@@ -393,58 +375,9 @@ bootstrap: bootstrap-tools ## Bootstrap the local dev environment, including Stu
 ifeq ($(TOOLCHAIN),system)
 dev-shell: bootstrap-python
 endif
-# Use temporary startup files to activate after the user's normal configuration.
-# Zsh's .zshenv adapter preserves custom ZDOTDIR settings for .zshrc and .zlogout.
+# Keep shell startup and activation in the helper so Make only dispatches it.
 dev-shell: ## Sync the Python environment and open the development shell
-	@unset MAKEFLAGS MFLAGS MAKELEVEL; \
-	shell="$${SHELL:-/bin/sh}"; \
-	if [ "$(TOOLCHAIN)" = "mise" ]; then \
-		case "$$shell" in \
-			bash|*/bash|zsh|*/zsh) \
-				init_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/nemo-dev-shell.XXXXXX") || exit $$?; \
-				trap 'rm -rf "$$init_dir"' EXIT; \
-				case "$$shell" in \
-					bash|*/bash) \
-						printf '%s\n' \
-							'if [ -f "$$HOME/.bashrc" ]; then . "$$HOME/.bashrc"; fi' \
-							'if ! typeset -f _mise_hook >/dev/null; then eval "$$(mise activate bash)"; fi' > "$$init_dir/bashrc"; \
-						MISE_SHELL=bash "$$shell" --rcfile "$$init_dir/bashrc" -i; \
-						;; \
-					zsh|*/zsh) \
-						printf '%s\n' \
-							'if [ "$$NHX_DEV_ZDOTDIR_SET" = x ]; then export ZDOTDIR="$$NHX_DEV_ZDOTDIR"; else unset ZDOTDIR; fi' \
-							'if [ -f "$${ZDOTDIR-$$HOME}/.zshenv" ]; then . "$${ZDOTDIR-$$HOME}/.zshenv"; fi' \
-							'NHX_DEV_ZDOTDIR_SET=$${ZDOTDIR+x}; NHX_DEV_ZDOTDIR=$${ZDOTDIR-}' \
-							'export ZDOTDIR="$$NHX_DEV_INIT_DIR"' > "$$init_dir/.zshenv"; \
-						printf '%s\n' \
-							'if [ "$$NHX_DEV_ZDOTDIR_SET" = x ]; then export ZDOTDIR="$$NHX_DEV_ZDOTDIR"; else unset ZDOTDIR; fi' \
-							'unset NHX_DEV_ZDOTDIR_SET NHX_DEV_ZDOTDIR NHX_DEV_INIT_DIR' \
-							'if [ -f "$${ZDOTDIR-$$HOME}/.zshrc" ]; then . "$${ZDOTDIR-$$HOME}/.zshrc"; fi' \
-							'if ! typeset -f _mise_hook >/dev/null; then eval "$$(mise activate zsh)"; fi' > "$$init_dir/.zshrc"; \
-						NHX_DEV_ZDOTDIR_SET="$${ZDOTDIR+x}" NHX_DEV_ZDOTDIR="$${ZDOTDIR-}" \
-							NHX_DEV_INIT_DIR="$$init_dir" ZDOTDIR="$$init_dir" MISE_SHELL=zsh "$$shell" -i; \
-						;; \
-				esac; \
-				exit $$?; \
-				;; \
-		esac; \
-	fi; \
-	case "$$shell" in \
-		fish|*/fish) \
-			init='if not functions -q __mise_env_eval; mise activate fish | source; end'; \
-			if [ "$(TOOLCHAIN)" = "mise" ]; then \
-				exec "$$shell" --interactive --init-command="$$init"; \
-			fi; \
-			exec "$$shell" --interactive --init-command='source .venv/bin/activate.fish'; \
-			;; \
-	esac; \
-	export VIRTUAL_ENV="$(CURDIR)/.venv"; \
-	export PATH="$$VIRTUAL_ENV/bin:$$PATH"; \
-	if [ "$(TOOLCHAIN)" = "mise" ]; then \
-		mise run prepare-dev || exit $$?; \
-		exec mise en; \
-	fi; \
-	exec "$$shell"
+	@bash tools/dev/dev-shell.sh "$(CURDIR)"
 
 .PHONY: install-hooks
 install-hooks: ## Install Git hooks from this checkout after Python bootstrap

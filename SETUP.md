@@ -101,15 +101,10 @@ This section is the **source checkout** path: use it to work on NeMo Helix itsel
 
 The steps below cover prerequisites install, service startup, provider registration, default/fast model selection, and optional sample workspace creation. Prefer them over the manual sections further down whenever the task fits:
 
-Before running `make bootstrap`, install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer, GNU Make, and a C compiler. On macOS, Homebrew GNU Make is available as `gmake`. If you already have the tools listed by `make toolchain-versions`, use `make TOOLCHAIN=system bootstrap`.
-
-Bootstrap checks both the Mise version and that Mise loaded this checkout's
-`mise.toml` before installing tools. If `mise config ls` is empty, a named tool
-install can request `latest` instead of the repository pin. Run `mise doctor`
-and check ignored configs, `MISE_*` overrides, and the checkout path. For an
-outdated Homebrew installation, run `brew update` followed by `brew upgrade mise`,
-then check `mise --version` and `mise config ls` before retrying. Upgrading alone
-does not fix other configuration-discovery problems.
+Install the prerequisites in the
+[developer toolchain guide](CONTRIBUTING.md#developer-toolchain) before bootstrap.
+That guide owns Mise installation, trust, shell activation, worktrees, and
+toolchain troubleshooting, including the `TOOLCHAIN=system` alternative.
 
 === "Interactive"
 
@@ -117,11 +112,6 @@ does not fix other configuration-discovery problems.
 mise trust
 make bootstrap
 ```
-
-Run `mise trust` from the checkout before first use. Trust records live in
-Mise's state directory (`MISE_STATE_DIR` if overridden). A new machine,
-separate clone, or cleared state requires trusting again. Trusting the main
-checkout also covers linked worktrees. Git hooks cannot prompt for trust.
 
 Run the setup wizard inside the development shell:
 
@@ -138,77 +128,14 @@ nemo setup --auto --start-services --install-skills
 
 `make bootstrap` provisions the toolchain and dependencies. On an interactive terminal it opens the development shell, with `nemo` on `PATH` and a `(NeMo Helix)` prompt label in Bash, Zsh, and Fish. Use `exit` to return to your original shell. CI and redirected runs skip opening the shell. To skip it explicitly, use `make BOOTSTRAP_SHELL=0 bootstrap`.
 
-Use these targets for individual steps:
-
-| Target | What it does |
-| --- | --- |
-| `make bootstrap-tools` | Installs the complete toolchain from `mise.lock` |
-| `make install-hooks` | Installs Git hooks after Python bootstrap |
-| `make dev-shell` | Opens Bash, Zsh, or Fish with Mise activation hooks |
-| `make bootstrap-python` | Creates `.venv` and runs `uv sync` (Python deps + workspace packages) |
-| `make bootstrap-studio` | Installs web deps via `pnpm` and builds Studio assets for FastAPI |
-
-`make clean` removes the venv; `make clean-python` is the venv-only variant.
-
 ### Toolchain: uv, Node.js, pnpm
 
-Mise supplies the exact tools declared in `mise.toml` and `mise.lock`. Bootstrap targets install tools explicitly. The project's `activate_aggressive` setting places pinned tools ahead of inherited host PATH entries, including in nested build commands.
+For individual bootstrap targets, shell setup, and dependency maintenance, see
+the [developer toolchain guide](CONTRIBUTING.md#developer-toolchain).
+Run `mise run sync-python` after Python dependency changes; the environment
+also syncs when entering an activated checkout.
 
-For daily work in Bash or Zsh, activate Mise in your current shell:
-
-```bash
-eval "$(mise activate)"
-```
-
-Add this command to `~/.bashrc` or `~/.zshrc` for future interactive
-sessions. If your Bash login profile does not source `~/.bashrc`, also add
-activation there inside an interactive shell check.
-
-For Fish:
-
-```fish
-mise activate | source
-```
-
-The entry hook checks the worktree's Python dependencies, synchronizes them when needed, installs missing Git hooks, and displays a welcome. Entry preparation runs only in interactive shells, so SSH `Match exec` commands do not launch development setup. Run `mise run sync-python` after pulling or switching branches with Python dependency changes. Mise activates the worktree venv and adds a `(NeMo Helix)` prompt label in Bash, Zsh, and Fish. Leaving the checkout restores the previous shell environment. Sync uses `--inexact` to preserve additional locally installed packages.
-
-If you add activation to `~/.config/fish/config.fish`, wrap it in
-`if status is-interactive` / `end` so noninteractive commands avoid shell
-integration overhead.
-
-`make dev-shell` opens your configured `$SHELL` with this same activation for Bash, Zsh, and Fish. It loads your interactive startup configuration without editing it and keeps directory hooks active. Other shells use a prepared subshell with `mise en`. Plain `mise en` loads tool paths and the venv but requires activation to run those hooks.
-
-`.miserc.toml` stops Mise config discovery at the parent of the current checkout, including nested worktrees. Make and Git hooks use `mise exec`. Each checkout has its own uv workspace, lockfile and `.venv`.
-
-From the checkout root, use the pinned tools directly:
-
-```bash
-script/uv run --frozen nemo --help
-mise exec -- pnpm --version
-```
-
-The activation entry hook installs missing Git hooks. Run `make install-hooks`
-to install them explicitly after Python bootstrap. Linked worktrees can share
-a launcher tied to the installing checkout's Python, so use a durable checkout
-and keep its `.venv` available. The Helm, Studio, and toolchain checks call
-Mise directly. See [CONTRIBUTING.md](CONTRIBUTING.md#git-worktrees) for the
-worktree setup and validation details.
-
-The default tool store is `~/.local/share/mise/installs/`. Worktrees can share
-installed tools while selecting different versions. Automatic tool installation
-is disabled. Run `mise install --locked` after changing tool pins, and update
-`mise.lock` with `mise lock`. To retry a failed Python entry sync, run
-`mise run sync-python`. A new worktree may show a missing-venv warning before
-the entry hook creates it.
-
-Activation supplies pinned Node.js and pnpm. Web dependencies are installed
-by `make bootstrap-studio`. After editing web dependency manifests, run
-`pnpm install` from `web/` to update the lockfile and install dependencies.
-Use `pnpm install --frozen-lockfile` when the manifests and lockfile are already
-synchronized, such as in CI or after pulling matching changes. Use `mise deactivate` to disable
-Mise in the current shell, or `exit` to leave a development subshell.
-
-For preinstalled tools, match `make toolchain-versions` and run `make TOOLCHAIN=system bootstrap`. Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because the deployments service defaults to the Docker executor; it is not required for dependency bootstrap, remote/CLI-only use, or configs that omit or reconfigure deployments. See [docs/get-started/local-docker-and-executors.mdx](docs/get-started/local-docker-and-executors.mdx) for when jobs and agents use subprocess instead.
+Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because the deployments service defaults to the Docker executor; it is not required for dependency bootstrap, remote/CLI-only use, or configs that omit or reconfigure deployments. See [docs/get-started/local-docker-and-executors.mdx](docs/get-started/local-docker-and-executors.mdx) for when jobs and agents use subprocess instead.
 
 If `nemo setup` is too high-level for the task (e.g. debugging startup, custom service set, custom plugin install after bootstrap), use the manual sections below.
 

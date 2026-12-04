@@ -20,6 +20,7 @@ def test_system_dev_shell_syncs_before_launch(tmp_path: Path, existing_venv: boo
     make = shutil.which("gmake") or shutil.which("make")
     assert make
     shutil.copy2(REPO_ROOT / "Makefile", tmp_path)
+    shutil.copytree(REPO_ROOT / "tools" / "dev", tmp_path / "tools" / "dev")
     scripts = tmp_path / "script"
     scripts.mkdir()
     for filename in ["uv", "verify-system-toolchain.sh"]:
@@ -91,6 +92,7 @@ def test_bootstrap_checks_mise_version_and_config_before_install(
     make = shutil.which("gmake") or shutil.which("make")
     assert make
     shutil.copy2(REPO_ROOT / "Makefile", tmp_path)
+    shutil.copytree(REPO_ROOT / "tools" / "dev", tmp_path / "tools" / "dev")
     shutil.copy2(REPO_ROOT / "mise.toml", tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -149,6 +151,7 @@ def test_bootstrap_refuses_a_real_ignored_project_config(tmp_path: Path) -> None
         pytest.skip("mise and make are required for bootstrap integration tests")
     project = tmp_path / "checkout with spaces"
     project.mkdir()
+    shutil.copytree(REPO_ROOT / "tools" / "dev", project / "tools" / "dev")
     for filename in ["Makefile", "mise.toml", ".miserc.toml"]:
         shutil.copy2(REPO_ROOT / filename, project)
     env = {key: value for key, value in os.environ.items() if not key.startswith(("MISE_", "__MISE_"))}

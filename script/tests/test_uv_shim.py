@@ -8,7 +8,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -164,8 +163,7 @@ def test_existing_venv_stays_synchronized_with_a_different_python_store(
     pyvenv = project / ".venv" / "pyvenv.cfg"
     original = pyvenv.stat().st_mtime_ns
     check = [str(scripts / "uv"), "sync", "--frozen", "--all-packages", "--inexact", "--offline", "--check"]
-    sync_task = tomllib.loads((REPO_ROOT / "mise.toml").read_text())["tasks"]["sync-python"]["run"]
-    for command in [check, ["bash", "-c", sync_task], check]:
+    for command in [check, ["bash", str(REPO_ROOT / ".mise" / "tasks" / "sync-python")], check]:
         result = run(env, *command, cwd=project)
         assert result.returncode == 0, result.stderr
         assert "Synchronizing" not in result.stdout

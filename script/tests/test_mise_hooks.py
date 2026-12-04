@@ -33,6 +33,40 @@ def mise_test_env(tmp_path: Path) -> dict[str, str]:
     return env
 
 
+def test_file_tasks_sync_before_preparing_the_checkout(tmp_path: Path) -> None:
+    mise = shutil.which("mise")
+    if not mise or not shutil.which("git"):
+        pytest.skip("mise and git are required for task integration tests")
+    project = tmp_path / "checkout with spaces"
+    project.mkdir()
+    shutil.copytree(REPO_ROOT / ".mise" / "tasks", project / ".mise" / "tasks")
+    shutil.copy2(REPO_ROOT / ".miserc.toml", project)
+    (project / "mise.toml").write_text("[settings]\nauto_install = false\n")
+    scripts = project / "script"
+    scripts.mkdir()
+    uv = scripts / "uv"
+    uv.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> task.log\n')
+    uv.chmod(0o755)
+    subprocess.run(["git", "init", "-q", str(project)], check=True, capture_output=True, timeout=10)
+    result = subprocess.run(
+        [mise, "-C", str(project), "run", "prepare-dev"],
+        cwd=tmp_path,
+        env=mise_test_env(tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (project / "task.log").read_text().splitlines() == [
+        "sync --frozen --all-packages --inexact",
+        "run --frozen pre-commit install",
+    ]
+    assert "NeMo Helix" in result.stdout
+    assert "[prepare-dev]" not in result.stderr
+    assert "[sync-python]" not in result.stderr
+
+
 def test_nested_commands_use_pinned_tools_ahead_of_host_path(tmp_path: Path) -> None:
     mise = shutil.which("mise")
     bash = shutil.which("bash")
@@ -79,6 +113,7 @@ def test_entry_prepares_only_interactive_shells(tmp_path: Path, shell: str, inte
 
     project = tmp_path / "checkout with spaces"
     project.mkdir()
+    shutil.copytree(REPO_ROOT / "tools" / "dev", project / "tools" / "dev")
     config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
     hooks = "\n".join(
         f"[[hooks.enter]]\nshell = {json.dumps(hook['shell'])}\nscript = {json.dumps(hook['script'])}\n"
@@ -120,6 +155,7 @@ def test_make_dev_shell_syncs_on_entry_only(tmp_path: Path, shell: str, startup_
 
     project = tmp_path / "checkout with spaces"
     project.mkdir()
+    shutil.copytree(REPO_ROOT / "tools" / "dev", project / "tools" / "dev")
     shutil.copy2(REPO_ROOT / "Makefile", project)
     shutil.copy2(REPO_ROOT / ".miserc.toml", project)
     config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
@@ -225,6 +261,7 @@ def test_first_entry_and_exit_with_venv_created_by_prepare(tmp_path: Path, entry
         pytest.skip(f"mise and {shell} are required for shell integration tests")
     project = tmp_path / "fresh worktree"
     project.mkdir()
+    shutil.copytree(REPO_ROOT / "tools" / "dev", project / "tools" / "dev")
     config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
     hooks = "\n".join(
         f"[[hooks.{event}]]\nshell = {json.dumps(hook['shell'])}\nscript = {json.dumps(hook['script'])}\n"

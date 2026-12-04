@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+#MISE description="Prepare the worktree and welcome the developer"
+#MISE quiet=true
+#MISE depends=["sync-python"]
+
+set -euo pipefail
+for hook in pre-commit pre-push commit-msg; do
+  hook_path="$(git rev-parse --git-path "hooks/$hook")"
+  if [ ! -x "$hook_path" ]; then
+    script/uv run --frozen pre-commit install
+    break
+  fi
+done
+if [ -t 2 ] && command -v gum >/dev/null 2>&1 &&
+  gum style --foreground '#76B900' --border rounded --padding '0 2' 'NeMo Helix'; then
+  :
+else
+  printf '\nNeMo Helix\n'
+fi
+printf '\n  nemo --help      Explore the CLI\n  make test-unit  Run Python unit tests\n  exit            Leave the development shell\n\n'

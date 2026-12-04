@@ -76,75 +76,14 @@ make bootstrap
 
 The `make bootstrap` target creates the Python environment, syncs Python dependencies, builds Studio assets, and opens a development shell in an interactive terminal. Run `make dev-shell` to reopen it. Use `make BOOTSTRAP_SHELL=0 bootstrap` for setup only or `script/uv run --frozen nemo` to run the CLI from an unactivated shell.
 
-Trust is local to your Mise state directory. A new machine, separate clone,
-or cleared state requires running `mise trust` again. Trusting the main checkout
-also covers linked worktrees. Git hooks run noninteractively and cannot prompt
-for this approval.
+For shell activation, worktree isolation, tool updates, trust, and troubleshooting,
+see the [developer toolchain guide](https://github.com/NVIDIA-NeMo/nemo-helix/blob/main/CONTRIBUTING.md#developer-toolchain).
+Run `mise run sync-python` after changing Python dependencies or pulling matching
+manifest and lockfile updates. Entering an activated checkout also syncs its environment.
 
-### Daily development
-
-In Bash or Zsh, enable Mise in your current shell:
-
-```bash
-eval "$(mise activate)"
-```
-
-Add this command to `~/.bashrc` or `~/.zshrc` for future interactive
-sessions. If your Bash login profile does not source `~/.bashrc`, also add
-activation there inside an interactive shell check.
-
-Fish uses a pipe to `source`:
-
-```fish
-mise activate | source
-```
-
-For future Fish sessions, add that line to `~/.config/fish/config.fish`
-inside `if status is-interactive` / `end`.
-Entering a checkout checks and syncs the Python dependencies from its
-`uv.lock`, creates its `.venv` when needed, and installs missing Git hooks.
-After changing Python dependency manifests or `uv.lock`, run
-`mise run sync-python`. Bash, Zsh, and Fish show `(NeMo Helix)` while the project environment
-is active. Sync preserves extra locally installed packages with `--inexact`.
-
-Activation also supplies the pinned Node.js and pnpm. After editing web
-dependency manifests, run `pnpm install` from `web/` to update the lockfile
-and install dependencies. Use `pnpm install --frozen-lockfile` when the manifests
-and lockfile are already synchronized, such as in CI or after pulling matching changes. Run
-`make bootstrap-studio` from the checkout root to rebuild Studio assets.
-
-Use `mise deactivate` to disable activation in the current shell. Leaving
-the checkout restores the previous environment; `exit` leaves a shell
-opened by `make dev-shell`. That target activates Mise in Bash, Zsh, and Fish
-after loading your interactive startup configuration without modifying it.
-Plain `mise en` provides a subshell with the
-tools and venv, while activation enables the directory hooks.
-
-### Worktrees and tool updates
-
-Each worktree uses its own `uv.lock` and `.venv`. The `.miserc.toml`
-ceiling keeps a nested worktree from inheriting the enclosing checkout's
-Mise config. Use a branch containing the Mise configuration files.
-Installed tools are shared in `~/.local/share/mise/installs/` by default;
-each worktree selects its own versions.
-
-After updating tool pins, run `mise lock` and `mise install --locked`.
-Automatic tool installation is disabled. Update Python requirements and their
-lockfile with the pinned uv, then run `mise run sync-python` to synchronize the environment.
-Also run `mise run sync-python` after pulling or switching branches with Python dependency changes.
-A new worktree may show a missing-venv warning before its entry hook creates it.
-
-Git hooks can share a launcher between linked worktrees. Keep the Python
-environment that installed the launcher available in a durable checkout.
-Use `make install-hooks` there to reinstall it explicitly.
-
-### Preinstalled tools
-
-With the system toolchain versions printed by `make toolchain-versions` and
-a C compiler, run `make TOOLCHAIN=system bootstrap`. The Helm, Studio, and
-toolchain Git checks still invoke Mise and require their pinned tools.
-
-If Studio asset bootstrap fails, the API can still run but Studio is unavailable until the web bundle is built. Ensure Mise is installed, or provide the required system Node.js and pnpm versions with `TOOLCHAIN=system`, then rerun `make bootstrap-studio` from the repository root.
+For preinstalled tools, run `make TOOLCHAIN=system bootstrap` with the versions
+printed by `make toolchain-versions`. If optional Studio bootstrap fails, the API
+can still run; rebuild the assets with `make bootstrap-studio` when ready.
 
 Verify the installation:
 

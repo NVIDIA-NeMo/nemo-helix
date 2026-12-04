@@ -27,142 +27,41 @@ activate_aggressive = true
 lockfile_platforms = ["macos-arm64", "linux-x64", "linux-arm64"]
 python.uv_venv_auto = "source"
 
-[tasks.sync-python]
-description = "Synchronize this worktree's Python environment when needed"
-quiet = true
-run = '''
-if [ ! -x .venv/bin/python ] || ! script/uv sync --frozen --all-packages --inexact --check --quiet 2>/dev/null; then
-  echo "Synchronizing the Python environment with uv.lock..."
-  script/uv sync --frozen --all-packages --inexact
-fi
-'''
-
-[tasks.prepare-dev]
-description = "Prepare the worktree and welcome the developer"
-depends = ["sync-python"]
-quiet = true
-run = '''
-for hook in pre-commit pre-push commit-msg; do
-  hook_path="$(git rev-parse --git-path "hooks/$hook")"
-  if [ ! -x "$hook_path" ]; then
-    script/uv run --frozen pre-commit install
-    break
-  fi
-done
-if [ -t 2 ] && command -v gum >/dev/null 2>&1 &&
-  gum style --foreground '#76B900' --border rounded --padding '0 2' 'NeMo Helix'; then
-  :
-else
-  printf '\nNeMo Helix\n'
-fi
-printf '\n  nemo --help      Explore the CLI\n  make test-unit  Run Python unit tests\n  exit            Leave the development shell\n\n'
-'''
+# Source these hooks in the interactive shell. A task or child process would
+# lose PATH, VIRTUAL_ENV, prompt changes and hook-env's exit restoration state.
 
 [[hooks.enter]]
 shell = "fish"
-script = '''
-# Homebrew also activates Mise in noninteractive Fish (including SSH Match exec).
-if status is-interactive
-  if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev
-    # Track the new venv so leaving the checkout also restores the environment.
-    MISE_NO_HOOKS=1 mise hook-env --force --shell fish | source
-  end
-end
-'''
+script = 'source "$MISE_PROJECT_ROOT/tools/dev/mise-hook.fish" enter fish'
 
 [[hooks.enter]]
 shell = "bash"
-script = '''
-case $- in
-  *i*)
-    if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev; then
-      eval "$(MISE_NO_HOOKS=1 mise hook-env --force --shell bash)"
-      case ${PS1:-} in
-        '(NeMo Helix) '*) ;;
-        *) PS1="(NeMo Helix) ${PS1-}" ;;
-      esac
-    fi
-    ;;
-esac
-'''
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" enter bash'
 
 [[hooks.enter]]
 shell = "zsh"
-script = '''
-case $- in
-  *i*)
-    if MISE_NO_HOOKS=1 mise -C "$MISE_PROJECT_ROOT" run prepare-dev; then
-      eval "$(MISE_NO_HOOKS=1 mise hook-env --force --shell zsh)"
-      if [[ ${PS1:-} != '(NeMo Helix) '* ]]; then
-        PS1="(NeMo Helix) ${PS1-}"
-      fi
-    fi
-    ;;
-esac
-'''
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" enter zsh'
 
 [[hooks.cd]]
 shell = "bash"
-script = '''
-case $- in
-  *i*)
-    if [ -n "${VIRTUAL_ENV:-}" ]; then
-      case ${PS1:-} in
-        '(NeMo Helix) '*) ;;
-        *) PS1="(NeMo Helix) ${PS1-}" ;;
-      esac
-    fi
-    ;;
-esac
-'''
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" cd bash'
 
 [[hooks.cd]]
 shell = "zsh"
-script = '''
-if [[ -o interactive && -n ${VIRTUAL_ENV:-} && ${PS1:-} != '(NeMo Helix) '* ]]; then
-  PS1="(NeMo Helix) ${PS1-}"
-fi
-'''
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" cd zsh'
 
 [[hooks.cd]]
 shell = "fish"
-script = '''
-# Prompt frameworks can replace fish_prompt after early startup activation.
-if status is-interactive; and not functions -q __nemo_helix_update_prompt
-  function __nemo_helix_update_prompt --on-event fish_prompt
-    if not functions -q __nemo_helix_fish_prompt
-      functions -c fish_prompt __nemo_helix_fish_prompt
-      function fish_prompt
-        set -l prompt (__nemo_helix_fish_prompt)
-        if set -q VIRTUAL_ENV
-          printf '(NeMo Helix) '
-        end
-        string join -- \n $prompt
-      end
-    end
-  end
-end
-'''
+script = 'source "$MISE_PROJECT_ROOT/tools/dev/mise-hook.fish" cd fish'
 
 [[hooks.leave]]
 shell = "bash"
-script = '''
-PS1=${PS1#"(NeMo Helix) "}
-'''
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" leave bash'
 
 [[hooks.leave]]
 shell = "zsh"
-script = '''
-PS1=${PS1#"(NeMo Helix) "}
-'''
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" leave zsh'
 
 [[hooks.leave]]
 shell = "fish"
-script = '''
-functions -e __nemo_helix_update_prompt
-if functions -q __nemo_helix_fish_prompt
-  functions -e fish_prompt
-  functions -c __nemo_helix_fish_prompt fish_prompt
-  functions -e __nemo_helix_fish_prompt
-end
-'''
+script = 'source "$MISE_PROJECT_ROOT/tools/dev/mise-hook.fish" leave fish'

@@ -18,15 +18,12 @@ git clone <repo-url> nemo-helix
 cd nemo-helix
 ```
 
-#### Repository bootstrapping
-
-Install the local prerequisites first, then run the bootstrap targets from the repository root.
-
-#### Full Developer Environment with Mise
+#### Developer toolchain
 
 For a complete contributor environment, including Python tooling and TypeScript
-dependencies, install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer and
-run bootstrap from the repository root:
+dependencies, install [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer,
+GNU Make, and a C compiler (Xcode Command Line Tools on macOS or
+`build-essential` on Debian/Ubuntu). Run bootstrap from the repository root:
 
 ```bash
 # macOS with Homebrew
@@ -45,6 +42,22 @@ Run `mise trust` from the checkout before first use. Trust is local to your
 Mise state directory; a new machine, separate clone, or reset state needs a
 new grant. Trusting the main checkout also covers its linked worktrees.
 Git hooks run noninteractively and require that trust to exist already.
+
+Mise supplies the exact versions in `mise.toml` and `mise.lock`. The
+`activate_aggressive` setting keeps pinned tools ahead of inherited host PATH
+entries, including in nested commands. Tool installation is explicit.
+
+| Target | What it does |
+| --- | --- |
+| `make bootstrap-tools` | Installs the complete locked toolchain |
+| `make bootstrap-python` | Creates or refreshes the worktree's Python environment |
+| `make bootstrap-studio` | Installs web dependencies and builds Studio assets |
+| `make install-hooks` | Installs Git hooks after Python bootstrap |
+| `make dev-shell` | Prepares and opens your configured shell |
+
+`make clean-python` removes the venv. `make clean` also removes local platform data.
+
+##### Daily use
 
 For daily work in Bash or Zsh, enable Mise in your current shell:
 
@@ -69,7 +82,9 @@ end
 The entry hook runs in interactive shells. It syncs the worktree's Python environment when needed
 and installs missing Git hooks. Run `mise run sync-python` after pulling or
 switching branches with Python dependency changes. Bash, Zsh, and Fish prompts show
-`(NeMo Helix)` while the environment is active. Hooks run at shell prompts.
+`(NeMo Helix)` while the environment is active. Leaving the checkout restores
+the previous environment. Hooks run at shell prompts; dependency-file changes
+do not trigger a sync.
 
 Use `make dev-shell` to open an activated Bash, Zsh, or Fish child shell,
 with ongoing directory hooks. It loads your normal
@@ -84,11 +99,13 @@ Some Homebrew installations also activate Mise in noninteractive Fish shells.
 The entry hook skips development setup in those shells, including shells
 started by SSH `Match exec` rules during Git pushes.
 
-#### Python Environment Setup
+##### Python dependencies
 
 This project uses [uv](https://github.com/astral-sh/uv) for dependency management of the Python environment.
 
-Additionally, it leverages [ruff](https://github.com/astral-sh/ruff) for linting and [ty](https://github.com/astral-sh/ty) for static typechecking, both of which are enforced by CI. For details on configuration, see the [`pyproject.toml`](./pyproject.toml).
+It uses [ruff](https://github.com/astral-sh/ruff) for linting and
+[ty](https://github.com/astral-sh/ty) for static typechecking, both enforced by CI.
+For configuration details, see [`pyproject.toml`](./pyproject.toml).
 
 Bootstrap supplies the pinned uv. To install only that tool, run:
 
@@ -99,36 +116,27 @@ mise install --locked uv
 > **NeMo Helix requires the uv version reported by `make toolchain-versions`.**
 > Mise and CI use that exact version; `pyproject.toml` intentionally remains a range.
 
-#### Studio Environment Setup
+##### Studio dependencies
 
 If you plan to work on Studio or modify files in `web/`, you'll need Node.js and pnpm installed.
 
 For complete Studio setup instructions, see the [Getting Started section in the Studio README](web/README.md#getting-started).
 
-##### Prerequisites
+Run `make bootstrap-studio` to install the pinned Node.js and pnpm. After editing
+web dependency manifests, run `pnpm install` from `web/` to update the lockfile
+and install dependencies. Use `pnpm install --frozen-lockfile` when the manifests
+and lockfile are already synchronized, such as after pulling matching changes.
 
-Run `make bootstrap-studio` to install the pinned Node.js and pnpm.
+##### Git worktrees
 
-#### Initialize the Repository
-
-After installing the prerequisites above, initialize the local repository environment:
-
-```bash
-make bootstrap
-```
-
-If you only need Python dependencies, use `make bootstrap-python`.
-
-#### Git worktrees
-
-Keep `mise.toml`, `mise.lock`, and `.miserc.toml` in each pilot branch.
+Keep `mise.toml`, `mise.lock`, and `.miserc.toml` in each branch.
 The declared ceiling prevents a nested worktree from loading the enclosing
 checkout's Mise configuration. Each checkout uses its own `uv.lock` and
-`.venv`. Installed tool versions and download caches can be shared, so
-worktrees can select different tool versions without reinstalling matching
-versions.
+`.venv`. The default tool store is `~/.local/share/mise/installs/`. Installed
+tool versions and download caches can be shared, so worktrees can select
+different tool versions without reinstalling matching versions.
 
-After creating a worktree from the converted branch, run `mise install --locked`
+After creating a worktree from a branch with Mise configuration, run `mise install --locked`
 there if it needs tools you have not installed. In an activated Bash, Zsh, or Fish shell,
 entering the worktree creates and syncs its Python environment. Use
 `make bootstrap-studio` in that worktree when you need Studio assets.
@@ -147,7 +155,7 @@ A fresh worktree can display Mise's missing-venv warning before the entry hook
 creates it. Dependency sync failures are reported by the hook. Once corrected,
 run `mise run sync-python` to retry.
 
-#### System Toolchain Alternative
+##### System toolchain alternative
 
 Mise is recommended, but contributors may use an existing toolchain. Install the
 versions printed by `make toolchain-versions` and a C compiler, then run:
@@ -156,8 +164,33 @@ versions printed by `make toolchain-versions` and a C compiler, then run:
 make TOOLCHAIN=system bootstrap
 ```
 
-Docker is not needed for dependency bootstrap, but it is required by `nemo setup`
-and local services.
+`make TOOLCHAIN=system dev-shell` also refreshes Python dependencies before
+launching the shell, even when `.venv` already exists. These Make paths use
+tools from `PATH` without invoking Mise. The Helm, Studio, and toolchain Git
+checks still require Mise and their pinned tools.
+
+##### Troubleshooting Mise
+
+Bootstrap checks both the minimum Mise version and that Mise loaded this
+checkout's `mise.toml` before installing tools. If `mise config ls` is empty,
+a named tool install can request `latest` instead of the repository pin.
+Run `mise doctor` and check ignored configs, `MISE_*` overrides, and the
+checkout path. For an outdated Homebrew installation, run `brew update`, then
+`brew upgrade mise`. Check `mise --version` and `mise config ls` before retrying;
+upgrading alone does not fix configuration-discovery problems.
+
+##### Maintaining toolchain automation
+
+Runnable development tasks live in `.mise/tasks/`; `prepare-dev` depends on
+`sync-python`. Make delegates shell launch and Mise verification to `tools/dev/`.
+The small hooks in `mise.toml` source `tools/dev/mise-hook.sh` or
+`tools/dev/mise-hook.fish`. Keep these hooks sourced in the interactive shell:
+running them as tasks or child processes would lose environment, prompt, and
+exit-restoration changes.
+
+Docker is not needed for dependency bootstrap. The default local executor
+requires it for service startup; see
+[Local Docker and Executors](docs/get-started/local-docker-and-executors.mdx).
 
 ##### Building the Studio UI for Local Development
 
