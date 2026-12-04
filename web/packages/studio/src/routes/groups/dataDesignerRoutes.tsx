@@ -5,31 +5,31 @@ import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { getDataDesignerJobListRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const DataDesignerJobListRoute = lazy(() =>
+const DataDesignerJobListRoute = lazyRoute(() =>
   import('@studio/routes/DataDesignerJobListRoute').then((m) => ({
     default: m.DataDesignerJobListRoute,
   }))
 );
-const DataDesignerJobDetailsRoute = lazy(() =>
+const DataDesignerJobDetailsRoute = lazyRoute(() =>
   import('@studio/routes/DataDesignerJobDetailsRoute').then((m) => ({
     default: m.DataDesignerJobDetailsRoute,
   }))
 );
-const NewDataDesignerJobRoute = lazy(() =>
+const NewDataDesignerJobRoute = lazyRoute(() =>
   import('@studio/routes/NewDataDesignerJobRoute').then((m) => ({
     default: m.NewDataDesignerJobRoute,
   }))
 );
-const DataDesignerJobBuildRoute = lazy(() =>
+const DataDesignerJobBuildRoute = lazyRoute(() =>
   import('@studio/routes/DataDesignerJobBuildRoute').then((m) => ({
     default: m.DataDesignerJobBuildRoute,
   }))
 );
-const LegacyNewDataDesignerJobRoute = lazy(() =>
+const LegacyNewDataDesignerJobRoute = lazyRoute(() =>
   import('@studio/routes/LegacyNewDataDesignerJobRoute').then((m) => ({
     default: m.LegacyNewDataDesignerJobRoute,
   }))

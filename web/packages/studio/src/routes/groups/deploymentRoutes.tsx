@@ -5,17 +5,17 @@ import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { getWorkspaceDeploymentsRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const DeploymentsListRoute = lazy(() =>
+const DeploymentsListRoute = lazyRoute(() =>
   import('@studio/routes/DeploymentsListRoute').then((module) => ({
     default: module.DeploymentsListRoute,
   }))
 );
 
-const NewDeploymentRoute = lazy(() =>
+const NewDeploymentRoute = lazyRoute(() =>
   import('@studio/routes/NewDeploymentRoute').then((module) => ({
     default: module.NewDeploymentRoute,
   }))

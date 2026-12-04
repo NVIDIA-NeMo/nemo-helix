@@ -5,16 +5,16 @@ import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { getWorkspaceJobsRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const JobsRoute = lazy(() =>
+const JobsRoute = lazyRoute(() =>
   import('@studio/routes/JobsRoute').then((module) => ({
     default: module.JobsRoute,
   }))
 );
-const JobDetailRoute = lazy(() =>
+const JobDetailRoute = lazyRoute(() =>
   import('@studio/routes/JobDetailRoute').then((module) => ({
     default: module.JobDetailRoute,
   }))
