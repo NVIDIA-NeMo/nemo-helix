@@ -37,6 +37,7 @@ import {
 } from '@nvidia/foundations-react-core';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
 import {
+  type AgentDirectory,
   AgentConfigNotFoundError,
   useCreateAgentFromRepository,
 } from '@studio/api/agents/useCreateAgentFromRepository';
@@ -49,7 +50,6 @@ import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
 import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { agentIntegrationPrompt } from '@studio/routes/agents/AgentDetailRoute/overview/codingAgentPrompts';
 import {
-  AGENT_CONFIG_FILENAME,
   isNewAgentTab,
   UPLOAD_AGENT_FORM_DEFAULTS,
   uploadAgentFormSchema,
@@ -101,12 +101,10 @@ import {
 } from 'react';
 import { Controller, type SubmitHandler, useForm, useWatch } from 'react-hook-form';
 
-// Select values cannot be empty, so the repository root needs a stand-in.
-const ROOT_AGENT_PATH = '.';
-
 interface DiscoveredAgents {
   repository: string;
-  paths: readonly string[];
+  /** Paths are relative to the repository root. */
+  directories: readonly AgentDirectory[];
 }
 
 export const NewAgentModal: FC<NewAgentModalProps> = ({
@@ -144,7 +142,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const [uploadNeedsModel, setUploadNeedsModel] = useState(false);
   // Kept so the models it names can be checked before it is registered.
   const [uploadConfig, setUploadConfig] = useState<RegisterAgentRequestConfig | null>(null);
-  // GitHub's agent.yaml is only read during registration, so the need surfaces as that attempt's error.
+  // A repository's agent config is only read during registration, so the need surfaces as that attempt's error.
   const [modelRequiredForRepo, setModelRequiredForRepo] = useState<string | null>(null);
   // Set on submit, so an agent created from traces, which has no config to run, is never deployed.
   const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
@@ -232,7 +230,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }, [watchedRepoUrl]);
   const repoSource = parsedRepo.source;
   const repoKey = repoSource ? formatGitHubSource(repoSource) : null;
-  // With a platform default to preselect, the picker shows up front: agent.yaml is only read on submit.
+  // With a platform default to preselect, the picker shows up front: the agent config is only read on submit.
   const needsModel = onGitHubTab
     ? repoKey !== null && (Boolean(DEFAULT_MODEL) || modelRequiredForRepo === repoKey)
     : uploadNeedsModel;
@@ -242,11 +240,13 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const repositoryWithoutPath = repoSource
     ? formatGitHubSource({ ...repoSource, path: '' })
     : undefined;
-  const agentPaths =
+  const agentDirectories =
     discoveredAgents && discoveredAgents.repository === repositoryWithoutPath
-      ? discoveredAgents.paths
+      ? discoveredAgents.directories
       : [];
-  const currentPath = repoSource?.path ?? '';
+  const chosenDirectory = agentDirectories.find(
+    (directory) => directory.path === (repoSource?.path ?? '')
+  );
 
   // Derived, not stored: an armed replace targets one fileset, so editing the name
   // disarms it in the same render rather than one render later.
@@ -341,7 +341,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     if (!repoSource) {
       return;
     }
-    const chosen = { ...repoSource, path: value === ROOT_AGENT_PATH ? '' : value };
+    const chosen = { ...repoSource, path: value };
     const name = watchedName?.trim();
     if (!name || name === agentNameFromSource(repoSource)) {
       setValue('name', agentNameFromSource(chosen), { shouldValidate: true });
@@ -410,6 +410,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           name,
           storage: githubStorageConfig(repoSource, formData.secretKey?.trim() || undefined),
           sourceLabel: formatGitHubSource(repoSource),
+          configPath: chosenDirectory?.configFile,
           defaultModel,
           replaceOrphanedFileset: replaceOrphan,
         });
@@ -433,7 +434,10 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         const root = repoSource.path;
         setDiscoveredAgents({
           repository: formatGitHubSource({ ...repoSource, path: '' }),
-          paths: error.directories.map((directory) => (root ? `${root}/${directory}` : directory)),
+          directories: error.directories.map((directory) => ({
+            ...directory,
+            path: root ? `${root}/${directory.path}` : directory.path,
+          })),
         });
       }
     }
@@ -480,7 +484,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     open && (onUploadTab || onGitHubTab) && needsModel
       ? watchedDefaultModel || undefined
       : undefined;
-  // A GitHub agent.yaml is only read on submit, so only an upload's own models can be checked here.
+  // A repository's agent config is only read on submit, so only an upload's own models can be checked here.
   const configToCheck = useMemo((): AgentConfig | undefined => {
     if (!open || !onUploadTab || !uploadConfig) return undefined;
     if (!uploadNeedsModel) return uploadConfig as AgentConfig;
@@ -503,7 +507,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           slotLabel="Model"
           slotHelp={
             DEFAULT_MODEL
-              ? `Used wherever ${AGENT_CONFIG_FILENAME} sets a model to ${DEFAULT_MODEL_PLACEHOLDER}. Starts as the platform's default model.`
+              ? `Used wherever the agent config sets a model to ${DEFAULT_MODEL_PLACEHOLDER}. Starts as the platform's default model.`
               : 'No default model is selected. Choose the model this agent will use.'
           }
         >
@@ -669,18 +673,15 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                   slotError: errors.secretKey?.message,
                 }}
               />
-              {agentPaths.length > 0 ? (
+              {agentDirectories.length > 0 ? (
                 <FormField slotLabel="Agent directory">
                   <Select
                     aria-label="Agent directory"
-                    value={agentPaths.includes(currentPath) ? currentPath || ROOT_AGENT_PATH : ''}
+                    value={chosenDirectory?.path ?? ''}
                     onValueChange={chooseAgentPath}
                     disabled={isPending}
                     placeholder="Select an agent directory"
-                    items={agentPaths.map((path) => ({
-                      value: path || ROOT_AGENT_PATH,
-                      children: path || 'Repository root',
-                    }))}
+                    items={agentDirectories.map(({ path }) => ({ value: path, children: path }))}
                   />
                 </FormField>
               ) : null}

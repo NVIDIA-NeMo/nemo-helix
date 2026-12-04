@@ -25,18 +25,6 @@ import YAML from 'yaml';
  */
 export const agentSpecFilesetName = (agentName: string): string => `${agentName}-ethos`;
 
-const AGENT_CONFIG_SUFFIX = `/${AGENT_CONFIG_FILENAME}`;
-
-/** The directory holding the agent.yaml at *path* (`''` for the root), or undefined if it is another file. */
-export const agentDirectoryOf = (path: string): string | undefined => {
-  if (path === AGENT_CONFIG_FILENAME) {
-    return '';
-  }
-  return path.endsWith(AGENT_CONFIG_SUFFIX)
-    ? path.slice(0, -AGENT_CONFIG_SUFFIX.length)
-    : undefined;
-};
-
 export const tooManyPickedFiles = (pickedCount: number): string | undefined =>
   pickedCount > MAX_PICKED_FILES
     ? `That selection holds ${pickedCount.toLocaleString()} files, far more than an agent should. Select the agent's own files, or the directory holding them.`
@@ -216,66 +204,109 @@ export const parseAgentConfig = (
 
 const isTopLevelYaml = (path: string): boolean => !path.includes('/') && /\.ya?ml$/i.test(path);
 
-const listPaths = (entries: UploadAgentEntry[]): string =>
-  entries.map((entry) => entry.path).join(', ');
+/** The files that could hold the agent config, each read to decide by {@link findAgentConfig}. */
+export const agentConfigCandidates = (paths: readonly string[]): string[] => {
+  if (paths.includes(AGENT_CONFIG_FILENAME)) {
+    return [AGENT_CONFIG_FILENAME];
+  }
+  return paths.filter(isTopLevelYaml);
+};
 
-export type AgentConfigResolution =
-  | { ok: true; path: string; config: RegisterAgentRequestConfig }
-  | { ok: false; error: string };
+export type AgentConfigMatch =
+  | { kind: 'found'; path: string; config: RegisterAgentRequestConfig }
+  | { kind: 'none' }
+  | { kind: 'invalid'; problem: string }
+  | { kind: 'not-config'; candidates: string[] }
+  | { kind: 'ambiguous'; paths: string[] };
 
 type ParsedCandidate =
-  | { entry: UploadAgentEntry; config: RegisterAgentRequestConfig }
-  | { entry: UploadAgentEntry; problem: string };
+  | { path: string; config: RegisterAgentRequestConfig }
+  | { path: string; problem: string };
 
 /**
- * Find the selection's agent config. Its filename does not matter: registration sends the parsed
- * config, and deployments write their own `agent.yaml` from it, so the file uploads under its own name.
+ * Find the agent config among *paths*, relative to the directory being registered. Its filename
+ * does not matter: registration sends the parsed config, and deployments write their own
+ * `agent.yaml` from it.
  *
  * An `agent.yaml` is always the config. Otherwise any top-level YAML file can be: a lone one is
  * taken as is (so its parse error is the one shown), and among several, the one setting the
  * Fabric `config_format` wins.
  */
-export const resolveAgentConfig = async (
-  entries: UploadAgentEntry[]
-): Promise<AgentConfigResolution> => {
-  const named = entries.find((entry) => entry.path === AGENT_CONFIG_FILENAME);
-  const candidates = named ? [named] : entries.filter((entry) => isTopLevelYaml(entry.path));
-
+export const findAgentConfig = async (
+  paths: readonly string[],
+  readText: (path: string) => Promise<string>
+): Promise<AgentConfigMatch> => {
+  const candidates = agentConfigCandidates(paths);
   if (candidates.length === 0) {
-    return {
-      ok: false,
-      error: `That selection has no agent config. Select a YAML file that sets config_format: ${FABRIC_CONFIG_FORMAT}, or a folder holding one at its top level.`,
-    };
+    return { kind: 'none' };
   }
 
   const parsed = await Promise.all(
-    candidates.map(async (entry): Promise<ParsedCandidate> => {
+    candidates.map(async (path): Promise<ParsedCandidate> => {
       try {
-        return { entry, config: parseAgentConfig(await entry.file.text(), entry.path) };
+        return { path, config: parseAgentConfig(await readText(path), path) };
       } catch (error) {
-        return { entry, problem: (error as Error).message || `Could not read ${entry.path}.` };
+        return { path, problem: (error as Error).message || `Could not read ${path}.` };
       }
     })
   );
 
-  const configs = parsed.flatMap((result) => ('config' in result ? [result] : []));
   const [only] = parsed;
   if (parsed.length === 1 && only && 'problem' in only) {
-    return { ok: false, error: only.problem };
+    return { kind: 'invalid', problem: only.problem };
   }
 
+  const configs = parsed.flatMap((result) => ('config' in result ? [result] : []));
   const [found] = configs;
-  if (configs.length > 1 || !found) {
-    return {
-      ok: false,
-      error:
-        configs.length > 1
-          ? `That selection holds more than one agent config (${listPaths(configs.map((result) => result.entry))}). Select the files for a single agent.`
-          : `None of the top-level YAML files (${listPaths(candidates)}) is an agent config. An agent config sets config_format: ${FABRIC_CONFIG_FORMAT}.`,
-    };
+  if (configs.length > 1) {
+    return { kind: 'ambiguous', paths: configs.map((result) => result.path) };
   }
+  if (!found) {
+    return { kind: 'not-config', candidates };
+  }
+  return { kind: 'found', path: found.path, config: found.config };
+};
 
-  return { ok: true, path: found.entry.path, config: found.config };
+export type AgentConfigResolution =
+  | { ok: true; path: string; config: RegisterAgentRequestConfig }
+  | { ok: false; error: string };
+
+/** The selection's config uploads under its own name; see {@link findAgentConfig} for the rule. */
+export const resolveAgentConfig = async (
+  entries: UploadAgentEntry[]
+): Promise<AgentConfigResolution> => {
+  const match = await findAgentConfig(
+    entries.map((entry) => entry.path),
+    async (path) => {
+      const entry = entries.find((candidate) => candidate.path === path);
+      if (!entry) {
+        throw new Error(`Could not read ${path}.`);
+      }
+      return entry.file.text();
+    }
+  );
+
+  switch (match.kind) {
+    case 'found':
+      return { ok: true, path: match.path, config: match.config };
+    case 'none':
+      return {
+        ok: false,
+        error: `That selection has no agent config. Select a YAML file that sets config_format: ${FABRIC_CONFIG_FORMAT}, or a folder holding one at its top level.`,
+      };
+    case 'invalid':
+      return { ok: false, error: match.problem };
+    case 'ambiguous':
+      return {
+        ok: false,
+        error: `That selection holds more than one agent config (${match.paths.join(', ')}). Select the files for a single agent.`,
+      };
+    case 'not-config':
+      return {
+        ok: false,
+        error: `None of the top-level YAML files (${match.candidates.join(', ')}) is an agent config. An agent config sets config_format: ${FABRIC_CONFIG_FORMAT}.`,
+      };
+  }
 };
 
 export const agentNameFromConfig = (config: Record<string, unknown>): string | undefined =>
