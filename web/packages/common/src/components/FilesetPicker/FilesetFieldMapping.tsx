@@ -7,7 +7,7 @@ import {
   isPartialColumn,
   type SampleRow,
 } from '@nemo/common/src/components/FilesetPicker/fieldMapping';
-import { FormField, Select, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
+import { Badge, FormField, Select, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
 import { type FC, type ReactNode, useState } from 'react';
 
 export interface FilesetFieldMappingProps {
@@ -54,7 +54,7 @@ const KeyPath: FC<{ path: string }> = ({ path }) => {
   return (
     // One name for assistive tech, so the split styling does not read as separate words.
     <span aria-label={path}>
-      {keys.length > 0 ? <span className="text-subtle">{`${keys.join('.')}.`}</span> : null}
+      {keys.length > 0 ? <span className="text-placeholder">{`${keys.join('.')}.`}</span> : null}
       {last}
     </span>
   );
@@ -116,14 +116,15 @@ const MappingField: FC<FieldProps> = ({
   return (
     <FormField
       slotLabel={
-        <>
+        <Badge kind="solid" color="gray">
           <span className="sr-only">Source column for </span>
           {requiredColumn}
-        </>
+        </Badge>
       }
+      labelPosition="left"
       slotHelp={
         sourceColumn && rows && isPartialColumn(rows, sourceColumn)
-          ? "Some sampled rows don't have this column. Choose a column that every row has."
+          ? 'This column is missing from some sampled rows. Choose a column present in every row.'
           : undefined
       }
     >
@@ -167,7 +168,7 @@ export const FilesetFieldMapping: FC<FilesetFieldMappingProps> = ({
   return (
     <Stack gap="density-md">
       <Stack gap="density-xxs">
-        <Text kind="label/bold/md">{title}</Text>
+        <Text kind="label/semibold/md">{title}</Text>
         <Text kind="body/regular/sm" className="text-secondary">
           {helpText}
         </Text>
