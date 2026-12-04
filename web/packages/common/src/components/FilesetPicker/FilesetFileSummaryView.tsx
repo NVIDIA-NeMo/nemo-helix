@@ -76,6 +76,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   const [openUpload, setOpenUpload] = useState<UploadSelection | null>(null);
   const [uploading, setUploading] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const [uploadedPaths, setUploadedPaths] = useState<ReadonlySet<string>>(new Set());
   let previewPath: string | null = null;
   if (preview?.workspace === workspace && preview.filesetName === filesetName) {
     previewPath = preview.path;
@@ -110,7 +111,13 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   }
 
   const filesBySection = assignFiles(listing.data.data);
+  const filesetKey = `${workspace}/${filesetName}/`;
   const existingPaths = new Set(listing.data.data.map((file) => file.path));
+  for (const uploadedPath of uploadedPaths) {
+    if (uploadedPath.startsWith(filesetKey)) {
+      existingPaths.add(uploadedPath.slice(filesetKey.length));
+    }
+  }
 
   return (
     <>
@@ -187,6 +194,9 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
                     onUploadingChange?.(next);
                   }}
                   onAnnounce={setAnnouncement}
+                  onUploaded={(path) =>
+                    setUploadedPaths((paths) => new Set(paths).add(`${filesetKey}${path}`))
+                  }
                   onClose={() => setOpenUpload(null)}
                 />
               ) : null}

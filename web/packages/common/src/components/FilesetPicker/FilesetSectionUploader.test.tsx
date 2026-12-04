@@ -134,7 +134,7 @@ describe('FilesetSectionUploader', () => {
     expect(await screen.findByText('train/b.jsonl')).toBeInTheDocument();
     expect(upload.mock.calls.map((call) => call[2])).toEqual(['train/a.jsonl', 'train/b.jsonl']);
     await waitFor(() =>
-      expect(screen.queryByLabelText('Choose training files')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Choose files for training')).not.toBeInTheDocument()
     );
   });
 
@@ -235,6 +235,23 @@ describe('FilesetSectionUploader', () => {
     expect(upload).toHaveBeenCalledTimes(3);
   });
 
+  it('refuses a file uploaded earlier even when the listing has not caught up', async () => {
+    const { listFilesetFiles, upload } = renderSummary({ files: [] });
+    expect(await screen.findByText('No training found')).toBeInTheDocument();
+    listFilesetFiles.mockRejectedValue(new Error('Service unavailable'));
+
+    await userEvent.upload(await openUpload('training'), new File(['{}'], 'a.jsonl'));
+    expect(await screen.findByText("Couldn't refresh the files in chat.")).toBeInTheDocument();
+    await userEvent.upload(await openUpload('training'), new File(['{}'], 'a.jsonl'));
+
+    expect(
+      await screen.findByText(
+        'train/a.jsonl already exists or is selected. Choose a different filename or dataset.'
+      )
+    ).toBeInTheDocument();
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the listed files when a refresh after an upload fails', async () => {
     const { listFilesetFiles } = renderSummary({ files: [listed('train/a.jsonl')] });
     expect(await screen.findByText('train/a.jsonl')).toBeInTheDocument();
@@ -281,7 +298,7 @@ describe('FilesetSectionUploader', () => {
 
     await waitFor(() => expect(onUploadingChange).toHaveBeenLastCalledWith(true));
     expect(screen.getByRole('button', { name: 'Upload validation files' })).toBeDisabled();
-    expect(screen.queryByLabelText('Choose training files')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Choose files for training')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close file upload' })).not.toBeInTheDocument();
 
     await waitFor(() =>
@@ -302,7 +319,7 @@ describe('FilesetSectionUploader', () => {
     await openUpload('training');
     await userEvent.click(screen.getByRole('button', { name: 'Close file upload' }));
 
-    expect(screen.queryByLabelText('Choose training files')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Choose files for training')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Upload training files' })).toBeEnabled();
   });
 });

@@ -23,6 +23,7 @@ export interface FilesetSectionUploaderProps {
   uploadFile: UploadFilesetFile;
   onUploadingChange: (uploading: boolean) => void;
   onAnnounce: (message: string) => void;
+  onUploaded: (path: string) => void;
   onClose: () => void;
 }
 
@@ -50,6 +51,7 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   uploadFile,
   onUploadingChange,
   onAnnounce,
+  onUploaded,
   onClose,
 }) => {
   const queryClient = useQueryClient();
@@ -60,6 +62,8 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   const onUploadingChangeRef = useRef(onUploadingChange);
   onUploadingChangeRef.current = onUploadingChange;
 
+  // Unmounting (closing, switching filesets) has no event handler, so cancel running uploads here
+  // and release the parent's uploading lock, which the aborted uploads won't report.
   useEffect(() => {
     const controllers = controllersRef.current;
     return () => {
@@ -101,11 +105,11 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   const removeItem = (id: string) =>
     updateItems((current) => current.filter((item) => item.id !== id));
 
-  const getRefusal = (item: FileUploadItem, queue: readonly FileUploadItem[]) => {
+  const getRefusal = (item: FileUploadItem, cards: readonly FileUploadItem[]) => {
     if (!isAcceptedFileType(item.file.name, upload.acceptedFileExtensions)) {
       return `Choose a ${upload.acceptedFileExtensions?.join(' or ')} file.`;
     }
-    const others = queue.filter((other) => other.id !== item.id && other.status !== 'error');
+    const others = cards.filter((other) => other.id !== item.id && other.status !== 'error');
     if (upload.multiple === false && others.length > 0) {
       return 'Only one file can be uploaded here.';
     }
@@ -132,6 +136,7 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
         item.file.slice(0, item.file.size, 'application/octet-stream'),
         controller.signal
       );
+      onUploaded(destination);
       void queryClient.invalidateQueries({
         queryKey: getFilesetFileContentQueryKey(workspace, filesetName, destination),
       });
@@ -140,6 +145,9 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
         return;
       }
       await refreshListing();
+      if (controller.signal.aborted) {
+        return;
+      }
       const remaining = removeItem(item.id);
       onAnnounce(`${destination} uploaded.`);
       if (remaining.length === 0) {
@@ -163,7 +171,7 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
     }
   };
 
-  const queue = (picked: readonly FileUploadItem[]) => {
+  const startUploads = (picked: readonly FileUploadItem[]) => {
     const accepted: FileUploadItem[] = [];
     let refused = false;
     updateItems((current) => {
@@ -220,14 +228,14 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
           const known = new Set(itemsRef.current.map((item) => item.id));
           const added = next.filter((item) => !known.has(item.id));
           if (added.length > 0) {
-            queue(added);
+            startUploads(added);
           }
         }}
         onFileRemove={(item) => cancel(item.id)}
         onFileRetry={(item) => {
           const current = itemsRef.current.find((queued) => queued.id === item.id);
           if (current?.status === 'error') {
-            queue([current]);
+            startUploads([current]);
           }
         }}
         slotAnchor="Choose files"
