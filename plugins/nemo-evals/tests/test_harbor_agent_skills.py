@@ -14,7 +14,6 @@ import httpx
 import pytest
 from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
-from nemo_evals.filesets import FilesetRef
 from nemo_evals.jobs.agent_compiler import compile_agent_eval_job
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.agent_spec import (
@@ -110,22 +109,17 @@ def _platform(
     platform.upload_file = AsyncMock()
     platform.delete_fileset_by_id = AsyncMock()
 
-    async def fake_download(ref: FilesetRef, destination: str, **_: Any) -> Path:
-        # As the real download: `fileset` is the whole FileSet, `fileset#folder/**` only that folder.
-        fileset, pattern = ref.root.partition("#")[::2]
-        folder = pattern.removesuffix("**")
-        root = Path(destination) / fileset
-        root.mkdir(parents=True, exist_ok=True)
-        for path in paths_at_copy:
-            if path.startswith(folder):
-                (root / path).parent.mkdir(parents=True, exist_ok=True)
-                (root / path).write_text(path)
-        return root
+    async def fake_find(ref: str) -> list[str]:
+        # As a storage backend that takes the folder as a prefix of a name: a sibling folder is listed too.
+        fileset, _, folder = ref.partition("#")
+        return [f"{fileset}#{path}" for path in paths_at_copy if path.startswith(folder)]
 
-    platform.download = mocker.patch(
-        "nemo_evals.jobs.harbor_agent_skills._download_fileset_ref", side_effect=fake_download
-    )
-    mocker.patch("nemo_evals.jobs.harbor_agent_skills.AsyncFilesetFileSystem")
+    async def fake_cat_file(ref: str) -> bytes:
+        return ref.partition("#")[2].encode()
+
+    filesystem = mocker.patch("nemo_evals.jobs.harbor_agent_skills.AsyncFilesetFileSystem").return_value
+    platform.find = filesystem._find = AsyncMock(side_effect=fake_find)
+    filesystem._cat_file = AsyncMock(side_effect=fake_cat_file)
     mocker.patch("nemo_evals.jobs.harbor_agent_skills.client_from_platform", return_value=platform)
     return platform
 
@@ -218,7 +212,14 @@ async def test_submit_reads_each_skill_and_copies_its_files_into_the_submission_
     mocker: MockerFixture,
 ) -> None:
     """The run stages its own copy, so a later change to a Skill or its files can't reach a queued run."""
-    paths = ["skills/review/SKILL.md", "skills/review/scripts/lint.sh", "skills/triage/SKILL.md", "README.md"]
+    # `skills/review-old` is no part of `skills/review`, though its name starts the same.
+    paths = [
+        "skills/review/SKILL.md",
+        "skills/review/scripts/lint.sh",
+        "skills/review-old/SKILL.md",
+        "skills/triage/SKILL.md",
+        "README.md",
+    ]
     # The Skills name their FileSet without a workspace: their own workspace's.
     registered = {
         "code-review": {"fileset": "review-skills", "path": "skills/review"},
@@ -254,10 +255,10 @@ async def test_submit_reads_each_skill_and_copies_its_files_into_the_submission_
         {"workspace": "shared", "name": "triage"},
     ]
     platform.list_files.assert_awaited_once_with(workspace="shared", name="review-skills")
-    # Only each skill's own folder is downloaded, not the whole FileSet.
-    assert [call.args[0].root for call in platform.download.await_args_list] == [
-        "shared/review-skills#skills/review/**",
-        "shared/review-skills#skills/triage/**",
+    # The copy lists only each skill's own folder, not the whole FileSet again.
+    assert [call.args[0] for call in platform.find.await_args_list] == [
+        "shared/review-skills#skills/review",
+        "shared/review-skills#skills/triage",
     ]
     # The run records each reference, what it named at submit, and what was copied.
     review, triage = _skills(resolved)

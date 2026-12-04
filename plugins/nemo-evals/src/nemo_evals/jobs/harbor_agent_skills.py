@@ -14,18 +14,16 @@ Harbor, which copies each skill into every trial's container.
 
 from __future__ import annotations
 
-import glob
 import hashlib
 import re
-import tempfile
 from collections.abc import Iterable, Sequence
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from urllib.parse import quote
 
 from filesets import AsyncFilesetFileSystem
 from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
-from nemo_evals.filesets import FilesetRef, _download_fileset_ref
+from nemo_evals.filesets import FilesetRef
 from nemo_evals.jobs.agent_files_snapshot import discard_registered_agent_files, snapshot_fileset_name
 from nemo_evals.jobs.agent_spec import (
     HarborBuiltinAgentSource,
@@ -247,26 +245,28 @@ async def _copy_skills(
     receipt = FilesetReceipt(ref=f"{workspace}/{snapshot}", fileset_id=allocated.id)
     copied: list[HarborSkillRef] = []
     try:
-        with tempfile.TemporaryDirectory(prefix=".agent-skills-snapshot-") as directory:
-            fs = AsyncFilesetFileSystem(client=files)
-            for index, skill in enumerate(skills):
-                source = skill_source(skill)
-                # Only the skill's own folder is read: its FileSet may hold far more than the skill.
-                ref = f"{source.fileset}#{glob.escape(source.path)}/**" if source.path else source.fileset
-                fileset_root = Path(await _download_fileset_ref(FilesetRef(root=ref), f"{directory}/{index}", fs=fs))
-                root = fileset_root / source.path if source.path else fileset_root
-                skill_files = sorted(p for p in root.rglob("*") if p.is_file())
-                # The folder was checked from a listing, before this read; it may have changed since.
-                require_skill_file((p.relative_to(fileset_root).as_posix() for p in skill_files), skill)
-                digest = hashlib.sha256()
-                for path in skill_files:
-                    relative = path.relative_to(root).as_posix()
-                    content = path.read_bytes()
-                    digest.update(f"{relative}\0{hashlib.sha256(content).hexdigest()}\n".encode())
-                    await files.upload_file(
-                        workspace=workspace, name=snapshot, path=f"{skill.name}/{relative}", content=content
-                    )
-                copied.append(skill.model_copy(update={"digest": digest.hexdigest()}))
+        fs = AsyncFilesetFileSystem(client=files)
+        for skill in skills:
+            source = skill_source(skill)
+            # Only the skill's own folder is listed and read: its FileSet may hold far more than the skill.
+            listed = await fs._find(f"{source.fileset}#{source.path}" if source.path else source.fileset)
+            # A storage backend may take the folder as a prefix of a name, and list a sibling as well.
+            folder = f"{source.path}/" if source.path else ""
+            in_fileset = (name.split("#", 1)[1].lstrip("/") for name in listed)
+            skill_files = sorted(
+                (path for path in in_fileset if path.startswith(folder)), key=lambda path: PurePosixPath(path).parts
+            )
+            # The folder was checked from a listing, before this read; it may have changed since.
+            require_skill_file(skill_files, skill)
+            digest = hashlib.sha256()
+            for path in skill_files:
+                relative = path[len(folder) :]
+                content = await fs._cat_file(f"{source.fileset}#{path}")
+                digest.update(f"{relative}\0{hashlib.sha256(content).hexdigest()}\n".encode())
+                await files.upload_file(
+                    workspace=workspace, name=snapshot, path=f"{skill.name}/{relative}", content=content
+                )
+            copied.append(skill.model_copy(update={"digest": digest.hexdigest()}))
     except Exception:
         await discard_registered_agent_files(files, receipt)
         raise
