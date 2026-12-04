@@ -31,7 +31,7 @@ export const ensureDefaultExperiment = async (
       workspace,
       {
         name,
-        description: `Runs of ${bareName(agent)} not added to an experiment.`,
+        description: `Runs of ${bareName(agent)}`,
         metadata: { [DEFAULT_EXPERIMENT_AGENT_KEY]: bareName(agent) },
       },
       signal
