@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ROUTES } from '@studio/constants/routes';
@@ -32,6 +31,7 @@ import {
 } from '@studio/routes/groups';
 import { PageLayout } from '@studio/routes/PageLayout';
 import { RootLayout } from '@studio/routes/RootLayout';
+import { RootErrorElement } from '@studio/routes/RootLayout/RootErrorElement';
 import { RootRedirect } from '@studio/routes/RootRedirect';
 import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
@@ -62,7 +62,7 @@ export const routes: RouteObject[] = [
   },
   {
     element: <RootLayout />,
-    errorElement: <ErrorMessage height="100vh" />,
+    errorElement: <RootErrorElement />,
     children: [
       {
         path: ROUTES.auth.success,

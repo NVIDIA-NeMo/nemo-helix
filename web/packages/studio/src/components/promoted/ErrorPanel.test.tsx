@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RouteErrorPanel, type ErrorPanelProps } from '@nemo/common/src/components/ErrorPanel';
+import { browserPage } from '@nemo/common/src/utils/browserPage';
+import {
+  CHUNK_RELOAD_GUARD_KEY,
+  resetChunkLoadRecovery,
+} from '@nemo/common/src/utils/chunkLoadRecovery';
 import { suppressConsoleError } from '@nemo/testing/utils/suppress-console';
 import { mockUseNavigate } from '@studio/tests/util/mockUseParams';
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -135,6 +140,50 @@ describe('RouteErrorPanel', () => {
       );
 
       expect(screen.getByText('Error')).toBeInTheDocument();
+    });
+  });
+
+  describe('Chunk Load Errors', () => {
+    const chunkError = () =>
+      new TypeError(
+        'Failed to fetch dynamically imported module: http://localhost/studio/assets/Page-abc.js'
+      );
+
+    beforeEach(() => {
+      resetChunkLoadRecovery();
+      window.sessionStorage.removeItem(CHUNK_RELOAD_GUARD_KEY);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('reloads instead of showing an error when a page file no longer exists', () => {
+      const reload = vi.spyOn(browserPage, 'reload').mockImplementation(() => {});
+
+      renderWithRouterError({ title: 'Evaluator' }, chunkError());
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('error-panel')).not.toBeInTheDocument();
+    });
+
+    it('shows the error instead of reloading again right after a reload', () => {
+      window.sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, String(Date.now()));
+      const reload = vi.spyOn(browserPage, 'reload').mockImplementation(() => {});
+
+      renderWithRouterError({ title: 'Evaluator' }, chunkError());
+
+      expect(reload).not.toHaveBeenCalled();
+      expect(screen.getByTestId('error-panel')).toBeInTheDocument();
+    });
+
+    it('does not reload for other errors', () => {
+      const reload = vi.spyOn(browserPage, 'reload').mockImplementation(() => {});
+
+      renderWithRouterError({ title: 'Evaluator' }, new Error('Test error'));
+
+      expect(reload).not.toHaveBeenCalled();
+      expect(screen.getByTestId('error-panel')).toBeInTheDocument();
     });
   });
 });
