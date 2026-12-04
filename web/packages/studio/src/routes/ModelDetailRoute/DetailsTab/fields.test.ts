@@ -6,8 +6,10 @@ import {
   getAdapterTiles,
   getArchitectureFields,
   getArchitectureTiles,
-  getModelFields,
+  getModelIdentityFields,
+  getModelProvenanceFields,
   getModelTiles,
+  getModelTrailingFields,
 } from '@studio/routes/ModelDetailRoute/DetailsTab/fields';
 
 const model = {
@@ -28,7 +30,7 @@ describe('getModelTiles', () => {
     expect(getModelTiles(model)).toEqual([
       { label: 'Parameters', value: '2B' },
       expect.objectContaining({ label: 'Context Size', trailingLabel: 'tokens' }),
-      { label: 'Precision', value: 'bfloat16' },
+      { label: 'Precision', value: 'BFLOAT16' },
     ]);
   });
 
@@ -37,9 +39,13 @@ describe('getModelTiles', () => {
   });
 });
 
-describe('getModelFields', () => {
+describe('model fields', () => {
   const valueOf = (entity: ModelEntity, label: string) =>
-    getModelFields(entity).find((field) => field.label === label)?.value;
+    [
+      ...getModelIdentityFields(entity),
+      ...getModelTrailingFields(entity),
+      ...getModelProvenanceFields(entity),
+    ].find((field) => field.label === label)?.value;
 
   it('names the model type from its spec', () => {
     expect(valueOf({ ...model, spec: { ...model.spec!, is_chat: true } }, 'Model Type')).toBe(
@@ -56,7 +62,9 @@ describe('getModelFields', () => {
   });
 
   it('ignores an owner that is not a string', () => {
-    expect(valueOf({ ...model, ownership: { created_by: { id: 1 } } }, 'Owner')).toBeUndefined();
+    expect(
+      valueOf({ ...model, ownership: { created_by: { id: 1 } } }, 'Created by')
+    ).toBeUndefined();
   });
 });
 

@@ -52,7 +52,7 @@ export const getModelTiles = (model: ModelEntity): DetailTile[] => {
         : undefined,
       trailingLabel: 'tokens',
     },
-    { label: 'Precision', value: spec?.precision },
+    { label: 'Precision', value: spec?.precision?.toUpperCase() },
   ]);
 };
 
@@ -64,25 +64,45 @@ const getModelType = (spec: ModelSpec | undefined) => {
   return undefined;
 };
 
-export const getModelFields = (model: ModelEntity): DetailField[] => {
+/** What kind of model this is, shown ahead of its size. */
+export const getModelIdentityFields = (model: ModelEntity): DetailField[] => {
   const spec = model.spec;
-  const toolCalling = spec?.tool_call_config;
-  const createdBy = model.ownership?.created_by;
   return [
     { label: 'Model Type', value: getModelType(spec) },
     { label: 'Family', value: spec?.family ? kebabCaseToTitleCase(spec.family) : undefined },
-    { label: 'Checkpoint', value: spec?.checkpoint_model_name },
+  ];
+};
+
+/** Fields shown after the size rows: tool calling, and the remote-code flag when it is set. */
+export const getModelTrailingFields = (model: ModelEntity): DetailField[] => {
+  const toolCalling = model.spec?.tool_call_config;
+  return [
     {
       label: 'Tool Calling',
       value: toolCalling && (toolCalling.tool_call_parser ?? 'Supported'),
     },
-    { label: 'Min GPUs to Fine-tune', value: spec?.minimum_gpus_all_weights },
-    { label: 'Min GPUs for LoRA', value: spec?.minimum_gpus_lora },
     // Only worth calling out when set: it lets the model run code from its repository.
     { label: 'Trust Remote Code', value: model.trust_remote_code || undefined },
+  ];
+};
+
+/** What starting a fine-tune from this model takes. */
+export const getFinetuningFields = (model: ModelEntity): DetailField[] => {
+  const spec = model.spec;
+  return [
+    { label: 'Min GPUs to Fine-tune', value: spec?.minimum_gpus_all_weights },
+    { label: 'Min GPUs for LoRA', value: spec?.minimum_gpus_lora },
+    { label: 'Checkpoint', value: spec?.checkpoint_model_name },
+  ];
+};
+
+/** Where the model came from: when it was made and by whom. */
+export const getModelProvenanceFields = (model: ModelEntity): DetailField[] => {
+  const createdBy = model.ownership?.created_by;
+  return [
     { label: 'Created', value: model.created_at, kind: 'timestamp' },
     {
-      label: 'Owner',
+      label: 'Created by',
       value: typeof createdBy === 'string' ? createdBy : undefined,
       truncate: true,
     },
@@ -99,6 +119,9 @@ export const getAdapterTiles = (adapter: Adapter): DetailTile[] => {
 
 export const getAdapterFields = (adapter: Adapter): DetailField[] => [
   { label: 'Enabled', value: adapter.enabled },
+];
+
+export const getAdapterProvenanceFields = (adapter: Adapter): DetailField[] => [
   { label: 'Created', value: adapter.created_at, kind: 'timestamp' },
   { label: 'Updated', value: adapter.updated_at, kind: 'timestamp' },
 ];

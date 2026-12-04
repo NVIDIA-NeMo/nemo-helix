@@ -5,9 +5,9 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { CopyButton } from '@nemo/common/src/components/CopyButton';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { formatFinetuningType } from '@nemo/common/src/utils/formatters';
-import { toInferenceModelName } from '@nemo/common/src/utils/models';
+import { isBaseModel, toInferenceModelName } from '@nemo/common/src/utils/models';
 import { getJobRefetchInterval } from '@nemo/common/src/utils/query';
-import { Badge, Stack, TabsContent } from '@nvidia/foundations-react-core';
+import { Anchor, Badge, Stack, TabsContent } from '@nvidia/foundations-react-core';
 import { CustomizationOverview } from '@studio/components/CustomizationOverview';
 import { EvaluationResultsDataView } from '@studio/components/dataViews/EvaluationResultsDataView';
 import { DetailPageLayout, type DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
@@ -19,6 +19,7 @@ import { useModelLineage } from '@studio/hooks/useModelLineage';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { LogsTab } from '@studio/routes/CustomizationJobDetailsRoute/LogsTab';
+import { AdaptersTab } from '@studio/routes/ModelDetailRoute/AdaptersTab';
 import { toGatewayModelRef } from '@studio/routes/ModelDetailRoute/chat/codeSnippets';
 import { type ModelDetailParent, ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { DeploymentTab } from '@studio/routes/ModelDetailRoute/DeploymentTab';
@@ -34,7 +35,7 @@ import {
 } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import type { FC } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams } from 'react-router';
 
 export interface ModelDetailRouteProps {
   parent?: ModelDetailParent;
@@ -66,18 +67,27 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
         ? { href: getWorkspaceBaseModelsRoute(workspace), slotLabel: 'Model Catalog' }
         : { href: getCustomizationJobListRoute(workspace), slotLabel: 'Fine-tuning' },
       ...(adapterName
-        ? [{ href: getModelDetailRoute(workspace, modelName), slotLabel: modelName }]
+        ? [
+            {
+              href: getModelDetailRoute(workspace, modelName, { tab: ModelDetailTab.Adapters }),
+              slotLabel: modelName,
+            },
+          ]
         : []),
       { slotLabel: name },
     ],
   });
 
   // The job tabs stay visible but disabled while the lookup runs, and go away if there is no job.
+  const showAdaptersTab = !adapterName && model ? isBaseModel(model) : false;
   const hasJobTabs = job.isLoading || Boolean(job.jobName);
   const tabs: DetailPageTab<ModelDetailTab>[] = [
     { value: ModelDetailTab.Details, label: 'Details' },
+    // Adapters are trained on base models; an adapter's own page has no adapters of its own.
+    ...(showAdaptersTab ? [{ value: ModelDetailTab.Adapters, label: 'Adapters' }] : []),
     { value: ModelDetailTab.Evaluations, label: 'Evaluations' },
-    { value: ModelDetailTab.Files, label: 'Files' },
+    // An adapter has no weights of its own to browse.
+    ...(adapterName ? [] : [{ value: ModelDetailTab.Files, label: 'Files' }]),
     { value: ModelDetailTab.Deployment, label: 'Deployment' },
     ...(hasJobTabs
       ? [
@@ -129,7 +139,7 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
   const finetuningType = adapter?.finetuning_type ?? model.finetuning_type;
   const tags = [
     finetuningType ? formatFinetuningType(finetuningType) : undefined,
-    adapter ? `Model: ${model.name}` : model.base_model && `Base: ${model.base_model}`,
+    adapter ? undefined : model.base_model && `Base: ${model.base_model}`,
   ].filter(Boolean);
 
   return (
@@ -150,6 +160,13 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
                 {tag}
               </Badge>
             ))}
+            {adapter && (
+              <Anchor kind="standalone" asChild>
+                <Link to={getModelDetailRoute(workspace, model.name)}>
+                  Base model: {model.name}
+                </Link>
+              </Anchor>
+            )}
           </>
         }
         tabs={tabs}
@@ -173,6 +190,15 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
           <DetailsTab model={model} adapter={adapter} lineage={lineage} jobRecord={jobDetails} />
         </TabsContent>
 
+        {showAdaptersTab && (
+          <TabsContent
+            value={ModelDetailTab.Adapters}
+            className="flex min-h-0 flex-1 flex-col items-stretch overflow-y-auto p-0 pt-6"
+          >
+            <AdaptersTab model={model} />
+          </TabsContent>
+        )}
+
         <TabsContent
           value={ModelDetailTab.Evaluations}
           className="min-h-0 flex-1 overflow-y-auto p-0 pt-6"
@@ -183,12 +209,14 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
           />
         </TabsContent>
 
-        <TabsContent
-          value={ModelDetailTab.Files}
-          className="flex min-h-0 flex-1 flex-col items-stretch overflow-y-auto p-0 pt-6"
-        >
-          <FilesTab fileset={fileset} />
-        </TabsContent>
+        {!adapterName && (
+          <TabsContent
+            value={ModelDetailTab.Files}
+            className="flex min-h-0 flex-1 flex-col items-stretch overflow-y-auto p-0 pt-6"
+          >
+            <FilesTab fileset={fileset} />
+          </TabsContent>
+        )}
 
         <TabsContent
           value={ModelDetailTab.Deployment}

@@ -4,25 +4,27 @@
 import { ExpandableMessage } from '@nemo/common/src/components/ExpandableMessage';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
-import { formatFinetuningType } from '@nemo/common/src/utils/formatters';
+import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { isBaseModel } from '@nemo/common/src/utils/models';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { Block, Flex, Stack, Text } from '@nvidia/foundations-react-core';
+import { Anchor, Block, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModelsDataView/DeploymentStatusBadge';
 import type { ModelLineage } from '@studio/hooks/useModelLineage';
 import { ChatCodeTabs } from '@studio/routes/ModelDetailRoute/chat/ChatCodeTabs';
 import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
-import {
-  CapabilitiesSection,
-  CapabilityTags,
-} from '@studio/routes/ModelDetailRoute/DetailsTab/CapabilitiesSection';
+import { CapabilityTags } from '@studio/routes/ModelDetailRoute/DetailsTab/CapabilitiesSection';
+import { getCapabilityRows } from '@studio/routes/ModelDetailRoute/DetailsTab/capabilityRows';
 import {
   getAdapterFields,
+  getAdapterProvenanceFields,
   getAdapterTiles,
   getArchitectureFields,
   getArchitectureTiles,
-  getModelFields,
+  getFinetuningFields,
+  getModelIdentityFields,
+  getModelProvenanceFields,
   getModelTiles,
+  getModelTrailingFields,
   type DetailTile,
 } from '@studio/routes/ModelDetailRoute/DetailsTab/fields';
 import { CopyableValue } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/CopyableValue';
@@ -33,7 +35,7 @@ import {
 } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/rows';
 import { getDeploymentCard } from '@studio/routes/ModelDetailRoute/DetailsTab/LineageSection/getDeploymentCard';
 import { useModelTabRoute } from '@studio/routes/ModelDetailRoute/useModelTabRoute';
-import { getFilesetRoute, getModelDetailRoute } from '@studio/routes/utils';
+import { getModelDetailRoute } from '@studio/routes/utils';
 import type { CustomizationJob } from '@studio/util/customizationBackend';
 import type { FC } from 'react';
 import { Link } from 'react-router';
@@ -52,11 +54,13 @@ const tilesToRows = (tiles: DetailTile[]): DetailRow[] =>
     value: tile.trailingLabel ? `${tile.value} ${tile.trailingLabel}` : tile.value,
   }));
 
-const LinkValue: FC<{ to?: string; children: string }> = ({ to, children }) =>
+const asLink = (to: string | undefined, children: string) =>
   to ? (
-    <Link to={to} className="break-all underline-offset-2 hover:underline">
-      {children}
-    </Link>
+    <Anchor kind="standalone" asChild>
+      <Link to={to} className="break-all">
+        {children}
+      </Link>
+    </Anchor>
   ) : (
     <span className="break-all">{children}</span>
   );
@@ -65,9 +69,16 @@ const LinkValue: FC<{ to?: string; children: string }> = ({ to, children }) =>
 export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRecord }) => {
   const getTabRoute = useModelTabRoute();
   const workspace = model.workspace;
-  const adapters = model.adapters ?? [];
   const showJob = Boolean(adapter) || !isBaseModel(model);
   const deploymentCard = getDeploymentCard(lineage.deployment, Boolean(adapter));
+  const isBase = !adapter && isBaseModel(model);
+
+  const baseParts = !adapter && model.base_model ? getPartsFromReference(model.base_model) : null;
+  const baseModelLink = adapter
+    ? getModelDetailRoute(workspace, model.name)
+    : baseParts?.name
+      ? getModelDetailRoute(baseParts.workspace || workspace, baseParts.name)
+      : undefined;
   const baseRef = adapter ? model.name : model.base_model;
 
   const lineageRows: DetailRow[] = [
@@ -75,11 +86,7 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
       ? [
           {
             label: adapter ? 'Base Model' : 'Fine-tuned From',
-            value: (
-              <LinkValue to={adapter ? getModelDetailRoute(workspace, model.name) : undefined}>
-                {baseRef}
-              </LinkValue>
-            ),
+            value: asLink(baseModelLink, baseRef),
           },
         ]
       : []),
@@ -91,11 +98,10 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
               'Loading…'
             ) : (
               <Flex align="center" gap="density-sm" wrap="wrap">
-                <LinkValue
-                  to={lineage.job.jobName ? getTabRoute(ModelDetailTab.Training) : undefined}
-                >
-                  {lineage.job.jobName ?? 'Not found'}
-                </LinkValue>
+                {asLink(
+                  lineage.job.jobName ? getTabRoute(ModelDetailTab.Training) : undefined,
+                  lineage.job.jobName ?? 'Not found'
+                )}
                 {jobRecord?.status && <StatusBadge status={jobRecord.status} />}
                 {jobRecord?.created_at && (
                   <Text kind="body/regular/sm" className="text-secondary">
@@ -108,39 +114,32 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
         ]
       : []),
     {
-      label: 'Files',
-      value: (
-        <LinkValue
-          to={
-            lineage.fileset
-              ? getFilesetRoute(
-                  lineage.fileset.workspace,
-                  `${lineage.fileset.workspace}/${lineage.fileset.name}`
-                )
-              : undefined
-          }
-        >
-          {lineage.fileset?.name ?? 'None'}
-        </LinkValue>
-      ),
-    },
-    {
       label: 'Deployment',
       value: (
         <Flex align="center" gap="density-sm" wrap="wrap">
-          <LinkValue to={getTabRoute(ModelDetailTab.Deployment)}>{deploymentCard.value}</LinkValue>
+          {asLink(
+            deploymentCard.to ?? getTabRoute(ModelDetailTab.Deployment),
+            deploymentCard.value
+          )}
           <DeploymentStatusBadge state={lineage.deployment} isAdapter={Boolean(adapter)} />
         </Flex>
       ),
     },
+    ...fieldsToRows(
+      adapter ? getAdapterProvenanceFields(adapter) : getModelProvenanceFields(model)
+    ),
   ];
 
   const description = (adapter ?? model).description;
-  const modelRows = [...tilesToRows(getModelTiles(model)), ...fieldsToRows(getModelFields(model))];
-  const specificationRows = adapter
+  const hasTags = !adapter && Boolean(model.metadata?.capabilities?.length);
+  const specificationRows: DetailRow[] = adapter
     ? [...tilesToRows(getAdapterTiles(adapter)), ...fieldsToRows(getAdapterFields(adapter))]
-    : modelRows;
-  const hasTags = Boolean(model.metadata?.capabilities?.length);
+    : [
+        ...fieldsToRows(getModelIdentityFields(model)),
+        ...tilesToRows(getModelTiles(model)),
+        ...getCapabilityRows(model),
+        ...fieldsToRows(getModelTrailingFields(model)),
+      ];
 
   const specifications = (
     <DetailKVSection
@@ -156,13 +155,12 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
                 attributes={{ Text: { kind: 'body/regular/md' } }}
               />
             )}
-            <CapabilityTags model={model} />
+            {!adapter && <CapabilityTags model={model} />}
           </Stack>
         ) : undefined
       }
     />
   );
-  const baseModel = adapter && <DetailKVSection title="Base Model" rows={modelRows} collapsible />;
   const inference = model.api_endpoint && (
     <DetailKVSection
       title="Inference"
@@ -187,7 +185,14 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
     />
   );
   const lineageSection = <DetailKVSection title="Lineage" rows={lineageRows} />;
-  const architecture = model.spec && (
+  const finetuning = isBase && (
+    <DetailKVSection
+      title="Fine-tuning"
+      collapsible
+      rows={fieldsToRows(getFinetuningFields(model))}
+    />
+  );
+  const architecture = !adapter && model.spec && (
     <DetailKVSection
       title="Architecture"
       collapsible
@@ -206,26 +211,10 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
         className="hidden h-full w-90 shrink-0 divide-y divide-base overflow-x-hidden overflow-y-auto lg:flex [&>*]:py-density-xl [&>*:first-child]:pt-0"
       >
         {specifications}
-        <CapabilitiesSection model={model} />
-        {baseModel}
         {inference}
         {lineageSection}
+        {finetuning}
         {architecture}
-        {!adapter && adapters.length > 0 && (
-          <DetailKVSection
-            title={`Adapters (${adapters.length})`}
-            rows={adapters.map((item) => ({
-              label: item.name,
-              value: (
-                <LinkValue
-                  to={getModelDetailRoute(workspace, model.name, { adapterName: item.name })}
-                >
-                  {formatFinetuningType(item.finetuning_type)}
-                </LinkValue>
-              ),
-            }))}
-          />
-        )}
       </Stack>
       <Block className="h-full min-w-0 flex-1 overflow-hidden rounded-xl border border-base bg-surface-raised">
         <ChatCodeTabs

@@ -28,6 +28,9 @@ vi.mock('@studio/routes/ModelDetailRoute/DetailsTab/DetailsActions', () => ({
 vi.mock('@studio/routes/ModelDetailRoute/DetailsTab', () => ({
   DetailsTab: () => <div>details content</div>,
 }));
+vi.mock('@studio/routes/ModelDetailRoute/AdaptersTab', () => ({
+  AdaptersTab: () => <div>adapters content</div>,
+}));
 vi.mock('@studio/routes/ModelDetailRoute/FilesTab', () => ({
   FilesTab: () => <div>files content</div>,
 }));
@@ -100,6 +103,23 @@ describe('ModelDetailRoute', () => {
     }
     expect(screen.getAllByRole('tab')).toHaveLength(7);
     expect(screen.getByText('details content')).toBeInTheDocument();
+  });
+
+  it('lists adapters on a base model, and drops Files from an adapter page', async () => {
+    mockLineage({ model: { ...model, base_model: undefined } as ModelEntity });
+    renderPage('/workspaces/ws/fine-tune/models/my-model/adapters');
+
+    expect(await screen.findByText('adapters content')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Adapters' })).toBeInTheDocument();
+  });
+
+  it('has no Adapters or Files tab on an adapter page', async () => {
+    mockLineage({ adapter });
+    renderPage('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter');
+
+    expect(await screen.findByTestId('nv-page-header-heading')).toHaveTextContent('my-adapter');
+    expect(screen.queryByRole('tab', { name: 'Adapters' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Files' })).not.toBeInTheDocument();
   });
 
   it('opens the tab named in the URL, with its actions', async () => {
