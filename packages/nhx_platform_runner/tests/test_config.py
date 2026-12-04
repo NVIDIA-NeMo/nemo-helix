@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+import yaml
 from nhx.common.controller import Loop
 from nhx.common.controller.controller_manager import ControllerManager
 from nhx.platform_runner import registry
@@ -670,3 +671,25 @@ def test_status_selector_names_round_trip_through_controllers(monkeypatch: pytes
             resolve(controllers=["controller-plugin-deployments"])
     finally:
         ControllerManager._instance = None
+
+
+@pytest.mark.parametrize(
+    "config_path",
+    [
+        Path(default_config_path()),
+        Path(__file__).parents[2] / "nhx_platform" / "config" / "local.yaml",
+    ],
+    ids=["bundled-runner-config", "dev-config"],
+)
+def test_local_docker_deployments_executor_pulls_images(config_path: Path) -> None:
+    """Local configs must let the Docker deployments executor pull missing images.
+
+    A fresh install has no busybox, vLLM or nhx images cached, so disabling pulls fails
+    deployments with ImageNotFound.
+    """
+    config = yaml.safe_load(config_path.read_text())
+    docker_executors = [e for e in config["deployments"]["executors"] if e["backend"] == "docker"]
+
+    assert docker_executors
+    for executor in docker_executors:
+        assert executor["config"]["pull_images"] is True

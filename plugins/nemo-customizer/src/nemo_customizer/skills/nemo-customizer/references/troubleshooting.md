@@ -209,6 +209,10 @@ nemo customization <plugin> --job-json /tmp/job.json --workspace default [--prof
 
 Then poll until terminal status. Offer to re-submit once the user confirms the image is on the target — do not attempt a local Docker build from the agent for a remote platform.
 
+## Deployment fails with `ImageNotFound` / `No such image`
+
+This is a **model deployment** (vLLM, NIM, LoRA adapter serving), not a job step. The deployments plugin's Docker executor pulls missing images only when `pull_images` is `true` on the executor (the bundled local config sets it). If the platform runs with a custom `--config` that sets `pull_images: false` on `local-docker`, set it to `true` and restart the platform (`nemo services restart`), or pre-pull the missing image named in the error on the platform's daemon (`docker pull <image>`). Only after that, check the registry and credentials if the pull itself fails (`Failed to pull image …`).
+
 ## W&B / integrations not working
 
 Job JSON has `integrations.wandb` (and/or `integrations.mlflow`) but tracking fails or never starts. Full setup: `references/integrations-setup.md`.
