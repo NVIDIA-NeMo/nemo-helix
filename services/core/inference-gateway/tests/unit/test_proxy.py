@@ -51,9 +51,11 @@ from nhx.core.inference_gateway.api.proxy import (
     UpstreamProviderContext,
     _build_inference_response_with_annotations,
     _parse_sse_stream,
+    _post_response_tasks,
     _rewrite_model_field,
     _rewrite_model_field_in_error_body,
     _rewrite_model_field_in_stream,
+    _start_post_response_task,
     _uses_named_sse_events,
     build_next_request,
     fetch_proxy_response,
@@ -3635,3 +3637,18 @@ async def test_virtual_model_proxy_response_rewrite_runs_before_response_middlew
         f"Response middleware should have observed the entity-rewritten model "
         f"({model_entity_id!r}), but saw {seen_models}."
     )
+
+
+@pytest.mark.asyncio
+async def test_post_response_task_is_kept_until_it_finishes():
+    release = asyncio.Event()
+
+    async def wait_for_release() -> None:
+        await release.wait()
+
+    task = _start_post_response_task(wait_for_release())
+
+    assert task in _post_response_tasks
+    release.set()
+    await task
+    assert task not in _post_response_tasks
