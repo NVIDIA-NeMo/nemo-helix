@@ -40,7 +40,7 @@ export const isIgnoredPath = (path: string): boolean => {
   return IGNORED_EXTENSIONS.some((extension) => filename.endsWith(extension));
 };
 
-const pathCollator = new Intl.Collator();
+export const pathCollator = new Intl.Collator();
 
 /** The one directory a whole selection sits under, or empty when it does not sit under one. */
 export const selectionRootName = (picked: PickedFile[]): string => {
@@ -215,7 +215,7 @@ export const agentConfigCandidates = (paths: readonly string[]): string[] => {
 export type AgentConfigMatch =
   | { kind: 'found'; path: string; config: RegisterAgentRequestConfig }
   | { kind: 'none' }
-  | { kind: 'invalid'; problem: string }
+  | { kind: 'invalid'; path: string; problem: string }
   | { kind: 'not-config'; candidates: string[] }
   | { kind: 'ambiguous'; paths: string[] };
 
@@ -230,7 +230,7 @@ type ParsedCandidate =
  *
  * An `agent.yaml` is always the config. Otherwise any top-level YAML file can be: a lone one is
  * taken as is (so its parse error is the one shown), and among several, the one setting the
- * Fabric `config_format` wins.
+ * Fabric `config_format` wins. Only parse failures are judged here; a failed read rejects.
  */
 export const findAgentConfig = async (
   paths: readonly string[],
@@ -246,14 +246,17 @@ export const findAgentConfig = async (
       try {
         return { path, config: parseAgentConfig(await readText(path), path) };
       } catch (error) {
-        return { path, problem: (error as Error).message || `Could not read ${path}.` };
+        if (!(error instanceof AgentConfigParseError)) {
+          throw error;
+        }
+        return { path, problem: error.message };
       }
     })
   );
 
   const [only] = parsed;
   if (parsed.length === 1 && only && 'problem' in only) {
-    return { kind: 'invalid', problem: only.problem };
+    return { kind: 'invalid', path: only.path, problem: only.problem };
   }
 
   const configs = parsed.flatMap((result) => ('config' in result ? [result] : []));
@@ -280,9 +283,13 @@ export const resolveAgentConfig = async (
     async (path) => {
       const entry = entries.find((candidate) => candidate.path === path);
       if (!entry) {
-        throw new Error(`Could not read ${path}.`);
+        throw new AgentConfigParseError(`Could not read ${path}.`);
       }
-      return entry.file.text();
+      try {
+        return await entry.file.text();
+      } catch (error) {
+        throw new AgentConfigParseError((error as Error).message || `Could not read ${path}.`);
+      }
     }
   );
 

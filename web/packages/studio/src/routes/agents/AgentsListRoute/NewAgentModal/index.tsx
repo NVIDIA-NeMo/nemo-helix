@@ -37,7 +37,6 @@ import {
 } from '@nvidia/foundations-react-core';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
 import {
-  type AgentDirectory,
   AgentConfigNotFoundError,
   useCreateAgentFromRepository,
 } from '@studio/api/agents/useCreateAgentFromRepository';
@@ -101,10 +100,14 @@ import {
 } from 'react';
 import { Controller, type SubmitHandler, useForm, useWatch } from 'react-hook-form';
 
+interface AgentDirectoryChoice {
+  repositoryPath: string;
+  configFile: string;
+}
+
 interface DiscoveredAgents {
   repository: string;
-  /** Paths are relative to the repository root. */
-  directories: readonly AgentDirectory[];
+  directories: readonly AgentDirectoryChoice[];
 }
 
 export const NewAgentModal: FC<NewAgentModalProps> = ({
@@ -245,7 +248,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       ? discoveredAgents.directories
       : [];
   const chosenDirectory = agentDirectories.find(
-    (directory) => directory.path === (repoSource?.path ?? '')
+    (directory) => directory.repositoryPath === (repoSource?.path ?? '')
   );
 
   // Derived, not stored: an armed replace targets one fileset, so editing the name
@@ -434,9 +437,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         const root = repoSource.path;
         setDiscoveredAgents({
           repository: formatGitHubSource({ ...repoSource, path: '' }),
-          directories: error.directories.map((directory) => ({
-            ...directory,
-            path: root ? `${root}/${directory.path}` : directory.path,
+          directories: error.directories.map(({ path, configFile }) => ({
+            repositoryPath: root ? `${root}/${path}` : path,
+            configFile,
           })),
         });
       }
@@ -677,11 +680,14 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                 <FormField slotLabel="Agent directory">
                   <Select
                     aria-label="Agent directory"
-                    value={chosenDirectory?.path ?? ''}
+                    value={chosenDirectory?.repositoryPath ?? ''}
                     onValueChange={chooseAgentPath}
                     disabled={isPending}
                     placeholder="Select an agent directory"
-                    items={agentDirectories.map(({ path }) => ({ value: path, children: path }))}
+                    items={agentDirectories.map(({ repositoryPath }) => ({
+                      value: repositoryPath,
+                      children: repositoryPath,
+                    }))}
                   />
                 </FormField>
               ) : null}

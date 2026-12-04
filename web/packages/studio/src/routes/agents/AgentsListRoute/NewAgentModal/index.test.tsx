@@ -830,9 +830,8 @@ describe('NewAgentModal GitHub import', () => {
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
-  /** Serves *files* (repository paths) under the newest fileset's directory, the way the files API does. */
   const serveRepository = (
-    files: Record<string, string>,
+    files: Record<string, string | { status: number; detail: string }>,
     filesets: ReturnType<typeof mockHelix>['filesets']
   ) => {
     const downloads: string[] = [];
@@ -844,11 +843,14 @@ describe('NewAgentModal GitHub import', () => {
       http.get(UPLOAD_URL, ({ request }) => {
         const path = `${filesetRoot()}${decodeURIComponent(new URL(request.url).pathname.split('/-/')[1] ?? '')}`;
         downloads.push(path);
-        const text = files[path];
-        if (text === undefined) {
+        const file = files[path];
+        if (file === undefined) {
           return HttpResponse.json({ detail: 'not found' }, { status: 404 });
         }
-        return HttpResponse.text(text);
+        if (typeof file !== 'string') {
+          return HttpResponse.json({ detail: file.detail }, { status: file.status });
+        }
+        return HttpResponse.text(file);
       }),
       http.get(`${FILESET_URL}/files`, () => {
         const root = filesetRoot();
@@ -951,32 +953,166 @@ describe('NewAgentModal GitHub import', () => {
     expect(downloads).toEqual(['agents/support/support.yaml']);
   });
 
-  it('says when it stopped checking directories at the read limit', async () => {
-    const user = userEvent.setup();
-    const { filesets } = mockHelix();
-    const repository = Object.fromEntries(
-      Array.from({ length: MAX_DISCOVERED_CONFIG_READS + 5 }, (_, index) => [
-        `agents/a${String(index).padStart(2, '0')}/agent.yaml`,
-        FABRIC_YAML,
-      ])
-    );
-    const { downloads } = serveRepository(repository, filesets);
-
+  const submitRepository = async (user: ReturnType<typeof userEvent.setup>) => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
     await openGitHubTab(dialog);
     await typeRepo(dialog, user);
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
     await submit(dialog, user);
+    return dialog;
+  };
+
+  it('skips a directory too large for the read limit and counts root reads against it', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    const manifests = Object.fromEntries(
+      Array.from({ length: MAX_DISCOVERED_CONFIG_READS }, (_, index) => [
+        `k8s/manifest-${index}.yaml`,
+        'kind: Deployment\n',
+      ])
+    );
+    const { downloads } = serveRepository(
+      {
+        'a.yml': 'a: 1\n',
+        'b.yml': 'b: 1\n',
+        ...manifests,
+        'agents/calc/agent.yaml': FABRIC_YAML,
+        'services/api/support.yaml': FABRIC_YAML,
+      },
+      filesets
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(/Only 4 YAML files were read, to stay within GitHub/)
+    ).toBeInTheDocument();
+    expect([...downloads].sort()).toEqual([
+      'a.yml',
+      'agent.yaml',
+      'agents/calc/agent.yaml',
+      'b.yml',
+      'services/api/support.yaml',
+    ]);
+    await user.click(within(dialog).getByRole('combobox', { name: 'Agent directory' }));
+    expect(await screen.findByRole('option', { name: 'services/api' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'agents/calc' })).toBeInTheDocument();
+  });
+
+  it('says when the repository root holds more than one agent config', async () => {
+    const user = userEvent.setup();
+    const { created, filesets } = mockHelix();
+    serveRepository({ 'a.yaml': FABRIC_YAML, 'b.yaml': FABRIC_YAML }, filesets);
+
+    const dialog = await submitRepository(user);
 
     expect(
       await within(dialog).findByText(
-        new RegExp(`Only the first ${MAX_DISCOVERED_CONFIG_READS} YAML files below the root`)
+        /owner\/repo holds more than one agent config \(a\.yaml, b\.yaml\)/
       )
     ).toBeInTheDocument();
-    expect(downloads.filter((path) => path.startsWith('agents/'))).toHaveLength(
-      MAX_DISCOVERED_CONFIG_READS
+    expect(created).toHaveLength(0);
+  });
+
+  it('treats a lone root YAML file that is not an agent config as no config', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    serveRepository({ 'mkdocs.yml': 'site_name: docs\n' }, filesets);
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(/There is no agent config in owner\/repo\..*Check the branch/)
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/mkdocs\.yml must set/)).not.toBeInTheDocument();
+  });
+
+  it('does not read hidden files at the repository root', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    const { downloads } = serveRepository(
+      { '.pre-commit-config.yaml': 'repos: []\n', 'README.md': '# repo\n' },
+      filesets
     );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(/There is no agent config in owner\/repo\./)
+    ).toBeInTheDocument();
+    expect(downloads).toEqual(['agent.yaml']);
+  });
+
+  it('shows why the repository files could not be listed', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    serveRepository({}, filesets);
+    server.use(
+      http.get(`${FILESET_URL}/files`, () =>
+        HttpResponse.json(
+          { detail: 'GitHub rate limit exhausted while reading owner/repo' },
+          { status: 502 }
+        )
+      )
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(
+        /Could not list the files in owner\/repo\. GitHub rate limit exhausted/
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('shows the files service reason when a read fails while looking for agent directories', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    serveRepository(
+      {
+        'agents/calc/agent.yaml': {
+          status: 502,
+          detail: 'GitHub rate limit exhausted while reading owner/repo',
+        },
+        'agents/support/agent.yaml': FABRIC_YAML,
+      },
+      filesets
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(
+        /Could not read agents\/calc\/agent\.yaml from owner\/repo\. GitHub rate limit exhausted/
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('combobox', { name: 'Agent directory' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('names a directory whose agent.yaml is not a usable config, and still offers the rest', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    serveRepository(
+      {
+        'agents/calc/agent.yaml': 'config_format: nat-workflow-v1\n',
+        'agents/support/agent.yaml': FABRIC_YAML,
+      },
+      filesets
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(
+        /Choose an agent directory below\. These configs could not be used: agents\/calc\/agent\.yaml must set config_format/
+      )
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('combobox', { name: 'Agent directory' }));
+    expect(await screen.findByRole('option', { name: 'agents/support' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'agents/calc' })).not.toBeInTheDocument();
   });
 
   it('rolls the fileset back when the repository has no agent config', async () => {
