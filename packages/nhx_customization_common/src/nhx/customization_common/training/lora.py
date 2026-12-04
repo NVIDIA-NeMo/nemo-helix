@@ -10,7 +10,8 @@ package without them.
 
 Automodel's adapter checkpoint keeps only ``lora_`` tensors. A job that also trains other weights, such as an
 unfrozen embedding, saves them beside the adapter as ``trained_weights.safetensors``, and the merge writes them
-over the merged checkpoint's tensors.
+over the merged checkpoint's tensors. Unsloth's adapter also holds them (``modules_to_save``), and
+``split_trained_modules`` moves them out the same way.
 """
 
 import json
@@ -22,6 +23,9 @@ from collections import defaultdict
 from pathlib import Path
 
 from nhx.customization_common.training.lora_shard_merge import (
+    ADAPTER_CONFIG,
+    ADAPTER_WEIGHTS,
+    PEFT_KEY_PREFIX,
     ShardMergeUnsupported,
     merge_into_shards,
     plan_shard_merge,
@@ -55,10 +59,35 @@ def save_trained_weights(weights: dict, adapter_path: Path) -> None:
     os.replace(partial, destination)
 
 
-def apply_trained_weights(adapter_path: Path, merged_path: Path) -> None:
+def split_trained_modules(adapter_path: Path) -> None:
+    """Move the non-LoRA tensors of a saved PEFT adapter (its ``modules_to_save``) into ``trained_weights.safetensors``.
+
+    The adapter is then LoRA tensors only, which the shard merge accepts. Names lose PEFT's ``base_model.model.``
+    prefix, so they are the merged checkpoint's tensor names.
+    """
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    adapter_path = Path(adapter_path)
+    weights_path = adapter_path / ADAPTER_WEIGHTS
+    with safe_open(weights_path, framework="pt") as handle:
+        tensors = {name: handle.get_tensor(name) for name in handle.keys()}  # noqa: SIM118
+    trained = {name.removeprefix(PEFT_KEY_PREFIX): t for name, t in tensors.items() if "lora_" not in name}
+    if trained:
+        save_file(trained, str(adapter_path / TRAINED_WEIGHTS_FILE), metadata={"format": "pt"})
+    save_file({name: t for name, t in tensors.items() if "lora_" in name}, str(weights_path), metadata={"format": "pt"})
+    config_path = adapter_path / ADAPTER_CONFIG
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.pop("modules_to_save", None)
+    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+
+def apply_trained_weights(adapter_path: Path, merged_path: Path, allow_new: bool = False) -> None:
     """Write the adapter's trained weights over the same-named tensors of the merged checkpoint, if it has any.
 
     A name or shape the merged checkpoint does not have raises, so a trained weight is never dropped silently.
+    ``allow_new`` adds a tensor the checkpoint lacks, such as an untied ``lm_head.weight`` on a model that
+    ships only its embedding, to the last shard and the index.
     """
     source = Path(adapter_path) / TRAINED_WEIGHTS_FILE
     if not source.is_file():
@@ -68,27 +97,45 @@ def apply_trained_weights(adapter_path: Path, merged_path: Path) -> None:
 
     merged_path = Path(merged_path)
     index = merged_path / "model.safetensors.index.json"
-    weight_map = json.loads(index.read_text(encoding="utf-8"))["weight_map"] if index.is_file() else None
+    index_data = json.loads(index.read_text(encoding="utf-8")) if index.is_file() else None
+    weight_map = index_data["weight_map"] if index_data is not None else None
     with safe_open(source, framework="pt") as handle:
         trained = {name: handle.get_tensor(name) for name in handle.keys()}  # noqa: SIM118
     by_shard: dict[str, dict] = defaultdict(dict)
+    last_shard = sorted(set(weight_map.values()))[-1] if weight_map else "model.safetensors"
     for name, tensor in trained.items():
         shard = weight_map.get(name) if weight_map is not None else "model.safetensors"
         if shard is None:
-            raise ValueError(f"trained weight {name!r} is not a tensor of the merged checkpoint")
+            if not allow_new:
+                raise ValueError(f"trained weight {name!r} is not a tensor of the merged checkpoint")
+            shard = last_shard
         by_shard[shard][name] = tensor
+    added = 0
     for shard, tensors in by_shard.items():
         path = merged_path / shard
         with safe_open(path, framework="pt") as handle:
             metadata = handle.metadata()
             current = {name: handle.get_tensor(name) for name in handle.keys()}  # noqa: SIM118
+        dtype = next(iter(current.values())).dtype
         for name, tensor in tensors.items():
-            if name not in current or current[name].shape != tensor.shape:
+            if name in current:
+                if current[name].shape != tensor.shape:
+                    raise ValueError(f"trained weight {name!r} does not match a tensor of {shard}")
+                current[name] = tensor.to(current[name].dtype)
+            elif allow_new and name not in (weight_map or {}):
+                current[name] = tensor.to(dtype)
+                added += tensor.numel() * current[name].element_size()
+                if weight_map is not None:
+                    weight_map[name] = shard
+            else:
                 raise ValueError(f"trained weight {name!r} does not match a tensor of {shard}")
-            current[name] = tensor.to(current[name].dtype)
         partial = path.with_name(path.name + ".partial")
         save_file(current, str(partial), metadata=metadata or {"format": "pt"})
         os.replace(partial, path)
+    if index_data is not None and added:
+        meta = index_data.setdefault("metadata", {})
+        meta["total_size"] = meta.get("total_size", 0) + added
+        index.write_text(json.dumps(index_data, indent=2) + "\n", encoding="utf-8")
     logger.info("Wrote %d trained non-LoRA weights into the merged checkpoint", len(trained))
 
 
@@ -132,10 +179,12 @@ def merge_lora_adapter(
     has_vision_tower: bool = False,
     builtin_model_class: bool = False,
     device_map: str = "auto",
+    allow_new_weights: bool = False,
 ) -> None:
     """Merge LoRA adapter weights into the base model one shard at a time, or through
     ``merge_lora_adapter_with_peft`` (same arguments) when the adapter cannot be merged that way.
-    Weights the job trained besides the adapter (``trained_weights.safetensors``) are then written over the result."""
+    Weights the job trained besides the adapter (``trained_weights.safetensors``) are then written over the result;
+    ``allow_new_weights`` lets them add tensors the base lacks (see ``apply_trained_weights``)."""
     try:
         plan = plan_shard_merge(adapter_path, Path(base_model_path), has_vision_tower)
     except ShardMergeUnsupported as reason:
@@ -153,7 +202,7 @@ def merge_lora_adapter(
         )
         merge_into_shards(plan, output_path)
         logger.info("Successfully merged LoRA adapter to %s", output_path)
-        apply_trained_weights(adapter_path, output_path)
+        apply_trained_weights(adapter_path, output_path, allow_new_weights)
         return
     merge_lora_adapter_with_peft(
         adapter_path,
@@ -164,7 +213,7 @@ def merge_lora_adapter(
         builtin_model_class=builtin_model_class,
         device_map=device_map,
     )
-    apply_trained_weights(adapter_path, output_path)
+    apply_trained_weights(adapter_path, output_path, allow_new_weights)
 
 
 def merge_lora_adapter_with_peft(

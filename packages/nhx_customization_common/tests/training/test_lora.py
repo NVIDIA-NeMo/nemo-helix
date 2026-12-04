@@ -9,7 +9,7 @@ from typing import Self
 
 import pytest
 from nhx.customization_common.training import lora
-from nhx.customization_common.training.lora import apply_trained_weights, save_trained_weights
+from nhx.customization_common.training.lora import apply_trained_weights, save_trained_weights, split_trained_modules
 
 
 class _Model:
@@ -203,3 +203,35 @@ def test_a_trained_weight_the_merged_checkpoint_lacks_fails_the_merge(tmp_path):
 
     with pytest.raises(ValueError, match="other.weight"):
         apply_trained_weights(adapter, merged)
+
+
+def test_a_saved_adapter_splits_into_lora_tensors_and_trained_modules_that_can_be_new_to_the_base(tmp_path):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file, save_file
+
+    adapter, merged = tmp_path / "adapter", tmp_path / "merged"
+    adapter.mkdir()
+    merged.mkdir()
+    save_file(
+        {
+            "base_model.model.q.lora_A.weight": torch.zeros(1, 2),
+            "base_model.model.lm_head.weight": torch.full((2, 2), 3.0),
+        },
+        str(adapter / "adapter_model.safetensors"),
+    )
+    (adapter / "adapter_config.json").write_text(json.dumps({"r": 1, "modules_to_save": ["lm_head"]}))
+    _write_shards(merged, {"a.safetensors": {"embed.weight": torch.zeros(2, 2, dtype=torch.bfloat16)}})
+
+    split_trained_modules(adapter)
+    with pytest.raises(ValueError, match="lm_head.weight"):
+        apply_trained_weights(adapter, merged)
+    apply_trained_weights(adapter, merged, allow_new=True)
+
+    assert list(load_file(str(adapter / "adapter_model.safetensors"))) == ["base_model.model.q.lora_A.weight"]
+    assert "modules_to_save" not in json.loads((adapter / "adapter_config.json").read_text())
+    head = load_file(str(merged / "a.safetensors"))["lm_head.weight"]
+    assert head.dtype == torch.bfloat16 and head.eq(3).all()
+    assert (
+        json.loads((merged / "model.safetensors.index.json").read_text())["weight_map"]["lm_head.weight"]
+        == "a.safetensors"
+    )
