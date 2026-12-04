@@ -10073,8 +10073,6 @@ interface FilesetFileSectionUpload {
   acceptedFileExtensions?: readonly string[];
   /** Names the files in "Upload … files", such as `training`. Defaults to the section label. */
   filesLabel?: string;
-  /** False hides the upload once the section has a file. */
-  multiple?: boolean;
 }
 interface FilesetFileSection {
   id: string;

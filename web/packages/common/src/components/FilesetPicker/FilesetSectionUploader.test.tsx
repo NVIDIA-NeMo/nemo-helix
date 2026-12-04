@@ -32,7 +32,7 @@ const SECTIONS: FilesetFileSection[] = [
     id: 'validation',
     label: 'Validation',
     required: false,
-    upload: { destinationPath: () => 'validation.jsonl', multiple: false },
+    upload: { destinationPath: (fileName) => `validation/${fileName}` },
   },
 ];
 
@@ -194,18 +194,6 @@ describe('FilesetSectionUploader', () => {
     ).toBeInTheDocument();
   });
 
-  it('uploads only one file to a single-file section', async () => {
-    const { upload } = renderSummary({ files: [] });
-
-    await userEvent.upload(await openUpload('validation'), [
-      new File(['{}'], 'a.jsonl'),
-      new File(['{}'], 'b.jsonl'),
-    ]);
-
-    expect(await screen.findByText('validation.jsonl')).toBeInTheDocument();
-    expect(upload).toHaveBeenCalledTimes(1);
-  });
-
   it('retries a failed upload while another is still uploading', async () => {
     let attempts = 0;
     const { upload } = renderSummary({
@@ -235,21 +223,20 @@ describe('FilesetSectionUploader', () => {
     expect(upload).toHaveBeenCalledTimes(3);
   });
 
-  it('refuses a file uploaded earlier even when the listing has not caught up', async () => {
-    const { listFilesetFiles, upload } = renderSummary({ files: [] });
+  it('blocks uploads until a failed listing refresh succeeds', async () => {
+    const { listFilesetFiles } = renderSummary({ files: [] });
     expect(await screen.findByText('No training found')).toBeInTheDocument();
-    listFilesetFiles.mockRejectedValue(new Error('Service unavailable'));
+    listFilesetFiles.mockRejectedValueOnce(new Error('Service unavailable'));
 
     await userEvent.upload(await openUpload('training'), new File(['{}'], 'a.jsonl'));
+
     expect(await screen.findByText("Couldn't refresh the files in chat.")).toBeInTheDocument();
-    await userEvent.upload(await openUpload('training'), new File(['{}'], 'a.jsonl'));
+    expect(screen.getByRole('button', { name: 'Upload training files' })).toBeDisabled();
 
-    expect(
-      await screen.findByText(
-        'train/a.jsonl already exists or is selected. Choose a different filename or dataset.'
-      )
-    ).toBeInTheDocument();
-    expect(upload).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('train/a.jsonl')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload training files' })).toBeEnabled();
   });
 
   it('keeps the listed files when a refresh after an upload fails', async () => {
@@ -261,25 +248,6 @@ describe('FilesetSectionUploader', () => {
 
     expect(await screen.findByText("Couldn't refresh the files in chat.")).toBeInTheDocument();
     expect(screen.getByText('train/a.jsonl')).toBeInTheDocument();
-  });
-
-  it('announces a finished upload after the upload area closes', async () => {
-    renderSummary({ files: [] });
-
-    await userEvent.upload(await openUpload('training'), new File(['{}'], 'a.jsonl'));
-
-    expect(await screen.findByText('train/a.jsonl uploaded.')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Choose files for training')).not.toBeInTheDocument();
-  });
-
-  it('hides the upload of a single-file section once it has a file', async () => {
-    renderSummary({ files: [listed('validation.jsonl')] });
-
-    expect(await screen.findByText('validation.jsonl')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Upload training files' })).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Upload validation files' })
-    ).not.toBeInTheDocument();
   });
 
   it('reports uploading, blocks other uploads and new picks, and cancels on remove', async () => {
@@ -301,9 +269,6 @@ describe('FilesetSectionUploader', () => {
     expect(screen.queryByLabelText('Choose files for training')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close file upload' })).not.toBeInTheDocument();
 
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Cancel upload' })).toHaveFocus()
-    );
     await userEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
 
     expect(uploadSignal?.aborted).toBe(true);

@@ -22,8 +22,7 @@ export interface FilesetSectionUploaderProps {
   existingPaths: ReadonlySet<string>;
   uploadFile: UploadFilesetFile;
   onUploadingChange: (uploading: boolean) => void;
-  onAnnounce: (message: string) => void;
-  onUploaded: (path: string) => void;
+  disabled: boolean;
   onClose: () => void;
 }
 
@@ -50,15 +49,13 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   existingPaths,
   uploadFile,
   onUploadingChange,
-  onAnnounce,
-  onUploaded,
+  disabled,
   onClose,
 }) => {
   const queryClient = useQueryClient();
   const [items, setItems] = useState<FileUploadItem[]>([]);
   const itemsRef = useRef<FileUploadItem[]>([]);
   const controllersRef = useRef(new Map<string, AbortController>());
-  const containerRef = useRef<HTMLDivElement>(null);
   const onUploadingChangeRef = useRef(onUploadingChange);
   onUploadingChangeRef.current = onUploadingChange;
 
@@ -77,18 +74,6 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   }, []);
 
   const uploading = items.some(isUploading);
-
-  // The file input unmounts while uploading, so move focus to the item actions instead of the page.
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container || (document.activeElement && document.activeElement !== document.body)) {
-      return;
-    }
-    const target = uploading
-      ? container.querySelector<HTMLElement>('[data-upload-action="remove"]')
-      : container.querySelector<HTMLElement>('input[type="file"]');
-    target?.focus();
-  }, [uploading]);
 
   const updateItems = (change: (current: FileUploadItem[]) => FileUploadItem[]) => {
     const wasUploading = itemsRef.current.some(isUploading);
@@ -110,9 +95,6 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
       return `Choose a ${upload.acceptedFileExtensions?.join(' or ')} file.`;
     }
     const others = cards.filter((other) => other.id !== item.id && other.status !== 'error');
-    if (upload.multiple === false && others.length > 0) {
-      return 'Only one file can be uploaded here.';
-    }
     const destination = upload.destinationPath(item.file.name);
     const queued = others.some((other) => upload.destinationPath(other.file.name) === destination);
     if (existingPaths.has(destination) || queued) {
@@ -136,7 +118,6 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
         item.file.slice(0, item.file.size, 'application/octet-stream'),
         controller.signal
       );
-      onUploaded(destination);
       void queryClient.invalidateQueries({
         queryKey: getFilesetFileContentQueryKey(workspace, filesetName, destination),
       });
@@ -149,7 +130,6 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
         return;
       }
       const remaining = removeItem(item.id);
-      onAnnounce(`${destination} uploaded.`);
       if (remaining.length === 0) {
         onClose();
       }
@@ -172,15 +152,16 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   };
 
   const startUploads = (picked: readonly FileUploadItem[]) => {
+    if (disabled) {
+      return;
+    }
     const accepted: FileUploadItem[] = [];
-    let refused = false;
     updateItems((current) => {
       let next = current;
       for (const item of picked) {
         const refusal = getRefusal(item, next);
         let queued: FileUploadItem = { ...item, status: 'uploading', errorMessage: undefined };
         if (refusal) {
-          refused = true;
           queued = { ...item, status: 'error', errorMessage: refusal };
         } else {
           accepted.push(queued);
@@ -193,9 +174,6 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
       }
       return next;
     });
-    if (refused) {
-      onAnnounce('Some files could not be uploaded. Review the errors.');
-    }
     for (const item of accepted) {
       void start(item);
     }
@@ -217,9 +195,10 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   const extensions = upload.acceptedFileExtensions;
 
   return (
-    <div ref={containerRef} className="flex flex-col gap-2 px-2 py-3">
+    <div className="flex flex-col gap-2 px-2 py-3">
       <Upload
         multiple
+        disabled={disabled}
         listKind="card"
         showPreview
         accept={extensions?.join(',')}

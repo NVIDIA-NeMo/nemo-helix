@@ -75,8 +75,6 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
   const [openUpload, setOpenUpload] = useState<UploadSelection | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [announcement, setAnnouncement] = useState('');
-  const [uploadedPaths, setUploadedPaths] = useState<ReadonlySet<string>>(new Set());
   let previewPath: string | null = null;
   if (preview?.workspace === workspace && preview.filesetName === filesetName) {
     previewPath = preview.path;
@@ -111,19 +109,12 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   }
 
   const filesBySection = assignFiles(listing.data.data);
-  const filesetKey = `${workspace}/${filesetName}/`;
   const existingPaths = new Set(listing.data.data.map((file) => file.path));
-  for (const uploadedPath of uploadedPaths) {
-    if (uploadedPath.startsWith(filesetKey)) {
-      existingPaths.add(uploadedPath.slice(filesetKey.length));
-    }
-  }
+  // Until a failed refresh succeeds, the listing may miss earlier uploads, so a new one could overwrite them.
+  const listingStale = listing.isRefetchError;
 
   return (
     <>
-      <span className="sr-only" aria-live="polite">
-        {announcement}
-      </span>
       {listing.isRefetchError ? (
         <div className="flex items-center gap-2 pb-2">
           <Text kind="label/regular/md" className="text-secondary" role="alert">
@@ -140,10 +131,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
           const empty = files.length === 0 ? emptyMessage(section) : null;
           const sectionUpload = section.upload;
           const filesLabel = sectionUpload?.filesLabel ?? section.label.toLowerCase();
-          const canUpload =
-            uploadFile !== undefined &&
-            sectionUpload !== undefined &&
-            (sectionUpload.multiple !== false || files.length === 0);
+          const canUpload = uploadFile !== undefined && sectionUpload !== undefined;
           return (
             <section key={section.id} className="border-b border-base last:border-b-0">
               <Text kind="label/regular/md" className={rowClassName}>
@@ -173,7 +161,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
                 <Button
                   kind="tertiary"
                   className="min-h-10 w-full justify-start px-3 py-2"
-                  disabled={uploading}
+                  disabled={uploading || listingStale}
                   onClick={() => setOpenUpload({ workspace, filesetName, sectionId: section.id })}
                 >
                   <Add size="16" className="text-secondary" aria-hidden="true" />
@@ -193,10 +181,7 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
                     setUploading(next);
                     onUploadingChange?.(next);
                   }}
-                  onAnnounce={setAnnouncement}
-                  onUploaded={(path) =>
-                    setUploadedPaths((paths) => new Set(paths).add(`${filesetKey}${path}`))
-                  }
+                  disabled={listingStale}
                   onClose={() => setOpenUpload(null)}
                 />
               ) : null}
