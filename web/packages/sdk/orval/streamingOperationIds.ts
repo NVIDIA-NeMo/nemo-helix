@@ -21,9 +21,10 @@ const isStreamingOperation = (operation: unknown): boolean => {
   if (!isRecord(operation) || !isRecord(operation.responses)) {
     return false;
   }
-  return Object.entries(operation.responses).some(
-    ([status, response]) => isSuccessStatus(status) && streamsOnly(response)
-  );
+  const successResponses = Object.entries(operation.responses)
+    .filter(([status]) => isSuccessStatus(status))
+    .map(([, response]) => response);
+  return successResponses.length > 0 && successResponses.every(streamsOnly);
 };
 
 export const streamingOperationIds = (spec: unknown): string[] => {
