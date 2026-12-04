@@ -736,18 +736,13 @@ async def test_a_cancel_during_the_status_check_still_deletes_the_sandbox(tmp_pa
     assert [ref.id for ref in backend.deleted] == ["sb-1"]
 
 
-async def test_a_record_that_cant_be_written_doesnt_stop_the_delete(
-    tmp_path: Path, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_record_that_cant_be_written_doesnt_stop_the_delete(tmp_path: Path, backend: FakeBackend) -> None:
     environment = _environment(tmp_path)
     await environment.start(force_build=False)
+    (record_path,) = (tmp_path / TRIAL).glob(RECORD_GLOB)
+    # A directory where the temporary file goes, so both writing it and cleaning it up fail.
+    (record_path.parent / f"{record_path.name}.tmp" / "blocker").mkdir(parents=True)
 
-    def fail(*args: Any, **kwargs: Any) -> None:
-        raise OSError("read-only file system")
-
-    # Both the rename into place and the cleanup after it fail.
-    monkeypatch.setattr(Path, "replace", fail)
-    monkeypatch.setattr(Path, "unlink", fail)
     await environment.stop(delete=True)
 
     assert [ref.id for ref in backend.deleted] == ["sb-1"]
