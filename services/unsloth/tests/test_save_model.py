@@ -23,6 +23,17 @@ def test_a_trained_lm_head_unties_the_embeddings_in_the_output_config(tmp_path):
     assert config["text_config"]["tie_word_embeddings"] is False
 
 
+def test_a_config_that_omits_the_tie_field_is_still_untied(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "gemma", "text_config": {"hidden_size": 8}}))
+
+    unsloth_sft._untie_word_embeddings(tmp_path)
+
+    config = json.loads((tmp_path / "config.json").read_text())
+    assert config["tie_word_embeddings"] is False
+    assert config["text_config"]["tie_word_embeddings"] is False
+    assert config["text_config"]["hidden_size"] == 8
+
+
 @pytest.mark.parametrize("modules_to_save", [["lm_head"], None])
 def test_only_an_adapter_with_modules_to_save_takes_the_shard_merge(tmp_path, monkeypatch, modules_to_save):
     calls = []

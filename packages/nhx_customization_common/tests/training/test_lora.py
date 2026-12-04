@@ -9,7 +9,12 @@ from typing import Self
 
 import pytest
 from nhx.customization_common.training import lora
-from nhx.customization_common.training.lora import apply_trained_weights, save_trained_weights, split_trained_modules
+from nhx.customization_common.training.lora import (
+    apply_trained_weights,
+    restore_trained_non_lora_weights,
+    save_trained_weights,
+    split_trained_modules,
+)
 
 
 class _Model:
@@ -235,3 +240,40 @@ def test_a_saved_adapter_splits_into_lora_tensors_and_trained_modules_that_can_b
         json.loads((merged / "model.safetensors.index.json").read_text())["weight_map"]["lm_head.weight"]
         == "a.safetensors"
     )
+
+
+def test_a_resumed_run_gets_its_trained_non_lora_weights_back(tmp_path):
+    torch = pytest.importorskip("torch")
+
+    model = torch.nn.ModuleDict({"embed": torch.nn.Embedding(2, 2), "proj": torch.nn.Linear(2, 2)})
+    model["proj"].weight.requires_grad_(False)
+    save_trained_weights({"embed.weight": torch.full((2, 2), 3.0)}, tmp_path)
+
+    restore_trained_non_lora_weights([model], tmp_path)
+
+    assert model["embed"].weight.eq(3).all()
+
+
+def test_a_saved_weight_no_parameter_takes_fails_the_restore(tmp_path):
+    torch = pytest.importorskip("torch")
+
+    save_trained_weights({"other.weight": torch.ones(2, 2)}, tmp_path)
+
+    with pytest.raises(ValueError, match="other.weight"):
+        restore_trained_non_lora_weights([torch.nn.ModuleDict({"embed": torch.nn.Embedding(2, 2)})], tmp_path)
+
+
+def test_a_trained_weight_is_written_under_the_name_the_checkpoint_stores(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file
+
+    adapter, merged = tmp_path / "adapter", tmp_path / "merged"
+    adapter.mkdir()
+    merged.mkdir()
+    _write_shards(merged, {"a.safetensors": {"backbone.embed.weight": torch.zeros(2, 2)}})
+    save_trained_weights({"model.embed.weight": torch.full((2, 2), 3.0)}, adapter)
+    monkeypatch.setattr(lora, "_checkpoint_renamer", lambda *_: lambda name: name.replace("backbone.", "model."))
+
+    apply_trained_weights(adapter, merged)
+
+    assert load_file(str(merged / "a.safetensors"))["backbone.embed.weight"].eq(3).all()

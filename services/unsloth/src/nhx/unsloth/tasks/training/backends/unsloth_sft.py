@@ -577,12 +577,16 @@ def _adapter_has_modules_to_save(model: Any) -> bool:
 
 
 def _untie_word_embeddings(checkpoint: Path) -> None:
-    """Mark the checkpoint's ``lm_head.weight`` as its own tensor, so a load does not tie it back to the embedding."""
+    """Mark the checkpoint's ``lm_head.weight`` as its own tensor, so a load does not tie it back to the embedding.
+
+    The field is written explicitly rather than only flipped: a config that omits it leaves the default to the model
+    class, which may be tied.
+    """
     path = checkpoint / "config.json"
     config = json.loads(path.read_text(encoding="utf-8"))
-    for section in (config, config.get("text_config")):
-        if isinstance(section, dict) and section.get("tie_word_embeddings"):
-            section["tie_word_embeddings"] = False
+    config["tie_word_embeddings"] = False
+    if isinstance(config.get("text_config"), dict):
+        config["text_config"]["tie_word_embeddings"] = False
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 

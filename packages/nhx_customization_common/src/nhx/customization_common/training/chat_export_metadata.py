@@ -12,6 +12,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from jinja2 import nodes
+from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 logger = logging.getLogger(__name__)
@@ -20,6 +22,23 @@ logger = logging.getLogger(__name__)
 _SENTINEL = "ZQXENDOFASSISTANTCONTENTXQZ"
 # Llama 3.1 ends a tool-call message with this instead of <|eot_id|>.
 _END_OF_MESSAGE = "<|eom_id|>"
+
+
+class _GenerationExtension(Extension):
+    """``{% generation %}...{% endgeneration %}``, the loss-mask marker of training templates, renders as its body.
+
+    The end-of-turn token sits inside the block, so the body is what the sentinel render has to read.
+    """
+
+    tags = {"generation"}
+
+    def parse(self, parser):
+        lineno = next(parser.stream).lineno
+        body = parser.parse_statements(["name:endgeneration"], drop_needle=True)
+        return nodes.CallBlock(self.call_method("_body"), [], [], body).set_lineno(lineno)
+
+    def _body(self, caller):
+        return caller()
 
 
 def _raise_exception(message: str) -> None:
@@ -83,7 +102,7 @@ def end_of_turn_tokens(checkpoint: Path) -> list[tuple[str, int]]:
         return []
 
     environment = ImmutableSandboxedEnvironment(
-        trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols"]
+        trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols", _GenerationExtension]
     )
 
     try:
@@ -142,8 +161,8 @@ def _apply_chat_export_metadata(checkpoint: Path) -> None:
     generation_path = checkpoint / "generation_config.json"
     generation = _read(generation_path) or {}
     existing = _as_list(generation.get("eos_token_id"))
-    if first_id in existing:
-        return  # already stops at the end of turn, as an instruct model's metadata does
+    if all(token_id in existing for token_id in ids):
+        return  # already stops at every end-of-turn token, as an instruct model's metadata does
 
     generation["eos_token_id"] = ids + [i for i in existing if i not in ids]
     for field in ("max_new_tokens", "do_sample"):
