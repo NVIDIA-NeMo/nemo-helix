@@ -1190,6 +1190,87 @@ describe('NewAgentModal Git import', () => {
     expect(filesets[0]?.storage).not.toHaveProperty('token_secret');
   });
 
+  it('names the SSH key to check when the repository refuses it, without offering a retry', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+    mockHostKeys();
+    server.use(
+      http.get(UPLOAD_URL, () =>
+        HttpResponse.json({ detail: 'Permission denied (publickey).' }, { status: 400 })
+      )
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(
+        /Permission denied.*Also check that the key in "huggingface-token" can read this repository\./
+      )
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(created).toHaveLength(0);
+  });
+
+  it('retries registration after the Git host is unreachable', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+    mockHostKeys();
+    let reads = 0;
+    server.use(
+      http.get(UPLOAD_URL, () => {
+        reads += 1;
+        return reads === 1
+          ? HttpResponse.json({ detail: 'could not reach the host' }, { status: 502 })
+          : HttpResponse.text(FABRIC_YAML);
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+    await submit(dialog, user);
+
+    expect(await within(dialog).findByText(/could not reach the host/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(created).toHaveLength(1));
+  });
+
+  it('holds Register until a changed ref is committed by leaving the field', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git@v1');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+
+    await user.type(within(dialog).getByRole('textbox', { name: 'Repository URL' }), '2');
+
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(within(dialog).queryByTestId('host-key-confirmation')).not.toBeInTheDocument();
+
+    await user.tab();
+
+    await registerEnabled(dialog);
+    expect(within(dialog).getByRole('checkbox', { name: /fingerprint matches/ })).toBeChecked();
+  });
+
   it('retries a failed host key lookup instead of keeping the failure', async () => {
     const user = userEvent.setup();
     mockHelix();

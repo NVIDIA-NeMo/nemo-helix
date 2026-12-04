@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { getErrorMessage, isServerError } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
@@ -11,6 +11,7 @@ import type { AgentConfig } from '@nemo/common/src/utils/agents';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import { toSentence } from '@nemo/common/src/utils/formatters';
 import { hasModelProvider } from '@nemo/common/src/utils/models';
+import { Refresh } from '@nemo/icons/icons';
 import {
   getAgentsListAgentsQueryKey,
   useAgentsRegisterAgent,
@@ -340,7 +341,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const secretField = isSsh ? 'sshKeySecret' : 'secretKey';
   const portHint = isSsh ? scpPortHint(watchedRepoUrl ?? '') : undefined;
   const liveSsh = repoSource?.kind === 'ssh' ? repoSource.source : undefined;
-  const sshCommitted = Boolean(committedSsh && liveSsh && committedSsh.url === liveSsh.url);
+  const sshCommitted = Boolean(
+    committedSsh && liveSsh && committedSsh.url === liveSsh.url && committedSsh.ref === liveSsh.ref
+  );
   const hostTrust = useSshHostTrust(workspace, open ? committedSsh?.url : undefined);
   const knownHosts = sshCommitted ? hostTrust.knownHosts : '';
 
@@ -651,6 +654,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       : failure
         ? getErrorMessage(failure) || 'Failed to create agent'
         : undefined;
+
+  const canRetryRepository =
+    isServerError(repoError) || (repoError instanceof Error && isServerError(repoError.cause));
 
   const errorBannerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1004,7 +1010,25 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           </Banner>
         )}
         {onCreateTab && errorMessage && (
-          <Banner ref={errorBannerRef} kind="inline" status="error">
+          <Banner
+            ref={errorBannerRef}
+            kind="inline"
+            status="error"
+            slotActions={
+              onGitTab && canRetryRepository ? (
+                <Button
+                  kind="secondary"
+                  size="small"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSubmit(onSubmit)()}
+                >
+                  <Refresh size="14" aria-hidden />
+                  Retry
+                </Button>
+              ) : undefined
+            }
+          >
             {errorMessage}
           </Banner>
         )}

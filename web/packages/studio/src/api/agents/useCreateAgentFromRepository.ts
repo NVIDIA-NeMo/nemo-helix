@@ -273,6 +273,9 @@ export const createAgentFromRepository = async ({
     });
   } catch (error) {
     await rollbackFileset(workspace, filesetName);
+    if (error instanceof Error && isBadRequestError(error.cause)) {
+      throw new Error(`${error.message} ${accessHint(storage)}`, { cause: error.cause });
+    }
     throw error;
   }
 };
