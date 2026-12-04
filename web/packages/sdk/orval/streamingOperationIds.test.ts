@@ -92,6 +92,17 @@ describe('streamingOperationIds', () => {
     expect(streamingOperationIds(spec)).toEqual(['samples_post']);
   });
 
+  it('matches streaming media types case-insensitively', () => {
+    const spec = {
+      paths: {
+        '/events': { get: operation('events_get', 'Text/Event-Stream') },
+        '/rows': { post: operation('rows_post', 'Application/X-NDJSON') },
+      },
+    };
+
+    expect(streamingOperationIds(spec)).toEqual(['events_get', 'rows_post']);
+  });
+
   it('skips operations without success responses', () => {
     const spec = {
       paths: {

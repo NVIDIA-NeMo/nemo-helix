@@ -13,7 +13,8 @@ const streamsOnly = (response: unknown): boolean => {
   }
   const mediaTypes = Object.keys(response.content);
   return (
-    mediaTypes.length > 0 && mediaTypes.every((mediaType) => STREAMING_MEDIA_TYPES.has(mediaType))
+    mediaTypes.length > 0 &&
+    mediaTypes.every((mediaType) => STREAMING_MEDIA_TYPES.has(mediaType.toLowerCase()))
   );
 };
 
