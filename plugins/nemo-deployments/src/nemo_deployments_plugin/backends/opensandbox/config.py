@@ -56,7 +56,10 @@ class OpenSandboxExecutorConfig(BaseModel):
     default_resources: dict[str, str] = Field(
         default_factory=lambda: {"cpu": "1", "memory": "2Gi"},
         min_length=1,
-        description="Sandbox resource limits for a deployment whose container sets none.",
+        description=(
+            "Sandbox resource limits for a deployment whose container sets none. "
+            "A resource the container requests is limited to its request instead."
+        ),
     )
     request_timeout_seconds: float = Field(
         default=60.0, gt=0, description="Timeout for calls to the OpenSandbox server and to execd."

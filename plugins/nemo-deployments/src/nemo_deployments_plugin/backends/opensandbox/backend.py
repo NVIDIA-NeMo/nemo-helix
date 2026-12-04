@@ -13,6 +13,7 @@ The backend needs the ``opensandbox`` extra.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -50,7 +51,12 @@ from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFou
 
 _OPENSANDBOX_IMPORT_ERROR: ImportError | None = None
 try:
-    from opensandbox.exceptions import SandboxApiException, SandboxException
+    from opensandbox.exceptions import (
+        SandboxApiException,
+        SandboxConnectionException,
+        SandboxException,
+        SandboxTimeoutException,
+    )
     from opensandbox.models.execd import RunCommandOpts
     from opensandbox.models.filesystem import WriteEntry
     from opensandbox.models.sandboxes import NetworkPolicy, NetworkRule, SandboxImageSpec, SandboxInfo
@@ -73,6 +79,9 @@ _IDLE_ENTRYPOINT = ["tail", "-f", "/dev/null"]
 _DEAD_STATES = frozenset({"Failed", "Terminated", "Stopping"})
 _STARTING_STATES = frozenset({"Pending", "Allocated", "Resuming"})
 _LOG_TAIL_CHARS = 2000
+# Ingress gateway replies meaning the request never reached execd.
+_EXECD_UNREACHABLE_STATUSES = frozenset({502, 503})
+_LAUNCH_TIMED_OUT = "Timed out starting the serve command, which may be running; retrying"
 
 
 class OpenSandboxDeploymentBackend(DeploymentBackend):
@@ -154,7 +163,8 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
                     env={EXECD_ACCESS_TOKEN_ENV: self._execd_token(workspace, name)},
                     metadata=metadata,
                     timeout=None,
-                    resource=dict(container.resources.limits) or dict(self._executor_config.default_resources),
+                    resource=dict(container.resources.limits)
+                    or {**self._executor_config.default_resources, **container.resources.requests},
                     resource_requests=dict(container.resources.requests) or None,
                     network_policy=NetworkPolicy(
                         default_action="deny", egress=[_egress_rule(egress)] if egress else []
@@ -173,10 +183,7 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
                 sandboxes = await self._sandboxes(client, workspace, name)
                 live = _live(sandboxes)
                 if live is None:
-                    detail = sandboxes[0].status.message if sandboxes else None
-                    return BackendStatusUpdate(
-                        status="LOST", status_message=f"Sandbox failed: {detail}" if detail else "Sandbox not found"
-                    )
+                    return BackendStatusUpdate(status="LOST", status_message=_lost_message(sandboxes))
                 return await self._status(client, workspace, name, live)
         except SandboxException as exc:
             message = describe("read sandbox", exc)
@@ -248,6 +255,8 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
         if unresolved:
             return _failed(f"Cannot resolve a value for environment variable(s): {', '.join(unresolved)}")
         envs = {var.name: var.value for var in container.env if var.value is not None}
+        # The SDK streams the run reply with no read timeout.
+        run_timeout = self._executor_config.request_timeout_seconds
         try:
             await execd.files.write_files(
                 [
@@ -256,16 +265,19 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
                     for item in resolved.config_files
                 ]
             )
-            execution = await execd.commands.run(
-                [*container.command, *container.args], opts=RunCommandOpts(background=True, envs=envs)
+            async with asyncio.timeout(run_timeout):
+                execution = await execd.commands.run(
+                    [*container.command, *container.args], opts=RunCommandOpts(background=True, envs=envs)
+                )
+        except TimeoutError:
+            return BackendStatusUpdate(
+                status="STARTING", status_message=f"{_LAUNCH_TIMED_OUT}: execd sent no reply within {run_timeout:g}s"
             )
         except SandboxException as exc:
-            message = describe("start serve command", exc)
-            status_code = exc.status_code if isinstance(exc, SandboxApiException) else None
-            if status_code is None or status_code >= 500:
-                # execd may not be listening yet.
-                return BackendStatusUpdate(status="STARTING", status_message=f"Waiting for execd: {message}")
-            return _failed(message)
+            retry_message = _launch_retry_message(exc)
+            if retry_message is None:
+                return _failed(describe("start serve command", exc))
+            return BackendStatusUpdate(status="STARTING", status_message=retry_message)
         if execution.id is None:
             reason = execution.error.value if execution.error else "execd returned no command id"
             return _failed(f"start serve command failed: {reason}")
@@ -352,6 +364,29 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
 def _live(sandboxes: list[SandboxInfo]) -> SandboxInfo | None:
     """The sandbox that serves a deployment: the first that is not failed or terminating."""
     return next((sandbox for sandbox in sandboxes if sandbox.status.state not in _DEAD_STATES), None)
+
+
+def _lost_message(sandboxes: list[SandboxInfo]) -> str:
+    """Status message for a deployment with no live sandbox."""
+    if not sandboxes:
+        return "Sandbox not found"
+    status = sandboxes[0].status
+    detail = ": ".join(part for part in (status.reason, status.message) if part)
+    return f"Sandbox is {status.state}: {detail}" if detail else f"Sandbox is {status.state}"
+
+
+def _launch_retry_message(exc: SandboxException) -> str | None:
+    """Status message for a serve command launch to retry, or None when the launch failed for good."""
+    message = describe("start serve command", exc)
+    if isinstance(exc, SandboxConnectionException) or (
+        isinstance(exc, SandboxApiException) and exc.status_code in _EXECD_UNREACHABLE_STATUSES
+    ):
+        return f"Waiting for execd: {message}"
+    if isinstance(exc, SandboxTimeoutException) or (isinstance(exc, SandboxApiException) and exc.status_code == 504):
+        return f"{_LAUNCH_TIMED_OUT}: {message}"
+    if isinstance(exc, SandboxApiException) and exc.status_code is not None and exc.status_code < 500:
+        return None
+    return f"execd failed to start the serve command; retrying: {message}"
 
 
 def _egress_rule(egress: PlatformEgressConfig) -> NetworkRule:
