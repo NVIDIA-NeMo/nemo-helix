@@ -101,7 +101,7 @@ Select **Run Evaluation** in the page header to open the **Run Agent Evaluation*
    - **Choose from Fileset** or **Upload**: Pick a JSON or YAML eval config from a fileset, or upload one from your computer. Model evaluation configs work too. The wizard lists the config's metrics, lets you override its judge models, and blocks a config that reads fields the dataset doesn't have.
 
    Either way, the run targets this agent. Set **Parallel Requests** at the bottom of the step.
-3. **Run Evaluation**: Optionally select an **Experiment**, and review the **Evaluation Run Name**, which defaults to the agent's name plus a random suffix. Without an experiment, the run is added to the agent's default experiment, `<agent>-experiment`, which Studio creates on first use. When re-running, select the evaluation to base the run on, enter a **New Evaluation Run Name**, and set **Parallel Requests**.
+3. **Run Evaluation**: Optionally select an **Experiment**, and review the **Evaluation Run Name**, which defaults to the agent's name plus a random suffix. Without an experiment, the run is added to the agent's default experiment, `<agent>-experiment`, which Studio creates on first use. To create an experiment here, select **New Experiment** in the picker; its sort and display settings are under **Advanced Settings**. When re-running, select the evaluation to base the run on, enter a **New Evaluation Run Name**, and set **Parallel Requests**.
 
 To add a run to another experiment later, open the experiment it's in, select the run, and select **Add to experiment**. The run stays in its original experiment too.
 

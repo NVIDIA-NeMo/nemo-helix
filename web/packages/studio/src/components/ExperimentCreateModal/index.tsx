@@ -39,6 +39,7 @@ import { useController, useForm, type SubmitHandler } from 'react-hook-form';
 export interface ExperimentCreateModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   workspace: string;
   onCreated?: (experiment: ExperimentResponse) => void;
+  collapseAdvanced?: boolean;
 }
 
 export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
@@ -46,6 +47,7 @@ export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
   onClose,
   workspace,
   onCreated,
+  collapseAdvanced,
 }) => {
   const {
     reset,
@@ -162,6 +164,7 @@ export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
           control={control}
           names={EXPERIMENT_SETTINGS_NAMES}
           disabled={formDisabled}
+          collapseAdvanced={collapseAdvanced}
         />
       </Stack>
     </FormModal>

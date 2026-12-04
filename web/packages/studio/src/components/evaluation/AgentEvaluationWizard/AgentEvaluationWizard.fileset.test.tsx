@@ -406,6 +406,7 @@ describe('AgentEvaluationWizard dataset', () => {
     await user.click(await screen.findByRole('combobox', { name: /Experiment/ }));
     await user.click(await screen.findByRole('menuitem', { name: 'New Experiment' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('switch', { name: /favorite/i })).not.toBeVisible();
     await user.type(within(dialog).getByLabelText('Name'), 'fresh-experiment');
     await user.click(within(dialog).getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
