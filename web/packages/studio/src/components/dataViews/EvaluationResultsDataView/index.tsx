@@ -36,7 +36,7 @@ import { STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getEvaluationResultDetailsRoute } from '@studio/routes/utils';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
-import { type ComponentProps, useEffect, useRef } from 'react';
+import { type ComponentProps, useEffect, useState } from 'react';
 
 const STATUS_OPTIONS_WITH_ALL = [{ value: '', label: 'All' }, ...STATUS_FILTER_OPTIONS];
 
@@ -177,6 +177,7 @@ export const EvaluationResultsDataView = ({
   const awaitingExperimentNames =
     !!experimentId && experimentEvaluationNames === undefined && !experimentLookupError;
   const experimentHasNoRuns = experimentEvaluationNames?.length === 0;
+  const jobsQueryLive = !awaitingExperimentNames && !experimentHasNoRuns && !experimentLookupError;
 
   const {
     data: jobsData,
@@ -193,7 +194,7 @@ export const EvaluationResultsDataView = ({
     },
     {
       query: {
-        enabled: !awaitingExperimentNames && !experimentHasNoRuns && !experimentLookupError,
+        enabled: jobsQueryLive,
         placeholderData: keepPreviousData,
         staleTime: 0,
         refetchOnWindowFocus: true,
@@ -207,17 +208,23 @@ export const EvaluationResultsDataView = ({
   );
 
   // `keepPreviousData` holds the last page while a new query loads, which is right for paging and
-  // sorting but wrong when the Experiment changes: those rows belong to the previous filter. Track
-  // the Experiment the rows on screen were fetched for, and treat placeholder rows as loading
-  // while it differs. Polling the same filter never yields placeholder data, so rows persist.
-  const settledExperimentId = useRef(experimentId);
+  // sorting but wrong when the Experiment changes: those rows belong to the previous filter. While
+  // the names load, the jobs query key even equals the cached unfiltered one, so "not placeholder"
+  // alone does not mean the rows fit the chosen Experiment. Track the Experiment the rows on screen
+  // were fetched for, advancing only when the jobs query is live for the current one and has landed.
+  const [settledExperimentId, setSettledExperimentId] = useState(experimentId);
   useEffect(() => {
-    if (!isPlaceholderData) settledExperimentId.current = experimentId;
-  }, [isPlaceholderData, experimentId]);
-  const showingStaleExperiment = isPlaceholderData && settledExperimentId.current !== experimentId;
+    if (jobsQueryLive && !isPlaceholderData) setSettledExperimentId(experimentId);
+  }, [jobsQueryLive, isPlaceholderData, experimentId]);
+  // Not for the cases with their own rows-free state: no runs to show, or a lookup error.
+  const showingStaleExperiment =
+    settledExperimentId !== experimentId && !experimentHasNoRuns && !experimentLookupError;
 
   const error = experimentLookupError ?? jobsError;
-  const jobs = experimentHasNoRuns || showingStaleExperiment ? [] : (jobsData?.data ?? []);
+  const jobs =
+    experimentHasNoRuns || experimentLookupError || showingStaleExperiment
+      ? []
+      : (jobsData?.data ?? []);
 
   const makeColumns: ComponentProps<typeof StudioDataView<EvaluateJob>>['makeColumns'] = ({
     accessor,

@@ -16,9 +16,11 @@ import { ROUTES } from '@studio/constants/routes';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
+import { act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse, delay } from 'msw';
 import type { ComponentProps } from 'react';
+import { useSearchParams } from 'react-router';
 
 vi.mock('use-debounce', () => ({
   useDebounce: (value: unknown) => [value, { cancel: () => {}, flush: () => {} }],
@@ -237,5 +239,90 @@ describe('EvaluationResultsDataView experiments', () => {
     await waitFor(() => expect(sentEvaluationFilters.length).toBeGreaterThan(0));
     await waitFor(() => expect(screen.queryByText('my-model-eval')).not.toBeInTheDocument());
     expect(sentJobFilters).toHaveLength(0);
+  });
+
+  describe('switching from an unfiltered list to an experiment', () => {
+    const FILTERED_JOB = { ...mockJobsPage.data[0], id: 'eval-job-9', name: 'filtered-run' };
+
+    // Picks the experiment after the unfiltered list has loaded, as the filter menu would.
+    const PickExperiment = () => {
+      const [, setSearchParams] = useSearchParams();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            setSearchParams({
+              [FILTERS_SEARCH_PARAM]: encodeColumnFiltersParam([
+                { id: 'experiment', value: 'exp-1' },
+              ]),
+            })
+          }
+        >
+          pick experiment
+        </button>
+      );
+    };
+    const renderPicker = () =>
+      renderRoute(undefined, {
+        history: `/workspaces/${WORKSPACE}/evaluation/results`,
+        routes: [
+          {
+            path: ROUTES.workspace.evaluationResults,
+            element: (
+              <>
+                <PickExperiment />
+                <EvaluationResultsDataView />
+              </>
+            ),
+          },
+        ],
+      });
+    const jobsHandler = http.get(JOBS_URL, async ({ request }) => {
+      const filtered = new URL(request.url).searchParams.get('filter')?.includes('$in');
+      // The filtered page lands after the names do, leaving a window where only stale rows exist.
+      if (filtered) await delay(200);
+      return HttpResponse.json(filtered ? { ...mockJobsPage, data: [FILTERED_JOB] } : mockJobsPage);
+    });
+
+    it('does not show the unfiltered rows while the experiment loads', async () => {
+      server.use(
+        jobsHandler,
+        http.get(EVALUATIONS_URL, async () => {
+          await delay(100);
+          return HttpResponse.json({ ...emptyPage, data: [{ name: 'eval-a' }] });
+        })
+      );
+      renderPicker();
+      expect(await screen.findByText('my-model-eval')).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'pick experiment' }));
+
+      // Neither the names nor the filtered jobs have landed, and once the names do, the previous
+      // rows are still all that is cached: none of that time may show the unfiltered rows.
+      await waitFor(() => expect(screen.queryByText('my-model-eval')).not.toBeInTheDocument());
+      await act(() => delay(150));
+      expect(screen.queryByText('my-model-eval')).not.toBeInTheDocument();
+      expect(await screen.findByText('filtered-run')).toBeInTheDocument();
+      expect(screen.queryByText('my-model-eval')).not.toBeInTheDocument();
+    });
+
+    it('replaces the rows with the limit error for an experiment that is too large', async () => {
+      server.use(
+        jobsHandler,
+        http.get(EVALUATIONS_URL, () =>
+          HttpResponse.json({
+            data: [{ name: 'eval-a' }],
+            pagination: { ...emptyPage.pagination, current_page_size: 1, total_results: 201 },
+          })
+        )
+      );
+      renderPicker();
+      expect(await screen.findByText('my-model-eval')).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'pick experiment' }));
+
+      expect(await screen.findByText(/too many to filter runs by/)).toBeInTheDocument();
+      expect(screen.queryByText('my-model-eval')).not.toBeInTheDocument();
+    });
   });
 });
