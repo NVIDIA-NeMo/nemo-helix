@@ -85,9 +85,9 @@ from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
 
 RUN_CONTROLLER = "evals-taskset-runs"
 ADMIN = "service:platform"
-#: Runs whose members the removed read path listed at once (``MAX_CONCURRENT_PROGRESS_READS``).
 RUN_PAGE = 100
 """Runs on the page every poll here asks for; a seed larger than a page would never be listed whole."""
+#: Runs whose members the removed read path listed at once (``MAX_CONCURRENT_PROGRESS_READS``).
 BEFORE_CONCURRENT_RUNS = 10
 SEED_CONCURRENCY = 32
 
@@ -328,7 +328,7 @@ async def poll_route(base_url: str, workspace: str, viewers: Sequence[int], poll
     For a like-for-like comparison of the route before and after the change: seed with ``--polling``, then serve
     the same data directory from a checkout of each revision and run this against both.
     """
-    print(f"\n== Route latency: GET runs?progress=true&page_size=100 for workspace {workspace} ==")
+    print(f"\n== Route latency: GET runs?progress=true&page_size={RUN_PAGE} for workspace {workspace} ==")
     async with httpx.AsyncClient(timeout=600) as http:
 
         async def route() -> httpx.Response:

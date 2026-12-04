@@ -1002,10 +1002,29 @@ def test_a_cycle_record_read_back_without_a_timezone_is_judged_as_utc():
     assert to_controller_status(record, now=FINISHED_AT + timedelta(seconds=90)).stale is True
 
 
+async def test_the_handler_refuses_the_wildcard_workspace_before_reading_the_record(
+    read_client, run_store, entity_store, controller_clock, monkeypatch
+):
+    """No authorization middleware here, so this 403 can only be the handler's, and it comes before the record
+    is read. It holds for a caller who may list runs too: "-" names no workspace whose permission was checked."""
+    await run_store.record_cycle(None, started_at=FINISHED_AT, finished_at=FINISHED_AT, interval_seconds=20.0)
+    get = AsyncMock(wraps=entity_store.get)
+    monkeypatch.setattr(entity_store, "get", get)
+
+    response = await read_client.get(CONTROLLER_PATH.replace("/default/", "/-/"))
+
+    assert response.status_code == 403 and response.json() == {"detail": "Forbidden"}
+    get.assert_not_awaited()
+
+
 def test_the_wildcard_workspace_gives_nobody_the_controller_status(tmp_path, service, run_store):
     """The platform admits any authenticated GET on workspace "-" and leaves the filtering to the handler. This
     handler reads one record as the evals service, so there is nothing to filter: it must refuse instead, or a
-    caller who may list runs in no workspace would read the status through "-"."""
+    caller who may list runs in no workspace would read the status through "-".
+
+    The user is the case the handler has to refuse: the policy lets them through. The service principal is
+    refused by the policy itself, as on every principal-only route; it is here so the pair stays refused if
+    either rule changes."""
     with create_test_client(
         RunReadTestService,
         EntitiesService,

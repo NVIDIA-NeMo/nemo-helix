@@ -371,7 +371,7 @@ async def get_taskset_run_controller(
     workspace: str,
     store: TasksetRunStore = Depends(get_service_run_store),
 ) -> TasksetRunControllerStatus:
-    """Say whether the run controller is finishing cycles, so a client can tell current run progress from stale.
+    """Say whether the run controller is finishing cycles, so a client can tell when run progress may be stale.
 
     A run's ``progress`` is rewritten only when one of its counts changes, so it can't show a controller that
     stopped. Poll this beside the run list: while ``stale`` is false, the controller finished a cycle at

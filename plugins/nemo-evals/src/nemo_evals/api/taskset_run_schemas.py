@@ -347,9 +347,10 @@ class TasksetRunControllerStatus(BaseModel):
     A run's ``progress`` changes only when one of its counts does, so unchanged counts, or an old
     ``progress.changed_at``, say nothing about the controller. This does, for the controller as a whole: while
     ``stale`` is false, it finished a cycle at ``cycle_finished_at`` that listed every open run's tasks and stored
-    the snapshots that had changed. It does not vouch for any one run. A snapshot that cycle could not store is
-    retried by the next, so one run's counts can be a further interval behind; and a task Job the controller
-    could not read keeps the status it last read. A run that has ended needs none of this: its progress is final.
+    the snapshots that had changed. It does not vouch for any one run. A snapshot a cycle could not count or
+    store is retried by each later cycle, so one run's counts can stay behind until one of them stores it; and a
+    task Job the controller could not read keeps the status it last read. A run that has ended needs none of
+    this: its progress no longer changes.
     """
 
     model_config = ConfigDict(extra="forbid")

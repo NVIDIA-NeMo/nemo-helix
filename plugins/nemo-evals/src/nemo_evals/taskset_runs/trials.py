@@ -14,8 +14,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from enum import StrEnum
-from math import fsum
-from statistics import fmean
+from statistics import fmean, mean
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -113,13 +112,14 @@ def reported_trials(status_details: object) -> list[TrialProgress] | None:
 def mean_reward(rewards: Sequence[float]) -> float:
     """The mean of ``rewards``, which may be any finite floats: never an overflow when their sum would be one.
 
-    ``fmean`` adds before it divides, so two rewards of 1e308 raise although their mean is 1e308. Only then are
-    the rewards divided first; every other mean is ``fmean``'s, bit for bit as before.
+    ``fmean`` adds before it divides, so two rewards of 1e308 raise although their mean is 1e308. Only then is
+    the mean taken exactly, over rationals, which can't overflow: a mean lies between its smallest and largest
+    value. Every other mean is ``fmean``'s, bit for bit as before.
     """
     try:
         return fmean(rewards)
     except OverflowError:
-        return fsum(reward / len(rewards) for reward in rewards)
+        return mean(rewards)
 
 
 def sum_trial_counts(counts: Iterable[TrialCounts]) -> TrialCounts | None:

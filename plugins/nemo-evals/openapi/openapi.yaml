@@ -782,7 +782,7 @@ paths:
       - Evals Plugin Taskset Run Routes
       summary: Get Taskset Run Controller Status
       description: "Say whether the run controller is finishing cycles, so a client\
-        \ can tell current run progress from stale.\n\nA run's ``progress`` is rewritten\
+        \ can tell when run progress may be stale.\n\nA run's ``progress`` is rewritten\
         \ only when one of its counts changes, so it can't show a controller that\n\
         stopped. Poll this beside the run list: while ``stale`` is false, the controller\
         \ finished a cycle at\n``cycle_finished_at`` that listed every open run's\
@@ -9904,13 +9904,15 @@ components:
         every open run''s tasks and stored
 
         the snapshots that had changed. It does not vouch for any one run. A snapshot
-        that cycle could not store is
+        a cycle could not count or
 
-        retried by the next, so one run''s counts can be a further interval behind;
-        and a task Job the controller
+        store is retried by each later cycle, so one run''s counts can stay behind
+        until one of them stores it; and a
 
-        could not read keeps the status it last read. A run that has ended needs none
-        of this: its progress is final.'
+        task Job the controller could not read keeps the status it last read. A run
+        that has ended needs none of
+
+        this: its progress no longer changes.'
     TasksetRunDryRunResponse:
       properties:
         taskset:

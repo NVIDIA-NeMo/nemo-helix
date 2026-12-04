@@ -2569,6 +2569,7 @@ async def test_a_cancel_that_beats_the_runs_start_is_kept_and_no_snapshot_lands_
     report = await harness.cycle()
 
     assert report.progress_writes == 0 and not jobs.created
+    assert report.progress_behind == 1  # it shows no counts yet, and the cycle still couldn't bring it up to date
     # The cancel's write, then the start and the snapshot the store refused: both carried the version read before.
     assert [write.phase.value for write in run_writes] == ["accepted", "running", "accepted"]
     assert (await harness.run(run)).db_version == 1  # only the cancel was written
@@ -3399,6 +3400,24 @@ async def test_a_run_whose_final_snapshot_cant_be_counted_still_ends(harness, ha
     assert ended.phase is TasksetRunPhase.FAILED and ended.progress == before
 
 
+async def test_a_run_whose_plan_cant_be_read_still_ends_when_its_final_snapshot_cant_be_counted(
+    harness, harbor_plan, jobs, monkeypatch
+):
+    """The plan-free ending makes its own terminal write: it too must not wait on the count."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    before = (await harness.run(run)).progress
+    jobs.finish_all("error")
+    harness.plan_errors[run.name] = PlanDigestMismatchError("ref", "a", "b")
+    monkeypatch.setattr(controller_module, "progress_snapshot", Mock(side_effect=OverflowError("can't be added")))
+
+    await harness.cycle()
+
+    ended = await harness.run(run)
+    assert ended.phase is TasksetRunPhase.FAILED and ended.progress == before
+    assert ended.error is not None and ended.error.startswith("plan_unreadable")
+
+
 async def test_a_run_whose_first_snapshot_cant_be_counted_still_starts(harness, harbor_plan, jobs, monkeypatch):
     run = await harness.submit(harbor_plan, name="run-a")
     monkeypatch.setattr(controller_module, "progress_snapshot", Mock(side_effect=OverflowError("can't be added")))
@@ -3407,6 +3426,55 @@ async def test_a_run_whose_first_snapshot_cant_be_counted_still_starts(harness, 
 
     assert report.created == 2 and (await harness.run(run)).phase is TasksetRunPhase.RUNNING
     assert await harness.phases(run) == ["registered", "registered"]
+
+
+@pytest.mark.parametrize(
+    "passes",
+    [
+        [RuntimeError("unexpected"), RuntimeError("unexpected")],
+        [RuntimeError("unexpected"), None],  # only the pass before the grants
+        [None, RuntimeError("unexpected")],  # only the pass after them
+    ],
+    ids=["both", "before-the-grants", "after-the-grants"],
+)
+async def test_a_snapshot_pass_that_fails_outright_never_stops_the_grants_and_isnt_recorded(
+    make_harness, harbor_plan, monkeypatch, passes
+):
+    """Not one run's failure, which the pass handles itself, but the pass raising as a whole: a defect. The
+    cycle still hands out its slots, in every workspace. It is not recorded as finished, whichever of its two
+    passes failed: a controller that stores no snapshots must come to look stale, not vouch for them."""
+    harness = make_harness()
+    await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    waiting = await harness.submit(harbor_plan, name="run-b", workspace="other", creator="user:bob")
+    monkeypatch.setattr(harness.reconciler, "_write_snapshots", AsyncMock(side_effect=passes))
+
+    report = await harness.cycle()
+
+    assert report.created == 2 and report.grants == ["run-b", "run-b"]
+    assert await harness.phases(waiting) == ["registered", "registered"]
+    record = await harness.store.find_controller()
+    assert record is not None and record.cycle_finished_at == T0  # the cycle before it, still
+
+
+async def test_trials_that_cant_be_counted_never_keep_a_task_from_settling_or_its_run_from_ending(
+    harness, harbor_plan, jobs, monkeypatch
+):
+    """Trial counts are for display, and they are read while a task settles. A report the controller can't
+    count leaves the task its last counts; the task still settles and the run still ends."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    before = [member.trial_counts for member in await harness.members(run)]
+    for index in (0, 1):
+        reports_trials(jobs, task(run, index), "errored", reward=1.0)
+    jobs.finish_all("error")
+    monkeypatch.setattr(controller_module, "count_trials", Mock(side_effect=ValueError("-inf + inf in fsum")))
+
+    await harness.cycle()
+
+    assert await harness.phases(run) == ["failed", "failed"]
+    assert [member.trial_counts for member in await harness.members(run)] == before
+    assert (await harness.run(run)).phase is TasksetRunPhase.FAILED
 
 
 # ---- what the cycle record says ----------------------------------------------------------------------------

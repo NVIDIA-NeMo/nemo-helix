@@ -311,10 +311,10 @@ for a page of them with `evaluator.taskset_runs.list(progress=True)`.
   that listed every open run's tasks and stored the snapshots that had changed.
   `stale` turns true when no cycle has finished for three intervals: the controller
   is stopped, cannot list its runs, or is in a cycle longer than that. It does not
-  vouch for any one run: a snapshot a cycle could not store is retried by the next,
-  so one run's counts can be a further interval behind, and a task Job the
-  controller could not read keeps its last status. A run that has ended needs no
-  such check: its progress is final.
+  vouch for any one run: a snapshot a cycle could not store is retried by each later
+  cycle, so one run's counts can stay behind until one of them stores it, and a task
+  Job the controller could not read keeps its last status. A run that has ended
+  needs no such check: its progress no longer changes.
 
 Execution and result finalization are separate: a terminal `phase` does not imply
 that the merged result is ready. `results.result` is available once `result_state`
