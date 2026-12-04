@@ -619,6 +619,9 @@ class AutomodelJobInput(AutomodelSchema):
             recipe = "bi_encoder" if checkpoint_head_type == "embedding" else "cross_encoder"
         if TrainingType(self.training.training_type).is_distillation and recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
+        if recipe in ("bi_encoder", "cross_encoder") and self.training.unfreeze_modules:
+            if self.training.finetuning_type.startswith("lora"):
+                raise ValueError(f"unfreeze_modules with LoRA is not supported for the {recipe} recipe")
 
         training = self.training.model_copy(update={"recipe": recipe})
         learning_rate = match_learning_rate_default(

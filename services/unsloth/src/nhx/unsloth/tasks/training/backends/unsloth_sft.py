@@ -29,6 +29,7 @@ from nemo_helix_plugin.job_context import JobContext
 from nhx.customization_common.dataset_files import select_split_files
 from nhx.customization_common.schemas.values import TrainingPhase
 from nhx.customization_common.service.context import NHXJobContext
+from nhx.customization_common.training.chat_export_metadata import apply_chat_export_metadata
 from nhx.customization_common.training.pause import (
     PausePoller,
     check_resumed_from_pause,
@@ -585,4 +586,7 @@ def _save_model(model: Any, tokenizer: Any, output_dir: Any, spec: UnslothJobOut
         tokenizer,
         save_method=spec.output.save_method,
     )
+    from pathlib import Path
+
+    apply_chat_export_metadata(Path(output_dir))
     return output_dir

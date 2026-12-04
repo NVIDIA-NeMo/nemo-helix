@@ -23,6 +23,8 @@ import json
 import logging
 from pathlib import Path
 
+from nhx.customization_common.training.chat_export_metadata import apply_chat_export_metadata
+
 logger = logging.getLogger(__name__)
 
 # Directory containing custom chat template jinja files
@@ -212,3 +214,4 @@ def apply_chat_template_to_checkpoint(
         json.dump(config, f, indent=2)
 
     logger.info("Applied chat template to output checkpoint")
+    apply_chat_export_metadata(output_path)
