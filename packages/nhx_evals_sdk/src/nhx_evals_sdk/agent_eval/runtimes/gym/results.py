@@ -146,7 +146,7 @@ def _failure_message(record: Mapping[str, Any]) -> str | None:
     return "\n".join(parts) or None
 
 
-def _masked_failure(record: Mapping[str, Any]) -> str | None:
+def _possible_masked_failure(record: Mapping[str, Any]) -> str | None:
     if record.get("mask_sample") is True:
         return _first_text(record, ("failure_kind", *_FAILURE_TYPE_KEYS)) or UNKNOWN_ERROR_TYPE
     return None
@@ -157,7 +157,7 @@ def rollout_failure(record: Mapping[str, Any]) -> str | None:
     failure = record.get(NG_FAILURE_CLASS)
     if failure is not None:
         return str(failure)
-    return AGENT_NEVER_RAN_ERROR_TYPE if _agent_never_ran(record) else _masked_failure(record)
+    return AGENT_NEVER_RAN_ERROR_TYPE if _agent_never_ran(record) else _possible_masked_failure(record)
 
 
 def _agent_never_ran(record: Mapping[str, Any]) -> bool:
@@ -873,7 +873,7 @@ def trials_from_rollouts(
             continue
         raw_rollout_index = record.get(NG_ROLLOUT_INDEX)
         # A masked reward is not a measurement; retain existing failure classifications.
-        masked_failure = _masked_failure(record)
+        masked_failure = _possible_masked_failure(record)
         reward = _coerce_reward(record.get(reward_key))
         # An agent that never ran did not earn its reward — reporting 0.0 as a completed trial would
         # let a broken environment read as a poorly-performing one.

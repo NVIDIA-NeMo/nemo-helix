@@ -1160,23 +1160,25 @@ def test_masked_rollout_records_available_failure_diagnostics(tmp_path: Path, fa
 async def test_masked_reward_uses_native_unscored_metric_path(tmp_path: Path) -> None:
     from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 
-    tasks, index_map = _two_tasks_and_map(tmp_path)
-    rows = [{"mask_sample": True, "failure_kind": "session_lost"}, {"mask_sample": False}]
+    tasks, _ = _two_tasks_and_map(tmp_path)
+    tasks = tasks[:1]
+    index_map = {0: tasks[0].id}
+    rows = [{"reward": 0.0, "mask_sample": True, "failure_kind": "session_lost"}, {"reward": 1.0}]
     (bundle := tmp_path / "rollouts.jsonl").write_text(
-        "".join(
-            json.dumps({NG_TASK_INDEX: i, NG_ROLLOUT_INDEX: 0, "reward": 0.0, **row}) + "\n"
-            for i, row in enumerate(rows)
-        )
+        "".join(json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: i, **row}) + "\n" for i, row in enumerate(rows))
     )
     trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
     result = await AgentEvaluator().run(tasks=tasks, trials=trials)
     by_trial = {score.trial_id: score for score in result.scores}
     assert math.isnan(by_trial[trials[0].id].outputs[0].value)
-    assert by_trial[trials[1].id].outputs[0].value == 0.0
+    assert by_trial[trials[1].id].outputs[0].value == 1.0
     coverage = result.summary.model_dump()["metric_coverage"]["gym_reward"]["reward"]
     assert coverage["failed"] == 0
-    aggregate = next(score for score in result.summary.scores.scores if score.name == "gym_reward.reward")
-    assert (aggregate.count, aggregate.nan_count, aggregate.mean) == (1, 1, 0.0)
+    scores = {score.name: score for score in result.summary.scores.scores}
+    assert scores["gym_reward.reward.pass@1"].mean == 1.0
+    assert scores["gym_reward.reward.pass@2"].nan_count == 1
+    aggregate = scores["gym_reward.reward"]
+    assert (aggregate.count, aggregate.nan_count, aggregate.mean) == (1, 1, 1.0)
 
 
 def test_trials_from_real_captured_bundle(tmp_path: Path) -> None:
