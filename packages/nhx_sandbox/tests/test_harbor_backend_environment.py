@@ -12,6 +12,7 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint
@@ -46,6 +47,8 @@ from nhx_sandbox.core.errors import SandboxLost, TransientBackendError, Unsuppor
 from nhx_sandbox.core.termination import TERMINATION_GLOB
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
 from nhx_sandbox.harbor_backend_environment import RECORD_PREFIX, SandboxBackendEnvironment
+
+RECORD_GLOB = f"{RECORD_PREFIX}-*.json"
 
 # The runner's trusted allowlist: an IP address, a wildcard and an IPv6 range, none of which needs a DNS lookup.
 TRUSTED = ["10.96.0.20", "*.nvidia.com", "2001:db8::/48"]
@@ -95,6 +98,12 @@ class FakeBackend:
         self.check_delay_s = 0.0
         #: How many ``delete`` calls fail before one succeeds.
         self.delete_failures = 0
+        #: How long ``get`` takes, and what it raises instead of answering.
+        self.get_delay_s = 0.0
+        self.get_error: Exception | None = None
+        self.gets = 0
+        #: The ID the next sandbox gets, instead of ``sb-<n>``.
+        self.next_id: str | None = None
 
     @staticmethod
     def _default_answer(request: ExecRequest) -> ExecResult:
@@ -114,9 +123,14 @@ class FakeBackend:
 
     async def create(self, spec: SandboxSpec) -> SandboxRef:
         self.specs.append(spec)
-        return SandboxRef(backend=self.name, id=f"sb-{len(self.specs)}", name=f"{spec.name_hint}-{len(self.specs)}")
+        sandbox_id, self.next_id = self.next_id or f"sb-{len(self.specs)}", None
+        return SandboxRef(backend=self.name, id=sandbox_id, name=f"{spec.name_hint}-{len(self.specs)}")
 
     async def get(self, ref: SandboxRef) -> SandboxInfo:
+        self.gets += 1
+        await asyncio.sleep(self.get_delay_s)
+        if self.get_error is not None:
+            raise self.get_error
         return SandboxInfo(
             ref=ref, phase=self.phase, detail="out of memory" if self.phase is SandboxPhase.ERROR else None
         )
@@ -338,6 +352,27 @@ async def test_no_sandbox_is_created_once_the_expiry_passes_during_the_check(
     assert backend.specs == []
 
 
+async def test_no_sandbox_is_created_once_the_expiry_passes_while_the_egress_policy_is_built(
+    tmp_path: Path, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building the policy can wait on DNS, which matters for a verifier starting near the end of a run."""
+    backend.capabilities = PER_SANDBOX
+    expires_at = datetime.now(UTC) + timedelta(seconds=0.2)
+    environment = _environment(tmp_path, sandbox_expires_at=expires_at.isoformat())
+    built = environment.egress_policy
+
+    def slow_policy(*args: Any) -> EgressPolicy:
+        time.sleep(0.4)
+        return built(*args)
+
+    monkeypatch.setattr(environment, "egress_policy", slow_policy)
+
+    with pytest.raises(RuntimeError, match="after the run's expiry"):
+        await environment.start(force_build=False)
+
+    assert backend.specs == []
+
+
 async def test_a_hard_deadline_needs_a_backend_that_deletes_sandboxes_itself(
     tmp_path: Path, backend: FakeBackend
 ) -> None:
@@ -482,6 +517,57 @@ async def test_per_sandbox_egress_comes_from_the_trusted_allowlist(
     await _environment(tmp_path, mode, hosts).start(force_build=False)
 
     assert backend.specs[0].egress == expected
+
+
+async def test_the_backends_resolvers_are_used_unless_the_runner_names_its_own(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    """A sandbox on another network doesn't use this machine's nameservers, so the backend says which it does."""
+    backend.capabilities = PER_SANDBOX.model_copy(update={"sandbox_resolvers": ("10.0.0.53",)})
+
+    await _environment(tmp_path, resolver_addresses=None).start(force_build=False)
+    await _environment(tmp_path).start(force_build=False)
+
+    from_backend, from_runner = (spec.egress for spec in backend.specs)
+    assert from_backend == build_egress_policy(
+        EgressAllowlist(targets=tuple(TRUSTED), resolver_addresses=("10.0.0.53",))
+    )
+    assert from_runner == build_egress_policy(
+        EgressAllowlist(targets=tuple(TRUSTED), resolver_addresses=tuple(RESOLVERS))
+    )
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "trusted", "note"),
+    [
+        (PER_SANDBOX, [], "runner trusted no hosts"),
+        (MANAGED, TRUSTED, "trusted hosts were not applied"),
+        (PER_SANDBOX, TRUSTED, None),
+    ],
+    ids=["nothing-trusted", "platform-rules", "trusted-allowlist"],
+)
+async def test_a_public_task_without_the_trusted_allowlist_is_flagged_in_its_record(
+    tmp_path: Path,
+    backend: FakeBackend,
+    caplog: pytest.LogCaptureFixture,
+    capabilities: Capabilities,
+    trusted: list[str],
+    note: str | None,
+) -> None:
+    """So a trial that fails for want of network isn't mistaken for a model failure."""
+    backend.capabilities = capabilities
+
+    with caplog.at_level(logging.WARNING):
+        await _environment(tmp_path, trusted_allowed_hosts=trusted).start(force_build=False)
+
+    (record_path,) = (tmp_path / TRIAL).glob(RECORD_GLOB)
+    recorded = json.loads(record_path.read_text())["egress_note"]
+    if note is None:
+        assert recorded is None
+        assert "Sandbox egress" not in caplog.text
+    else:
+        assert note in recorded
+        assert note in caplog.text
 
 
 def test_an_allowlist_task_may_not_extend_the_trusted_allowlist(tmp_path: Path, backend: FakeBackend) -> None:
@@ -636,6 +722,67 @@ async def test_a_failed_delete_can_be_retried(tmp_path: Path, backend: FakeBacke
     assert [ref.id for ref in backend.deleted] == ["sb-1"]
 
 
+async def test_a_cancel_during_the_status_check_still_deletes_the_sandbox(tmp_path: Path, backend: FakeBackend) -> None:
+    backend.get_delay_s = 10
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    stopping = asyncio.create_task(environment.stop(delete=True))
+    await asyncio.sleep(0.05)
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+
+    assert [ref.id for ref in backend.deleted] == ["sb-1"]
+
+
+async def test_a_record_that_cant_be_written_doesnt_stop_the_delete(
+    tmp_path: Path, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("read-only file system")
+
+    # Both the rename into place and the cleanup after it fail.
+    monkeypatch.setattr(Path, "replace", fail)
+    monkeypatch.setattr(Path, "unlink", fail)
+    await environment.stop(delete=True)
+
+    assert [ref.id for ref in backend.deleted] == ["sb-1"]
+
+
+async def test_a_retried_stop_deletes_without_checking_the_sandbox_again(tmp_path: Path, backend: FakeBackend) -> None:
+    """If the first delete took effect but its answer was lost, the sandbox didn't die early."""
+    backend.delete_failures = 1
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    with pytest.raises(TransientBackendError):
+        await environment.stop(delete=True)
+    backend.phase = SandboxPhase.STOPPED
+    await environment.stop(delete=True)
+
+    assert backend.gets == 1
+    assert not list((tmp_path / TRIAL).glob(TERMINATION_GLOB))
+
+
+async def test_a_stalled_status_check_gives_up_at_its_budget(
+    tmp_path: Path, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(environment_module, "TERMINATION_CHECK_BUDGET_SEC", 0.05)
+    backend.get_delay_s = 10
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+
+    started = time.monotonic()
+    await environment.stop(delete=True)
+
+    assert time.monotonic() - started < 2, "the read was cut off at the budget, not the shared check's backstop"
+    assert [ref.id for ref in backend.deleted] == ["sb-1"]
+
+
 # -- users and files, continued ---------------------------------------------------------------------------------------
 
 
@@ -711,11 +858,50 @@ async def test_the_record_says_how_the_sandbox_was_created(tmp_path: Path, backe
     await environment.start(force_build=False)
     await environment.stop(delete=True)
 
-    record = json.loads((tmp_path / TRIAL / f"{RECORD_PREFIX}-sb-1.json").read_text())
+    (record_path,) = (tmp_path / TRIAL).glob(RECORD_GLOB)
+    record = json.loads(record_path.read_text())
     assert record["backend"] == "fake"
     assert record["role"] == "agent"
     assert record["spec"]["image"] == IMAGE
     assert record["stopped_at"] is not None
+    assert record["deleted_at"] is not None
+
+
+async def test_a_kept_sandbox_is_recorded_as_stopped_but_not_deleted(tmp_path: Path, backend: FakeBackend) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+    await environment.stop(delete=False)
+
+    (record_path,) = (tmp_path / TRIAL).glob(RECORD_GLOB)
+    record = json.loads(record_path.read_text())
+    assert record["stopped_at"] is not None
+    assert record["deleted_at"] is None
+
+
+async def test_a_sandbox_id_with_a_slash_gets_one_record_that_keeps_the_id(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    backend.next_id = "tenant/sb-42"
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+    await environment.stop(delete=True)
+
+    (record_path,) = (tmp_path / TRIAL).glob(RECORD_GLOB)
+    assert json.loads(record_path.read_text())["sandbox_id"] == "tenant/sb-42"
+    assert not list((tmp_path / TRIAL).glob(f"{RECORD_PREFIX}*/**"))
+
+
+async def test_a_sandbox_the_status_check_reports_lost_keeps_the_backends_reason(
+    tmp_path: Path, backend: FakeBackend
+) -> None:
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+    backend.get_error = SandboxLost("the node running the sandbox was drained")
+
+    await environment.stop(delete=True)
+
+    (record_path,) = (tmp_path / TRIAL).glob(TERMINATION_GLOB)
+    assert "the node running the sandbox was drained" in json.loads(record_path.read_text())["detail"]
 
 
 async def test_a_lost_sandbox_is_recorded_with_the_backends_reason(tmp_path: Path, backend: FakeBackend) -> None:
