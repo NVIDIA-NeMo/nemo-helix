@@ -40,9 +40,10 @@ import type { ComponentProps } from 'react';
 
 const STATUS_OPTIONS_WITH_ALL = [{ value: '', label: 'All' }, ...STATUS_FILTER_OPTIONS];
 
-// The Intake API refuses to list more than this many evaluations in one request, and an experiment
-// holds far fewer than that in practice.
-const MAX_EXPERIMENT_EVALUATIONS = 1000;
+// The most evaluations of one experiment used to filter runs. Their names travel in a single `$in`
+// query parameter on the jobs request, so this stays small enough to keep the URL within the
+// length limits of proxies and servers.
+const MAX_EXPERIMENT_EVALUATIONS = 200;
 
 /**
  * The list's filter state: the job list filter plus the `experiment` column filter. A job has no
@@ -150,7 +151,7 @@ export const EvaluationResultsDataView = ({
   // A job only reaches an Experiment through the evaluation it published to, so filtering by
   // Experiment means: list that Experiment's evaluations, then match jobs published under them.
   const experimentId = dataViewState.apiFilter.filter?.experiment;
-  const { data: experimentEvaluations } = useListEvaluations(
+  const { data: experimentEvaluations, error: experimentEvaluationsError } = useListEvaluations(
     workspace,
     { filter: { experiment_id: experimentId }, page_size: MAX_EXPERIMENT_EVALUATIONS },
     { query: { enabled: !!workspace && !!experimentId } }
@@ -160,13 +161,15 @@ export const EvaluationResultsDataView = ({
     : undefined;
   // Wait for the names before querying jobs, so an unfiltered list never flashes in; and with no
   // evaluations to match there are no jobs, which is an empty result rather than an `$in: []`.
-  const awaitingExperimentNames = !!experimentId && experimentEvaluationNames === undefined;
+  // A failed lookup stops the wait and surfaces as the list's error instead of loading forever.
+  const awaitingExperimentNames =
+    !!experimentId && experimentEvaluationNames === undefined && !experimentEvaluationsError;
   const experimentHasNoRuns = experimentEvaluationNames?.length === 0;
 
   const {
     data: jobsData,
     isLoading,
-    error,
+    error: jobsError,
   } = useEvalsListEvaluateJobs(
     workspace,
     {
@@ -177,7 +180,7 @@ export const EvaluationResultsDataView = ({
     },
     {
       query: {
-        enabled: !awaitingExperimentNames && !experimentHasNoRuns,
+        enabled: !awaitingExperimentNames && !experimentHasNoRuns && !experimentEvaluationsError,
         placeholderData: keepPreviousData,
         staleTime: 0,
         refetchOnWindowFocus: true,
@@ -190,6 +193,7 @@ export const EvaluationResultsDataView = ({
     }
   );
 
+  const error = experimentEvaluationsError ?? jobsError;
   const jobs = experimentHasNoRuns ? [] : (jobsData?.data ?? []);
 
   const makeColumns: ComponentProps<typeof StudioDataView<EvaluateJob>>['makeColumns'] = ({

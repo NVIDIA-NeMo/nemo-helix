@@ -20,7 +20,8 @@ export const useJobExperiments = (
 ): ExperimentReference[] => {
   const evaluationName = job?.spec?.publication?.intake?.evaluation_id;
   const { data: evaluation } = useGetEvaluation(workspace, evaluationName ?? '', {
-    query: { enabled: !!workspace && !!evaluationName },
+    // No retry: a deleted or not-yet-created evaluation 404s, which just means no experiments.
+    query: { enabled: !!workspace && !!evaluationName, retry: false },
   });
   return evaluation?.experiments ?? NO_EXPERIMENTS;
 };

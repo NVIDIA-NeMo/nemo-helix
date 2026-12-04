@@ -78,7 +78,8 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
   // status; only the duration waits for a terminal one.
   const publishedEvaluation = evaluationJob?.spec.publication?.intake?.evaluation_id;
   const { data: evaluation } = useGetEvaluation(workspace, publishedEvaluation ?? '', {
-    query: { enabled: !!workspace && !!publishedEvaluation },
+    // No retry: a running job may not have created its evaluation yet, and the 404 is expected.
+    query: { enabled: !!workspace && !!publishedEvaluation, retry: false },
   });
   const durationMs = isTerminalStatus ? evalDurationMs(evaluation?.metadata) : undefined;
   const experiments = evaluation?.experiments;

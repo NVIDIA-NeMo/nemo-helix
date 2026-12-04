@@ -1611,6 +1611,9 @@ async def _evaluation_response_with_rollup(
     return response
 
 
+_MAX_CONCURRENT_EXPERIMENT_LOOKUPS = 8
+
+
 async def _attach_experiments(entity_client: EntityClient, responses: list[EvaluationResponse]) -> None:
     """Resolve each response's ``experiment_ids`` into ``experiments`` (id + name), in place.
 
@@ -1621,10 +1624,14 @@ async def _attach_experiments(entity_client: EntityClient, responses: list[Evalu
     group_ids = list(dict.fromkeys(gid for response in responses for gid in response.experiment_ids))
     if not group_ids:
         return
-    groups = await asyncio.gather(
-        *(entity_client.get_by_id(ExperimentGroup, entity_id=gid) for gid in group_ids),
-        return_exceptions=True,
-    )
+    # Bound the fan-out so many distinct experiments cannot burst the entity store.
+    limiter = asyncio.Semaphore(_MAX_CONCURRENT_EXPERIMENT_LOOKUPS)
+
+    async def _lookup(gid: str) -> ExperimentGroup:
+        async with limiter:
+            return await entity_client.get_by_id(ExperimentGroup, entity_id=gid)
+
+    groups = await asyncio.gather(*(_lookup(gid) for gid in group_ids), return_exceptions=True)
     references: dict[str, ExperimentReference] = {}
     for group_id, group in zip(group_ids, groups, strict=True):
         if isinstance(group, EntityNotFoundError):
