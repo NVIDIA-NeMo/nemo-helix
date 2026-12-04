@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from .authz_format import validate_permission_strings
 from .exceptions import InvalidPermissionFormatError
 from .models import Principal
-from .token_resolver import ResolvedBearerToken
+from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +227,7 @@ class AuthClient(BaseModel):
         if (
             self.principal.verified_workload_delegation
             and resolved is not None
-            and resolved.token_kind == "workload_access_token"
+            and resolved.token_kind == ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN
             and resolved.claims.actor is not None
             and self.principal.id == resolved.claims.actor.subject
             and self.principal.on_behalf_of == resolved.claims.subject

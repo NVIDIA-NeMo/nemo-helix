@@ -3,7 +3,7 @@
 
 import { User } from 'oidc-client-ts';
 
-export type OidcBearerTokenSource = 'access_token';
+export type OidcBearerTokenSource = 'access_token' | 'id_token';
 
 interface OidcUserStorage {
   getItem(key: string): string | null;
@@ -14,26 +14,42 @@ const parseBearerTokenSource = (
   configuredSource: string | undefined
 ): OidcBearerTokenSource | undefined => {
   if (!configuredSource) return 'access_token';
-  if (configuredSource === 'access_token') {
+  if (configuredSource === 'access_token' || configuredSource === 'id_token') {
     return configuredSource;
   }
   return undefined;
 };
 
+interface OidcBearerTokenStatus {
+  token: string | undefined;
+  expiresAtMs: number | undefined;
+  isExpired: boolean;
+}
+
+export const getOidcBearerTokenStatus = (
+  user: User | null | undefined,
+  configuredSource?: string
+): OidcBearerTokenStatus => {
+  const source = parseBearerTokenSource(configuredSource);
+  const token = source ? user?.[source] : undefined;
+  const idTokenExpiry = token && source === 'id_token' ? user?.profile?.exp : undefined;
+  const expiresAt =
+    source === 'access_token'
+      ? user?.expires_at
+      : typeof idTokenExpiry === 'number' && idTokenExpiry > 0 && idTokenExpiry <= 8.64e12
+        ? idTokenExpiry
+        : undefined;
+  const expiresAtMs = expiresAt === undefined ? undefined : expiresAt * 1000;
+  const isExpired = expiresAtMs !== undefined && Date.now() >= expiresAtMs;
+  const isUsable = !isExpired && (source !== 'id_token' || expiresAtMs !== undefined);
+
+  return { token: isUsable ? token || undefined : undefined, expiresAtMs, isExpired };
+};
+
 export const selectOidcBearerToken = (
   user: User | null | undefined,
   configuredSource?: string
-): string | undefined => {
-  if (!user) return undefined;
-
-  const source = parseBearerTokenSource(configuredSource);
-  if (!source) return undefined;
-  if (user.expired) return undefined;
-
-  const token = user.access_token;
-  if (!token) return undefined;
-  return token;
-};
+): string | undefined => getOidcBearerTokenStatus(user, configuredSource).token;
 
 export const getStoredOidcBearerToken = ({
   authority,

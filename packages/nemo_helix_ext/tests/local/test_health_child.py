@@ -18,12 +18,13 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from nemo_helix_ext.local import process
 from nemo_helix_ext.local.services import ServiceRunConfig
 from nemo_helix_ext.local.transport import probe_status, wait_for_status
+from nhx.common.config import AuthConfig, HelixConfig
 from nhx.common.controller import ControllerManager
 
 
@@ -55,9 +56,9 @@ def test_create_app_starts_and_joins_controller_threads() -> None:
         patch("nhx.platform_runner.server.get_auth_config") as mock_ac,
         patch("nhx.common.auth.middleware.get_auth_config") as mock_ac2,
     ):
-        mock_pc.return_value = MagicMock(seed_on_startup=False, redirect_root_to_studio=False)
-        mock_ac.return_value = MagicMock(enabled=False, policy_decision_point_provider="embedded")
-        mock_ac2.return_value = MagicMock(enabled=False, policy_decision_point_provider="embedded")
+        mock_pc.return_value = HelixConfig(seed_on_startup=False, redirect_root_to_studio=False)
+        mock_ac.return_value = AuthConfig(enabled=False, policy_decision_point_provider="embedded")
+        mock_ac2.return_value = AuthConfig(enabled=False, policy_decision_point_provider="embedded")
 
         from nhx.platform_runner.server import create_app
 
@@ -87,9 +88,9 @@ def test_create_app_controller_thread_join_timeout(monkeypatch: pytest.MonkeyPat
         patch("nhx.platform_runner.server.get_auth_config") as mock_ac,
         patch("nhx.common.auth.middleware.get_auth_config") as mock_ac2,
     ):
-        mock_pc.return_value = MagicMock(seed_on_startup=False, redirect_root_to_studio=False)
-        mock_ac.return_value = MagicMock(enabled=False, policy_decision_point_provider="embedded")
-        mock_ac2.return_value = MagicMock(enabled=False, policy_decision_point_provider="embedded")
+        mock_pc.return_value = HelixConfig(seed_on_startup=False, redirect_root_to_studio=False)
+        mock_ac.return_value = AuthConfig(enabled=False, policy_decision_point_provider="embedded")
+        mock_ac2.return_value = AuthConfig(enabled=False, policy_decision_point_provider="embedded")
 
         from nhx.platform_runner.server import create_app
 
@@ -126,9 +127,9 @@ def test_lifespan_cleanup_runs_on_app_shutdown() -> None:
         patch("nhx.common.auth.middleware.get_auth_config") as mock_ac2,
         patch("nhx.platform_runner.server.close_shared_http_clients") as mock_close,
     ):
-        mock_pc.return_value = MagicMock(seed_on_startup=False, redirect_root_to_studio=False)
-        mock_ac.return_value = MagicMock(enabled=False, policy_decision_point_provider="embedded")
-        mock_ac2.return_value = MagicMock(enabled=False, policy_decision_point_provider="embedded")
+        mock_pc.return_value = HelixConfig(seed_on_startup=False, redirect_root_to_studio=False)
+        mock_ac.return_value = AuthConfig(enabled=False, policy_decision_point_provider="embedded")
+        mock_ac2.return_value = AuthConfig(enabled=False, policy_decision_point_provider="embedded")
 
         async def fake_close():
             cleanup_called.set()
