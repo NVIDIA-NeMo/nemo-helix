@@ -3,11 +3,12 @@
 
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import { handleGenericError } from '@nemo/common/src/utils/logger';
+import { agentsCreateSession } from '@nemo/sdk/generated/agents/agent-sessions';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { ChatPlaygroundContent } from '@studio/routes/agents/AgentDetailRoute/ChatPlaygroundContent';
 import { mockAgentSessions } from '@studio/tests/util/mockAgentSessions';
-import { render, screen, waitFor } from '@studio/tests/util/render';
+import { act, render, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 
@@ -21,6 +22,10 @@ vi.mock('@nemo/common/src/utils/logger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nemo/common/src/utils/logger')>()),
   handleGenericError: vi.fn(),
 }));
+vi.mock('@nemo/sdk/generated/agents/agent-sessions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@nemo/sdk/generated/agents/agent-sessions')>();
+  return { ...actual, agentsCreateSession: vi.fn(actual.agentsCreateSession) };
+});
 
 const renderContent = (props: Partial<ComponentProps<typeof ChatPlaygroundContent>> = {}) =>
   render(
@@ -66,7 +71,9 @@ describe('ChatPlaygroundContent', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
   });
 
   it('shows Chat Unavailable instead of Ready when no deployment is healthy', () => {
@@ -108,15 +115,17 @@ describe('ChatPlaygroundContent', () => {
   });
 
   it('opens a chat session for a running Fabric deployment only', async () => {
+    vi.useFakeTimers();
     const requests = mockAgentSessions();
 
     const { unmount } = renderContent({
       deployment: fabricDeployment('failed'),
       hasHealthyDeployments: true,
     });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(requests.attempts).toEqual([]);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(agentsCreateSession).not.toHaveBeenCalled();
     unmount();
+    vi.useRealTimers();
 
     renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
     await waitFor(() => expect(requests.created).toEqual(['deployment-1']));
@@ -128,6 +137,37 @@ describe('ChatPlaygroundContent', () => {
     renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
 
     expect(screen.getByRole('textbox', { name: /Task prompt/i })).toBeDisabled();
+  });
+
+  it('opens no chat session while the model is unavailable', async () => {
+    vi.useFakeTimers();
+    mockAgentSessions();
+    vi.mocked(useAgentModelsChatStatus).mockReturnValue({
+      status: 'disabled',
+      reason: 'Provider default/build is ERROR: 401 Unauthorized',
+    });
+
+    renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+
+    expect(agentsCreateSession).not.toHaveBeenCalled();
+  });
+
+  it('enables the composer once a session create that never answers times out', async () => {
+    mockAgentSessions({ createGate: new Promise<void>(() => {}) });
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
+    const prompt = screen.getByRole('textbox', { name: /Task prompt/i });
+    await waitFor(() => expect(agentsCreateSession).toHaveBeenCalledTimes(1));
+    expect(prompt).toBeDisabled();
+
+    act(() => {
+      deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    });
+
+    await waitFor(() => expect(prompt).toBeEnabled());
+    expect(screen.getByRole('button', { name: /Reset/i })).toBeEnabled();
   });
 
   it('sends the session header and opens a new session when the gateway ends it', async () => {

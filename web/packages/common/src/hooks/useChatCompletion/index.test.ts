@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { CHAT_CORS_HEADERS } from '@nemo/common/src/constants/chat';
 import { createChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
 import type { ChatCompletion, ChatCompletionChunk } from 'openai/resources/index.mjs';
 import type { Stream } from 'openai/streaming.mjs';
@@ -173,5 +174,29 @@ describe('createChatCompletion', () => {
     const [body, options] = mocks.create.mock.calls[0];
     expect(options.headers).toMatchObject({ 'X-Nemo-Session-Id': 'session-1' });
     expect(body).not.toHaveProperty('extraHeaders');
+  });
+
+  it('does not let extra headers override authorization or CORS headers', async () => {
+    mocks.create.mockReturnValue(Promise.resolve(completion));
+
+    await createChatCompletion({
+      baseURL: 'http://localhost/v1',
+      accessToken: 'test-token',
+      model: 'default/guarded-model',
+      messages: [{ role: 'user', content: 'Tell me about the sea.' }],
+      extraHeaders: {
+        Authorization: 'Bearer caller-token',
+        authorization: 'Bearer lowercase-token',
+        'X-Stainless-OS': 'caller-os',
+        'X-Nemo-Session-Id': 'session-1',
+      },
+    });
+
+    const { headers } = mocks.create.mock.calls[0][1];
+    expect(headers).toEqual({
+      ...CHAT_CORS_HEADERS,
+      Authorization: 'Bearer test-token',
+      'X-Nemo-Session-Id': 'session-1',
+    });
   });
 });

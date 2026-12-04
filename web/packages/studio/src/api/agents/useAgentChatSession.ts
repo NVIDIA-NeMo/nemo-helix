@@ -1,25 +1,26 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { endedChatSessionId } from '@nemo/common/src/components/AssistantChat/describeChatError';
+import { unusableChatSessionId } from '@nemo/common/src/components/AssistantChat/describeChatError';
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import { handleGenericError, logger, toError } from '@nemo/common/src/utils/logger';
 import { agentsCloseSession, agentsCreateSession } from '@nemo/sdk/generated/agents/agent-sessions';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import type { AgentSession } from '@nemo/sdk/generated/agents/schema/AgentSession';
-import { isAxiosError } from 'axios';
+import { isAxiosError, isCancel } from 'axios';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 /** Mirrors `SESSION_ID_HEADER` in the nemo-agents plugin's `session_protocol.py`. */
 const SESSION_ID_HEADER = 'X-Nemo-Session-Id';
 
 const CREATE_RETRY_DELAY_MS = 500;
+const CREATE_TIMEOUT_MS = 10_000;
 
 export interface AgentChatSession {
   extraHeaders?: Record<string, string>;
   isPending: boolean;
   resetSession: () => void;
-  /** Recreates the session when `error` says the gateway ended it; reports whether it did. */
+  /** Recreates the session when `error` says the gateway can't use it; reports whether it did. */
   recoverFromError: (error: Error) => boolean;
 }
 
@@ -32,7 +33,7 @@ const isFabricDeployment = (deployment?: AgentDeployment): boolean =>
   deployment?.config?.config_format === FABRIC_CONFIG_FORMAT;
 
 const isTransientCreateFailure = (error: unknown): boolean => {
-  if (!isAxiosError(error)) {
+  if (!isAxiosError(error) || isCancel(error)) {
     return false;
   }
   const status = error.response?.status;
@@ -44,8 +45,9 @@ const createSession = async (
   deploymentId: string,
   isCancelled: () => boolean
 ): Promise<AgentSession> => {
+  const deadline = AbortSignal.timeout(CREATE_TIMEOUT_MS);
   try {
-    return await agentsCreateSession(workspace, { deployment_id: deploymentId });
+    return await agentsCreateSession(workspace, { deployment_id: deploymentId }, deadline);
   } catch (error) {
     if (!isTransientCreateFailure(error)) {
       throw error;
@@ -54,13 +56,17 @@ const createSession = async (
     if (isCancelled()) {
       throw error;
     }
-    return agentsCreateSession(workspace, { deployment_id: deploymentId });
+    return agentsCreateSession(workspace, { deployment_id: deploymentId }, deadline);
   }
 };
 
 const reportCreateFailure = (error: unknown) => {
   if (isAxiosError(error) && error.response?.status === 403) {
     logger.warn('Agent chat continues without a Platform session: not allowed to create one.');
+    return;
+  }
+  if (isCancel(error)) {
+    handleGenericError('Agent chat continues without a Platform session: opening one timed out.');
     return;
   }
   handleGenericError(toError(error));
@@ -158,7 +164,7 @@ export function useAgentChatSession(
       if (!sessionEntityId || !statusAllowsEndedSession(error)) {
         return false;
       }
-      if (endedChatSessionId(error.message) !== sessionEntityId) {
+      if (unusableChatSessionId(error.message) !== sessionEntityId) {
         return false;
       }
       resetSession();

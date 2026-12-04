@@ -15,7 +15,7 @@ import {
   NO_HEALTHY_DEPLOYMENTS_MESSAGE,
   NoHealthyDeploymentsBanner,
 } from '@studio/routes/agents/AgentDetailRoute/NoHealthyDeploymentsBanner';
-import type { FC, RefObject } from 'react';
+import { useCallback, type FC, type RefObject } from 'react';
 
 interface ChatPlaygroundContentProps {
   workspace: string;
@@ -67,13 +67,16 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
     isPending: isSessionPending,
     resetSession,
     recoverFromError,
-  } = useAgentChatSession(workspace, chatDeployment);
+  } = useAgentChatSession(workspace, modelUnavailableMessage ? undefined : chatDeployment);
 
-  const handleChatError = (error: Error) => {
-    if (!recoverFromError(error)) {
-      handleGenericError(error);
-    }
-  };
+  const handleChatError = useCallback(
+    (error: Error) => {
+      if (!recoverFromError(error)) {
+        handleGenericError(error);
+      }
+    },
+    [recoverFromError]
+  );
 
   return (
     <Stack ref={chatAreaRef} className="h-full min-h-0 w-full">

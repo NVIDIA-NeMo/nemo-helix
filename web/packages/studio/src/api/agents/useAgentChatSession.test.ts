@@ -3,6 +3,7 @@
 
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import { handleGenericError, logger } from '@nemo/common/src/utils/logger';
+import { agentsCreateSession } from '@nemo/sdk/generated/agents/agent-sessions';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { useAgentChatSession } from '@studio/api/agents/useAgentChatSession';
 import { mockAgentSessions } from '@studio/tests/util/mockAgentSessions';
@@ -13,6 +14,11 @@ vi.mock('@nemo/common/src/utils/logger', async (importOriginal) => ({
   handleGenericError: vi.fn(),
   logger: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() },
 }));
+
+vi.mock('@nemo/sdk/generated/agents/agent-sessions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@nemo/sdk/generated/agents/agent-sessions')>();
+  return { ...actual, agentsCreateSession: vi.fn(actual.agentsCreateSession) };
+});
 
 const deployment = (id = 'deployment-1', configFormat = FABRIC_CONFIG_FORMAT): AgentDeployment => ({
   id,
@@ -37,8 +43,17 @@ const renderSession = (initial: AgentDeployment = deployment()) =>
     initialProps: { target: initial },
   });
 
+const stallCreateUntilTimeout = () => {
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  const expire = () => deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+  return { expire, timeout };
+};
+
 afterEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe('useAgentChatSession', () => {
@@ -57,12 +72,14 @@ describe('useAgentChatSession', () => {
   });
 
   it('sends no header for a NAT deployment', async () => {
+    vi.useFakeTimers();
     const requests = mockAgentSessions();
     const { result } = renderSession(deployment('deployment-1', 'nat-workflow-v1'));
 
     expect(result.current.isPending).toBe(false);
     expect(result.current.extraHeaders).toBeUndefined();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(agentsCreateSession).not.toHaveBeenCalled();
     expect(requests.attempts).toEqual([]);
   });
 
@@ -129,6 +146,14 @@ describe('useAgentChatSession', () => {
     ["Session ID 'agent-session-1' has status 'closed' and cannot be invoked.", 409],
     ["Session ID 'agent-session-1' not found in workspace 'ws'.", 404],
     ["Session ID 'agent-session-1' was deleted before invocation.", 404],
+    [
+      "Session ID 'agent-session-1' is bound to deployment ID 'deployment-9'; it does not belong to requested deployment 'calc-deployment-1'.",
+      409,
+    ],
+    [
+      "Deployment ID 'deployment-9' for session ID 'agent-session-1' was not found in workspace 'ws'.",
+      404,
+    ],
   ])('opens a new session when the gateway says "%s"', async (detail, status) => {
     mockAgentSessions();
     const { result } = renderSession();
@@ -202,6 +227,59 @@ describe('useAgentChatSession', () => {
     expect(requests.attempts).toHaveLength(1);
     expect(handleGenericError).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops waiting for a create that never answers and keeps the chat usable', async () => {
+    const requests = mockAgentSessions({ createGate: new Promise<void>(() => {}) });
+    const { expire, timeout } = stallCreateUntilTimeout();
+    const { result } = renderSession();
+    await waitFor(() => expect(requests.attempts).toHaveLength(1));
+    expect(result.current.isPending).toBe(true);
+
+    act(() => {
+      expire();
+    });
+
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+    expect(result.current.extraHeaders).toBeUndefined();
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(requests.attempts).toHaveLength(1);
+    expect(handleGenericError).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a retry only what is left of the create deadline', async () => {
+    const requests = mockAgentSessions({ failCreateWith: [503] });
+    const { expire, timeout } = stallCreateUntilTimeout();
+    const { result } = renderSession();
+    await waitFor(() => expect(requests.attempts).toHaveLength(1));
+
+    act(() => {
+      expire();
+    });
+
+    await waitFor(() => expect(result.current.isPending).toBe(false), { timeout: 3000 });
+    expect(result.current.extraHeaders).toBeUndefined();
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(requests.attempts).toHaveLength(1);
+  });
+
+  it('tries again on reset after a create timed out', async () => {
+    const requests = mockAgentSessions({ createGate: new Promise<void>(() => {}) });
+    const { expire, timeout } = stallCreateUntilTimeout();
+    const { result } = renderSession();
+    await waitFor(() => expect(requests.attempts).toHaveLength(1));
+    act(() => {
+      expire();
+    });
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+
+    timeout.mockRestore();
+    act(() => {
+      result.current.resetSession();
+    });
+
+    expect(result.current.isPending).toBe(true);
+    await waitFor(() => expect(requests.attempts).toHaveLength(2));
   });
 
   it('tries again on reset after a failed create', async () => {

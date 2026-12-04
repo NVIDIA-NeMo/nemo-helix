@@ -44,6 +44,18 @@ const getClient = (baseURL: string): OpenAI => {
   return clientCache.get(baseURL)!;
 };
 
+const PROTECTED_HEADER_NAMES = new Set(
+  ['Authorization', ...Object.keys(CHAT_CORS_HEADERS)].map((name) => name.toLowerCase())
+);
+
+// Header names are case-insensitive, so a differently cased copy would still reach the request.
+const withoutProtectedHeaders = (headers?: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(headers ?? {}).filter(
+      ([name]) => !PROTECTED_HEADER_NAMES.has(name.toLowerCase())
+    )
+  );
+
 export const createChatCompletion = async (
   props: UseChatCompletionParams
 ): Promise<ChatCompletionRequestReturn> => {
@@ -91,9 +103,9 @@ export const createChatCompletion = async (
     },
     {
       headers: {
+        ...withoutProtectedHeaders(extraHeaders),
         ...CHAT_CORS_HEADERS,
         ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-        ...extraHeaders,
       },
       signal,
     }
