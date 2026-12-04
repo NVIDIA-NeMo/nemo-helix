@@ -5,11 +5,11 @@ import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { Cog } from '@nemo/icons/icons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { getWorkspaceSettingsRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const WorkspaceSettingsRoute = lazy(() =>
+const WorkspaceSettingsRoute = lazyRoute(() =>
   import('@studio/routes/WorkspaceSettingsRoute').then((module) => ({
     default: module.WorkspaceSettingsRoute,
   }))

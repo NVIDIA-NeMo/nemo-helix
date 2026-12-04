@@ -5,30 +5,30 @@ import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { getWorkspaceFilesetsRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const FilesetNewRoute = lazy(() =>
+const FilesetNewRoute = lazyRoute(() =>
   import('@studio/routes/FilesetNewRoute').then((module) => ({ default: module.FilesetNewRoute }))
 );
-const FilesetListRoute = lazy(() =>
+const FilesetListRoute = lazyRoute(() =>
   import('@studio/routes/FilesetListRoute').then((module) => ({ default: module.FilesetListRoute }))
 );
-const DatasetListRoute = lazy(() =>
+const DatasetListRoute = lazyRoute(() =>
   import('@studio/routes/DatasetListRoute').then((module) => ({ default: module.DatasetListRoute }))
 );
-const DatasetDetailRoute = lazy(() =>
+const DatasetDetailRoute = lazyRoute(() =>
   import('@studio/routes/DatasetDetailRoute').then((module) => ({
     default: module.DatasetDetailRoute,
   }))
 );
-const FilesetDetailRoute = lazy(() =>
+const FilesetDetailRoute = lazyRoute(() =>
   import('@studio/routes/FilesetDetailRoute').then((module) => ({
     default: module.FilesetDetailRoute,
   }))
 );
-const FilesetDetailTabContent = lazy(() =>
+const FilesetDetailTabContent = lazyRoute(() =>
   import('@studio/routes/FilesetDetailRoute/FilesetDetailTabContent').then((module) => ({
     default: module.FilesetDetailTabContent,
   }))

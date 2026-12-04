@@ -5,11 +5,11 @@ import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { Play } from '@nemo/icons/icons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { getModelCompareRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const ModelCompareRoute = lazy(() =>
+const ModelCompareRoute = lazyRoute(() =>
   import('@studio/routes/ModelCompareRoute').then((module) => ({
     default: module.ModelCompareRoute,
   }))
