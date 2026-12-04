@@ -27,9 +27,8 @@ const OFFERED_ON_CREATE: readonly DeploymentMode[] = AGENT_CONTAINER_DEPLOYMENTS
   ? ['subprocess', ...IMAGE_DEPLOYMENT_MODES]
   : ['subprocess'];
 
-/** Form fields for a create flow that can also deploy; merge into the flow's own schema. */
+/** Form fields for a create flow that also deploys; merge into the flow's own schema. */
 export const deployOnCreateFormSchema = z.object({
-  deploy: z.boolean().default(true),
   deploymentMode: z.nativeEnum(DeploymentModeAvailabilityMode).default('subprocess'),
 });
 
@@ -48,12 +47,10 @@ export interface DeployOnCreate {
   modes: readonly DeploymentMode[];
   isLoading: boolean;
   canDeploy: boolean;
-  /** Why the runtimes could not be read, or null. A requested deployment waits on a retry or opt-out. */
+  /** Why the runtimes could not be read, or null. The agent is then created without deploying. */
   discoveryError: string | null;
   isRetrying: boolean;
   retry: () => void;
-  /** Whether submit must wait: a requested deployment cannot be planned until the runtimes are known. */
-  blocksSubmit: (deploy: boolean) => boolean;
   needsImageBuild: (mode: DeploymentMode) => boolean;
   /** The deployment to run once the agent exists, or null to only create it. */
   plan: (choice: DeployOnCreateFormData) => DeployOnCreatePlan | null;
@@ -108,10 +105,6 @@ export const useDeployOnCreate = (
     discoveryError = (modesError && getErrorMessage(modesError)) || 'unknown error';
   }
   const retry = useCallback(() => void refetch(), [refetch]);
-  const blocksSubmit = useCallback(
-    (deploy: boolean) => deploy && (isLoading || discoveryError !== null),
-    [isLoading, discoveryError]
-  );
 
   // Toasts live on the hook, not on mutate(): opening the new agent unmounts the caller.
   const { mutateAsync: deployAgent, isPending: isDeploying } = useAgentsCreateDeployment({
@@ -131,8 +124,8 @@ export const useDeployOnCreate = (
   });
 
   const plan = useCallback(
-    ({ deploy, deploymentMode }: DeployOnCreateFormData): DeployOnCreatePlan | null => {
-      if (!deploy || !canDeploy) return null;
+    ({ deploymentMode }: DeployOnCreateFormData): DeployOnCreatePlan | null => {
+      if (!canDeploy) return null;
       const mode = modes.includes(deploymentMode) ? deploymentMode : modes[0]!;
       return { mode, buildImage: needsImageBuild(mode) };
     },
@@ -167,7 +160,6 @@ export const useDeployOnCreate = (
     discoveryError,
     isRetrying,
     retry,
-    blocksSubmit,
     needsImageBuild,
     plan,
     isDeploying,

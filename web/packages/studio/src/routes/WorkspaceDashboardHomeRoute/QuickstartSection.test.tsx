@@ -66,10 +66,10 @@ describe('QuickstartSection', () => {
   });
 
   it('hides a single action whose backing feature flag is disabled, keeping the panel', () => {
-    renderQuickstartSection({ optimizerEnabled: false });
+    renderQuickstartSection({ evalsEnabled: false });
 
     expect(screen.getByText('Connect an Agent')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Optimize' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Evaluate Performance' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Upload an Agent' })).toBeInTheDocument();
   });
 

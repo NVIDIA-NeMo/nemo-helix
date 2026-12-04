@@ -8,6 +8,7 @@ import {
   filesRetrieveFileset,
   filesUploadFile,
 } from '@nemo/sdk/generated/platform/files';
+import { AGENT_SOURCE_LABEL_KEY, AgentSource } from '@studio/api/agents/agentSource';
 import {
   AgentSpecFilesetConflictError,
   AgentSpecFilesetOrphanError,
@@ -92,6 +93,7 @@ describe('createAgentFromUpload', () => {
       description: 'Adds numbers',
       config: expect.objectContaining({ config_format: 'nemo-agents-spec-v1' }),
       config_format: 'nemo-agents-spec-v1',
+      labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.Upload },
     });
   });
 

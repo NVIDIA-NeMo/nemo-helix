@@ -26,8 +26,26 @@ const queryRef = (ref: string) => {
   return { workspace, name };
 };
 
-export function useAgentModelsChatStatus(config: AgentConfig | undefined): ProviderChatStatus {
-  const refs = useMemo(() => getAgentGatewayModels(config), [config]);
+/**
+ * Whether every model an agent calls exists and has a healthy provider. Only models routed through
+ * the Inference Gateway can be checked; `extraRefs` adds `workspace/name` models the config names
+ * some other way, such as the model bound to `${NEMO_DEFAULT_MODEL}`.
+ */
+export function useAgentModelsChatStatus(
+  config: AgentConfig | undefined,
+  extraRefs: readonly string[] = []
+): ProviderChatStatus {
+  // Keyed on the content so a caller's fresh array each render does not restart the queries.
+  const extraKey = extraRefs.join('\n');
+  const refs = useMemo(
+    () => [
+      ...new Set([
+        ...getAgentGatewayModels(config),
+        ...(extraKey ? extraKey.split('\n') : []).filter((ref) => ref.includes('/')),
+      ]),
+    ],
+    [config, extraKey]
+  );
 
   const virtualModels = useQueries({
     queries: refs.map((ref) => {

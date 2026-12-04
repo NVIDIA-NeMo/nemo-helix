@@ -6318,6 +6318,7 @@ interface FileUploadProps extends DropzoneOptions {
   onRemoveFile: (file: File) => void;
   renderFileTag?: RenderFileTagFn;
   status?: FileTagStatus;
+  filesClassName?: string;
 }
 /**
  * A generic file upload that allows drag and drop
@@ -11677,7 +11678,7 @@ interface PaginatedResponse<T> {
   data?: T[];
   pagination?: {
     total_pages?: number;
-  };
+  } | null;
 }
 interface FetchAllPagesOptions {
   pageSize?: number;

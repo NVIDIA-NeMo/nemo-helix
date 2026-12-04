@@ -9,7 +9,12 @@ import {
   type OidcServerSessionClient,
   withOidcServerSessionRequest,
 } from '@nemo/sdk/src/utils/oidcBrowserAuthentication';
-import { AUTH_CLIENT_ID, BASE_URL, PLATFORM_BASE_URL } from '@studio/constants/environment';
+import {
+  AUTH_AUTHORITY,
+  AUTH_CLIENT_ID,
+  BASE_URL,
+  PLATFORM_BASE_URL,
+} from '@studio/constants/environment';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { useAuth } from 'react-oidc-context';
@@ -100,18 +105,21 @@ const logoutWebSession = async (authentication: OidcBrowserAuthentication): Prom
   }
 };
 
+// Whether this build was served with any OIDC configuration.
+const isBrowserAuthConfigured = (): boolean => Boolean(AUTH_CLIENT_ID || AUTH_AUTHORITY);
+
 const useBrowserAuthentication = () =>
   useQuery({
     queryKey: AUTH_DISCOVERY_QUERY_KEY,
     queryFn: getOidcBrowserAuthentication,
-    enabled: Boolean(AUTH_CLIENT_ID),
+    enabled: isBrowserAuthConfigured(),
     staleTime: Infinity,
     retry: retryAuthDiscovery,
   });
 
 export const useWebSession = (): WebSessionState => {
   const discoveryQuery = useBrowserAuthentication();
-  const isAuthDisabledByBuildConfig = !AUTH_CLIENT_ID;
+  const isAuthDisabledByBuildConfig = !isBrowserAuthConfigured();
   const authentication = isAuthDisabledByBuildConfig ? AUTH_DISABLED : discoveryQuery.data;
   const serverSessionClient = authentication?.serverSessionClient;
   const isServerSession = serverSessionClient !== undefined;

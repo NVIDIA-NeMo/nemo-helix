@@ -24,6 +24,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -127,6 +128,7 @@ _SERVER_TYPE_KEYS = ("responses_api_agents", "responses_api_models", "resources_
 _CUSTOM_SERVER_SUBDIRS = (CUSTOM_RESOURCES_SERVER_SUBDIR, CUSTOM_AGENT_SUBDIR, CUSTOM_ENVIRONMENT_SERVER_SUBDIR)
 COMPONENT_VENV_DIRNAME = ".venv"
 COMPONENT_VENV_ROOT_SUBDIR = "gym_venvs"
+UV_CACHE_FALLBACK_PREFIX = "uv_cache-"
 UV_OFFLINE_ENV_KEY = "UV_OFFLINE"
 #: Set by an evaluation that wants each failed rollout back as Gym's failure row (``_ng_failure_class`` and
 #: the ``_ng_failure_*`` fields) instead of an error that fails every rollout in the batch. Off unless
@@ -888,6 +890,42 @@ def _container_gym_venv() -> Path | None:
     return None
 
 
+def _is_writable_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        return access(path, os.W_OK)
+    except OSError:
+        return False
+
+
+def _ensure_writable_uv_dirs(global_config: dict[str, Any], work_path: str) -> None:
+    """Move Gym's uv venv root and uv cache to writable places when this uid cannot write them.
+
+    The venv root moves under ``work_path`` and the cache moves to local temp.
+
+    The image bakes both as root, but a sandbox platform may force a non-root uid (OpenShift
+    SCCs do). Gym then fails the first time it builds a component venv or touches the cache.
+    A writable location is left as is. The cache stays off ``work_path`` because that mount
+    may be NFS, where uv's source builds fail to remove their build directories (ENOTEMPTY).
+    """
+    venv_root = global_config.get(UV_VENV_DIR_KEY)
+    if venv_root:
+        _writable_component_venv_root(venv_root, work_path, global_config)
+    # Gym reads its config; the wheels-v1 install runs uv directly and reads UV_CACHE_DIR. The two
+    # can name different caches, so both must end up writable.
+    configured = global_config.get(UV_CACHE_DIR_KEY)
+    read_only = [d for d in (configured, os.environ.get("UV_CACHE_DIR")) if d and not _is_writable_dir(Path(d))]
+    if not read_only:
+        return
+    cache_dir = configured if configured and configured not in read_only else None
+    if cache_dir is None:
+        # ponytail: the fallback starts empty, so the image's warm cache is not reused and
+        # packages download again. Upgrade path: seed it from the baked cache.
+        cache_dir = tempfile.mkdtemp(prefix=UV_CACHE_FALLBACK_PREFIX)
+        print(f"gym-host: {', '.join(read_only)} is read-only; the uv cache lives under {cache_dir}", flush=True)
+    global_config[UV_CACHE_DIR_KEY] = os.environ["UV_CACHE_DIR"] = cache_dir
+
+
 def _writable_component_venv_root(configured_root: str, work_path: str, global_config: dict[str, Any]) -> Path:
     """Return a venv root this host may write under, mirroring the image's baked venvs if needed.
 
@@ -896,12 +934,7 @@ def _writable_component_venv_root(configured_root: str, work_path: str, global_c
     entries are linked into the writable root so ``skip_venv_if_present`` still finds them.
     """
     root = Path(configured_root)
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-        writable = access(root, os.W_OK)
-    except OSError:
-        writable = False
-    if writable:
+    if _is_writable_dir(root):
         return root
 
     mirrored_root = Path(work_path, COMPONENT_VENV_ROOT_SUBDIR)
@@ -1191,6 +1224,8 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         # A FileSet directory that merely holds requirements.txt is not a tree Gym can launch.
         checkout_first = _stage_packaged_servers_into_gym_checkout(environment_package)
         _prepend_environment_search_root(str(environment_package.root), checkout_first=checkout_first)
+    # Before the wheels-v1 install, which uses the uv cache too.
+    _ensure_writable_uv_dirs(global_config, os.environ.get("NHX_WORK_PATH", "/job/work"))
     _install_wheels_v1_dependencies(
         environment_package,
         os.environ.get("NHX_WORK_PATH", "/job/work"),

@@ -93,7 +93,11 @@ Open **Agents**, select **Register Agent**, and choose one of:
   fingerprint. Compare it with the one your Git host publishes before you trust the host, then
   select an **SSH private key** secret. An administrator must first add
   `ssh://host[:port]` to the files service's allowed external hosts
-  (`files.allowed_external_hosts`). Studio reads the files on demand. See
+  (`files.allowed_external_hosts`). Studio reads the files on demand and picks the config by the
+  same rule as an upload. When that directory has no config, Studio lists the directories below it
+  that do, so you can choose one. While looking, Studio skips hidden directories such as `.github`
+  and dependency directories such as `node_modules`, and reads at most 8 YAML files. If your
+  directory isn't listed, add it to the URL with `#sub/directory`. See
   [Register an Agent](/documentation/studio/agents#register-an-agent) for details.
 
 </Tab>
@@ -119,8 +123,10 @@ stores an explicit model:
   `studio.default_model`, which defaults to `NEMO_DEFAULT_MODEL` in the platform's environment.
   `nemo services run` sets that variable from your `nemo setup` default when it isn't already set.
   You can choose any other model in the workspace. For a code upload the picker appears once the
-  folder is selected. For a GitHub import it appears with the repository when a default is set;
-  without one, it appears after the first **Register** attempt reads `agent.yaml`.
+  folder is selected. For a GitHub import it appears with the repository when a default is set.
+  Without one, it appears once Studio reads the agent config: after the first **Register**
+  attempt, or, when the repository root has no config, after you choose a directory and select
+  **Register** again.
 
 The API rejects a `nemo-agents-spec-v1` config that still holds the placeholder, because nothing
 fills it in at deploy time.

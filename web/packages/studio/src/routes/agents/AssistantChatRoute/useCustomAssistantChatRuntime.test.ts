@@ -642,4 +642,19 @@ describe('useCustomAssistantChatRuntime', () => {
       expect(getMessageText(messages[3]!)).toBe('Anonymized 100 rows.');
     });
   });
+
+  it('aborts the in-flight run on unmount', async () => {
+    const onRun = vi.fn(() => new Promise<void>(() => {}));
+    const { result, unmount } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    await act(async () => {
+      void result.current.submitPrompt('Open guardrails');
+    });
+    const signal = runContextOf(onRun)?.signal;
+    expect(signal?.aborted).toBe(false);
+
+    unmount();
+
+    expect(signal?.aborted).toBe(true);
+  });
 });

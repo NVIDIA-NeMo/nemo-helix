@@ -2251,10 +2251,33 @@ paths:
               $ref: '#/components/schemas/PreviewSpec'
       responses:
         '200':
-          description: Successful Response
+          description: Newline-delimited JSON stream. Each line is one frame; read
+            them incrementally rather than buffering the whole body.
           content:
-            application/json:
-              schema: {}
+            application/x-ndjson:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/LogFrame'
+                - $ref: '#/components/schemas/DatasetMetadataFrame'
+                - $ref: '#/components/schemas/AnalysisFrame'
+                - $ref: '#/components/schemas/DatasetFrame'
+                - $ref: '#/components/schemas/ProcessorOutputFrame'
+                - $ref: '#/components/schemas/Heartbeat'
+                - $ref: '#/components/schemas/Done'
+                - $ref: '#/components/schemas/Error'
+                discriminator:
+                  propertyName: kind
+                  mapping:
+                    log: '#/components/schemas/LogFrame'
+                    dataset_metadata: '#/components/schemas/DatasetMetadataFrame'
+                    analysis: '#/components/schemas/AnalysisFrame'
+                    dataset: '#/components/schemas/DatasetFrame'
+                    processor_output: '#/components/schemas/ProcessorOutputFrame'
+                    heartbeat: '#/components/schemas/Heartbeat'
+                    done: '#/components/schemas/Done'
+                    error: '#/components/schemas/Error'
+                title: Response Previewfunction  Route Apis Data Designer V2 Workspaces  Workspace  Preview
+                  Post
         '422':
           description: Validation Error
           content:
@@ -2348,6 +2371,19 @@ components:
       required:
       - format
       title: AgentRolloutSeedSource
+    AnalysisFrame:
+      properties:
+        kind:
+          type: string
+          const: analysis
+          title: Kind
+          default: analysis
+        analysis:
+          $ref: '#/components/schemas/DatasetProfilerResults'
+      type: object
+      required:
+      - analysis
+      title: AnalysisFrame
     AudioContext:
       properties:
         modality:
@@ -2485,6 +2521,55 @@ components:
         \nAttributes:\n    n (required): Number of independent trials. Must be a positive\
         \ integer.\n    p (required): Probability of success on each trial. Must be\
         \ between 0.0 and 1.0 (inclusive)."
+    CategoricalDistribution:
+      properties:
+        most_common_value:
+          anyOf:
+          - type: string
+          - type: integer
+          title: Most Common Value
+        least_common_value:
+          anyOf:
+          - type: string
+          - type: integer
+          title: Least Common Value
+        histogram:
+          $ref: '#/components/schemas/CategoricalHistogramData'
+      type: object
+      required:
+      - most_common_value
+      - least_common_value
+      - histogram
+      title: CategoricalDistribution
+      description: "Container for computed categorical distribution statistics.\n\n\
+        Attributes:\n    most_common_value: The category value that appears most frequently\
+        \ in the data.\n    least_common_value: The category value that appears least\
+        \ frequently in the data.\n    histogram: Complete frequency distribution\
+        \ showing all categories and their counts."
+    CategoricalHistogramData:
+      properties:
+        categories:
+          items:
+            anyOf:
+            - type: number
+            - type: integer
+            - type: string
+          type: array
+          title: Categories
+        counts:
+          items:
+            type: integer
+          type: array
+          title: Counts
+      type: object
+      required:
+      - categories
+      - counts
+      title: CategoricalHistogramData
+      description: "Container for categorical distribution histogram data.\n\nStores\
+        \ the computed frequency distribution of categorical values.\n\nAttributes:\n\
+        \    categories: List of unique category values that appear in the data.\n\
+        \    counts: List of occurrence counts for each category."
     CategorySamplerParams:
       properties:
         values:
@@ -2615,6 +2700,15 @@ components:
         \ validation.\n\nAttributes:\n    code_lang (required): The language of the\
         \ code to validate. Supported values include: `python`,\n        `sql:sqlite`,\
         \ `sql:postgres`, `sql:mysql`, `sql:tsql`, `sql:bigquery`, `sql:ansi`."
+    ColumnDistributionType:
+      type: string
+      enum:
+      - categorical
+      - numerical
+      - text
+      - other
+      - unknown
+      title: ColumnDistributionType
     ColumnInequalityConstraint:
       properties:
         target_column:
@@ -2764,18 +2858,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -2875,18 +2974,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3082,6 +3186,115 @@ components:
           default: df
       type: object
       title: DataFrameSeedSource
+    DatasetFrame:
+      properties:
+        kind:
+          type: string
+          const: dataset
+          title: Kind
+          default: dataset
+        records:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Records
+      type: object
+      required:
+      - records
+      title: DatasetFrame
+    DatasetMetadata:
+      properties:
+        seed_column_names:
+          items:
+            type: string
+          type: array
+          title: Seed Column Names
+          default: []
+      type: object
+      title: DatasetMetadata
+      description: "Metadata about a generated dataset.\n\nThis object is created\
+        \ by the engine and passed to results objects for use\nin visualization and\
+        \ other client-side utilities. It is designed to be\nserializable so it can\
+        \ be sent over the wire in a client-server architecture.\n\nAttributes:\n\
+        \    seed_column_names: Names of columns from the seed dataset. Empty list\
+        \ if no seed dataset."
+    DatasetMetadataFrame:
+      properties:
+        kind:
+          type: string
+          const: dataset_metadata
+          title: Kind
+          default: dataset_metadata
+        metadata:
+          $ref: '#/components/schemas/DatasetMetadata'
+      type: object
+      required:
+      - metadata
+      title: DatasetMetadataFrame
+    DatasetProfilerResults:
+      properties:
+        num_records:
+          type: integer
+          title: Num Records
+        target_num_records:
+          type: integer
+          title: Target Num Records
+        column_statistics:
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/GeneralColumnStatistics'
+            - $ref: '#/components/schemas/LLMTextColumnStatistics'
+            - $ref: '#/components/schemas/LLMCodeColumnStatistics'
+            - $ref: '#/components/schemas/LLMStructuredColumnStatistics'
+            - $ref: '#/components/schemas/LLMJudgedColumnStatistics'
+            - $ref: '#/components/schemas/SamplerColumnStatistics'
+            - $ref: '#/components/schemas/SeedDatasetColumnStatistics'
+            - $ref: '#/components/schemas/ValidationColumnStatistics'
+            - $ref: '#/components/schemas/ExpressionColumnStatistics'
+            discriminator:
+              propertyName: column_type
+              mapping:
+                expression: '#/components/schemas/ExpressionColumnStatistics'
+                general: '#/components/schemas/GeneralColumnStatistics'
+                llm-code: '#/components/schemas/LLMCodeColumnStatistics'
+                llm-judge: '#/components/schemas/LLMJudgedColumnStatistics'
+                llm-structured: '#/components/schemas/LLMStructuredColumnStatistics'
+                llm-text: '#/components/schemas/LLMTextColumnStatistics'
+                sampler: '#/components/schemas/SamplerColumnStatistics'
+                seed-dataset: '#/components/schemas/SeedDatasetColumnStatistics'
+                validation: '#/components/schemas/ValidationColumnStatistics'
+          type: array
+          minItems: 1
+          title: Column Statistics
+        side_effect_column_names:
+          title: Side Effect Column Names
+          items:
+            type: string
+          type: array
+        column_profiles:
+          title: Column Profiles
+          items:
+            $ref: '#/components/schemas/JudgeScoreProfilerResults'
+          type: array
+      type: object
+      required:
+      - num_records
+      - target_num_records
+      - column_statistics
+      title: DatasetProfilerResults
+      description: "Container for complete dataset profiling and analysis results.\n\
+        \nStores profiling results for a generated dataset, including statistics for\
+        \ configured columns,\ndataset-level metadata, side-effect column names, and\
+        \ optional advanced profiler results.\nProvides methods for computing derived\
+        \ metrics and generating formatted reports.\n\nAttributes:\n    num_records:\
+        \ Actual number of records successfully generated in the dataset.\n    target_num_records:\
+        \ Target number of records that were requested to be generated.\n    column_statistics:\
+        \ List of statistics objects for configured columns. Each\n        column\
+        \ has statistics appropriate to its type. Must contain at least one column.\n\
+        \    side_effect_column_names: Column names that were generated as side effects\
+        \ of other columns.\n    column_profiles: Column profiler results for specific\
+        \ columns when configured."
     DatetimeFilter:
       additionalProperties: false
       properties:
@@ -3178,6 +3391,22 @@ components:
       - manual
       title: DistributionType
       description: Types of distributions for sampling inference parameters.
+    Done:
+      properties:
+        kind:
+          type: string
+          const: done
+          title: Kind
+          default: done
+      type: object
+      required:
+      - kind
+      title: Done
+      description: "Terminator frame for a successful stream.\n\nConvention only \u2014\
+        \ yield this as the *last* frame in a stream. The\nroute adapter does not\
+        \ synthesise it; if your stream just ends\nwithout a ``Done``, callers see\
+        \ a clean EOF instead of an explicit\nsuccess marker. The marker is useful\
+        \ when the same stream may end\nwith :class:`Error` instead."
     DropColumnsProcessorConfig:
       properties:
         name:
@@ -3295,6 +3524,30 @@ components:
         \    generation_type: Type of generation, always \"embedding\" for this class.\n\
         \    encoding_format: Format of the embedding encoding (\"float\" or \"base64\"\
         ).\n    dimensions: Number of dimensions for the embedding."
+    Error:
+      properties:
+        kind:
+          type: string
+          const: error
+          title: Kind
+          default: error
+        message:
+          type: string
+          title: Message
+        details:
+          title: Details
+          additionalProperties: true
+          type: object
+      type: object
+      required:
+      - kind
+      - message
+      title: Error
+      description: "Terminator frame for an unsuccessful stream.\n\nConvention only\
+        \ \u2014 yield this when an error occurs mid-stream and\nyou want to surface\
+        \ a structured failure rather than letting the\nunderlying exception propagate\
+        \ (which would close the connection\nabruptly). Pair with raising the underlying\
+        \ exception for\nserver-side observability."
     ExpressionColumnConfig:
       properties:
         name:
@@ -3353,6 +3606,51 @@ components:
         \nInherited Attributes:\n    name (required): Unique name of the column to\
         \ be generated.\n    drop: If True, generate this column but remove it from\
         \ the final dataset."
+    ExpressionColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: expression
+          title: Column Type
+          default: expression
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      title: ExpressionColumnStatistics
+      description: "Container for statistics on expression-based derived columns.\n\
+        \nInherits general statistics and stores statistics computed from columns\
+        \ that are derived\nfrom columns that are derived from Jinja2 expressions\
+        \ referencing other column values.\n\nAttributes:\n    column_type: Discriminator\
+        \ field, always \"expression\" for this statistics type."
     FileContentsSeedSource:
       properties:
         seed_type:
@@ -3443,6 +3741,58 @@ components:
         \ width\n        of the distribution. Must be positive.\n    decimal_places:\
         \ Optional number of decimal places to round sampled values to. If None,\n\
         \        values are not rounded."
+    GeneralColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: general
+          title: Column Type
+          default: general
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      title: GeneralColumnStatistics
+      description: "Container for general statistics applicable to all column types.\n\
+        \nHolds core statistical measures that apply universally across all column\
+        \ types,\nincluding null counts, unique values, and data type information.\
+        \ Serves as the base\nfor more specialized column statistics classes that\
+        \ store additional column-specific metrics.\n\nAttributes:\n    column_name:\
+        \ Name of the column being analyzed.\n    num_records: Total number of records\
+        \ in the column.\n    num_null: Number of null/missing values in the column.\n\
+        \    num_unique: Number of distinct values in the column. If a value is not\
+        \ hashable, it is converted to a string.\n    pyarrow_dtype: PyArrow data\
+        \ type of the column as a string.\n    simple_dtype: Simplified human-readable\
+        \ data type label.\n    column_type: Discriminator field, always \"general\"\
+        \ for this statistics type."
     GenerationStrategy:
       type: string
       enum:
@@ -3459,6 +3809,22 @@ components:
           title: Detail
       type: object
       title: HTTPValidationError
+    Heartbeat:
+      properties:
+        kind:
+          type: string
+          const: heartbeat
+          title: Kind
+          default: heartbeat
+      type: object
+      required:
+      - kind
+      title: Heartbeat
+      description: "Idle-tick frame emitted by the route adapter every ~5 s of silence.\n\
+        \nThe route adapter inserts these unconditionally on streams that go\nquiet\
+        \ \u2014 they are not produced by user code. Plugins relying on\nstrict frame\
+        \ typing on the receiving side should ignore unknown\n``kind`` values or include\
+        \ :class:`Heartbeat` in their own\ndiscriminated union."
     HelixJobListResultResponse:
       properties:
         data:
@@ -3927,6 +4293,62 @@ components:
         a
 
         control update, an omitted or null value keeps the job''s current value.'
+    JudgeScoreDistributions:
+      properties:
+        scores:
+          additionalProperties:
+            items:
+              anyOf:
+              - type: integer
+              - type: string
+            type: array
+          type: object
+          title: Scores
+        reasoning:
+          additionalProperties:
+            items:
+              type: string
+            type: array
+          type: object
+          title: Reasoning
+        distribution_types:
+          additionalProperties:
+            $ref: '#/components/schemas/ColumnDistributionType'
+          type: object
+          title: Distribution Types
+        distributions:
+          additionalProperties:
+            anyOf:
+            - $ref: '#/components/schemas/CategoricalDistribution'
+            - $ref: '#/components/schemas/NumericalDistribution'
+            - $ref: '#/components/schemas/MissingValue'
+          type: object
+          title: Distributions
+        histograms:
+          additionalProperties:
+            anyOf:
+            - $ref: '#/components/schemas/CategoricalHistogramData'
+            - $ref: '#/components/schemas/MissingValue'
+          type: object
+          title: Histograms
+      type: object
+      required:
+      - scores
+      - reasoning
+      - distribution_types
+      - distributions
+      - histograms
+      title: JudgeScoreDistributions
+      description: "Container for computed distributions across all judge score dimensions.\n\
+        \nStores the complete distribution analysis for all score dimensions in an\
+        \ LLM-as-a-judge\ncolumn. Each score dimension (e.g., \"relevance\", \"fluency\"\
+        ) has its own distribution\ncomputed from the generated data.\n\nAttributes:\n\
+        \    scores: Mapping of each score dimension name to its list of score values.\n\
+        \    reasoning: Mapping of each score dimension name to its list of reasoning\
+        \ texts.\n    distribution_types: Mapping of each score dimension name to\
+        \ its classification.\n    distributions: Mapping of each score dimension\
+        \ name to its computed distribution statistics.\n    histograms: Mapping of\
+        \ each score dimension name to its histogram data."
     JudgeScoreProfilerConfig:
       properties:
         model_alias:
@@ -3950,6 +4372,82 @@ components:
         \ sizes provide more context but increase\n        token usage. Must be at\
         \ least 1 when provided. Set to None to skip LLM-generated\n        summaries.\
         \ Defaults to 20."
+    JudgeScoreProfilerResults:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        summaries:
+          additionalProperties:
+            $ref: '#/components/schemas/JudgeScoreSummary'
+          type: object
+          title: Summaries
+        score_distributions:
+          anyOf:
+          - $ref: '#/components/schemas/JudgeScoreDistributions'
+          - $ref: '#/components/schemas/MissingValue'
+          title: Score Distributions
+      type: object
+      required:
+      - column_name
+      - summaries
+      - score_distributions
+      title: JudgeScoreProfilerResults
+      description: "Container for complete judge score profiler analysis results.\n\
+        \nAttributes:\n    column_name: Name of the judge column that was profiled.\n\
+        \    summaries: Mapping of each score dimension name to its LLM-generated\
+        \ summary.\n    score_distributions: Complete distribution analysis across\
+        \ all score dimensions."
+    JudgeScoreSample:
+      properties:
+        score:
+          anyOf:
+          - type: integer
+          - type: string
+          title: Score
+        reasoning:
+          type: string
+          title: Reasoning
+      type: object
+      required:
+      - score
+      - reasoning
+      title: JudgeScoreSample
+      description: "Container for a single judge score and its associated reasoning.\n\
+        \nStores a paired score-reasoning sample extracted from an LLM-as-a-judge\
+        \ column.\nUsed when generating summaries to provide the LLM with examples\
+        \ of scoring patterns.\n\nAttributes:\n    score: The score value assigned\
+        \ by the judge. Can be numeric (int) or categorical (str).\n    reasoning:\
+        \ The reasoning or explanation provided by the judge for this score."
+    JudgeScoreSummary:
+      properties:
+        score_name:
+          type: string
+          title: Score Name
+        summary:
+          type: string
+          title: Summary
+        score_samples:
+          items:
+            $ref: '#/components/schemas/JudgeScoreSample'
+          type: array
+          title: Score Samples
+      type: object
+      required:
+      - score_name
+      - summary
+      - score_samples
+      title: JudgeScoreSummary
+      description: "Container for an LLM-generated summary of a judge score dimension.\n\
+        \nStores the natural language summary and sample data for a single score dimension\n\
+        generated by the judge score profiler. The summary is created by an LLM analyzing\n\
+        the distribution and patterns in the score-reasoning pairs.\n\nAttributes:\n\
+        \    score_name: Name of the score dimension being summarized (e.g., \"relevance\"\
+        , \"fluency\").\n    summary: LLM-generated natural language summary describing\
+        \ the scoring patterns,\n        distribution characteristics, and notable\
+        \ trends for this score dimension.\n    score_samples: List of score-reasoning\
+        \ pairs that were used to generate the summary.\n        These are the examples\
+        \ of the scoring behavior that were used to generate the summary."
     LLMCodeColumnConfig:
       properties:
         name:
@@ -4053,6 +4551,87 @@ components:
         \ creates a `{column_name}__reasoning_content`\n        column containing\
         \ the reasoning content from the final assistant response.\n    drop: If True,\
         \ generate this column but remove it from the final dataset."
+    LLMCodeColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: llm-code
+          title: Column Type
+          default: llm-code
+        output_tokens_mean:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Mean
+        output_tokens_median:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Median
+        output_tokens_stddev:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Stddev
+        input_tokens_mean:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Mean
+        input_tokens_median:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Median
+        input_tokens_stddev:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Stddev
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      - output_tokens_mean
+      - output_tokens_median
+      - output_tokens_stddev
+      - input_tokens_mean
+      - input_tokens_median
+      - input_tokens_stddev
+      title: LLMCodeColumnStatistics
+      description: "Container for statistics on LLM-generated code columns.\n\nInherits\
+        \ all token usage metrics from LLMTextColumnStatistics. Stores\nstatistics\
+        \ from columns that generate code snippets in specific programming languages.\n\
+        \nAttributes:\n    column_type: Discriminator field, always \"llm-code\" for\
+        \ this statistics type."
     LLMJudgeColumnConfig:
       properties:
         name:
@@ -4158,6 +4737,87 @@ components:
         \        column containing the reasoning content from the final assistant\
         \ response.\n    drop: If True, generate this column but remove it from the\
         \ final dataset."
+    LLMJudgedColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: llm-judge
+          title: Column Type
+          default: llm-judge
+        output_tokens_mean:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Mean
+        output_tokens_median:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Median
+        output_tokens_stddev:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Stddev
+        input_tokens_mean:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Mean
+        input_tokens_median:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Median
+        input_tokens_stddev:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Stddev
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      - output_tokens_mean
+      - output_tokens_median
+      - output_tokens_stddev
+      - input_tokens_mean
+      - input_tokens_median
+      - input_tokens_stddev
+      title: LLMJudgedColumnStatistics
+      description: "Container for statistics on LLM-as-a-judge quality assessment\
+        \ columns.\n\nInherits all token usage metrics from LLMTextColumnStatistics.\
+        \ Stores statistics from\ncolumns that evaluate and score other generated\
+        \ content based on defined criteria.\n\nAttributes:\n    column_type: Discriminator\
+        \ field, always \"llm-judge\" for this statistics type."
     LLMStructuredColumnConfig:
       properties:
         name:
@@ -4262,6 +4922,87 @@ components:
         \ True, creates a `{column_name}__reasoning_content`\n        column containing\
         \ the reasoning content from the final assistant response.\n    drop: If True,\
         \ generate this column but remove it from the final dataset."
+    LLMStructuredColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: llm-structured
+          title: Column Type
+          default: llm-structured
+        output_tokens_mean:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Mean
+        output_tokens_median:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Median
+        output_tokens_stddev:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Stddev
+        input_tokens_mean:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Mean
+        input_tokens_median:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Median
+        input_tokens_stddev:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Stddev
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      - output_tokens_mean
+      - output_tokens_median
+      - output_tokens_stddev
+      - input_tokens_mean
+      - input_tokens_median
+      - input_tokens_stddev
+      title: LLMStructuredColumnStatistics
+      description: "Container for statistics on LLM-generated structured JSON columns.\n\
+        \nInherits all token usage metrics from LLMTextColumnStatistics. Stores statistics\
+        \ from\ncolumns that generate structured data conforming to JSON schemas or\
+        \ Pydantic models.\n\nAttributes:\n    column_type: Discriminator field, always\
+        \ \"llm-structured\" for this statistics type."
     LLMTextColumnConfig:
       properties:
         name:
@@ -4369,6 +5110,93 @@ components:
         \ from the main\n        response. Defaults to False.\n\nInherited Attributes:\n\
         \    name (required): Unique name of the column to be generated.\n    drop:\
         \ If True, generate this column but remove it from the final dataset."
+    LLMTextColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: llm-text
+          title: Column Type
+          default: llm-text
+        output_tokens_mean:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Mean
+        output_tokens_median:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Median
+        output_tokens_stddev:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Output Tokens Stddev
+        input_tokens_mean:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Mean
+        input_tokens_median:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Median
+        input_tokens_stddev:
+          anyOf:
+          - type: number
+          - $ref: '#/components/schemas/MissingValue'
+          title: Input Tokens Stddev
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      - output_tokens_mean
+      - output_tokens_median
+      - output_tokens_stddev
+      - input_tokens_mean
+      - input_tokens_median
+      - input_tokens_stddev
+      title: LLMTextColumnStatistics
+      description: "Container for statistics on LLM-generated text columns.\n\nInherits\
+        \ general statistics plus token usage metrics specific to LLM text generation.\n\
+        Stores both prompt and completion token consumption data.\n\nAttributes:\n\
+        \    output_tokens_mean: Mean number of output tokens generated per record.\n\
+        \    output_tokens_median: Median number of output tokens generated per record.\n\
+        \    output_tokens_stddev: Standard deviation of output tokens per record.\n\
+        \    input_tokens_mean: Mean number of input tokens used per record.\n   \
+        \ input_tokens_median: Median number of input tokens used per record.\n  \
+        \  input_tokens_stddev: Standard deviation of input tokens per record.\n \
+        \   column_type: Discriminator field, always \"llm-text\" for this statistics\
+        \ type."
     LocalCallableValidatorParams:
       properties:
         validator_type:
@@ -4415,6 +5243,30 @@ components:
       required:
       - path
       title: LocalFileSeedSource
+    LogFrame:
+      properties:
+        kind:
+          type: string
+          const: log
+          title: Kind
+          default: log
+        level:
+          type: string
+          enum:
+          - debug
+          - info
+          - warn
+          - warning
+          - error
+          title: Level
+        message:
+          type: string
+          title: Message
+      type: object
+      required:
+      - level
+      - message
+      title: LogFrame
     ManualDistribution:
       properties:
         distribution_type:
@@ -4454,6 +5306,12 @@ components:
       description: "Parameters for manual distribution sampling.\n\nAttributes:\n\
         \    values: List of possible values to sample from.\n    weights: Optional\
         \ list of weights for each value. If not provided, all values have equal probability."
+    MissingValue:
+      type: string
+      enum:
+      - --
+      - output_format_error
+      title: MissingValue
     ModalityDataType:
       type: string
       enum:
@@ -4540,6 +5398,40 @@ components:
         \ the API format to use.\n    api_key: Optional API key for authentication.\n\
         \    extra_body: Additional parameters to pass in API requests.\n    extra_headers:\
         \ Additional headers to pass in API requests."
+    NumericalDistribution:
+      properties:
+        min:
+          anyOf:
+          - type: number
+          - type: integer
+          title: Min
+        max:
+          anyOf:
+          - type: number
+          - type: integer
+          title: Max
+        mean:
+          type: number
+          title: Mean
+        stddev:
+          type: number
+          title: Stddev
+        median:
+          type: number
+          title: Median
+      type: object
+      required:
+      - min
+      - max
+      - mean
+      - stddev
+      - median
+      title: NumericalDistribution
+      description: "Container for computed numerical distribution statistics.\n\n\
+        Attributes:\n    min: Minimum value in the distribution.\n    max: Maximum\
+        \ value in the distribution.\n    mean: Arithmetic mean (average) of all values.\n\
+        \    stddev: Standard deviation measuring the spread of values around the\
+        \ mean.\n    median: Median value of the distribution."
     PaginationData:
       properties:
         page:
@@ -4786,6 +5678,27 @@ components:
       required:
       - config
       title: PreviewSpec
+    ProcessorOutputFrame:
+      properties:
+        kind:
+          type: string
+          const: processor_output
+          title: Kind
+          default: processor_output
+        processor_name:
+          type: string
+          title: Processor Name
+        records:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Records
+      type: object
+      required:
+      - processor_name
+      - records
+      title: ProcessorOutputFrame
     RemoteValidatorParams:
       properties:
         validator_type:
@@ -4957,18 +5870,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5232,18 +6150,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5430,18 +6353,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5694,18 +6622,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5869,18 +6802,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5992,18 +6930,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -6159,6 +7102,71 @@ components:
         \ has an `info` attribute that can be used to display the\n    available samplers\
         \ and their parameters:\n    ```python\n    config_builder.info.display(\"\
         samplers\")\n    ```"
+    SamplerColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: sampler
+          title: Column Type
+          default: sampler
+        sampler_type:
+          $ref: '#/components/schemas/SamplerType'
+        distribution_type:
+          $ref: '#/components/schemas/ColumnDistributionType'
+        distribution:
+          anyOf:
+          - $ref: '#/components/schemas/CategoricalDistribution'
+          - $ref: '#/components/schemas/NumericalDistribution'
+          - $ref: '#/components/schemas/MissingValue'
+          title: Distribution
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      - sampler_type
+      - distribution_type
+      - distribution
+      title: SamplerColumnStatistics
+      description: "Container for statistics on sampler-generated columns.\n\nInherits\
+        \ general statistics plus sampler-specific information including the sampler\
+        \ type\nused and the empirical distribution of generated values. Stores both\
+        \ categorical and\nnumerical distribution results.\n\nAttributes:\n    sampler_type:\
+        \ Type of sampler used to generate this column (e.g., \"uniform\", \"category\"\
+        ,\n        \"gaussian\", \"person\").\n    distribution_type: Classification\
+        \ of the column's distribution (categorical, numerical,\n        text, other,\
+        \ or unknown).\n    distribution: Empirical distribution statistics for the\
+        \ generated values. Can be\n        CategoricalDistribution (for discrete\
+        \ values), NumericalDistribution (for continuous\n        values), or MissingValue\
+        \ if distribution could not be computed.\n    column_type: Discriminator field,\
+        \ always \"sampler\" for this statistics type."
     SamplerType:
       type: string
       enum:
@@ -6437,6 +7445,51 @@ components:
         being instantiated directly by users.\n\nInherited Attributes:\n    name (required):\
         \ Unique name of the column to be generated.\n    drop: If True, generate\
         \ this column but remove it from the final dataset."
+    SeedDatasetColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: seed-dataset
+          title: Column Type
+          default: seed-dataset
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      title: SeedDatasetColumnStatistics
+      description: "Container for statistics on columns sourced from seed datasets.\n\
+        \nInherits general statistics and stores statistics computed from columns\
+        \ that originate\nfrom existing data provided via the seed dataset functionality.\n\
+        \nAttributes:\n    column_type: Discriminator field, always \"seed-dataset\"\
+        \ for this statistics type."
     SkipConfig:
       properties:
         when:
@@ -6840,6 +7893,59 @@ components:
         \ and available resources.\n\nInherited Attributes:\n    name (required):\
         \ Unique name of the column to be generated.\n    drop: If True, generate\
         \ this column but remove it from the final dataset."
+    ValidationColumnStatistics:
+      properties:
+        column_name:
+          type: string
+          title: Column Name
+        num_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Records
+        num_null:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Null
+        num_unique:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Unique
+        pyarrow_dtype:
+          type: string
+          title: Pyarrow Dtype
+        simple_dtype:
+          type: string
+          title: Simple Dtype
+        column_type:
+          type: string
+          const: validation
+          title: Column Type
+          default: validation
+        num_valid_records:
+          anyOf:
+          - type: integer
+          - $ref: '#/components/schemas/MissingValue'
+          title: Num Valid Records
+      type: object
+      required:
+      - column_name
+      - num_records
+      - num_null
+      - num_unique
+      - pyarrow_dtype
+      - simple_dtype
+      - num_valid_records
+      title: ValidationColumnStatistics
+      description: "Container for statistics on validation result columns.\n\nInherits\
+        \ general statistics plus validation-specific metrics including the count\
+        \ and\npercentage of records that passed validation. Stores results from validation\
+        \ logic\n(Python, SQL, local callable, or remote) executed against target\
+        \ columns.\n\nAttributes:\n    num_valid_records: Number of records that passed\
+        \ validation.\n    column_type: Discriminator field, always \"validation\"\
+        \ for this statistics type."
     ValidationError:
       properties:
         loc:

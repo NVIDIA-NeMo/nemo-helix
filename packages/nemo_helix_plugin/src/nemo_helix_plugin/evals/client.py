@@ -102,6 +102,7 @@ class _EvaluatorMethods:
     replace_taskset = method(endpoints.replace_taskset)
     list_taskset_revisions = method(endpoints.list_taskset_revisions)
     get_taskset_revision = method(endpoints.get_taskset_revision)
+    list_taskset_image_builds = method(endpoints.list_taskset_image_builds)
     tag_taskset_revision = method(endpoints.tag_taskset_revision)
     delete_taskset = method(endpoints.delete_taskset)
 

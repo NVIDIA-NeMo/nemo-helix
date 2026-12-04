@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getAgentGatewayModels, getAgentModelNames } from '@nemo/common/src/utils/agents';
+import {
+  type AgentConfig,
+  getAgentGatewayModels,
+  getAgentModelNames,
+} from '@nemo/common/src/utils/agents';
 
 describe('getAgentModelNames', () => {
   it('reads NAT workflow llms', () => {
@@ -41,6 +45,18 @@ describe('getAgentModelNames', () => {
 
 describe('getAgentGatewayModels', () => {
   const igw = 'http://localhost:8080/apis/inference-gateway/v2/workspaces';
+
+  it('skips model fields that are not strings, as hand-written YAML can produce', () => {
+    expect(
+      getAgentGatewayModels({
+        models: {
+          numbered: { model: 123, base_url: `${igw}/default/openai/-/v1` },
+          listed: { model: 'llama', base_url: [`${igw}/default/openai/-/v1`] },
+          fine: { model: 'qwen', base_url: `${igw}/default/openai/-/v1` },
+        },
+      } as unknown as AgentConfig)
+    ).toEqual(['default/qwen']);
+  });
 
   it('reads the VirtualModel from the openai route body and the model route path', () => {
     expect(
