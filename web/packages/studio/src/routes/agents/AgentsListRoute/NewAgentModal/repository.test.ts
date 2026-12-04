@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { REPOSITORY_EXAMPLES } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
+import {
+  GITHUB_REPOSITORY_EXAMPLES,
+  SSH_REPOSITORY_EXAMPLES,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import {
   GitSourceError,
   gitStorageConfig,
@@ -17,6 +20,11 @@ import {
   isSshRemote,
   parseRepositorySource,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/repository';
+import { mockFeatureFlags } from '@studio/tests/util/mockFeatureFlags';
+
+beforeEach(() => {
+  mockFeatureFlags({ gitAgentsEnabled: true });
+});
 
 describe('parseGitSource', () => {
   it.each([
@@ -164,6 +172,14 @@ describe('parseRepositorySource', () => {
     );
   });
 
+  it('reads only GitHub repositories while Git over SSH is off', () => {
+    mockFeatureFlags({ gitAgentsEnabled: false });
+    expect(parseRepositorySource('git@github.com:acme/agents.git').kind).toBe('github');
+    expect(() => parseRepositorySource('git@gitlab.example.com:acme/agents.git')).toThrow(
+      /is not a GitHub repository\. Use github\.com\/owner\/repo, optionally with @branch and #sub\/directory\.$/
+    );
+  });
+
   it('names the agent after the directory, then the repository', () => {
     expect(agentNameFromRepository(parseRepositorySource('git@host:acme/Calc_Bot.git'))).toBe(
       'calc-bot'
@@ -196,8 +212,8 @@ describe('sshKeyTypeLabel', () => {
   });
 });
 
-describe('REPOSITORY_EXAMPLES', () => {
-  it.each(REPOSITORY_EXAMPLES.map(({ label, value }) => [label, value]))(
+describe('repository examples', () => {
+  it.each([...GITHUB_REPOSITORY_EXAMPLES, ...SSH_REPOSITORY_EXAMPLES].map(({ label, value }) => [label, value]))(
     'accepts the %s example',
     (_label, value) => {
       expect(() => parseRepositorySource(value)).not.toThrow();

@@ -8,10 +8,15 @@ import { AgentsListRoute } from '@studio/routes/agents/AgentsListRoute';
 import { getAgentsListRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
+import { mockFeatureFlags } from '@studio/tests/util/mockFeatureFlags';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link } from 'react-router';
+
+beforeEach(() => {
+  mockFeatureFlags({ gitAgentsEnabled: true });
+});
 
 const workspace = workspace1.workspace;
 

@@ -133,6 +133,11 @@ ENV_MAPPINGS: list[EnvMapping] = [
         default="false",
     ),
     EnvMapping(
+        marker="STUDIO_UI_VITE_FF_GIT_AGENTS_ENABLED",
+        config_path="studio.feature_flags.git_agents_enabled",
+        default="false",
+    ),
+    EnvMapping(
         marker="STUDIO_UI_VITE_FF_GUARDRAILS_ENABLED",
         config_path="studio.feature_flags.guardrails_enabled",
         default="false",

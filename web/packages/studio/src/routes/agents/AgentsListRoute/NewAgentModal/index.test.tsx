@@ -18,12 +18,17 @@ import { sshHostOf } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/g
 import { agentSpecFilesetName } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/utils';
 import { getAgentsListRoute } from '@studio/routes/utils';
 import { mockExecutionProfiles } from '@studio/tests/util/mockAgentDeploymentCapabilities';
+import { mockFeatureFlags } from '@studio/tests/util/mockFeatureFlags';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { useLocation } from 'react-router';
+
+beforeEach(() => {
+  mockFeatureFlags({ gitAgentsEnabled: true });
+});
 
 const workspace = workspace1.workspace;
 const FILESETS_URL = `${PLATFORM_BASE_URL}/apis/files/v2/workspaces/:workspace/filesets`;
@@ -844,6 +849,31 @@ describe('NewAgentModal Git import', () => {
   const onHostKeyLookup = (
     resolver: (info: { request: Request }) => Response | Promise<Response>
   ) => http.post(FIND_FILES_URL, ({ request }) => resolver({ request }));
+
+  it('offers only GitHub, without a host-key lookup, while Git over SSH is off', async () => {
+    mockFeatureFlags({ gitAgentsEnabled: false });
+    const user = userEvent.setup();
+    mockHelix();
+    const lookups: Request[] = [];
+    server.use(
+      onHostKeyLookup(({ request }) => {
+        lookups.push(request);
+        return HttpResponse.json({ host_keys: [] });
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Register from GitHub' }));
+    const repository = within(dialog).getByRole('textbox', { name: 'Repository URL' });
+    expect(repository).toHaveAttribute('placeholder', 'github.com/owner/repo');
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+
+    expect(await within(dialog).findByText(/is not a GitHub repository/)).toBeInTheDocument();
+    expect(within(dialog).queryByText('SSH private key')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(lookups).toHaveLength(0);
+  });
 
   const mockHostKeys = () =>
     server.use(

@@ -50,6 +50,7 @@ import { TraceFileImportPanel } from '@studio/components/ImportTracesModal/Trace
 import { TraceImportSkillPrompt } from '@studio/components/ImportTracesModal/TraceImportSkillPrompt';
 import { useTraceFileImport } from '@studio/components/ImportTracesModal/useTraceFileImport';
 import { DEFAULT_MODEL, PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { featureFlags } from '@studio/constants/featureFlags';
 import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
 import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { agentIntegrationPrompt } from '@studio/routes/agents/AgentDetailRoute/overview/codingAgentPrompts';
@@ -782,7 +783,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
               Register with code upload
             </TabsTrigger>
             <TabsTrigger value="git" disabled={traceImport.isImporting}>
-              Register from Git
+              {featureFlags.gitAgentsEnabled ? 'Register from Git' : 'Register from GitHub'}
             </TabsTrigger>
             <TabsTrigger value="imported-traces" disabled={traceImport.isImporting}>
               Register from traces
@@ -856,7 +857,11 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             <Stack gap="density-md">
               <ControlledTextInput
                 label="Repository URL"
-                placeholder="github.com/owner/repo or git@host:org/repo.git"
+                placeholder={
+                  featureFlags.gitAgentsEnabled
+                    ? 'github.com/owner/repo or git@host:org/repo.git'
+                    : 'github.com/owner/repo'
+                }
                 disabled={isPending}
                 useControllerProps={{ control, name: 'repoUrl' }}
                 formFieldProps={{

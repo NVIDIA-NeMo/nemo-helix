@@ -82,9 +82,12 @@ export interface RepositoryExample {
 }
 
 /** Shown in the Repository field's info popover. */
-export const REPOSITORY_EXAMPLES: readonly RepositoryExample[] = [
+export const GITHUB_REPOSITORY_EXAMPLES: readonly RepositoryExample[] = [
   { label: 'GitHub repository', value: 'github.com/acme/agents' },
   { label: 'GitHub branch and directory', value: 'github.com/acme/agents@main#agents/support' },
+];
+
+export const SSH_REPOSITORY_EXAMPLES: readonly RepositoryExample[] = [
   { label: 'SSH remote', value: 'git@gitlab.example.com:acme/agents.git' },
   {
     label: 'SSH on a custom port, with a branch',

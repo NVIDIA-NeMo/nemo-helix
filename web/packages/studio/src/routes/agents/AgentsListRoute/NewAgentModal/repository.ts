@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { featureFlags } from '@studio/constants/featureFlags';
 import {
   type GitAgentSource,
   formatGitSource,
@@ -41,6 +42,9 @@ const isGitHubRemote = ({ url }: GitAgentSource): boolean => {
 
 /** GitHub, including its SSH clone URL, is read through the GitHub API; other SSH remotes with a private key. */
 export const parseRepositorySource = (input: string): RepositorySource => {
+  if (!featureFlags.gitAgentsEnabled) {
+    return { kind: 'github', source: parseGitHubSource(input) };
+  }
   if (isSshRemote(input)) {
     const source = parseGitSource(input);
     if (isGitHubRemote(source)) {
