@@ -195,6 +195,48 @@ def test_an_agent_whose_module_cannot_be_imported_is_refused(monkeypatch):
         HarborBuiltinAgentSource.model_validate({"name": "terminus-2", **HARBOR_BUILTIN_AGENT_VALUES})
 
 
+def test_a_source_without_mcp_servers_serializes_as_it_did_before_the_field():
+    """A task Job rebuilt from an older plan runs on that plan's dispatcher image, which refuses the field."""
+    source = HarborBuiltinAgentSource(name="codex", mcp_servers=[])
+
+    assert source.model_dump(mode="json") == {"name": "codex", "model": None}
+    assert HarborBuiltinAgentSource.model_validate(source.model_dump(mode="json")) == source
+
+
+@pytest.mark.parametrize(
+    ("agent", "server", "refusal"),
+    [
+        (
+            "vibe",
+            {"name": "docs", "url": "https://mcp.example.com/sse"},
+            "'vibe' can't use MCP server 'docs' over `sse`",
+        ),
+        ("vibe", {"name": "docs", "transport": "http", "url": "https://mcp.example.com/mcp"}, None),
+        ("codex", {"name": "docs", "url": "https://mcp.example.com/sse"}, None),
+        (
+            "openhands",
+            {"name": "probe", "transport": "stdio", "command": "python", "args": ["-c", 'print("hello")']},
+            "'openhands' can't take MCP server 'probe'",
+        ),
+        ("openhands", {"name": "probe", "transport": "stdio", "command": "python", "args": ["-m", "probe"]}, None),
+        (
+            "openhands-sdk",
+            {"name": "probe", "transport": "stdio", "command": "python", "args": ["-c", 'print("hello")']},
+            None,
+        ),
+    ],
+)
+def test_an_mcp_server_the_agent_fails_on_in_every_trial_is_refused(agent, server, refusal):
+    """Harbor 0.24 says both agents support MCP servers: vibe then refuses `sse`, and openhands writes a
+    quoted value into its TOML config unescaped."""
+    body = {"name": agent, "mcp_servers": [server]}
+    if refusal is None:
+        assert HarborBuiltinAgentSource.model_validate(body).mcp_servers[0].name == server["name"]
+    else:
+        with pytest.raises(ValidationError, match=refusal):
+            HarborBuiltinAgentSource.model_validate(body)
+
+
 def test_harbor_unset_trial_concurrency_stays_optional_on_the_wire():
     target = runner_to_target(HarborAgentTaskRunner(config=HarborRuntimeConfig(agent_name="oracle")))
     assert isinstance(target, HarborRunnerTarget)

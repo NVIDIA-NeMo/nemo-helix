@@ -272,6 +272,30 @@ HarborAgentModel: TypeAlias = Annotated[
 ]
 
 
+#: What Harbor's ``openhands`` agent can't write into its TOML config: it quotes each value without escaping it.
+_TOML_UNSAFE = re.compile(r'["\\\x00-\x1f\x7f]')
+
+
+def _require_mcp_servers_the_agent_can_take(agent: str, servers: Sequence[HarborMcpServer]) -> None:
+    """Refuse the MCP servers a Harbor 0.24 agent says it supports and then fails on in every trial.
+
+    Raises:
+        ValueError: ``vibe`` is given an ``sse`` server, or ``openhands`` a value its config can't hold.
+    """
+    for server in servers:
+        if agent == "vibe" and server.transport == "sse":
+            raise ValueError(
+                f"Harbor agent 'vibe' can't use MCP server {server.name!r} over `sse`, the default transport; "
+                "set `transport` to `streamable-http` or `stdio`"
+            )
+        values = [server.name, server.url or "", server.command or "", *server.args]
+        if agent == "openhands" and any(_TOML_UNSAFE.search(value) for value in values):
+            raise ValueError(
+                f"Harbor agent 'openhands' can't take MCP server {server.name!r}: its `name`, `url`, `command` "
+                "and `args` can't hold a double quote, a backslash or a control character"
+            )
+
+
 class HarborBuiltinAgentSource(BaseModel):
     """One of Harbor's built-in agents, selected by name."""
 
@@ -285,6 +309,9 @@ class HarborBuiltinAgentSource(BaseModel):
     )
     mcp_servers: list[HarborMcpServer] = Field(
         default_factory=list,
+        # Left out when empty, so a run without MCP servers serializes as it did before the field existed:
+        # a task Job rebuilt from an older plan still validates on that plan's dispatcher image.
+        exclude_if=lambda servers: not servers,
         description="MCP servers the agent gets in every trial of this run, on top of the ones a task declares; a "
         "server named like a task's replaces it. Harbor gives these servers no environment variables or headers, so "
         "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
@@ -307,6 +334,7 @@ class HarborBuiltinAgentSource(BaseModel):
         # An unknown name is not a built-in agent: the run refuses the name itself.
         if capabilities is not None and not capabilities.mcp_servers:
             raise ValueError(f"Harbor agent {self.name!r} doesn't support MCP servers; remove `mcp_servers`")
+        _require_mcp_servers_the_agent_can_take(self.name, self.mcp_servers)
         return self
 
     @model_validator(mode="before")

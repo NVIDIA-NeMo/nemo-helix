@@ -780,6 +780,10 @@ agent gets them on top of the servers its task declares; a server named like a t
   [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
 - The agent must support MCP servers. Some don't, for example `oracle`, `nop` and `aider`, and submit
   refuses a run that gives one of them a server.
+- Two agents take fewer servers than Harbor says, and submit refuses what they fail on. `vibe`
+  can't use `sse`, the default transport, so give its servers `streamable-http` or `stdio`.
+  `openhands` can't take a `name`, `url`, `command` or argument that holds a double quote, a
+  backslash or a control character.
 
 In a standalone SDK run, set them on the config: `HarborRuntimeConfig(mcp_servers=[...])`. There they
 apply to whichever agent the config selects.
