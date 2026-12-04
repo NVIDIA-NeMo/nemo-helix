@@ -3,11 +3,14 @@
 
 """Adapt a dataset-driven (row) evaluation result into the shape ``publish_to_intake`` consumes.
 
-Row evaluation and agent evaluation converge at the Intake boundary: a published trajectory is a
-single step carrying the final output text (see ``mapping.trial_to_atif_ingest``), and a row's
-``sample`` is already ``{"output_text": ..., "response": ...}`` — the field names of ``AgentOutput``.
-So rather than a second mapping and a second publish loop, a row result is adapted to an
-``AgentEvalResult`` and goes through the same publisher, inheriting its idempotency guarantees.
+Row evaluation and agent evaluation converge at the Intake boundary: a row's ``sample`` is already
+``{"output_text": ..., "response": ...}`` — the field names of ``AgentOutput`` — plus any
+``trajectory`` or ``evidence`` the target returned. So rather than a second mapping and a second
+publish loop, a row result is adapted to an ``AgentEvalResult`` and goes through the same publisher,
+inheriting its idempotency guarantees. A trajectory the target returned is published as its steps;
+otherwise the published trace is the row's input followed by its final output text (see
+``mapping.trial_to_atif_ingest``). The input travels as its test case's ``instruction``, the same
+place an agent-eval task carries it.
 
 The row vocabulary maps as: one row -> one trial, one (row, metric key) -> one score. A row's
 test case identity is its content hash by default, so repeated rows become repeated trials of a
@@ -30,6 +33,7 @@ from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalScoreStatus,
     AgentEvalTaskScore,
 )
+from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import (
     AgentEvalTrial,
     AgentEvalTrialStatus,
@@ -50,6 +54,7 @@ from nhx_evals_sdk.agent_eval.usage_keys import (
     _first_usage_details,
 )
 from nhx_evals_sdk.values.dataset_schemas import _KNOWN_BINDING_FIELDS
+from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_TRACE, CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.results import EvaluationResult, RowScore
 
@@ -89,7 +94,10 @@ def _task_id(row: RowScore, index: int, test_case_id_field: str | None) -> str:
             f"available columns: {sorted(row.item)}. "
             "Fix `publication.intake.test_case_id_field` or remove it to identify rows by content."
         )
-    return str(row.item[test_case_id_field])
+    task_id = str(row.item[test_case_id_field])
+    if not task_id.strip():
+        raise RowIdentityError(f"Row {index} has a blank {test_case_id_field!r}; every row needs a non-blank id.")
+    return task_id
 
 
 def _output(row: RowScore) -> AgentOutput | None:
@@ -101,6 +109,54 @@ def _output(row: RowScore) -> AgentOutput | None:
     if output_text is None and response is None:
         return None
     return AgentOutput(output_text=output_text, response=response)
+
+
+def _input_text(row: RowScore) -> str | None:
+    """The input the target answered, read from the row's generation request.
+
+    Generation requests are logged ahead of the metrics' judge calls, but only an online row (one
+    with a measured ``runtime_sec``) generated at all: an offline row's first request is a judge
+    call. A generation that failed logged no request, so its row has no input to show.
+    """
+    if row.runtime_sec is None or not row.requests:
+        return None
+    request = row.requests[0].get("request")
+    if not isinstance(request, Mapping):
+        return None
+    messages = request.get("messages")
+    if isinstance(messages, list):
+        value = next(
+            (
+                message.get("content")
+                for message in reversed(messages)
+                if isinstance(message, Mapping) and message.get("role") == "user"
+            ),
+            None,
+        )
+    else:
+        value = request.get("prompt", request.get("input_message"))
+    if value is None:
+        return None
+    return value if isinstance(value, str) else json.dumps(value, default=str)
+
+
+def _evidence(row: RowScore) -> CandidateEvidence | None:
+    """The row's evidence, with a returned ATIF ``trajectory`` as its trace when it has none.
+
+    The trajectory is filed as ATIF rather than generic JSON because the publisher reads the trace
+    in that format alone. One that does not declare an ATIF schema cannot be published as steps.
+    """
+    evidence = row.sample.get("evidence")
+    if evidence is not None and not isinstance(evidence, CandidateEvidence):
+        evidence = CandidateEvidence.model_validate(evidence)
+    trajectory = row.sample.get("trajectory")
+    if not (isinstance(trajectory, dict) and str(trajectory.get("schema_version", "")).startswith("ATIF")):
+        return evidence
+    descriptors = dict(evidence.descriptors) if evidence is not None else {}
+    descriptors.setdefault(
+        EVIDENCE_TRACE, EvidenceDescriptor(kind=EVIDENCE_TRACE, format=EVIDENCE_FORMAT_ATIF, data=trajectory)
+    )
+    return CandidateEvidence(descriptors=descriptors, metadata=dict(evidence.metadata) if evidence is not None else {})
 
 
 def _generation_error(row: RowScore) -> TrialError:
@@ -248,6 +304,7 @@ def row_result_to_agent_eval_result(
     ``per_metric[key].row_scores`` as well; walking those would publish each row once per metric.
     """
     trials: list[AgentEvalTrial] = []
+    tasks: dict[str, AgentEvalTask] = {}
     scores: list[AgentEvalTaskScore] = []
     first_seen: dict[str, int] = {}
     occurrences: dict[str, int] = {}
@@ -267,6 +324,9 @@ def row_result_to_agent_eval_result(
         # trajectory would replace the first. They keep one `task_id`, which is what rollups group on.
         trial_id = task_id if repeat == 0 else f"{task_id}#{repeat + 1}"
         output = _output(row)
+        input_text = _input_text(row)
+        if input_text is not None:
+            tasks[task_id] = AgentEvalTask(id=task_id, intent="", inputs={"instruction": input_text})
         trials.append(
             AgentEvalTrial(
                 id=trial_id,
@@ -274,6 +334,7 @@ def row_result_to_agent_eval_result(
                 status=AgentEvalTrialStatus.COMPLETED if output is not None else AgentEvalTrialStatus.FAILED,
                 output=output,
                 error=_generation_error(row) if output is None else None,
+                evidence=_evidence(row),
                 measurements=_token_measurements(row).with_runtime(row.runtime_sec),
             )
         )
@@ -281,7 +342,7 @@ def row_result_to_agent_eval_result(
 
     return AgentEvalResult(
         run_id=run_id,
-        tasks=[],
+        tasks=list(tasks.values()),
         trials=trials,
         scores=scores,
         summary=AgentEvalSummary(scores=result.aggregate_scores),
