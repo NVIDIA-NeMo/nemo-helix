@@ -225,14 +225,6 @@ export const pointsDomain = (
   return [low - pad, high + pad];
 };
 
-export const evenOffsets = (count: number, spread: number): number[] =>
-  Array.from({ length: count }, (_, index) => {
-    if (count === 1) {
-      return 0;
-    }
-    return (index / (count - 1) - 0.5) * 2 * spread;
-  });
-
 const LABEL_MAX_LENGTH = 10;
 const LABEL_EDGE_LENGTH = 3;
 
