@@ -1176,7 +1176,18 @@ async def test_under_covered_job_resumes_when_harbor_can(tmp_path: Path, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "mutation",
-    ["agent", "agent_kwargs", "env_secrets", "env_vars", "mcp_servers", "task", "option"],
+    [
+        "agent",
+        "agent_kwargs",
+        "env_secrets",
+        "env_vars",
+        "mcp_servers",
+        "skills",
+        "skill_contents",
+        "skill_name",
+        "task",
+        "option",
+    ],
 )
 async def test_changed_inputs_invalidate_the_cache(tmp_path: Path, mutation: str) -> None:
     # Each of these changes what a run would produce, so the stamped dir must not be
@@ -1202,6 +1213,22 @@ async def test_changed_inputs_invalidate_the_cache(tmp_path: Path, mutation: str
     elif mutation == "mcp_servers":
         server = HarborMcpServer(name="docs", transport="streamable-http", url="https://mcp.example.com/mcp")
         config = config.model_copy(update={"mcp_servers": [server]})
+    elif mutation in ("skills", "skill_contents"):
+        skill = tmp_path / "skills" / "review"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("Review the diff.\n")
+        config = config.model_copy(update={"skills": [tmp_path / "skills"]})
+        if mutation == "skill_contents":
+            # The same directory with other contents is another run.
+            _stamp_for(config, task, job_dir)
+            (skill / "SKILL.md").write_text("Review the diff twice.\n")
+    elif mutation == "skill_name":
+        # Harbor names a skill after its directory, so the same files under another name are another run.
+        skill = tmp_path / "review"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("Review the diff.\n")
+        _stamp_for(config.model_copy(update={"skills": [skill]}), task, job_dir)
+        config = config.model_copy(update={"skills": [skill.rename(tmp_path / "audit")]})
     elif mutation == "task":
         (dataset_path / "t" / "task.toml").write_text('[task]\nname = "t"\nchanged = true\n')
     else:
@@ -1272,19 +1299,26 @@ async def test_agent_kwargs_and_env_reach_harbor_agent_config_unchanged(
 
 
 @pytest.mark.asyncio
-async def test_mcp_servers_reach_harbor_agent_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Harbor is handed the run's MCP servers as given."""
+async def test_mcp_servers_and_skills_reach_harbor_agent_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Harbor is handed the run's MCP servers as given and its skill directories as absolute paths."""
     from nhx_evals_sdk.agent_eval.runtimes.harbor import runtime as harbor_runtime
 
+    (tmp_path / "skills" / "review").mkdir(parents=True)
+    (tmp_path / "skills" / "review" / "SKILL.md").write_text("Review the diff.\n")
+    monkeypatch.chdir(tmp_path)
     config = HarborRuntimeConfig.model_validate(
         {
             "jobs_dir": tmp_path / "jobs",
-            "job_name": "served",
+            "job_name": "skilled",
             "agent_name": "codex",
             "mcp_servers": [
                 {"name": "docs", "transport": "http", "url": "https://mcp.example.com/mcp"},
                 {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "server-filesystem"]},
             ],
+            # Relative: Harbor would read a relative path that doesn't exist as a GitHub repository.
+            "skills": ["skills"],
         }
     )
     created: list[Any] = []
@@ -1299,7 +1333,7 @@ async def test_mcp_servers_reach_harbor_agent_config(tmp_path: Path, monkeypatch
             return None
 
     monkeypatch.setattr(harbor_runtime, "_create_harbor_job", FakeJob.create)
-    _, run_job = _build_native_job(config, tmp_path / "dataset", None, job_name="served", env_templates={})
+    _, run_job = _build_native_job(config, tmp_path / "dataset", None, job_name="skilled", env_templates={})
     await run_job()
 
     (agent_config,) = created[0].agents
@@ -1313,16 +1347,34 @@ async def test_mcp_servers_reach_harbor_agent_config(tmp_path: Path, monkeypatch
         },
         {"name": "files", "transport": "stdio", "url": None, "command": "npx", "args": ["-y", "server-filesystem"]},
     ]
+    assert agent_config.skills == [str((tmp_path / "skills").resolve())]
 
 
-def test_a_cache_stamp_from_before_mcp_servers_still_matches_a_run_without_them(tmp_path: Path) -> None:
-    """Adding the field must not cost every cached job dir a Docker re-run."""
+@pytest.mark.asyncio
+async def test_a_missing_skills_directory_refuses_the_run_before_it_deletes_anything(tmp_path: Path) -> None:
+    job_dir = tmp_path / "jobs" / "kept"
+    job_dir.mkdir(parents=True)
+    config = HarborRuntimeConfig(
+        jobs_dir=tmp_path / "jobs", job_name="kept", agent_name="codex", skills=[tmp_path / "absent"], force_rerun=True
+    )
+    _, run_job = _build_native_job(config, tmp_path / "dataset", None, job_name="kept", env_templates={})
+
+    with pytest.raises(FileNotFoundError, match="skills directory"):
+        await run_job()
+
+    assert job_dir.is_dir()
+
+
+def test_a_cache_stamp_from_before_mcp_servers_and_skills_still_matches_a_run_without_them(tmp_path: Path) -> None:
+    """Adding the two fields must not cost every cached job dir a Docker re-run."""
     from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import CACHE_STAMP_FILENAME, _cache_is_stale, _cache_stamp
 
     config, job_dir, task = _seed_cached_job(tmp_path)
     dataset_path = Path(str(task.metadata["harbor_dataset_path"]))
     stamp_file = job_dir / CACHE_STAMP_FILENAME
-    older = {key: value for key, value in json.loads(stamp_file.read_text()).items() if key != "mcp_servers"}
+    older = {
+        key: value for key, value in json.loads(stamp_file.read_text()).items() if key not in ("mcp_servers", "skills")
+    }
     stamp_file.write_text(json.dumps(older))
 
     assert _cache_is_stale(job_dir, _cache_stamp(config, dataset_path, [task])) is False
@@ -2352,7 +2404,7 @@ _STAMP_COVERED_HARBOR_FIELDS = {
     # Carries TRACE_DIR, the container trace path verifiers read.
     "verifier": {"trace_dir"},
     "retry": {"max_retries"},
-    "agents": {"agent_name", "agent_import_path", "agent_model_name", "mcp_servers"},
+    "agents": {"agent_name", "agent_import_path", "agent_model_name", "mcp_servers", "skills"},
     "timeout_multiplier": {"timeout_multiplier"},
     "agent_timeout_multiplier": {"agent_timeout_multiplier"},
     "verifier_timeout_multiplier": {"verifier_timeout_multiplier"},

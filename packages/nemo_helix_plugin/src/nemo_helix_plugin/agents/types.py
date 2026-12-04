@@ -308,6 +308,70 @@ class AgentEnvironmentInline(BaseModel):
     )
 
 
+class FilesetSkillSource(BaseModel):
+    """Where an agent skill's files live: a folder of a FileSet that holds a ``SKILL.md``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fileset: str = Field(
+        description="The FileSet that holds the skill, as `workspace/name`, or `name` in the workspace of whatever "
+        "names this source.",
+    )
+    path: str | None = Field(
+        default=None,
+        description="The folder of the FileSet that holds the skill's `SKILL.md`. Unset, the skill is the whole "
+        "FileSet.",
+    )
+
+    @field_validator("fileset")
+    @classmethod
+    def _fileset_is_a_whole_fileset(cls, value: str) -> str:
+        if re.fullmatch(ENTITY_REF_PATTERN, value) is None:
+            raise ValueError(
+                "`fileset` must name a whole FileSet, as `workspace/name` or `name`; name the skill's folder in `path`"
+            )
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def _path_is_a_folder_of_the_fileset(cls, value: str | None) -> str | None:
+        parts = (value or "").strip("/").split("/")
+        if parts == [""]:
+            return None
+        if any(part in ("", ".", "..") for part in parts):
+            raise ValueError("`path` must be a folder of the FileSet, without empty, `.` or `..` segments")
+        return "/".join(parts)
+
+    def in_workspace(self, workspace: str) -> Self:
+        """This source with its FileSet qualified: a bare name is read from ``workspace``.
+
+        Raises:
+            ValueError: A FileSet reference can't name ``workspace``. A workspace's name may hold `+`, `@`
+                or `:`, which a reference can't, and a reference stored so could not be read back.
+        """
+        if "/" in self.fileset:
+            return self
+        qualified = f"{workspace}/{self.fileset}"
+        if re.fullmatch(ENTITY_REF_PATTERN, qualified) is None:
+            raise ValueError(
+                f"a FileSet reference can't name workspace {workspace!r}: a reference holds only letters, digits, "
+                "`_`, `-` and `.`"
+            )
+        return self.model_copy(update={"fileset": qualified})
+
+
+#: Where a skill's files live. A FileSet folder is the only kind so far; each further kind is told by its
+#: own key, as an agent's ``source`` is.
+SkillSource: TypeAlias = FilesetSkillSource
+
+
+class SkillInline(BaseModel):
+    """An agent skill without entity identity: a description and where its files live."""
+
+    description: str = Field(default="", description="Human-readable description of the skill.")
+    source: SkillSource = Field(description="Where the skill's files live.")
+
+
 class AgentInline(BaseModel):
     """Inline agent definition without entity identity."""
 
@@ -384,6 +448,10 @@ class AgentEnvironmentSpec(EntityMetadata, EnvironmentSpecInline):
 
 class AgentEnvironment(EntityMetadata, AgentEnvironmentInline):
     """A reusable composition of environment and compute specs."""
+
+
+class Skill(EntityMetadata, SkillInline):
+    """A named agent skill: a pointer to where the skill's files live."""
 
 
 class AgentDeployment(EntityMetadata):
@@ -660,6 +728,21 @@ class CreateComputeSpecRequest(ComputeSpecInline):
     name: str = Field(description="Unique compute-spec name within the workspace.")
 
 
+#: A Skill's name: one segment of :data:`ENTITY_REF_PATTERN`, so a run can refer to the Skill, that doesn't
+#: start with a dot, since an agent's harness skips such a folder when it looks for skills.
+SKILL_NAME_PATTERN = r"^[\w\-][\w\-.]*$"
+
+
+class CreateSkillRequest(SkillInline):
+    """Request body for ``POST /v2/workspaces/{workspace}/skills``."""
+
+    name: str = Field(
+        pattern=SKILL_NAME_PATTERN,
+        description="Unique skill name within the workspace. It is the folder an agent finds the skill under: "
+        "letters, digits, `_`, `-` and `.`, not starting with a dot.",
+    )
+
+
 class InvokeAgentRequest(BaseModel):
     """OpenAI chat-completions request body for agent invocation."""
 
@@ -760,6 +843,7 @@ SessionPage = Page[AgentSession]
 EnvironmentPage = Page[AgentEnvironment]
 EnvironmentSpecPage = Page[AgentEnvironmentSpec]
 ComputeSpecPage = Page[AgentComputeSpec]
+SkillPage = Page[Skill]
 AgentJobPage = Page[AgentJob]
 AgentJobResultListResponse = HelixJobListResultResponse
 AgentJobResult = HelixJobResultResponse
