@@ -74,6 +74,8 @@ class _Principal:
     on_behalf_of_email: str | None = None
     on_behalf_of_account_id: str | None = None
     on_behalf_of_authz_aliases: Sequence[str] = ()
+    access_key_jti: str | None = None
+    on_behalf_of_access_key_jti: str | None = None
     effective: _Principal | None = field(default=None, repr=False)
 
     @property
@@ -143,6 +145,65 @@ class TestBuildHeaders:
         assert headers["X-NHX-Principal-On-Behalf-Of"] == "boss@ex.com"
         assert headers["X-NHX-Principal-On-Behalf-Of-Email"] == "boss@ex.com"
         assert headers["X-NHX-Principal-On-Behalf-Of-Groups"] == "admin"
+
+    def test_principal_on_behalf_of_forwards_its_access_key_id(self):
+        jti = "ak_" + "b" * 32
+        headers = _build_headers(as_service="svc", on_behalf_of=_Principal(id="service-account:ci", access_key_jti=jti))
+        assert headers["X-NHX-Subject-Aliases"] == f"access-key:{jti}"
+
+    def test_env_principal_forwards_its_access_key_ids(self, monkeypatch):
+        jti = "ak_" + "c" * 32
+        subject_jti = "ak_" + "d" * 32
+        monkeypatch.setenv(
+            "NHX_PRINCIPAL",
+            json.dumps(
+                {
+                    "id": "service-account:ci",
+                    "access_key_jti": jti,
+                    "on_behalf_of": "boss@ex.com",
+                    "on_behalf_of_access_key_jti": subject_jti,
+                }
+            ),
+        )
+        headers = _build_headers()
+        assert headers["X-NHX-Actor-Aliases"] == f"access-key:{jti}"
+        assert headers["X-NHX-Subject-Aliases"] == f"access-key:{subject_jti}"
+
+    def test_explicit_on_behalf_of_drops_the_env_subject_access_key_id(self, monkeypatch):
+        monkeypatch.setenv(
+            "NHX_PRINCIPAL",
+            json.dumps(
+                {
+                    "id": "service-account:ci",
+                    "on_behalf_of": "boss@ex.com",
+                    "on_behalf_of_access_key_jti": "ak_" + "d" * 32,
+                }
+            ),
+        )
+        headers = _build_headers(on_behalf_of="user@ex.com")
+        assert headers["X-NHX-Principal-On-Behalf-Of"] == "user@ex.com"
+        assert "X-NHX-Subject-Aliases" not in headers
+
+    def test_task_headers_forward_the_effective_access_key_id(self, monkeypatch):
+        from nemo_helix_plugin.client_provider import _build_task_headers
+
+        jti = "ak_" + "c" * 32
+        subject_jti = "ak_" + "d" * 32
+        monkeypatch.setenv("NHX_PRINCIPAL", json.dumps({"id": "service-account:ci", "access_key_jti": jti}))
+        assert _build_task_headers("jobs")["X-NHX-Subject-Aliases"] == f"access-key:{jti}"
+
+        monkeypatch.setenv(
+            "NHX_PRINCIPAL",
+            json.dumps(
+                {
+                    "id": "service:gateway",
+                    "access_key_jti": jti,
+                    "on_behalf_of": "service-account:ci",
+                    "on_behalf_of_access_key_jti": subject_jti,
+                }
+            ),
+        )
+        assert _build_task_headers("jobs")["X-NHX-Subject-Aliases"] == f"access-key:{subject_jti}"
 
     def test_service_principal_ignores_env_principal(self, monkeypatch):
         # The as_service branch does not read NHX_PRINCIPAL (matches legacy behavior).
