@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Reject unsupported Mise or missing config before bootstrap installs tools."""
+"""Check toolchain prerequisites and preparation before bootstrap and shell entry."""
 
 import json
 import os
@@ -12,6 +12,65 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("existing_venv", [False, True])
+@pytest.mark.parametrize("sync_fails", [False, True])
+def test_system_dev_shell_syncs_before_launch(tmp_path: Path, existing_venv: bool, sync_fails: bool) -> None:
+    make = shutil.which("gmake") or shutil.which("make")
+    assert make
+    shutil.copy2(REPO_ROOT / "Makefile", tmp_path)
+    scripts = tmp_path / "script"
+    scripts.mkdir()
+    for filename in ["uv", "verify-system-toolchain.sh"]:
+        shutil.copy2(REPO_ROOT / "script" / filename, scripts)
+    (tmp_path / "pyproject.toml").write_text('[tool.uv]\nrequired-version = ">=0.13.4"\n')
+    if existing_venv:
+        (tmp_path / ".venv" / "bin").mkdir(parents=True)
+        (tmp_path / ".venv" / "bin" / "python").touch()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stubs = {
+        "cc": "#!/bin/sh\nexit 0\n",
+        "uv": (
+            "#!/bin/sh\n"
+            'if [ "$1" = --version ]; then echo "uv 0.13.4"; exit 0; fi\n'
+            'if [ "$1" = python ]; then exit 0; fi\n'
+            'printf "%s\\n" "$*" >> "$CALL_LOG"\n'
+            'if [ "$SYNC_FAILS" = True ]; then exit 1; fi\n'
+            "mkdir -p .venv/bin\n"
+        ),
+        "test-shell": '#!/bin/sh\nprintf "shell %s\\n" "$VIRTUAL_ENV" >> "$CALL_LOG"\n',
+    }
+    for name, source in stubs.items():
+        stub = bin_dir / name
+        stub.write_text(source)
+        stub.chmod(0o755)
+    call_log = tmp_path / "calls.log"
+    env = dict(
+        os.environ,
+        PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+        SHELL=str(bin_dir / "test-shell"),
+        CALL_LOG=str(call_log),
+        SYNC_FAILS=str(sync_fails),
+    )
+    result = subprocess.run(
+        [make, "--no-print-directory", "TOOLCHAIN=system", "BOOTSTRAP_LOCAL_PLUGIN_DIRS=", "dev-shell"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    calls = call_log.read_text().splitlines()
+    assert calls[0] == "sync --python 3.13 --frozen --all-packages", result.stderr
+    if sync_fails:
+        assert result.returncode != 0
+        assert len(calls) == 1
+    else:
+        assert result.returncode == 0, result.stderr
+        assert calls == [calls[0], f"shell {tmp_path}/.venv"], result.stderr
 
 
 @pytest.mark.parametrize(

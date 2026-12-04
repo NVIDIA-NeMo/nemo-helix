@@ -390,6 +390,9 @@ bootstrap: bootstrap-tools ## Bootstrap the local dev environment, including Stu
 	fi
 
 .PHONY: dev-shell
+ifeq ($(TOOLCHAIN),system)
+dev-shell: bootstrap-python
+endif
 # Use temporary startup files to activate after the user's normal configuration.
 # Zsh's .zshenv adapter preserves custom ZDOTDIR settings for .zshrc and .zlogout.
 dev-shell: ## Sync the Python environment and open the development shell
