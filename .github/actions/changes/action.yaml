@@ -303,6 +303,7 @@ runs:
             - 'docker/Dockerfile.nhx-agent-hardener-tasks'
             - 'docker/base/Dockerfile.nhx-workspace'
             - 'docker/base/Dockerfile.nhx-jobs-launcher'
+            - 'docker/locks/gym-component-constraints.txt'
             - 'docker/locks/nhx-gym-tasks/**'
             - 'docker/locks/nhx-agent-hardener-tasks/**'
             - 'skills/**'
@@ -316,6 +317,7 @@ runs:
             - 'README.md'
           gym-host-docker:
             - 'docker/gym-host/**'
+            - 'docker/locks/gym-component-constraints.txt'
             - 'docker/locks/nhx-gym-host/**'
             - 'packages/nhx_build_tools/**'
             - 'packages/sandboxed_gym/**'

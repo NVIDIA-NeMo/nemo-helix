@@ -59,7 +59,9 @@ COPY --from=gym-builder --exclude=site-packages --exclude=site-packages/** \
 RUN rm -rf /home/nvs/.cache/uv \
     && chown 1000:0 /app \
     && chmod 2775 /app
-ENV PATH="/opt/gym-venv/bin:/app/.venv/bin:$PATH" \
+COPY docker/locks/gym-component-constraints.txt /opt/gym-component-constraints.txt
+ENV UV_CONSTRAINT=/opt/gym-component-constraints.txt \
+    PATH="/opt/gym-venv/bin:/app/.venv/bin:$PATH" \
     PYTHONPATH=""
 
 FROM runtime AS smoke-test
