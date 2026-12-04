@@ -512,15 +512,15 @@ class TestStudioConfigRuntimeConfig:
         assert StudioConfig().runtime_config["VITE_VERSION_SHA"] == ""
 
     @pytest.mark.parametrize(
-        "kwargs",
-        [{}, {"config_path": "studio.default_model", "env_var": "NEMO_DEFAULT_MODEL"}],
+        ("config_path", "env_var"),
+        [("", ""), ("studio.default_model", "NEMO_DEFAULT_MODEL")],
         ids=["neither", "both"],
     )
-    def test_env_mapping_needs_exactly_one_source(self, kwargs: dict[str, str]):
+    def test_env_mapping_needs_exactly_one_source(self, config_path: str, env_var: str):
         from nhx.studio.env_mappings import EnvMapping
 
         with pytest.raises(ValueError, match="exactly one of config_path and env_var"):
-            EnvMapping(key="VITE_EXAMPLE", **kwargs)
+            EnvMapping(key="VITE_EXAMPLE", config_path=config_path, env_var=env_var)
 
     def test_runtime_config_returns_dict(self):
         """Test that runtime_config returns a dict."""
