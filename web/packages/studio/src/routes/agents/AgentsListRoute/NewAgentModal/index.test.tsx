@@ -9,7 +9,10 @@ import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
 import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentModal';
-import { MAX_PICKED_FILES } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
+import {
+  MAX_DISCOVERED_CONFIG_READS,
+  MAX_PICKED_FILES,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import { agentSpecFilesetName } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/utils';
 import { getAgentsListRoute } from '@studio/routes/utils';
 import { mockExecutionProfiles } from '@studio/tests/util/mockAgentDeploymentCapabilities';
@@ -833,11 +836,297 @@ describe('NewAgentModal GitHub import', () => {
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
   });
 
-  it('rolls the fileset back when the repository has no agent.yaml', async () => {
+  const serveRepository = (
+    files: Record<string, string | { status: number; detail: string }>,
+    filesets: ReturnType<typeof mockHelix>['filesets']
+  ) => {
+    const downloads: string[] = [];
+    const filesetRoot = () => {
+      const path = (filesets.at(-1)?.storage as { path?: string } | undefined)?.path;
+      return path ? `${path}/` : '';
+    };
+    server.use(
+      http.get(UPLOAD_URL, ({ request }) => {
+        const path = `${filesetRoot()}${decodeURIComponent(new URL(request.url).pathname.split('/-/')[1] ?? '')}`;
+        downloads.push(path);
+        const file = files[path];
+        if (file === undefined) {
+          return HttpResponse.json({ detail: 'not found' }, { status: 404 });
+        }
+        if (typeof file !== 'string') {
+          return HttpResponse.json({ detail: file.detail }, { status: file.status });
+        }
+        return HttpResponse.text(file);
+      }),
+      http.get(`${FILESET_URL}/files`, () => {
+        const root = filesetRoot();
+        return HttpResponse.json({
+          data: Object.keys(files)
+            .filter((path) => path.startsWith(root))
+            .map((path) => ({ path: path.slice(root.length), size: 1 })),
+        });
+      })
+    );
+    return { downloads };
+  };
+
+  const AGENT_DIRECTORIES_REPO = {
+    'README.md': '# agents\n',
+    'mkdocs.yml': 'site_name: agents\n',
+    'agents/calc/agent.yaml': FABRIC_YAML,
+    'agents/support/support.yaml': FABRIC_YAML,
+    'agents/support/prompts.yaml': 'greeting: hi\n',
+    'agents/docs/config.yaml': 'name: docs\n',
+    '.github/workflows/ci.yml': FABRIC_YAML,
+    'node_modules/pkg/agent.yaml': FABRIC_YAML,
+  };
+
+  it('registers with a root config that is not named agent.yaml', async () => {
+    const user = userEvent.setup();
+    const { created, filesets } = mockHelix();
+    const { downloads } = serveRepository(
+      { 'calc.yaml': FABRIC_YAML, 'mkdocs.yml': 'site_name: calc\n', 'tools/calc.py': '' },
+      filesets
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]).toMatchObject({ name: 'repo', config: { name: 'calc' } });
+    expect(downloads).toEqual(expect.arrayContaining(['agent.yaml', 'calc.yaml', 'mkdocs.yml']));
+  });
+
+  it('offers the directories holding an agent config, whatever its name', async () => {
+    const user = userEvent.setup();
+    const { deleted, filesets } = mockHelix();
+    const { downloads } = serveRepository(AGENT_DIRECTORIES_REPO, filesets);
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user, 'github.com/owner/repo@main');
+    await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(
+        /There is no agent config at the root of owner\/repo@main\. Choose an agent directory below\./
+      )
+    ).toBeInTheDocument();
+    await waitFor(() => expect(deleted).toContain(agentSpecFilesetName('repo')));
+
+    await user.click(within(dialog).getByRole('combobox', { name: 'Agent directory' }));
+    const agentOptions = (await screen.findAllByRole('option'))
+      .map((option) => option.textContent)
+      .filter((label) => label?.startsWith('agents/'));
+    expect(agentOptions).toEqual(['agents/calc', 'agents/support']);
+    expect(
+      screen.queryByRole('option', { name: /workflows|node_modules/ })
+    ).not.toBeInTheDocument();
+    expect(downloads).toContain('agents/docs/config.yaml');
+    expect(downloads.filter((path) => /^(\.github|node_modules)\//.test(path))).toEqual([]);
+  });
+
+  it('registers a chosen directory with the config file found in it', async () => {
+    const user = userEvent.setup();
+    const { created, filesets } = mockHelix();
+    const { downloads } = serveRepository(AGENT_DIRECTORIES_REPO, filesets);
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user, 'github.com/owner/repo@main');
+    await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
+    await submit(dialog, user);
+
+    await user.click(await within(dialog).findByRole('combobox', { name: 'Agent directory' }));
+    await user.click(await screen.findByRole('option', { name: 'agents/support' }));
+
+    expect(within(dialog).getByDisplayValue('owner/repo@main#agents/support')).toBeInTheDocument();
+    expect(within(dialog).getByDisplayValue('support')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Choose an agent directory below/)).not.toBeInTheDocument();
+
+    downloads.length = 0;
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(filesets.at(-1)?.storage).toMatchObject({ revision: 'main', path: 'agents/support' });
+    expect(downloads).toEqual(['agents/support/support.yaml']);
+  });
+
+  const submitRepository = async (user: ReturnType<typeof userEvent.setup>) => {
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitHubTab(dialog);
+    await typeRepo(dialog, user);
+    await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
+    await submit(dialog, user);
+    return dialog;
+  };
+
+  it('skips a directory too large for the read limit and counts root reads against it', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    const manifests = Object.fromEntries(
+      Array.from({ length: MAX_DISCOVERED_CONFIG_READS }, (_, index) => [
+        `k8s/manifest-${index}.yaml`,
+        'kind: Deployment\n',
+      ])
+    );
+    const { downloads } = serveRepository(
+      {
+        'a.yml': 'a: 1\n',
+        'b.yml': 'b: 1\n',
+        ...manifests,
+        'agents/calc/agent.yaml': FABRIC_YAML,
+        'services/api/support.yaml': FABRIC_YAML,
+      },
+      filesets
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(/Only 4 YAML files were read, to stay within GitHub/)
+    ).toBeInTheDocument();
+    expect([...downloads].sort()).toEqual([
+      'a.yml',
+      'agent.yaml',
+      'agents/calc/agent.yaml',
+      'b.yml',
+      'services/api/support.yaml',
+    ]);
+    await user.click(within(dialog).getByRole('combobox', { name: 'Agent directory' }));
+    expect(await screen.findByRole('option', { name: 'services/api' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'agents/calc' })).toBeInTheDocument();
+  });
+
+  it('says when the repository root holds more than one agent config', async () => {
+    const user = userEvent.setup();
+    const { created, filesets } = mockHelix();
+    serveRepository({ 'a.yaml': FABRIC_YAML, 'b.yaml': FABRIC_YAML }, filesets);
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(
+        /owner\/repo holds more than one agent config \(a\.yaml, b\.yaml\)/
+      )
+    ).toBeInTheDocument();
+    expect(created).toHaveLength(0);
+  });
+
+  it('treats a lone root YAML file that is not an agent config as no config', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    serveRepository({ 'mkdocs.yml': 'site_name: docs\n' }, filesets);
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(/There is no agent config in owner\/repo\..*Check the branch/)
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/mkdocs\.yml must set/)).not.toBeInTheDocument();
+  });
+
+  it('does not read hidden files at the repository root', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    const { downloads } = serveRepository(
+      { '.pre-commit-config.yaml': 'repos: []\n', 'README.md': '# repo\n' },
+      filesets
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(/There is no agent config in owner\/repo\./)
+    ).toBeInTheDocument();
+    expect(downloads).toEqual(['agent.yaml']);
+  });
+
+  it('shows why the repository files could not be listed', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    serveRepository({}, filesets);
+    server.use(
+      http.get(`${FILESET_URL}/files`, () =>
+        HttpResponse.json(
+          { detail: 'GitHub rate limit exhausted while reading owner/repo' },
+          { status: 502 }
+        )
+      )
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(
+        /Could not list the files in owner\/repo\. GitHub rate limit exhausted/
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('shows the files service reason when a read fails while looking for agent directories', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    serveRepository(
+      {
+        'agents/calc/agent.yaml': {
+          status: 502,
+          detail: 'GitHub rate limit exhausted while reading owner/repo',
+        },
+        'agents/support/agent.yaml': FABRIC_YAML,
+      },
+      filesets
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(
+        /Could not read agents\/calc\/agent\.yaml from owner\/repo\. GitHub rate limit exhausted/
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('combobox', { name: 'Agent directory' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('names a directory whose agent.yaml is not a usable config, and still offers the rest', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    serveRepository(
+      {
+        'agents/calc/agent.yaml': 'config_format: nat-workflow-v1\n',
+        'agents/support/agent.yaml': FABRIC_YAML,
+      },
+      filesets
+    );
+
+    const dialog = await submitRepository(user);
+
+    expect(
+      await within(dialog).findByText(
+        /Choose an agent directory below\. These configs could not be used: agents\/calc\/agent\.yaml must set config_format/
+      )
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('combobox', { name: 'Agent directory' }));
+    expect(await screen.findByRole('option', { name: 'agents/support' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'agents/calc' })).not.toBeInTheDocument();
+  });
+
+  it('rolls the fileset back when the repository has no agent config', async () => {
     const user = userEvent.setup();
     const { created, deleted } = mockHelix();
     server.use(
-      http.get(UPLOAD_URL, () => HttpResponse.json({ detail: 'not found' }, { status: 404 }))
+      http.get(UPLOAD_URL, () => HttpResponse.json({ detail: 'not found' }, { status: 404 })),
+      http.get(`${FILESET_URL}/files`, () => HttpResponse.json({ data: [] }))
     );
 
     renderModal();
@@ -849,8 +1138,11 @@ describe('NewAgentModal GitHub import', () => {
     await submit(dialog, user);
 
     expect(
-      await within(dialog).findByText(/Check that the branch and directory hold agent\.yaml/)
+      await within(dialog).findByText(/There is no agent config in owner\/repo\..*config_format/)
     ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('combobox', { name: 'Agent directory' })
+    ).not.toBeInTheDocument();
     expect(within(dialog).queryByText(/If the repository is private/)).not.toBeInTheDocument();
     expect(created).toHaveLength(0);
     await waitFor(() => expect(deleted).toContain(agentSpecFilesetName('repo')));
