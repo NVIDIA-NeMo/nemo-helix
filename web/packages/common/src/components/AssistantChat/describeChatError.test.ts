@@ -3,6 +3,7 @@
 
 import {
   describeChatError,
+  endedChatSessionId,
   GENERIC_CHAT_ERROR,
   humanizeChatError,
 } from '@nemo/common/src/components/AssistantChat/describeChatError';
@@ -96,6 +97,36 @@ describe('describeChatError', () => {
     expect(describeChatError('Something nobody mapped')).toBeUndefined();
     expect(describeChatError('Agent returned 502: {"detail":"boom"}')).toBeUndefined();
     expect(describeChatError('')).toBeUndefined();
+  });
+});
+
+describe('endedChatSessionId', () => {
+  it.each([
+    "409 Session ID 'agent-session-1' has expired and cannot be invoked.",
+    "409 Session ID 'agent-session-1' has status 'closed' and cannot be invoked.",
+    "404 Session ID 'agent-session-1' not found in workspace 'default'.",
+    "404 Session ID 'agent-session-1' was deleted before invocation.",
+    "Session ID 'agent-session-1' has expired and cannot be invoked.",
+  ])('reads the session id from %s', (message) => {
+    expect(endedChatSessionId(message)).toBe('agent-session-1');
+  });
+
+  it.each([
+    "409 Session ID 'agent-session-1' is being modified concurrently.",
+    "503 Could not persist activity for session ID 'agent-session-1'.",
+    "503 Session ID 'agent-session-1' has expired and cannot be invoked.",
+    "502 Agent failed: Session ID 'agent-session-1' has expired and cannot be invoked.",
+  ])('leaves a live or unrelated session alone: %s', (message) => {
+    expect(endedChatSessionId(message)).toBeUndefined();
+  });
+
+  it('asks the user to resend after the session ended', () => {
+    expect(
+      humanizeChatError(
+        "409 Session ID 'agent-session-1' has expired and cannot be invoked.",
+        describeChatError
+      )
+    ).toBe('Your chat session ended. Send your message again to continue in a new session.');
   });
 });
 

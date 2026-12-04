@@ -31,6 +31,13 @@ const UPSTREAM_STATUS =
   /^(?:\d{3} )?RuntimeError: internal error: APIStatusError: Error code: (\d{3}) - /;
 // The provider's message is Python-repr'd inside the error, so quotes may arrive backslash-escaped.
 const RETIRED_MODEL = /The model \\?'([^']+?)\\?' has reached its end of life/;
+// Gateway rejections for a session that can't be invoked again; a busy or unsaved one is still alive.
+const ENDED_SESSION =
+  /^(?:(?:404|409) )?Session ID '([^']+)' (?:has expired|has status '[^']+'|not found in workspace|was deleted before invocation)/;
+
+/** The entity id of the agent session a chat failure says has ended, if it says so. */
+export const endedChatSessionId = (message: string): string | undefined =>
+  ENDED_SESSION.exec(message)?.[1];
 
 const describeUpstreamStatus = (
   status: number,
@@ -84,6 +91,12 @@ const describeUpstreamStatus = (
  * provider. Statuses without a rule (400, 409, 422...) return `undefined`.
  */
 export const describeChatError: DescribeChatError = (message) => {
+  if (endedChatSessionId(message)) {
+    return {
+      title: 'Your chat session ended.',
+      hint: 'Send your message again to continue in a new session.',
+    };
+  }
   if (RUNTIME_START_FAILED.test(message)) {
     return {
       title: "The agent's runtime failed to start.",

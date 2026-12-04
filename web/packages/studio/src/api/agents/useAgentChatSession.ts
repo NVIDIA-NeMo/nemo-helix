@@ -1,26 +1,70 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { endedChatSessionId } from '@nemo/common/src/components/AssistantChat/describeChatError';
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
-import { handleGenericError } from '@nemo/common/src/utils/logger';
+import { handleGenericError, logger, toError } from '@nemo/common/src/utils/logger';
 import { agentsCloseSession, agentsCreateSession } from '@nemo/sdk/generated/agents/agent-sessions';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import type { AgentSession } from '@nemo/sdk/generated/agents/schema/AgentSession';
+import { isAxiosError } from 'axios';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 /** Mirrors `SESSION_ID_HEADER` in the nemo-agents plugin's `session_protocol.py`. */
 const SESSION_ID_HEADER = 'X-Nemo-Session-Id';
 
+const CREATE_RETRY_DELAY_MS = 500;
+
 export interface AgentChatSession {
   extraHeaders?: Record<string, string>;
   isPending: boolean;
   resetSession: () => void;
-  /** Recreates the session when `error` is the gateway rejecting it; reports whether it did. */
+  /** Recreates the session when `error` says the gateway ended it; reports whether it did. */
   recoverFromError: (error: Error) => boolean;
+}
+
+interface OpenedSession {
+  key: string;
+  session: AgentSession;
 }
 
 const isFabricDeployment = (deployment?: AgentDeployment): boolean =>
   deployment?.config?.config_format === FABRIC_CONFIG_FORMAT;
+
+const isTransientCreateFailure = (error: unknown): boolean => {
+  if (!isAxiosError(error)) {
+    return false;
+  }
+  const status = error.response?.status;
+  return status === undefined || status >= 500;
+};
+
+const createSession = async (
+  workspace: string,
+  deploymentId: string,
+  isCancelled: () => boolean
+): Promise<AgentSession> => {
+  try {
+    return await agentsCreateSession(workspace, { deployment_id: deploymentId });
+  } catch (error) {
+    if (!isTransientCreateFailure(error)) {
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, CREATE_RETRY_DELAY_MS));
+    if (isCancelled()) {
+      throw error;
+    }
+    return agentsCreateSession(workspace, { deployment_id: deploymentId });
+  }
+};
+
+const reportCreateFailure = (error: unknown) => {
+  if (isAxiosError(error) && error.response?.status === 403) {
+    logger.warn('Agent chat continues without a Platform session: not allowed to create one.');
+    return;
+  }
+  handleGenericError(toError(error));
+};
 
 const closeQuietly = async (workspace: string, session: AgentSession): Promise<void> => {
   if (!session.name) {
@@ -33,59 +77,77 @@ const closeQuietly = async (workspace: string, session: AgentSession): Promise<v
   }
 };
 
-/** Created eagerly: a message sent before a session exists is the case this prevents. */
+const statusAllowsEndedSession = (error: Error): boolean => {
+  const status = (error as { status?: unknown }).status;
+  return typeof status !== 'number' || status === 404 || status === 409;
+};
+
+/** Opened eagerly; a failed create retries on Reset or remount, since a send can't wait for it. */
 export function useAgentChatSession(
   workspace: string,
   deployment?: AgentDeployment
 ): AgentChatSession {
   const deploymentId = isFabricDeployment(deployment) ? deployment?.id : undefined;
   const [generation, setGeneration] = useState(0);
-  const [session, setSession] = useState<AgentSession>();
-  const [isPending, setIsPending] = useState(false);
+  const key = deploymentId ? `${workspace}/${deploymentId}/${generation}` : undefined;
+  const [opened, setOpened] = useState<OpenedSession>();
+  const [failedKey, setFailedKey] = useState<string>();
 
   useEffect(() => {
-    setSession(undefined);
-    if (!deploymentId) {
-      setIsPending(false);
+    if (!key || !deploymentId) {
       return;
     }
 
     let cancelled = false;
     let created: AgentSession | undefined;
-    setIsPending(true);
 
     void (async () => {
       try {
-        const opened = await agentsCreateSession(workspace, { deployment_id: deploymentId });
-        created = opened;
+        const session = await createSession(workspace, deploymentId, () => cancelled);
+        created = session;
         if (cancelled) {
-          void closeQuietly(workspace, opened);
+          void closeQuietly(workspace, session);
           return;
         }
-        setSession(opened);
+        setOpened({ key, session });
       } catch (error) {
-        // Chat still works unsessioned.
-        handleGenericError(error instanceof Error ? error : new Error(String(error)));
-      } finally {
         if (!cancelled) {
-          setIsPending(false);
+          reportCreateFailure(error);
+          setFailedKey(key);
         }
       }
     })();
 
     return () => {
       cancelled = true;
+      setOpened((current) => {
+        if (current?.key === key) {
+          return undefined;
+        }
+        return current;
+      });
+      setFailedKey((current) => {
+        if (current === key) {
+          return undefined;
+        }
+        return current;
+      });
       if (created) {
         void closeQuietly(workspace, created);
       }
     };
-  }, [workspace, deploymentId, generation]);
+  }, [key, workspace, deploymentId]);
+
+  const session = key && opened?.key === key ? opened.session : undefined;
+  const isPending = Boolean(key) && !session && failedKey !== key;
 
   const headerValue = session?.session_uuid || session?.id;
-  const extraHeaders = useMemo(
-    () => (headerValue ? { [SESSION_ID_HEADER]: headerValue } : undefined),
-    [headerValue]
-  );
+  const extraHeaders = useMemo(() => {
+    if (!headerValue) {
+      return undefined;
+    }
+    return { [SESSION_ID_HEADER]: headerValue };
+  }, [headerValue]);
 
   const resetSession = useCallback(() => setGeneration((value) => value + 1), []);
 
@@ -93,7 +155,10 @@ export function useAgentChatSession(
   const sessionEntityId = session?.id;
   const recoverFromError = useCallback(
     (error: Error) => {
-      if (!sessionEntityId || !error.message.includes(`Session ID '${sessionEntityId}'`)) {
+      if (!sessionEntityId || !statusAllowsEndedSession(error)) {
+        return false;
+      }
+      if (endedChatSessionId(error.message) !== sessionEntityId) {
         return false;
       }
       resetSession();
