@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { anonymizerPreviewfunctionRoute } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import type {
   Done,
   Error as ErrorFrame,
@@ -14,8 +15,6 @@ import type {
 } from '@nemo/sdk/generated/anonymizer/schema';
 import { LogFrameLevel } from '@nemo/sdk/generated/anonymizer/schema/LogFrameLevel';
 import { ModelDownloadFrameStatus } from '@nemo/sdk/generated/anonymizer/schema/ModelDownloadFrameStatus';
-import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
-import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { asRecord } from '@studio/util/guards';
 import { readLineDelimitedStream } from '@studio/util/lineStream';
 
@@ -118,9 +117,6 @@ const messageFromErrorBody = (body: string): string | undefined => {
   return messages.length ? messages.join(' ') : undefined;
 };
 
-const previewPath = (workspace: string): string =>
-  `/apis/anonymizer/v2/workspaces/${encodeURIComponent(workspace)}/preview`;
-
 export const streamAnonymizerPreview = async (
   workspace: string,
   request: PreviewRequest,
@@ -128,15 +124,12 @@ export const streamAnonymizerPreview = async (
   signal: AbortSignal,
   onFrame: (frame: PreviewFrame) => void
 ): Promise<void> => {
-  const response = await platformFetch(`${PLATFORM_BASE_URL}${previewPath(workspace)}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-    },
-    body: JSON.stringify(request),
-    signal,
-  });
+  const response = await anonymizerPreviewfunctionRoute(
+    workspace,
+    request,
+    accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined,
+    signal
+  );
 
   if (!response.ok) {
     const body = await response.text();

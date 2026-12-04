@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
+import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { ChatPlaygroundContent } from '@studio/routes/agents/AgentDetailRoute/ChatPlaygroundContent';
 import { render, screen } from '@studio/tests/util/render';
 import type { ComponentProps } from 'react';
+
+vi.mock('@studio/hooks/useAgentModelsChatStatus');
 
 const renderContent = (props: Partial<ComponentProps<typeof ChatPlaygroundContent>> = {}) =>
   render(
@@ -25,6 +28,10 @@ const deployment = (status: AgentDeployment['status']) =>
   ({ name: 'react-agent-dep', agent: 'react-agent', status }) as AgentDeployment;
 
 describe('ChatPlaygroundContent', () => {
+  beforeEach(() => {
+    vi.mocked(useAgentModelsChatStatus).mockReturnValue({ status: 'enabled' });
+  });
+
   it('shows Chat Unavailable instead of Ready when no deployment is healthy', () => {
     renderContent();
 
@@ -46,5 +53,20 @@ describe('ChatPlaygroundContent', () => {
     renderContent({ deployment: deployment('running'), hasHealthyDeployments: true });
 
     expect(screen.queryByText('Chat Unavailable')).not.toBeInTheDocument();
+  });
+
+  it("disables chat with the reason when the running deployment's model is unavailable", () => {
+    vi.mocked(useAgentModelsChatStatus).mockReturnValue({
+      status: 'disabled',
+      reason: 'Provider default/build is ERROR: 401 Unauthorized',
+    });
+
+    renderContent({ deployment: deployment('running'), hasHealthyDeployments: true });
+
+    expect(screen.getByText('Chat Unavailable')).toBeInTheDocument();
+    expect(
+      screen.getByText('Provider default/build is ERROR: 401 Unauthorized')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /Task prompt/i })).toBeDisabled();
   });
 });

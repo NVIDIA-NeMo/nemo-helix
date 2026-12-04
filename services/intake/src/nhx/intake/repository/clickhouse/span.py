@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from nhx.common.api.common import PaginatedResult
+from nhx.intake.repository.clickhouse.attribute_filters import raw_attribute_where
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseInsert, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.span import SpanAmbiguousError, SpanRepository
@@ -339,6 +340,9 @@ def _span_where(filters: SpanListFilter) -> tuple[str, dict[str, Any]]:
         )
         clauses.append(f"({clause})")
         parameters.update(clause_parameters)
+    raw_clauses, raw_parameters = raw_attribute_where(filters.raw_attribute_filters)
+    clauses.extend(raw_clauses)
+    parameters.update(raw_parameters)
     return " AND ".join(clauses), parameters
 
 

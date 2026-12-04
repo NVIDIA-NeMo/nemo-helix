@@ -14,7 +14,8 @@ from nemo_helix_plugin.deployment import (
     reject_lora_without_lora_enabled,
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.values import TrainingType
+from nhx.automodel.entities.validators import require_fused_adam
+from nhx.automodel.entities.values import FusedAdamOptions, TrainingType
 from nhx.customization_common.schema import (
     LearningRateDefault,
     NamespacedModel,
@@ -516,9 +517,21 @@ class OptimizerSpec(AutomodelSchema):
             "and torch Adam for SFT."
         ),
     )
+    fused_adam: FusedAdamOptions | None = Field(
+        default=None,
+        description=(
+            "FusedAdam options, such as fp32 master weights for bf16 full-weight training. "
+            "Requires optimizer 'FusedAdam'."
+        ),
+    )
     lr_decay_style: Literal["cosine", "linear", "constant"] = Field(
         default="cosine", description="Learning-rate decay schedule."
     )
+
+    @model_validator(mode="after")
+    def _fused_adam_needs_fused_adam(self) -> Self:
+        require_fused_adam(self.optimizer, self.fused_adam)
+        return self
 
 
 class ParallelismSpec(AutomodelSchema):

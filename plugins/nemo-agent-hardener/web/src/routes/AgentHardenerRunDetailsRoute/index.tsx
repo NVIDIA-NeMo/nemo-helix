@@ -115,8 +115,12 @@ export const AgentHardenerRunDetailsRoute: FC = () => {
     ],
   });
 
-  const respond = (data: Record<string, unknown>) =>
-    job && patch.mutate({ workspace, job: jobName, attempt: job.attempt_id, data });
+  const respond = (data: Record<string, unknown>) => {
+    if (!job?.attempt_id) {
+      return;
+    }
+    patch.mutate({ workspace, job: jobName, attempt: job.attempt_id, data });
+  };
   const onInterview = (answers: InterviewAnswer[]) =>
     interview && respond({ interview_response: { round: interview.round, answers } });
   const onReview = (suite: SuiteRow[]) =>

@@ -443,6 +443,7 @@ class Annotation(BaseModel):
 
 
 class TraceFilterParam(TypedDict, total=False):
+    attributes: dict[str, str | float | bool]
     id: str | dict[str, list[str]]
     session_id: str
     status: str
@@ -472,6 +473,7 @@ class RetrieveTraceQueryParams(TypedDict, total=False):
 
 
 class SpanFilterParam(TypedDict, total=False):
+    attributes: dict[str, str | float | bool]
     session_id: str
     trace_id: str
     parent_span_id: str

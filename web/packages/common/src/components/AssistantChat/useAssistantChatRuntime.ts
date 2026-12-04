@@ -115,7 +115,8 @@ export const useAssistantChatRuntime = ({
   const [messages, setMessages] = useState<readonly ThreadMessageLike[]>(initialMessages);
   const [isRunning, setIsRunning] = useState(false);
   const messagesRef = useRef<readonly ThreadMessageLike[]>(initialMessages);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
   const { mutateAsync: createChatCompletion } = useChatCompletion();
 
   const setThreadMessages = useCallback((nextMessages: readonly ThreadMessageLike[]) => {
@@ -145,10 +146,10 @@ export const useAssistantChatRuntime = ({
     async (conversationMessages: readonly ThreadMessageLike[]) => {
       if (disabled) return;
 
-      abortControllerRef.current?.abort();
+      abortRef.current?.abort();
       const runController = new AbortController();
-      abortControllerRef.current = runController;
-      const isCurrentRun = () => abortControllerRef.current === runController;
+      abortRef.current = runController;
+      const isCurrentRun = () => abortRef.current === runController;
 
       const assistantMessage = createTextMessage('assistant', '', RUNNING_STATUS);
       setThreadMessages([...conversationMessages, assistantMessage]);
@@ -315,8 +316,7 @@ export const useAssistantChatRuntime = ({
         updateAssistantMessage(assistantMessage.id!, parts, responseImages, status);
         onError?.(error instanceof Error ? error : new Error(errorMessage));
       } finally {
-        if (abortControllerRef.current === runController) {
-          abortControllerRef.current = null;
+        if (isCurrentRun()) {
           setIsRunning(false);
         }
       }
@@ -384,7 +384,7 @@ export const useAssistantChatRuntime = ({
   );
 
   const handleCancel = useCallback(async () => {
-    abortControllerRef.current?.abort();
+    abortRef.current?.abort();
     setIsRunning(false);
     setThreadMessages(
       messagesRef.current.map((message) =>
@@ -396,7 +396,7 @@ export const useAssistantChatRuntime = ({
   }, [setThreadMessages]);
 
   const handleReset = useCallback(() => {
-    abortControllerRef.current?.abort();
+    abortRef.current?.abort();
     setIsRunning(false);
     setThreadMessages([]);
   }, [setThreadMessages]);
@@ -428,13 +428,6 @@ export const useAssistantChatRuntime = ({
     stopSeenCountRef.current = stopCount;
     void handleCancel();
   }, [stopCount, handleCancel]);
-
-  // Abort any in-flight request on unmount (panel removed or remounted).
-  useEffect(() => {
-    return () => {
-      abortControllerRef.current?.abort();
-    };
-  }, []);
 
   // Surface running-state transitions so a parent can aggregate Stop logic
   // across multiple AssistantChat instances.

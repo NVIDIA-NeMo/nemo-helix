@@ -4231,6 +4231,7 @@ dependencies = [
     { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
+    { name = "dulwich" },
     { name = "httpx" },
     { name = "jinja2" },
     { name = "jsonschema" },
@@ -4293,6 +4294,7 @@ requires-dist = [
     { name = "base58", specifier = ">=2.1.1" },
     { name = "boto3", specifier = ">=1.43.3,<1.44" },
     { name = "botocore", specifier = ">=1.43.3,<1.44" },
+    { name = "dulwich", specifier = ">=1.2.20" },
     { name = "fastapi", marker = "extra == 'test'", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
@@ -5447,6 +5449,7 @@ nemo-agents-plugin = [
     { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
+    { name = "dulwich" },
     { name = "httpx" },
     { name = "jinja2" },
     { name = "jsonschema" },
@@ -5480,6 +5483,7 @@ nemo-agents-plugin-claude = [
     { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
+    { name = "dulwich" },
     { name = "httpx" },
     { name = "jinja2" },
     { name = "jsonschema" },
@@ -5514,6 +5518,7 @@ nemo-agents-plugin-codex = [
     { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
+    { name = "dulwich" },
     { name = "httpx" },
     { name = "jinja2" },
     { name = "jsonschema" },
@@ -5548,6 +5553,7 @@ nemo-agents-plugin-deepagents = [
     { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
+    { name = "dulwich" },
     { name = "httpx" },
     { name = "jinja2" },
     { name = "jsonschema" },
@@ -5581,6 +5587,7 @@ nemo-agents-plugin-mini-swe-agent = [
     { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
+    { name = "dulwich" },
     { name = "httpx" },
     { name = "jinja2" },
     { name = "jsonschema" },
@@ -5614,6 +5621,7 @@ nemo-agents-plugin-nooa = [
     { name = "base58" },
     { name = "boto3" },
     { name = "botocore" },
+    { name = "dulwich" },
     { name = "httpx" },
     { name = "jinja2" },
     { name = "jsonschema" },
@@ -5903,6 +5911,7 @@ plugins = [
     { name = "data-designer" },
     { name = "data-designer-nemo" },
     { name = "datasets" },
+    { name = "dulwich" },
     { name = "fastapi" },
     { name = "filesets" },
     { name = "fsspec" },
@@ -6248,6 +6257,13 @@ requires-dist = [
     { name = "dulwich", marker = "extra == 'all'", specifier = ">=1.2.20" },
     { name = "dulwich", marker = "extra == 'core-service'", specifier = ">=1.2.20" },
     { name = "dulwich", marker = "extra == 'files-service'", specifier = ">=1.2.20" },
+    { name = "dulwich", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.2.20" },
+    { name = "dulwich", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.2.20" },
+    { name = "dulwich", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.2.20" },
+    { name = "dulwich", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.2.20" },
+    { name = "dulwich", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.2.20" },
+    { name = "dulwich", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.2.20" },
+    { name = "dulwich", marker = "extra == 'plugins'", specifier = ">=1.2.20" },
     { name = "dulwich", marker = "extra == 'services'", specifier = ">=1.2.20" },
     { name = "fastapi", marker = "extra == 'all'" },
     { name = "fastapi", marker = "extra == 'all'", specifier = ">=0.100.0" },
@@ -6670,10 +6686,10 @@ requires-dist = [
     { name = "nemo-relay", marker = "extra == 'services'", specifier = ">=0.11.0,<0.12" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=0.11.0,<0.12" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=0.11.0,<0.12" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'all'", specifier = "==0.1.17" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'nemo-safe-synthesizer-plugin'", specifier = "==0.1.17" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'plugins'", specifier = "==0.1.17" },
-    { name = "nemo-safe-synthesizer", marker = "extra == 'services'", specifier = "==0.1.17" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'all'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'nemo-safe-synthesizer-plugin'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'plugins'", specifier = ">=0.2.1" },
+    { name = "nemo-safe-synthesizer", marker = "extra == 'services'", specifier = ">=0.2.1" },
     { name = "nemo-sandboxed-gym", marker = "extra == 'harbor'", editable = "packages/sandboxed_gym" },
     { name = "nemo-sandboxed-gym", marker = "extra == 'nhx-evals-sdk'", editable = "packages/sandboxed_gym" },
     { name = "nemo-switchyard", marker = "extra == 'all'", specifier = "==0.3.0" },
@@ -7533,11 +7549,10 @@ dev = [
 
 [[package]]
 name = "nemo-safe-synthesizer"
-version = "0.1.17"
+version = "0.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "colorama" },
-    { name = "faker" },
     { name = "httpx" },
     { name = "huggingface-hub" },
     { name = "jsonschema" },
@@ -7552,7 +7567,7 @@ dependencies = [
     { name = "typing-extensions" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/77/4a/7f3488c6cedb00f5cafd1b4c36b6dbe7a9977644547ba2588d9316197065/nemo_safe_synthesizer-0.1.17-py3-none-any.whl", hash = "sha256:853a0c093a3c3ae175285d05c4382b826175bf321f05bded60afc56beeaa2ffe", size = 654045, upload-time = "2026-11-12T23:32:34.984Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/7d/593bfa7ff7a7671335ceb5462c3028b019760602bd3c372465b3a563e7f6/nemo_safe_synthesizer-0.2.1-py3-none-any.whl", hash = "sha256:d8c042fed02dc68f8a0397f12091eb7a39c603740dee82f55168c4e704ed7e98", size = 756362, upload-time = "2026-12-03T20:01:42.624Z" },
 ]
 
 [[package]]
@@ -7614,7 +7629,7 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'nemo-helix-plugin'", specifier = ">=4.0.0" },
     { name = "lark", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.1.0" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
-    { name = "nemo-safe-synthesizer", specifier = "==0.1.17" },
+    { name = "nemo-safe-synthesizer", specifier = ">=0.2.1" },
     { name = "openai", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.109.1" },
     { name = "pydantic", marker = "extra == 'nemo-helix-plugin'", specifier = ">=2.12.0" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.9.2" },
@@ -12208,11 +12223,11 @@ wheels = [
 
 [[package]]
 name = "semver"
-version = "3.1.0"
+version = "3.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/92/f5/e1dfe8e1d91c54ce212fd93916eb01fd1c590f413be0a0978c39a97aa1bb/semver-3.1.0.tar.gz", hash = "sha256:14bc073439513d7773662a338f4db9829cf16c12b74b9568e2d2689975fbd7fc", size = 304162, upload-time = "2026-09-12T18:38:14.045Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/00/72/8b815ec1af19017aa9eacebb242715017d9950490a43319087af7758b19d/semver-3.2.0.tar.gz", hash = "sha256:adf2c822d2d8908a1dce0121da7da6511851fbd33080e61da8d2ba1e0677e8f3", size = 294641, upload-time = "2026-11-26T14:57:42.028Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/be/02/bce7a1d70e9d0f6ea8623c16386138c251b5855af6cd3a11433d3fba4e66/semver-3.1.0-py3-none-any.whl", hash = "sha256:6e4998f8b4762acdfea85f9bfd5b4032e0bb50038dc04bf82011b42d5d1145c5", size = 18783, upload-time = "2026-09-12T18:38:12.457Z" },
+    { url = "https://files.pythonhosted.org/packages/04/6b/3d136df12e661b573a66aa322b85361c13ddd6e37351dea4676612bb2a4e/semver-3.2.0-py3-none-any.whl", hash = "sha256:7a90434311f2d9914b1902490439d2c37b9477cd27958ff5f67021afa3e5db0b", size = 19834, upload-time = "2026-11-26T14:57:40.743Z" },
 ]
 
 [[package]]

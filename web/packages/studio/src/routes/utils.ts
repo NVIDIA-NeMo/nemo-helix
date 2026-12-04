@@ -1,12 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  encodeColumnFiltersParam,
-  FILTERS_SEARCH_PARAM,
-} from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
 import { getPartsFromNamedEntityRef, type NamedEntityRef } from '@nemo/common/src/namedEntity';
-import { AGENT_NAME_FILTER_ID } from '@studio/components/IntakeLists/traceFilterIds';
 import {
   ANONYMIZER_ENABLED,
   ASSISTANT_STUDIO_ENABLED,
@@ -25,7 +20,7 @@ import {
   VIRTUAL_MODELS_ROUTE_ENABLED,
 } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
-import { ACTION_SEARCH_PARAM } from '@studio/routes/agents/AgentDetailRoute/tabs';
+import { ACTION_SEARCH_PARAM, TAB_SEARCH_PARAM } from '@studio/routes/agents/AgentDetailRoute/tabs';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import {
@@ -386,13 +381,15 @@ export const getExperimentDetailRoute = (workspace: string, experimentName: stri
 export const getEvaluationDetailRoute = (
   workspace: string,
   experimentName: string,
-  evaluationName: string
+  evaluationName: string,
+  evidenceId?: string
 ) => {
-  return generatePath(ROUTES.workspace.evaluationDetail, {
+  const path = generatePath(ROUTES.workspace.evaluationDetail, {
     workspace,
     experimentName: experimentName,
     evaluationName: evaluationName,
   });
+  return evidenceId ? `${path}?${new URLSearchParams({ evaluationId: evidenceId })}` : path;
 };
 
 export const getEvaluationSessionDetailRoute = (
@@ -486,8 +483,8 @@ export const getGuardrailsRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.guardrails, { workspace });
 };
 
-export const getOptimizerRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.optimizer, { workspace });
+export const getOptimizerRoute = (workspace: string, options: { agentName?: string } = {}) => {
+  return getAgentTabRoute(workspace, options.agentName, 'insights');
 };
 
 export const getOptimizerInsightRoute = (workspace: string, insightId: string) => {
@@ -604,18 +601,7 @@ export const getFilesetRoute = (
 ) => getFilesetDetailRoute(workspace, filesetRef.split('/').pop() ?? filesetRef, options);
 
 export const getIntakeTracesRoute = (workspace: string, options: { agentName?: string } = {}) => {
-  const path = generatePath(ROUTES.workspace.intakeTraces, { workspace });
-  if (!options.agentName) return path;
-  const search = createSearchParams({
-    [FILTERS_SEARCH_PARAM]: encodeColumnFiltersParam([
-      { id: AGENT_NAME_FILTER_ID, value: options.agentName },
-    ]),
-  });
-  return `${path}?${search}`;
-};
-
-export const getIntakeSpansRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.intakeSpans, { workspace });
+  return getAgentTabRoute(workspace, options.agentName, 'traces');
 };
 
 export const getIntakeSessionRoute = (workspace: string, sessionId: string) => {
@@ -716,6 +702,12 @@ export const getAssistantChatRoute = (workspace: string) => {
 export const getAgentDetailRoute = (workspace: string, agentName: string) => {
   return generatePath(ROUTES.workspace.agentDetail, { workspace, agentName });
 };
+
+// Traces and Insights live on the agent detail page: link to the agent's tab, or the agents list.
+const getAgentTabRoute = (workspace: string, agentName: string | undefined, tab: string) =>
+  agentName
+    ? `${getAgentDetailRoute(workspace, agentName)}?${TAB_SEARCH_PARAM}=${tab}`
+    : getAgentsListRoute(workspace);
 
 export const getAgentEvaluationsTabRoute = (workspace: string, agentName: string) => {
   return `${getAgentDetailRoute(workspace, agentName)}?tab=evaluations`;
