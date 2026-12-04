@@ -16,13 +16,12 @@ from typing import Any
 
 # Always kept on a vision LoRA job. A caller exclude list is unioned with these
 # patterns; it does not replace them. ``*proj`` is the API backfill for an unset
-# target list, so it is not a caller filter. ``*vision_projector*``, ``*audio*``,
-# and ``*sound*`` match the Nemotron 3.5 Super VL PEFT example. The other vision
-# names cover towers that do not use those module names.
+# target list, so it is not a caller filter. ``*vision*`` covers the tower, projector
+# and embedder names that contain it (``vision_tower``, ``vision_projector``,
+# Gemma's ``embed_vision``); ``*audio*`` and ``*sound*`` match the Nemotron 3.5 Super
+# VL PEFT example. The other names cover towers that do not use those module names.
 VLM_LORA_EXCLUDE_MODULES = [
-    "*vision_tower*",
-    "*vision_model*",
-    "*vision_projector*",
+    "*vision*",
     "*visual*",
     "*image_encoder*",
     "*multi_modal_projector*",
@@ -43,6 +42,7 @@ class CheckpointTraits:
     num_nextn_predict_layers: int | None = None
     checkpoint_model_name: str | None = None
     vision_patch_size: int | None = None
+    vision_processor_keys: tuple[str, ...] | None = None
 
     @property
     def declares_nextn_predict_layers(self) -> bool:
@@ -117,6 +117,7 @@ def traits_from_model_spec(spec: Any) -> CheckpointTraits:
         num_nextn_predict_layers=nextn,
         checkpoint_model_name=name if isinstance(name, str) else None,
         vision_patch_size=_optional_int(getattr(spec, "vision_patch_size", None)),
+        vision_processor_keys=_optional_keys(getattr(spec, "vision_processor_keys", None)),
     )
 
 
@@ -145,7 +146,7 @@ def reject_incompatible_checkpoint(
 ) -> None:
     """Reject pairings the training image would otherwise discover after download."""
     if traits.has_vision_tower:
-        if training_type == "distillation":
+        if training_type in ("distillation", "partial_distillation"):
             raise ValueError(
                 "Knowledge distillation is not supported for a vision-language checkpoint; "
                 "use the sft recipe without a teacher model."
@@ -201,4 +202,10 @@ def _optional_int(value: Any) -> int | None:
 def _optional_str(value: Any) -> str | None:
     if isinstance(value, str):
         return value
+    return None
+
+
+def _optional_keys(value: Any) -> tuple[str, ...] | None:
+    if isinstance(value, (list, tuple)) and value and all(isinstance(item, str) for item in value):
+        return tuple(value)
     return None

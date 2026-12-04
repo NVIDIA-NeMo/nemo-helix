@@ -47,15 +47,25 @@ def _unique_suffix() -> str:
     return f"x{uuid.uuid4().hex[:6]}"
 
 
-def _chat_response(content: str) -> dict[str, Any]:
+def _chat_response(content: str, *, calls_tool: bool = True) -> dict[str, Any]:
+    """Return a reply that passes both setup probes, or a chat-only reply."""
+    message: dict[str, Any] = {"role": "assistant", "content": content}
+    if calls_tool:
+        message["tool_calls"] = [
+            {
+                "id": "call_setup_probe",
+                "type": "function",
+                "function": {"name": "lookup_secret_code", "arguments": "{}"},
+            }
+        ]
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
         "object": "chat.completion",
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": content},
-                "finish_reason": "stop",
+                "message": message,
+                "finish_reason": "tool_calls" if calls_tool else "stop",
             }
         ],
     }
@@ -178,6 +188,21 @@ def test_auto_setup_waits_for_a_late_published_model_route(client: NemoClient, w
     saved = _run_auto_setup(client, workspace, provider_name)
 
     assert saved == ModelPair(default=f"{workspace}/{entity}", fast=f"{workspace}/{entity}")
+
+
+def test_auto_setup_saves_nothing_when_model_cannot_call_tools(client: NemoClient, workspace: str):
+    """A chat-only model must not become an agent default."""
+    suffix = _unique_suffix()
+    entity = f"nvidia-nemotron-nano-9b-{suffix}"
+    provider = add_mock_provider(
+        client,
+        workspace=workspace,
+        name=f"chat-only-{suffix}",
+        mock_response_body=_chat_response("OK", calls_tool=False),
+        served_models={entity: entity},
+    )
+
+    assert _run_auto_setup(client, workspace, provider.name) is None
 
 
 def test_auto_setup_saves_nothing_when_no_model_answers(client: NemoClient, workspace: str):

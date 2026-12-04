@@ -156,3 +156,13 @@ def test_preview_route_streams_ndjson_and_heartbeats(monkeypatch: pytest.MonkeyP
     kinds = [frame["kind"] for frame in frames]
     assert "heartbeat" in kinds
     assert kinds[-2:] == ["log", "done"]
+
+
+def test_preview_route_declares_ndjson_frames_in_openapi() -> None:
+    app = FastAPI()
+    app.include_router(add_function_routes(PreviewFunction), prefix="/apis/data-designer/v2/workspaces/{workspace}")
+
+    ok = app.openapi()["paths"]["/apis/data-designer/v2/workspaces/{workspace}/preview"]["post"]["responses"]["200"]
+
+    assert list(ok["content"]) == [NDJSON_MEDIA_TYPE]
+    assert ok["content"][NDJSON_MEDIA_TYPE]["schema"]["discriminator"]["propertyName"] == "kind"

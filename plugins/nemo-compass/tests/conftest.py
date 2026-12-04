@@ -5,11 +5,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 import typer
-from nemo_compass_plugin import cli
 from nemo_compass_plugin.testing.cli import (
     CONFIGURED_DEFAULT,
     CONFIGURED_FAST,
@@ -17,7 +16,7 @@ from nemo_compass_plugin.testing.cli import (
     WireState,
     app_with_state,
 )
-from nemo_helix_plugin.nooa_model_client import ConfiguredModelRefs
+from nemo_helix_plugin.agents import context_defaults
 
 
 @pytest.fixture
@@ -35,13 +34,20 @@ def app(state: WireState) -> typer.Typer:
     return app_with_state(state)
 
 
-@pytest.fixture
-def configured_models(monkeypatch: pytest.MonkeyPatch) -> Callable[[], ConfiguredModelRefs]:
-    def refs() -> ConfiguredModelRefs:
-        return ConfiguredModelRefs(default=CONFIGURED_DEFAULT, fast=CONFIGURED_FAST)
+def _cli_config(monkeypatch: pytest.MonkeyPatch, *, default_model: str | None, fast_model: str | None) -> None:
+    configured = SimpleNamespace(default_model=default_model, fast_model=fast_model)
+    monkeypatch.setattr(context_defaults, "get_context", lambda: configured)
 
-    monkeypatch.setattr(cli, "configured_model_refs", refs)
-    return refs
+
+@pytest.fixture
+def configured_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The models chosen at ``nemo setup``, read from the active CLI context."""
+    _cli_config(monkeypatch, default_model=CONFIGURED_DEFAULT, fast_model=CONFIGURED_FAST)
+
+
+@pytest.fixture
+def unconfigured_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    _cli_config(monkeypatch, default_model=None, fast_model=None)
 
 
 @pytest.fixture(autouse=True)

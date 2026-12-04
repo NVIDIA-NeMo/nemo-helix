@@ -73,20 +73,23 @@ fail closed until the remaining Evaluator settings are configured.
 
 <Warning>
 
-`sandbox_job_storage_pvc_claim` must match the PVC configured on the Jobs execution profile.
-Evaluator rejects a FileSet-backed job when staging writes to one claim and OpenSandbox would mount
-another.
+For a host that mounts a PVC, set `sandbox_job_storage_pvc_claim` to the claim on the Jobs execution
+profile. Evaluator rejects a FileSet-backed job if the host would mount a different claim from the
+one used for staging.
 
 </Warning>
+
+Jobs can select an execution profile. Enable sandboxing on every profile available to callers whose jobs require isolation. The capability, storage, and credential checks still apply whenever the selected profile runs Gym in a sandbox.
 
 ## Configuration reference
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `sandboxed_gym_default` | `false` | Run Gym targets in a separate host. Custom environment FileSets require `true`. |
+| `sandboxed_gym_default` | `false` | Default to a separate Gym host. Custom environment FileSets require sandboxing on the selected profile. |
+| `sandboxed_gym_profiles` | `{}` | Override the deployment default by execution profile name, for example `{"isolated": true}`. An omitted profile uses `default`; unlisted profiles inherit `sandboxed_gym_default`. |
 | `sandbox_cluster_capable` | `false` | Confirm that this Evaluator deployment can provision sandbox hosts. |
 | `sandbox_runtime_image` | unset | Fully qualified `nhx-gym-host` image containing NeMo Gym and the host runtime. |
-| `sandbox_job_storage_pvc_claim` | unset | Shared claim used for staged environments and Gym workspaces. |
+| `sandbox_job_storage_pvc_claim` | unset | Shared claim for staged environments and Gym workspaces. With the direct Docker host provider, you can leave this unset to use job-local directories. |
 | `sandbox_host_provider` | `opensandbox` | Host provider. `docker` is for local debugging and is not an isolation boundary. |
 | `sandbox_host_provider_options` | `{}` | Provider-specific connection options. Helm supplies the OpenSandbox protocol separately. |
 | `sandbox_environment_sub_path` | `environment` | Read-only environment location within job storage. |
@@ -97,8 +100,7 @@ another.
 | `sandbox_episode_backend` | `opensandbox` | Provider for nested episode sandboxes requested by an environment. |
 | `sandbox_allow_insecure_memory_backend` | `false` | Second opt-in required for the non-isolating local memory backend. |
 | `sandbox_approved_images` | `[]` | Images allowed for nested episode sandboxes. Empty rejects every episode request. |
-| `sandbox_container_storage_size` | unset | Docker-enabled image only: most its containers may store, such as `100Gi`. Unset means 30Gi. |
-| `sandbox_container_storage_discard` | `false` | Docker-enabled image only: return space freed by deleted images to the node during the job. |
+| `sandbox_docker_profile` | unset | Image, settings and extra egress for Gym jobs that set `docker: true`. Unset refuses those jobs. See [Run Docker in Gym servers](#run-docker-in-gym-servers). |
 
 Evaluator requires at least one entry across `sandbox_policy_base_urls` and
 `sandbox_egress_allow`. The OpenSandbox provider applies a deny-by-default policy and adds the
@@ -134,8 +136,8 @@ add. Only `native-v1` custom environments install from an index at job start; fo
 When `sandbox_egress_allow` is empty and the job runs a `wheels-v1` environment on the OpenSandbox
 provider, Evaluator starts the host in offline mode: `uv` never consults an index and the Hugging Face libraries read only
 from the cache the package vendored. A dependency or dataset the package forgot then fails with a
-named error at startup instead of a blocked connection later. Any entry in `sandbox_egress_allow`
-leaves the host online. The run records the decision as `environment_offline` in its runner
+named error at startup instead of a blocked connection later. Any entry in `sandbox_egress_allow`,
+or for a `docker: true` job in the Docker profile's `egress_allow`, leaves the host online. The run records the decision as `environment_offline` in its runner
 provenance.
 
 Submitters cannot extend these lists from `GymRunnerTarget`. This prevents an environment from
@@ -228,8 +230,17 @@ platformConfig:
 
 The OpenSandbox server's `nemo-agent-bundle` extension runs `installer /installed-agent` from
 `image` in an init container and mounts the result read-only into the host. The host puts the
-directory containing `entrypoint` first on `PATH` and runs `entrypoint --version` before starting.
-If that fails, the host never becomes ready and the job fails at its startup timeout.
+directory containing `entrypoint` first on `PATH` and runs `entrypoint --version` before starting
+Gym. On the `nhx-gym-host-podman` image, it does both only after dropping root and every capability.
+If the check fails or takes over two minutes, the host reports a bootstrap failure and the job
+fails. `gym_host.sh` runs the check itself before the host's server starts, and needs coreutils
+`timeout` to bound it; when its check fails, the host exits and the job fails at its startup
+timeout. `gym_host.sh` refuses the `nhx-gym-host-podman` image, which must start with its default
+command. The Gym host has to start with its image's default command or with `gym_host.sh`, which do
+this; a host image that starts its own server instead gets neither the check nor the `PATH` change.
+A host image from before agent bundle support ignores the bundle, and its Gym would install its own
+agent CLI at the first rollout. The provider refuses such a host as soon as it reports ready, and the
+job fails with a bootstrap error that names the bundle.
 
 The bundle is a deployment setting: every Gym job on the deployment gets the same CLI. It requires
 the OpenSandbox provider with the NeMo extension installed, and a bundle built for the
@@ -242,6 +253,12 @@ Some environments start containers from a resource server, for example with `doc
 some agents run `docker` themselves. The `nhx-gym-host-podman` image supports both with rootless Podman
 behind the Docker CLI. Each compose project gets its own network with service-name DNS, and the Gym
 host's egress policy still applies to every container.
+
+A job asks for Docker with `docker: true` on its Gym target. Only those jobs get the Docker-enabled
+image, its privileged setup, its container storage and the extra egress, all from the deployment's
+`sandbox_docker_profile`. Every other Gym job keeps the plain `nhx-gym-host` image. A job that sets
+`docker: true` is refused at submit when the deployment has no `sandbox_docker_profile`, runs Gym in
+the job container, or uses the local `docker` host provider.
 
 The image's setup needs `SYS_ADMIN`, which only a Kata VM contains. Point the platform at an
 OpenSandbox server that creates every sandbox with a Kata runtime class: the `bootstrap.execd.isolation`
@@ -274,17 +291,27 @@ IMAGE_REGISTRY=<your-registry> BAKE_TAG=<tag> docker buildx bake nhx-gym-host-po
 ```yaml
 platformConfig:
   evals:
-    sandbox_runtime_image: <your-registry>/nhx-gym-host-podman:<tag>
-    sandbox_host_provider_options:
-      create:
-        extensions:
-          bootstrap.execd.isolation: enable
-    # Every registry the environment's images come from, including its blob storage hosts.
-    sandbox_egress_allow:
-      - registry-1.docker.io:443
-      - auth.docker.io:443
-      - production.cloudflare.docker.com:443
-      - production.cloudfront.docker.com:443
+    sandbox_docker_profile:
+      runtime_image: <your-registry>/nhx-gym-host-podman:<tag>
+      # Merged over sandbox_host_provider_options, nested keys included.
+      host_provider_options:
+        create:
+          extensions:
+            bootstrap.execd.isolation: enable
+      # Added to sandbox_egress_allow: every registry the environment's images come from,
+      # including its blob storage hosts.
+      egress_allow:
+        - registry-1.docker.io:443
+        - auth.docker.io:443
+        - production.cloudflare.docker.com:443
+        - production.cloudfront.docker.com:443
+```
+
+```yaml
+target:
+  kind: gym
+  docker: true
+  # ...
 ```
 
 GPU access is not supported yet.
@@ -311,15 +338,16 @@ so every job starts empty.
 ```yaml
 platformConfig:
   evals:
-    # The ceiling, as a Kubernetes quantity. Unset means 30Gi; the minimum is 1Gi.
-    sandbox_container_storage_size: 100Gi
-    # Give space freed by deleted images and containers back to the node during the job.
-    sandbox_container_storage_discard: true
-    # Reserve node disk for the host: the storage plus what the host writes outside it.
-    sandbox_resources:
-      cpu: "4"
-      memory: 16Gi
-      ephemeral-storage: 110Gi
+    sandbox_docker_profile:
+      # ...
+      # The ceiling, as a Kubernetes quantity. Unset means 30Gi; the minimum is 1Gi.
+      container_storage_size: 100Gi
+      # Give space freed by deleted images and containers back to the node during the job.
+      container_storage_discard: true
+      # Merged over sandbox_resources. Reserve node disk for the host: the storage plus what the
+      # host writes outside it.
+      resources:
+        ephemeral-storage: 110Gi
 ```
 
 - **Discard.** Without it, space freed inside the file stays allocated on the node until the Gym host
@@ -327,21 +355,22 @@ platformConfig:
 - **Reserving disk.** The size reserves nothing. Without an `ephemeral-storage` request, the scheduler
   doesn't account for the host's disk use, and hosts that fill their storage can put a node under disk
   pressure, where Kubernetes evicts pods. A request makes the scheduler place each host only where that
-  much disk is free, so it also limits how many hosts fit on a node. Requests are sent in whole GiB,
-  rounded up, and must not exceed an `ephemeral-storage` limit set in
-  `sandbox_host_provider_options.create.resource`.
-- **Images.** These settings need the Docker-enabled image, and a job is refused when they are set
-  with the default image or the local `docker` host provider. Upgrade the Evaluator and the Gym host
-  image together before setting them: an older Docker-enabled image ignores `discard`.
+  much disk is free, so it also limits how many hosts fit on a node. Setting it in the profile's
+  `resources` reserves disk for `docker: true` jobs only. Requests are sent in whole GiB, rounded up,
+  and must not exceed an `ephemeral-storage` limit set in `create.resource` of the merged host provider
+  options.
+- **Upgrades.** Upgrade the Evaluator and the Gym host image together before setting these: an older
+  Docker-enabled image ignores `discard`.
 
 To pull private images, create a NeMo Helix secret holding the registry token and pass it to the job
 through `env_secrets`, like any other job credential. Add the registry, and the host it redirects
-image layers to, to `sandbox_egress_allow`. For `nvcr.io`, that's `nvcr.io:443` and
+image layers to, to the profile's `egress_allow`. For `nvcr.io`, that's `nvcr.io:443` and
 `layers.nvcr.io:443`.
 
 ```yaml
 target:
   kind: gym
+  docker: true
   # ...
   env_vars:
     REGISTRY_USER: $oauthtoken

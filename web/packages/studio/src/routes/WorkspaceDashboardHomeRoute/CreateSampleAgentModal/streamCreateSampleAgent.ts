@@ -1,18 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { agentsCreateSampleAgent } from '@nemo/sdk/generated/agents/sample-agent';
 import type {
   CreateSampleAgentRequest,
   SampleAgentResponse,
   SampleAgentStreamEvent,
 } from '@nemo/sdk/generated/agents/schema';
 import { SampleAgentStreamEventKind } from '@nemo/sdk/generated/agents/schema/SampleAgentStreamEventKind';
-import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
-import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { asRecord } from '@studio/util/guards';
 import { readLineDelimitedStream } from '@studio/util/lineStream';
-
-const SAMPLE_AGENT_PATH = '/apis/agents/v2/sample-agent';
 
 const FRAME_KINDS: readonly string[] = Object.values(SampleAgentStreamEventKind);
 
@@ -66,15 +63,11 @@ export const streamCreateSampleAgent = async (
 ): Promise<SampleAgentResponse> => {
   let response: Response;
   try {
-    response = await platformFetch(`${PLATFORM_BASE_URL}${SAMPLE_AGENT_PATH}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-      },
-      body: JSON.stringify(request),
-      signal,
-    });
+    response = await agentsCreateSampleAgent(
+      request,
+      accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined,
+      signal
+    );
   } catch (error) {
     if (signal.aborted) throw error;
     throw new Error("Couldn't reach the platform. Check your connection and try again.");

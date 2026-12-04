@@ -135,8 +135,8 @@ files-service = [
   "pandas>=1.5.3",
   "filesets",
   "opentelemetry-proto>=1.28.2",
-  "aioboto3>=15.5.0",
-  "types-aioboto3[s3]>=15.5.0",
+  "aiobotocore>=3.8.0,<4",
+  "types-aiobotocore[s3]>=3.8.0",
   "dulwich>=1.2.20",
 ]
 
@@ -269,6 +269,7 @@ nemo-agent-optimization-plugin = [
 
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-agents-plugin = [
+  "nemo-helix-ext",
   "nemo-helix-plugin",
   "nemo-deployments-plugin",
   "nemo-agent-config-example-email-security-triage",
@@ -279,8 +280,9 @@ nemo-agents-plugin = [
   "nvidia-nat-eval>=1.9.0a20260811,<1.10",
   "nvidia-nat-opentelemetry>=1.9.0a20260811,<1.10",
   "langchain-aws==1.1.0",
-  "boto3>=1.40.46,<1.40.62",
-  "botocore>=1.40.46,<1.40.62",
+  "boto3>=1.43.3,<1.44",
+  "botocore>=1.43.3,<1.44",
+  "base58>=2.1.1",
   "httpx>=0.27",
   "pyyaml>=6.0",
   "jsonschema>=4.23.0",
@@ -298,6 +300,7 @@ nemo-agents-plugin = [
   "nemo-fabric-adapters-remote-agent>=0.7.0,<0.8.0",
   "nemo-fabric-adapters-hermes>=0.7.0,<0.8.0; python_version < '3.14'",
   "mcp>=1.28.1,<2",
+  "dulwich>=1.2.20",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -481,6 +484,7 @@ nemo-helix-plugin = [
   "pyjwt>=2.15.1",
   "pyyaml>=6.0.2",
   "typer>=0.20.0,<0.26",
+  "uvicorn>=0.32.1",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -523,7 +527,7 @@ nemo-safe-synthesizer-plugin = [
   "gunicorn>=23.0.0",
   "httpx>=0.27.2",
   "nemo-helix-plugin",
-  "nemo-safe-synthesizer==0.1.17",
+  "nemo-safe-synthesizer>=0.2.1",
   "pydantic[email]>=2.9.2",
   "pydantic-settings>=2.2.1",
   "python-multipart~=0.0.9",
@@ -805,6 +809,7 @@ nemo-evals-trial-recording = "nemo_evals.gateway.middleware.trial_recording:Tria
 "agents.execute" = "nemo_agents_plugin.jobs.execute:ExecuteAgentJob"
 "agents.package-agent" = "nemo_agents_plugin.jobs.package_agent:PackageAgentJob"
 "customization.automodel.jobs" = "nemo_automodel_plugin.jobs.jobs:AutomodelJob"
+"customization.automodel.merge" = "nemo_automodel_plugin.jobs.merge:AutomodelMergeJob"
 "customization.rl.jobs" = "nemo_rl_plugin.jobs.jobs:RlJob"
 "customization.unsloth.jobs" = "nemo_unsloth_plugin.jobs.jobs:UnslothJob"
 "safe-synthesizer.generate" = "nemo_safe_synthesizer_plugin.jobs.generate:GenerateJob"

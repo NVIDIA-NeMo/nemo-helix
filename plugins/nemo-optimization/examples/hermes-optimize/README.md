@@ -28,7 +28,7 @@ Official docs: [Optimize Agents](../../../../docs/agents/optimize-agents.mdx).
 
 ### 1. Install the agents CLI
 
-From the **`nemo-helix` repo root**:
+From the root of a **NeMo Helix source checkout**:
 
 ```bash
 uv sync --package nemo-agents-plugin
@@ -36,15 +36,23 @@ source .venv/bin/activate
 nemo --help   # should list `agents`
 ```
 
-### 2. Install the Hermes harness
+### 2. Install the Hermes harness for host execution
 
-The lockfile cannot pull `hermes-agent` yet (dependency pin conflict). Install it
-into the same venv:
+For offline runs, install Hermes on the machine running the CLI. For a platform
+using the `subprocess` execution profile, install it on the platform host. With
+the source checkout and `.venv` from step 1, run the
+[Hermes installer](../../../../script/dev-install-hermes.sh) from the repo root.
+It uses `uv` and Git to set up a separate Python 3.14 environment.
 
 ```bash
-uv pip install --python .venv/bin/python "hermes-agent==0.19.0" --no-deps
-python -c "import hermes_cli; print('ok')"
+./script/dev-install-hermes.sh
+export ADAPTER_PYTHON="$PWD/.venv-hermes/bin/python"
 ```
+
+For `subprocess` execution, set `ADAPTER_PYTHON` in the platform process's
+environment before starting it. For a platform installed from a release, follow
+the [Hermes harness setup for installed platforms](../../../../docs/agents/register-agents.mdx#install-harness-support).
+For a containerized platform, see [Run on a custom CPU task image](#run-on-a-custom-cpu-task-image).
 
 ### 3. API key
 
@@ -66,11 +74,6 @@ export BUNDLE="$REPO_ROOT/plugins/nemo-optimization/examples/hermes-optimize"
 export NHX_BASE_URL="${NHX_BASE_URL:-http://localhost:8080}"
 # Optional alias used by some CLI paths:
 export NEMO_BASE_URL="${NEMO_BASE_URL:-$NHX_BASE_URL}"
-
-# Point Fabric at the platform venv so Hermes adapters resolve. Without this,
-# Fabric may pick a system Python and fail with
-# `No module named 'nemo_fabric_adapters'`.
-export ADAPTER_PYTHON="$REPO_ROOT/.venv/bin/python"
 ```
 
 ### 5. Route models through the platform gateway (platform submissions)
@@ -128,8 +131,6 @@ one, pick a `model_entity_id` that answers from
   root; see [Platform submission](#platform-submission) below.
 - Local Hermes output lands in `./artifacts/` under this folder (safe to
   delete). Do **not** stage `artifacts/` into a fileset.
-- Re-run the `hermes-agent==0.19.0 --no-deps` install after any fresh
-  `uv sync` — sync does not install Hermes and can leave `hermes_cli` missing.
 
 ---
 
@@ -319,18 +320,54 @@ Pass `--output <fileset-or-dir>` to `optimize` to have the study's artifacts
 (optimized config, trials dataframe, ATIF evidence) published somewhere you can
 read them back from.
 
-**Where the study runs:** optimize compiles to the `subprocess` execution
-profile when the platform registers one, and otherwise to the `cpu` profile
-(docker or `kubernetes_job`, whichever the deployment registered) using the
-`nhx-tasks` image. Either way the fileset is the only input, so both
-backends see the same tree.
+Optimize prefers a `subprocess` execution profile with the selected name, then
+uses the `cpu` profile of that name. The name defaults to `default`. Both
+backends read the staged fileset.
 
 - `subprocess` runs in the platform host's Python environment, which needs the
   optimization plugins and the agent's Fabric harness installed, plus the Docker
   socket if trials use it.
-- `cpu` runs in the `nhx-tasks` image, which includes the optimization plugins and
-  the Claude Code, Codex, and DeepAgents harnesses but not Hermes. Run these
-  Hermes studies under `subprocess`, or build a task image that includes Hermes.
+- `cpu` runs in the profile's `default_task_image` when configured. The fallback
+  `nhx-tasks` image ships Claude Code, Codex, and DeepAgents. Hermes studies on
+  `cpu` require a custom task image.
+
+### Run on a custom CPU task image
+
+Extend the `nhx-tasks` image from the same release as the platform. Keep its
+platform environment and `python -m nemo_optimization.tasks.optimize` entry
+point available. Install Hermes Agent and its matching Fabric adapter in a
+separate Python 3.14 environment using the same pinned source and
+[installer](../../../nemo-agents/src/nemo_agents_plugin/container/install_hermes.py)
+as [packaged Hermes agents](../../../nemo-agents/examples/nemo-agent-config/README.md#hermes).
+Set `ADAPTER_PYTHON` in the custom image to the absolute path of the isolated
+interpreter.
+
+The platform operator sets the image reference in the named CPU profile's
+`config.default_task_image`. For Kubernetes Helm deployments, add an entry
+like this to the Helm values. For Docker deployments, add the profile under
+`jobs.executors` in the platform configuration and set `backend: docker`.
+
+```yaml
+platformConfig:
+  jobs:
+    executors:
+      - provider: cpu
+        profile: hermes
+        backend: kubernetes_job
+        config:
+          default_task_image: registry.example.com/team/nhx-tasks:hermes
+```
+
+Select that profile when submitting the staged chat-only bundle:
+
+```bash
+nemo agents optimize run-strategy \
+  --strategy config-tuning \
+  --profile hermes \
+  --optimize-config-fileset default/hermes-optimize-chatonly \
+  --optimize-config optimize-chatonly.yaml \
+  --workspace default
+```
 
 ---
 
@@ -470,8 +507,7 @@ print(
 | Symptom | Likely fix |
 |---------|------------|
 | `nemo: command not found` | `source .venv/bin/activate` after `uv sync --package nemo-agents-plugin` |
-| `No module named hermes_cli` | Re-run the `hermes-agent==0.19.0 --no-deps` install (needed after every fresh `uv sync`) |
-| `No module named 'nemo_fabric_adapters'` | `export ADAPTER_PYTHON="$REPO_ROOT/.venv/bin/python"` |
+| `No module named hermes_cli` or `No module named 'nemo_fabric_adapters'` | For host execution, follow setup step 2. For a containerized worker, select the CPU profile configured with the Hermes task image. |
 | Mock MCP server fails to start / `No module named mcp` | `python3` must be the platform `.venv` interpreter: `source .venv/bin/activate` before running |
 | Every tool call `analyzer request failed` | `PHISHING_ANALYZER_API_KEY` is unset or not a build.nvidia.com key, or the harness checkout's `configs/common.yaml` still names the retired `nvidia/nemotron-3-nano-30b-a3b` (see Example 2 setup) |
 | LLM 401 | Confirm `NVIDIA_API_KEY` works on inference-api |

@@ -7,13 +7,19 @@ from typing import Annotated, Any, Dict, Literal, Optional, Self, Union
 
 from nemo_helix_plugin.deployment import DeploymentParams
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import validate_fileset_uri
-from nhx.automodel.entities.values import CheckpointSelection, FinetuningType, OutputNameType, Precision
+from nhx.automodel.entities.validators import require_fused_adam, validate_fileset_uri
+from nhx.automodel.entities.values import (
+    CheckpointSelection,
+    FinetuningType,
+    FusedAdamOptions,
+    OutputNameType,
+    Precision,
+    TrainingType,
+)
 from nhx.common.entities.constants import (
     MAX_LENGTH_255,
     REGEX_WORD_CHARACTER_DOT_DASH,
 )
-from nhx.customization_common.image_size import check_image_size_edges, check_max_pixels_or_image_size
 from nhx.customization_common.training.reporting import ProgressReportingConfig
 from pydantic import (
     AfterValidator,
@@ -294,6 +300,28 @@ class BackendParams(BaseModel):
     )
 
 
+class ModuleSelectorParams(BaseModel):
+    """One module, and everything under it, picked by exact path or by glob."""
+
+    # Mirrors ``_exactly_one`` into the OpenAPI schema.
+    model_config = ConfigDict(json_schema_extra={"oneOf": [{"required": ["path"]}, {"required": ["glob"]}]})
+
+    path: Optional[str] = Field(
+        default=None, min_length=1, description="Exact module path, e.g. 'model.multi_modal_projector'."
+    )
+    glob: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description="Case-sensitive shell-style pattern over module paths; '*' also crosses '.', e.g. '*.embed_tokens'.",
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.path is None) == (self.glob is None):
+            raise ValueError("A module selector takes exactly one of 'path' or 'glob'.")
+        return self
+
+
 class PipelineParams(BaseModel):
     """How work is scheduled across pipeline stages. Read only when pipeline_parallel_size > 1."""
 
@@ -329,29 +357,6 @@ class MTPParams(BaseModel):
         ge=0.0,
         description="Weight of the MTP loss term relative to the main loss. Omit to keep the model's default (0.1).",
     )
-
-
-class ImageSize(BaseModel):
-    """Pixel-area bounds passed to the vision processor as ``size``.
-
-    Both edges are required. ``longest_edge`` is the maximum pixel count and matches ``max_pixels``.
-    """
-
-    longest_edge: Optional[int] = Field(
-        default=None,
-        gt=0,
-        description="Maximum pixels (an area, not a side length) in a resized image. Larger images are scaled down, which loses fine detail. The same ceiling as max_pixels.",
-    )
-    shortest_edge: Optional[int] = Field(
-        default=None,
-        gt=0,
-        description="Minimum pixels (an area, not a side length) in a resized image. Smaller images are scaled up, which adds no detail.",
-    )
-
-    @model_validator(mode="after")
-    def _has_both_edges(self) -> Self:
-        check_image_size_edges(self.longest_edge, self.shortest_edge)
-        return self
 
 
 class _TrainingBase(BaseModel):
@@ -412,6 +417,13 @@ class _TrainingBase(BaseModel):
         description=(
             "Optimizer algorithm. 'auto' selects Transformer Engine FusedAdam for retrieval recipes "
             "and torch Adam for SFT."
+        ),
+    )
+    fused_adam: Optional[FusedAdamOptions] = Field(
+        default=None,
+        description=(
+            "FusedAdam options, such as fp32 master weights for bf16 full-weight training. "
+            "Requires optimizer 'FusedAdam'."
         ),
     )
     lr_decay_style: Literal["cosine", "linear", "constant"] = Field(
@@ -509,6 +521,20 @@ class _TrainingBase(BaseModel):
             "header and any empty reasoning block such as '<think></think>'. Chat-format (messages) datasets only."
         ),
     )
+    freeze_modules: Optional[list[ModuleSelectorParams]] = Field(
+        default=None,
+        description=(
+            "Modules to freeze, each with everything under it. Partial training types only. A selector that "
+            "matches no module fails the job."
+        ),
+    )
+    unfreeze_modules: Optional[list[ModuleSelectorParams]] = Field(
+        default=None,
+        description=(
+            "Modules to make trainable, each with everything under it. Wins over freeze_modules and over the "
+            "frozen vision tower of vision-language jobs. Partial training types only."
+        ),
+    )
 
     # --- Model ---
     max_seq_length: int = Field(
@@ -516,26 +542,20 @@ class _TrainingBase(BaseModel):
         gt=0,
         description=(
             "Maximum token sequence length for training. Higher means more memory and longer training. "
-            "With a pixel ceiling, this must be larger than the tokens one image can use. The model spec's "
-            "vision patch size decides how many pixels that is; a shorter cap is rejected."
+            "For a vision-language model, each image's tokens count toward it, so it must exceed the "
+            "tokens one image uses plus the text in the row."
         ),
     )
-    max_pixels: Optional[int] = Field(
-        default=None,
-        gt=0,
-        description=(
-            "Shorthand for image_size.longest_edge. The compiler writes it as the processor size and does not "
-            "pass this name to transformers. Larger images are downscaled before the vision tower. The model "
-            "spec's vision patch size turns that ceiling into a token count, which max_seq_length must exceed. "
-            "Unset keeps the checkpoint ceiling. Rejected for text checkpoints."
-        ),
-    )
-    image_size: Optional[ImageSize] = Field(
+    processor_arguments: Optional[dict[str, Any]] = Field(
         default=None,
         description=(
-            "Pixel-area bounds for a vision-language processor, as size.longest_edge and size.shortest_edge. "
-            "Both edges are required, and shortest_edge must be less than longest_edge. Set this or max_pixels, "
-            "not both. Rejected for text checkpoints."
+            "Keyword arguments passed as-is to AutoProcessor.from_pretrained for a vision-language model. "
+            "They set how the processor resizes images, and each processor reads different keys: "
+            "min_num_patches and max_num_patches for Nemotron Omni, size for Qwen3-VL. "
+            "A key the model's processor config does not set is rejected rather than ignored, except "
+            "use_fast, which AutoProcessor itself reads. When the model records no processor config keys, "
+            "nothing is checked and a key the processor does not read is ignored. "
+            "Rejected for text checkpoints."
         ),
     )
     precision: Optional[Precision] = Field(
@@ -584,7 +604,7 @@ class _TrainingBase(BaseModel):
             batch, micro_batch = RETRIEVAL_BATCH_DEFAULTS["cross_encoder"]
         else:
             return self.model_copy(update={"recipe": recipe})
-        if getattr(self, "type", None) == "distillation":
+        if TrainingType(getattr(self, "type", TrainingType.SFT)).is_distillation:
             raise ValueError("Knowledge distillation only supports the sft recipe.")
         updates: dict[str, object] = {"recipe": recipe}
         if "batch_size" not in self.model_fields_set:
@@ -598,12 +618,29 @@ class _TrainingBase(BaseModel):
         return self.model_copy(update=updates)
 
     @model_validator(mode="after")
+    def _fused_adam_options_need_fused_adam(self) -> Self:
+        require_fused_adam(self.optimizer, self.fused_adam)
+        return self
+
+    @model_validator(mode="after")
     def _explicit_pack_size_needs_packing(self) -> Self:
         # Automodel reads packed_sequence_size only when packing is on, so a size set
         # against packing=false is silently ignored -- and the run is slower than asked for.
         if self.packed_sequence_size is not None and not self.sequence_packing:
             raise ValueError("packed_sequence_size requires sequence_packing=true.")
-        check_max_pixels_or_image_size(self.max_pixels, self.image_size is not None)
+        return self
+
+    @model_validator(mode="after")
+    def _selectors_need_partial_type(self) -> Self:
+        training_type = TrainingType(getattr(self, "type", TrainingType.SFT))
+        has_selectors = bool(self.freeze_modules or self.unfreeze_modules)
+        if training_type.is_partial and not has_selectors:
+            raise ValueError(f"training type {training_type.value} needs freeze_modules or unfreeze_modules")
+        if has_selectors and not training_type.is_partial:
+            raise ValueError(
+                "freeze_modules and unfreeze_modules need training type partial_sft or partial_distillation, "
+                f"not {training_type.value}"
+            )
         return self
 
     @property
@@ -617,9 +654,9 @@ class _TrainingBase(BaseModel):
 
 
 class SFTTraining(_TrainingBase):
-    """Supervised Fine-Tuning."""
+    """Supervised Fine-Tuning. ``partial_sft`` trains only the modules the selectors leave trainable."""
 
-    type: Literal["sft"] = "sft"
+    type: Literal["sft", "partial_sft"] = "sft"
 
 
 class DistillationTraining(_TrainingBase):
@@ -629,7 +666,7 @@ class DistillationTraining(_TrainingBase):
     Trains the student model to match the teacher's output distribution.
     """
 
-    type: Literal["distillation"] = "distillation"
+    type: Literal["distillation", "partial_distillation"] = "distillation"
     teacher_model: str = Field(
         description="Teacher model URN (e.g., 'workspace/model-name'). "
         "Must have the same vocabulary as the student model.",

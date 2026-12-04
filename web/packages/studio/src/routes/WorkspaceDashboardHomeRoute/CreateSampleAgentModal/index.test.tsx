@@ -137,4 +137,18 @@ describe('CreateSampleAgentModal', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
   });
+
+  it('aborts the in-flight setup stream when the modal unmounts', async () => {
+    controlledStream();
+    const { unmount } = renderModal();
+    await screen.findByRole('button', { name: 'Create' });
+
+    await selectModelAndSubmit();
+    const signal = streamMock.mock.calls[0]?.[2] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+
+    unmount();
+
+    expect(signal.aborted).toBe(true);
+  });
 });

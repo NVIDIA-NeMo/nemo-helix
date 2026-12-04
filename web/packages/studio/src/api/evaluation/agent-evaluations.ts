@@ -49,6 +49,10 @@ export const evalConfigName = (job: AgentEvaluateJob): string | null => {
   return typeof name === 'string' && name.length > 0 ? name : null;
 };
 
+/** How many tasks a job runs. A job that keeps its tasks in a file shows only `task_count`; others show `tasks`. */
+export const taskCountForJob = (job: AgentEvaluateJob): number | null =>
+  job.spec?.task_count ?? job.spec?.tasks?.length ?? null;
+
 export const fetchAgentEvalJobs = async (
   workspace: string,
   signal: AbortSignal
@@ -87,7 +91,7 @@ export const submitAgentEvalJob = async (
   workspace: string,
   request: AgentEvaluateJobRequest,
   signal?: AbortSignal
-): Promise<AgentEvaluateJob> => evalsCreateAgentEvaluateJob(workspace, request, signal);
+): Promise<AgentEvaluateJob> => evalsCreateAgentEvaluateJob(workspace, request, undefined, signal);
 
 // ---------------------------------------------------------------------------
 // Structured results (agent-eval-results record)

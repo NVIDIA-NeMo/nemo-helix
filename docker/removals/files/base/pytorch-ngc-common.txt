@@ -25,6 +25,10 @@
 /usr/local/lib/python3.12/dist-packages/git
 /usr/local/lib/python3.12/dist-packages/gitpython-*.dist-info
 /usr/local/lib/python3.12/dist-packages/GitPython-*.dist-info
+/usr/local/lib/python3.12/dist-packages/filelock
+/usr/local/lib/python3.12/dist-packages/filelock-*.dist-info
+/usr/local/lib/python3.12/dist-packages/nbconvert
+/usr/local/lib/python3.12/dist-packages/nbconvert-*.dist-info
 /usr/local/lib/python3.12/dist-packages/mistune
 /usr/local/lib/python3.12/dist-packages/mistune-*.dist-info
 /usr/local/lib/python3.12/dist-packages/PIL

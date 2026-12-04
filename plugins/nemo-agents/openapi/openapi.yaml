@@ -69,6 +69,13 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: redeploy_lock_id
+        in: query
+        required: false
+        schema:
+          title: Redeploy Lock Id
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:
@@ -215,6 +222,119 @@ paths:
         schema:
           type: string
           title: Name
+      - name: redeploy_lock_id
+        in: query
+        required: false
+        schema:
+          title: Redeploy Lock Id
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/agents/{name}/redeploy-locks/{lock_id}:
+    put:
+      tags:
+      - Agents
+      summary: Acquire Redeploy Lock
+      description: Acquire the lock or take over an expired lease.
+      operationId: acquire_redeploy_lock_apis_agents_v2_workspaces__workspace__agents__name__redeploy_locks__lock_id__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: lock_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Lock Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Agents
+      summary: Renew Redeploy Lock
+      description: Extend the current owner's unexpired lease.
+      operationId: renew_redeploy_lock_apis_agents_v2_workspaces__workspace__agents__name__redeploy_locks__lock_id__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: lock_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Lock Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Agents
+      summary: Release Redeploy Lock
+      description: Release only the lock held by this redeploy invocation.
+      operationId: release_redeploy_lock_apis_agents_v2_workspaces__workspace__agents__name__redeploy_locks__lock_id__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: lock_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Lock Id
       responses:
         '204':
           description: Successful Response
@@ -419,6 +539,13 @@ paths:
         schema:
           type: string
           title: Workspace
+      - name: redeploy_lock_id
+        in: query
+        required: false
+        schema:
+          title: Redeploy Lock Id
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:
@@ -550,6 +677,13 @@ paths:
         schema:
           type: string
           title: Name
+      - name: redeploy_lock_id
+        in: query
+        required: false
+        schema:
+          title: Redeploy Lock Id
+          type: string
+          format: uuid
       responses:
         '204':
           description: Successful Response
@@ -623,10 +757,9 @@ paths:
           title: Name
       responses:
         '200':
-          description: Successful Response
+          description: Server-sent events, one per log line.
           content:
-            application/json:
-              schema: {}
+            text/event-stream: {}
         '422':
           description: Validation Error
           content:
@@ -3072,6 +3205,15 @@ components:
           title: Agent
           description: Name of the Agent entity this deployment is for.
           default: ''
+        gateway_read_timeout_seconds:
+          type:
+          - integer
+          - 'null'
+          title: Gateway Read Timeout Seconds
+          description: Maximum seconds between upstream reads. When unset, use the
+            gateway default.
+          maximum: 1.7976931348623157e+308
+          minimum: 1.0
         config:
           additionalProperties: true
           type: object
@@ -3839,6 +3981,15 @@ components:
           type: string
           title: Agent
           description: Name of the Agent to deploy.
+        gateway_read_timeout_seconds:
+          type:
+          - integer
+          - 'null'
+          title: Gateway Read Timeout Seconds
+          description: Maximum seconds between upstream reads. When unset, use the
+            gateway default.
+          maximum: 1.7976931348623157e+308
+          minimum: 1.0
         name:
           title: Name
           description: Optional deployment name.  Auto-generated from agent name +
@@ -4095,6 +4246,10 @@ components:
             $ref: '#/components/schemas/DeploymentModeAvailability'
           type: array
           title: Data
+        supports_redeploy_locks:
+          type: boolean
+          title: Supports Redeploy Locks
+          default: false
       type: object
       required:
       - data
@@ -4398,18 +4553,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4509,18 +4669,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4775,18 +4940,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4886,18 +5056,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5650,18 +5825,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -5761,18 +5941,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data

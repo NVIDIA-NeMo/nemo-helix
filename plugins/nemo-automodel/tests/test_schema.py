@@ -4,6 +4,7 @@
 import json
 from typing import Any
 
+import jsonschema
 import pytest
 from nemo_automodel_plugin.cli.inputs import load_job_json
 from nemo_automodel_plugin.schema import (
@@ -13,6 +14,8 @@ from nemo_automodel_plugin.schema import (
     BackendSpec,
     DeploymentParams,
     ExportSpec,
+    ModuleSelector,
+    OptimizerSpec,
 )
 from nhx.customization_common.schema import LEARNING_RATE_DEFAULTS_KEY
 from pydantic import ValidationError
@@ -30,43 +33,15 @@ def test_reject_output_model() -> None:
         )
 
 
-def test_max_pixels_and_image_size_are_exclusive() -> None:
-    with pytest.raises(ValueError, match="not both"):
+def test_the_removed_pixel_fields_are_rejected_not_ignored() -> None:
+    with pytest.raises(ValueError, match="max_pixels"):
         AutomodelJobInput.model_validate(
             {
                 "model": "llama",
                 "dataset": {"training": "default/train"},
-                "training": {
-                    "training_type": "sft",
-                    "max_pixels": 2_621_440,
-                    "image_size": {"longest_edge": 2_621_440, "shortest_edge": 65536},
-                },
+                "training": {"training_type": "sft", "max_pixels": 2_621_440},
             },
         )
-
-
-def test_image_size_shortest_edge_must_be_below_longest_edge() -> None:
-    for image_size in ({"longest_edge": 65536, "shortest_edge": 65536}, {"longest_edge": 100, "shortest_edge": 200}):
-        with pytest.raises(ValueError, match="must be less than longest_edge"):
-            AutomodelJobInput.model_validate(
-                {
-                    "model": "llama",
-                    "dataset": {"training": "default/train"},
-                    "training": {"training_type": "sft", "image_size": image_size},
-                },
-            )
-
-
-def test_image_size_needs_both_edges() -> None:
-    for image_size in ({}, {"longest_edge": 200}, {"shortest_edge": 65536}):
-        with pytest.raises(ValueError, match="both longest_edge and shortest_edge"):
-            AutomodelJobInput.model_validate(
-                {
-                    "model": "llama",
-                    "dataset": {"training": "default/train"},
-                    "training": {"training_type": "sft", "image_size": image_size},
-                },
-            )
 
 
 def test_distillation_requires_teacher() -> None:
@@ -496,6 +471,82 @@ def test_backend_rope_fusion_defaults_off_and_accepts_a_stored_null() -> None:
 
 
 @pytest.mark.parametrize(
+    ("training", "error"),
+    [
+        (
+            {
+                "training_type": "partial_sft",
+                "finetuning_type": "all_weights",
+                "freeze_modules": [{"glob": "*.layers.0.*"}],
+                "unfreeze_modules": [{"path": "lm_head"}],
+            },
+            None,
+        ),
+        ({"training_type": "partial_sft", "freeze_modules": [{"glob": "*.layers.0.*"}]}, None),
+        ({"training_type": "partial_sft", "unfreeze_modules": [{"path": "lm_head"}]}, None),
+        (
+            {
+                "training_type": "partial_distillation",
+                "teacher_model": "default/teacher",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"path": "lm_head"}],
+            },
+            None,
+        ),
+        ({"training_type": "partial_sft"}, "needs freeze_modules or unfreeze_modules"),
+        ({"training_type": "partial_distillation", "freeze_modules": [{"path": "lm_head"}]}, "teacher_model"),
+        ({"freeze_modules": [{"glob": "*.layers.0.*"}]}, "need training_type partial_sft or partial_distillation"),
+        (
+            {"training_type": "distillation", "teacher_model": "default/teacher", "unfreeze_modules": [{"path": "x"}]},
+            "need training_type partial_sft or partial_distillation",
+        ),
+        (
+            {"training_type": "partial_sft", "freeze_modules": [{"path": "lm_head", "glob": "*.lm_head"}]},
+            "exactly one",
+        ),
+        ({"training_type": "partial_sft", "freeze_modules": [{}]}, "exactly one"),
+        ({"training_type": "partial_sft", "freeze_modules": [{"path": ""}]}, "at least 1"),
+    ],
+    ids=[
+        "partial-full-weights-both",
+        "partial-lora-freeze",
+        "partial-lora-unfreeze",
+        "partial-distillation-lora-merged",
+        "partial-without-selectors",
+        "partial-distillation-without-teacher",
+        "selectors-on-sft",
+        "selectors-on-distillation",
+        "path-and-glob",
+        "neither",
+        "empty-path",
+    ],
+)
+def test_module_selectors(training: dict[str, object], error: str | None) -> None:
+    """Selectors belong to the partial training types, which need at least one."""
+    payload = {"model": "qwen", "dataset": {"training": "default/train"}, "training": training}
+    if error is None:
+        AutomodelJobInput.model_validate(payload)
+    else:
+        with pytest.raises(ValidationError, match=error):
+            AutomodelJobInput.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("selector", "valid"),
+    [({"path": "lm_head"}, True), ({"glob": "*.lm_head"}, True), ({}, False), ({"path": "a", "glob": "b"}, False)],
+    ids=["path", "glob", "neither", "both"],
+)
+def test_module_selector_json_schema_matches_validator(selector: dict[str, str], valid: bool) -> None:
+    """The published schema rejects exactly the selectors the validator rejects."""
+    assert jsonschema.Draft202012Validator(ModuleSelector.model_json_schema()).is_valid(selector) is valid
+    if valid:
+        ModuleSelector.model_validate(selector)
+    else:
+        with pytest.raises(ValidationError, match="exactly one"):
+            ModuleSelector.model_validate(selector)
+
+
+@pytest.mark.parametrize(
     ("training", "match"),
     [
         ({"tokenizer_backend": "huggingface"}, "tokenizer_backend"),
@@ -606,3 +657,16 @@ def test_a_stored_job_with_a_removed_field_still_renders(dataset: dict[str, Any]
     if export is not None:
         assert job.training.retrieval is not None and job.training.retrieval.export is not None
         assert job.training.retrieval.export.primary == "hf"
+
+
+def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> None:
+    options = {"master_weights": True, "store_param_remainders": True}
+    spec = OptimizerSpec(optimizer="FusedAdam", fused_adam=options)
+    assert spec.fused_adam is not None and spec.fused_adam.store_param_remainders is True
+    assert OptimizerSpec().fused_adam is None
+    with pytest.raises(ValidationError, match="require optimizer 'FusedAdam'"):
+        OptimizerSpec(optimizer="AdamW", fused_adam=options)
+    with pytest.raises(ValidationError, match="store_param_remainders requires master_weights"):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"store_param_remainders": True})
+    with pytest.raises(ValidationError):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"_target_": "os.system"})

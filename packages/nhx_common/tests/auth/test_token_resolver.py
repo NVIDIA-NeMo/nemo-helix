@@ -60,6 +60,19 @@ def test_resolved_token_maps_actor_claims_to_delegated_principal_headers() -> No
     }
 
 
+@pytest.mark.parametrize("account_id", ["account-alice", None, 123])
+def test_delegated_workload_token_subject_account_id(account_id: object) -> None:
+    claims = _claims_with_actor()
+    claims.raw_claims["nhx_subject_account_id"] = account_id
+    resolved = ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+    principal = resolved.principal
+    expected = account_id if isinstance(account_id, str) else None
+    assert principal.on_behalf_of_account_id == expected
+    assert principal.effective_principal.account_id == expected
+    assert principal.account_id is None
+    assert resolved.principal_headers().get("X-NHX-Subject-Account-Id") == expected
+
+
 def test_workload_access_token_preserves_signed_account_context() -> None:
     claims = TokenClaims(
         subject="user:alice",
@@ -80,9 +93,32 @@ def test_workload_access_token_preserves_signed_account_context() -> None:
     assert principal.authz_aliases == ["user:alice", "alice@example.test"]
 
 
+@pytest.mark.parametrize(
+    "aliases,expected",
+    [
+        (["legacy-alice", "user:alice"], ["user:alice", "alice@example.test", "legacy-alice"]),
+        (None, ["user:alice", "alice@example.test"]),
+        ("legacy-alice", ["user:alice", "alice@example.test"]),
+        (["legacy-alice", 123], ["user:alice", "alice@example.test", "legacy-alice"]),
+        (["", "legacy-alice", "legacy-alice"], ["user:alice", "alice@example.test", "legacy-alice"]),
+    ],
+)
+def test_delegated_workload_token_subject_aliases(aliases: object, expected: list[str]) -> None:
+    claims = _claims_with_actor()
+    claims.raw_claims["nhx_subject_aliases"] = aliases
+
+    principal = ResolvedBearerToken(claims=claims, token_kind="workload_access_token").principal
+
+    assert principal.authz_aliases == ["service:jobs"]
+    assert principal.on_behalf_of_authz_aliases == expected
+
+
 @pytest.mark.parametrize("token_kind", ["oidc_access_token", "access_key", "workload_subject_token"])
 def test_non_workload_access_tokens_ignore_actor_claims(token_kind: ResolvedTokenKind) -> None:
-    resolved = ResolvedBearerToken(claims=_claims_with_actor(), token_kind=token_kind)
+    claims = _claims_with_actor()
+    claims.raw_claims["nhx_subject_account_id"] = "account-alice"
+    claims.raw_claims["nhx_subject_aliases"] = ["legacy-alice"]
+    resolved = ResolvedBearerToken(claims=claims, token_kind=token_kind)
 
     principal = resolved.principal
 
@@ -90,6 +126,8 @@ def test_non_workload_access_tokens_ignore_actor_claims(token_kind: ResolvedToke
     assert principal.email == "alice@example.test"
     assert principal.groups == ["researchers"]
     assert principal.on_behalf_of is None
+    assert principal.account_id is None
+    assert principal.on_behalf_of_account_id is None
     assert principal.on_behalf_of_email is None
     assert principal.on_behalf_of_groups is None
     assert resolved.principal_headers() == {

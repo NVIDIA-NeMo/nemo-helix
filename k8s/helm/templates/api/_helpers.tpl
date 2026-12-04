@@ -50,6 +50,23 @@ true
 {{- end }}
 
 {{/*
+Return true when the API may run Intake. Legacy selection flags take precedence,
+but their values are opaque to the chart.
+*/}}
+{{- define "nhx-api.intakeEnabled" -}}
+{{- $services := .Values.api.services -}}
+{{- if include "nhx-api.hasServiceSelectionExtraArgs" . -}}
+true
+{{- else if and (kindIs "slice" $services) $services -}}
+{{- /* Match the CLI's comma splitting (without whitespace trimming). */ -}}
+{{- $names := splitList "," (join "," $services) -}}
+{{- if has "intake" $names -}}true{{- end -}}
+{{- else if ne (toString .Values.api.serviceGroup) "core" -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
 Render the `nemo services run` service selection arg for the API pod.
 api.services takes precedence over api.serviceGroup so explicit services can be
 set without also clearing the default service group value.

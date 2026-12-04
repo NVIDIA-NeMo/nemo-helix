@@ -6,7 +6,7 @@ title: "NeMo Studio Insights"
 description: "Review optimization insights generated from observed agent sessions."
 ---
 
-Use **Observability > Insights** in the NeMo Studio workspace sidebar to review insights Compass generates from observed agent sessions and traces. To generate insights, run an analysis on demand or on a schedule; see [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces).
+Use **Agent Development > Insights** in the NeMo Studio workspace sidebar to review insights Compass generates from observed agent sessions and traces. To generate insights, run an analysis on demand or on a schedule; see [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces).
 
 <Note>
 
@@ -32,9 +32,20 @@ Available actions depend on the insight's status:
 | Status | Available actions |
 | ------ | ------------------ |
 | Open | **Delete**, or **Resolve**. |
-| Resolved or Deleted | **Reopen** — changes the insight status back to Open. |
+| Resolved | **Edit resolution** or **Reopen**. |
+| Deleted | **Reopen**. |
 
 If the insight originated an experiment, that experiment's detail page links back here. See [NeMo Studio Experiments](/documentation/studio/experiments).
+
+### Record what resolved an insight
+
+Choose **Resolve** and optionally enter the name of an Intake evaluation you can read in this workspace, a resolution note, or both. For example, name the evaluation that tested the fix and use the note to explain which candidate passed. You can still resolve an insight without evidence. The **Experiments** list is not evidence that any particular evaluation resolved it.
+
+Under **Resolution**, select the evaluation to open its test cases. Studio shows the recorded name without a link if it cannot find the original evaluation and an accessible experiment it belongs to. Deleting an evaluation and creating another with the same name does not transfer the reference.
+
+Use **Edit resolution** to change the evaluation or note while the insight is resolved. Clear either field in the dialog to remove it. Editing the note keeps the original evaluation reference.
+
+The Compass API and Python SDK accept `resolved_by_evaluation` (the evaluation name) and `resolution_note` when creating or updating a resolved insight. Compass assigns `resolved_by_evaluation_id`. The API accepts `null` for that ID without changing it and rejects any other value. To change the evidence, omit a field to keep it or pass `null` (`None` in Python) to clear it. Setting the evaluation name again records the current evaluation's ID. Reopening an insight or changing its status to `deleted` through the API clears both the reference and the note.
 
 ## Related Topics
 

@@ -5,7 +5,7 @@
 # Sandboxed Gym host runtime for Evaluator agent-evaluation jobs.
 #
 ARG NHX_PYTHON_BASE=nhx-python-base
-ARG NHX_PYTHON_IMAGE=python:3.13.16-slim-trixie
+ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
 
 FROM ${NHX_PYTHON_BASE} AS builder
 
@@ -44,7 +44,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # including any created at runtime. Older Datasets releases cap fsspec below
 # the fixed version, so inherit its compatible locked version as well.
 RUN /opt/gym-host-venv/bin/python -c \
-    'from importlib.metadata import version; from pathlib import Path; Path("/opt/gym-host-overrides.txt").write_text("".join(f"{name}=={version(name)}\n" for name in ("urllib3", "fsspec", "datasets")))'
+    'from importlib.metadata import version; from pathlib import Path; Path("/opt/gym-host-overrides.txt").write_text("".join(f"{name}=={version(name)}\n" for name in ("urllib3", "fsspec", "datasets", "aiohttp")))'
 
 # Gym 0.5.0's component --override flag takes precedence over UV_OVERRIDE.
 # Preserve the component file and pass the host pins explicitly as well. This
@@ -107,7 +107,8 @@ RUN --mount=from=golang:1.27.4,source=/usr/local/go,target=/usr/local/go,readonl
     --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=bind,source=docker/scripts/update-python-trust.py,target=/tmp/update-python-trust.py,readonly \
     --mount=type=bind,source=docker/scripts/collect-go-module-sources.py,target=/tmp/collect-go-module-sources.py,readonly \
-    GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py
+    GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py \
+        --refresh-ray-aiohttp-from /opt/gym-host-venv
 
 FROM ${NHX_PYTHON_IMAGE} AS runtime-base
 

@@ -157,6 +157,75 @@ describe('Assistant API helpers', () => {
     );
   });
 
+  it('handles a final event the server closed without a blank line, posting once', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response('data: {"type":"assistant"}\r\n\r\nevent: done\r\ndata: ', { status: 200 })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const onAssistantEvent = vi.fn();
+    const onDone = vi.fn();
+
+    await streamAssistantMessage({
+      sessionId: 'session-1',
+      message: 'hi',
+      signal: new AbortController().signal,
+      handlers: {
+        onAssistantEvent,
+        onInputRequest: vi.fn(),
+        onPermissionRequest: vi.fn(),
+        onDone,
+        onError: vi.fn(),
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onAssistantEvent).toHaveBeenCalledWith({ type: 'assistant' });
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops reading after an error event', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          [
+            'event: error',
+            'data: {"error":"boom"}',
+            '',
+            'data: {"type":"assistant"}',
+            '',
+            'event: done',
+            'data: ',
+            '',
+          ].join('\n'),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const onAssistantEvent = vi.fn();
+    const onDone = vi.fn();
+    const onError = vi.fn();
+
+    await streamAssistantMessage({
+      sessionId: 'session-1',
+      message: 'hi',
+      signal: new AbortController().signal,
+      handlers: {
+        onAssistantEvent,
+        onInputRequest: vi.fn(),
+        onPermissionRequest: vi.fn(),
+        onDone,
+        onError,
+      },
+    });
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onAssistantEvent).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it('keeps historical chat artifact selections when loading a session', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(

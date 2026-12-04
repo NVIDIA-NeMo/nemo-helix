@@ -96,8 +96,8 @@ describe('getStudioUiNavigationSuggestion', () => {
   it('uses the traces destination for intake review prompts', () => {
     expect(getStudioUiNavigationSuggestion('Review intake annotations', workspace)).toMatchObject({
       id: 'traces',
-      title: 'Open Traces',
-      href: '/workspaces/default/intake/traces',
+      title: 'Open Agent Traces',
+      href: '/workspaces/default/agents',
     });
   });
 

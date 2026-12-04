@@ -31,9 +31,8 @@ shares, so the same class runs on Harbor 0.13.2 and 0.20.0. What it adds over a 
   by the same extension, before ``main`` starts. This class puts it on ``PATH`` and checks it runs,
   so Harbor's installed agents skip their root install and work on non-root images too.
 
-Loaded by Harbor through ``environment.import_path``; see ``NEMO_OPENSANDBOX_IMPORT_PATH`` in
-``scaled_evals.dispatch.harbor_opensandbox``. This is the interim home until ``nhx-sandbox`` owns
-OpenSandbox access.
+Loaded by Harbor through ``environment.import_path``. Helix Evals subclasses it in
+``nemo_evals.harbor.opensandbox_environment``.
 """
 
 from __future__ import annotations
@@ -85,6 +84,7 @@ from nhx_sandbox.harbor_opensandbox_services import (
     EGRESS_PORT_FEATURE,
     EXTENSION_KEY,
     MAIN_SERVICE,
+    OOM_KILL_PROCESS_EXTENSION_KEY,
     ComposeServices,
     SandboxAgentBundle,
     keep_alive_entrypoint,
@@ -513,6 +513,9 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
             extensions[AGENT_BUNDLE_EXTENSION_KEY] = self._agent_bundle.to_json()
         if self._services is not None:
             extensions[EXTENSION_KEY] = self._services.to_json()
+        # Kill only the process that runs out of memory, as Docker does, where the OpenSandbox server enables it.
+        if self._runtime == "kubernetes":
+            extensions[OOM_KILL_PROCESS_EXTENSION_KEY] = "true"
         return extensions
 
     def _as_written(self, text: str) -> str:

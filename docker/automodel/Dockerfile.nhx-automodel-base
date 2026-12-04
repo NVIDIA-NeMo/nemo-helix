@@ -116,11 +116,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --reinstall-package wandb \
     "aiohttp>=3.14.5,<4" \
     "black>=26.3.1,<27" \
+    "filelock>=4.2.1,<5" \
     "GitPython>=3.2.1,<4" \
     "jaraco-context>=6.1.0,<7" \
     "jupyter-server>=2.20.0,<3" \
     "jupyterlab>=4.6.1,<5" \
     "mistune>=3.3.3,<4" \
+    "nbconvert>=7.17.2,<8" \
     "notebook>=7.6.3,<8" \
     "onnx>=1.21.0,<2" \
     "pillow>=13.0.0,<14" \
@@ -136,7 +138,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     "grpcio>=1.81.1,<2" \
     "thrift>=0.25.0" \
     "virtualenv>=21.14.9" \
-    "wandb>=0.31.0"
+    "wandb>=0.31.2"
 
 ARG NHX_COLLECT_SOURCES=0
 ENV NHX_COLLECT_SOURCES=${NHX_COLLECT_SOURCES}
@@ -174,7 +176,7 @@ RUN dpkg-query -W -f='${binary:Package}\t${Version}\n' > /tmp/base-dpkg-packages
 RUN --mount=type=bind,source=docker/scripts/remove-listed-apt-packages.sh,target=/tmp/remove-listed-apt-packages.sh,readonly \
     --mount=type=bind,source=docker/removals/apt/nhx-automodel-base.txt,target=/tmp/apt-package-removals.txt,readonly \
     apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade openssl libssl3t64 ca-certificates && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade openssl libssl3t64 ca-certificates libbrotli1 && \
     bash /tmp/remove-listed-apt-packages.sh /tmp/apt-package-removals.txt && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* && \

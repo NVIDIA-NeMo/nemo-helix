@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { initialize, type NebulaState } from '@nemo/common/src/components/Nebula/animate';
+import { initialize, type NebulaState, stop } from '@nemo/common/src/components/Nebula/animate';
 import type { NebulaProps } from '@nemo/common/src/components/Nebula/types';
 import { useCallback, useEffect, useRef } from 'react';
 
@@ -42,6 +42,7 @@ export const Nebula = ({
     canvas: null,
     ctx: null,
     appearance: { color, shape },
+    frameId: null,
   });
 
   useEffect(() => {
@@ -67,6 +68,8 @@ export const Nebula = ({
   const handleRef = useCallback(
     (canvasElement: HTMLCanvasElement | null) => {
       initialize(nebulaState, canvasElement, variant);
+      // Without this the frame loop outlives the canvas and keeps drawing forever.
+      return () => stop(nebulaState);
     },
     [variant]
   );

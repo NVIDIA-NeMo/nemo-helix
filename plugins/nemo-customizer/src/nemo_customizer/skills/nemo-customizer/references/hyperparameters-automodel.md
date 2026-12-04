@@ -111,7 +111,7 @@ Full template:
 
 | Field | Default | Notes |
 |-------|---------|-------|
-| `training_type` | `sft` | `distillation` requires `teacher_model` (entity ref) |
+| `training_type` | `sft` | `distillation` requires `teacher_model` (entity ref). `partial_sft` / `partial_distillation` train only the modules the selectors leave trainable; see **Module freezing** below |
 | `recipe` | `auto` | `auto` uses the checkpoint head; `sft`, `bi_encoder`, or `cross_encoder` explicitly selects the recipe. Explicit encoder recipes can wrap a causal-LM checkpoint. A Qwen3 reranker without a `pipeline_tag: text-ranking` model card (any Customizer output, or one fine-tuned elsewhere) reads as a chat model, so set `cross_encoder` explicitly for it. Unset batch/LR/warmup fields are rewritten for encoder recipes — see **Retrieval recipe defaults** below. |
 | `finetuning_type` | `lora` | `all_weights` (full fine-tune), `lora_merged` (merge adapter into base) |
 | `lora.rank` | `16` | Higher → more capacity, more VRAM. Typical training range 8–32. Default vLLM deployments load adapters up to **rank 32** and model-free NIM deployments up to **rank 16**; above that the deployment needs a raised `--max-lora-rank` (`post-training-eval.md` § **LoRA rank limit**) |
@@ -121,12 +121,14 @@ Full template:
 | `lora.target_modules` | `null` | e.g. `["q_proj","v_proj"]`; null = platform default targets |
 | `lora.exclude_modules` | `null` | Patterns to exclude from LoRA, e.g. `["*.out_proj"]` |
 | `lora.use_triton` | `true` | Use the optimized Triton LoRA kernel |
-| `max_seq_length` | `2048` | Token cap. With `image_size` or `max_pixels`, this must exceed the tokens one image can use at that ceiling, plus the text tokens in each row. The model spec's `vision_patch_size` is the side of one image token. A shorter cap is rejected, but only when the model spec has `vision_patch_size`. Without it the check is skipped and a short cap can truncate rows, so work out the image token count yourself. Lower it if the run OOMs |
-| `image_size` | `null` | `{longest_edge, shortest_edge}` pixel-area bounds. Both required, `shortest_edge` < `longest_edge`. Set this or `max_pixels`, not both. Vision-language checkpoints only |
+| `max_seq_length` | `2048` | Token cap. Longer rows are truncated. For a vision-language model each image's tokens count toward it, so it must exceed the tokens one image uses plus the text in each row. Lower it if the run OOMs |
+| `processor_arguments` | `null` | Keyword arguments passed as-is to the vision-language processor, set in the spec file. Use it to bound image size: each processor reads its own keys (Qwen3-VL `size` as `{longest_edge, shortest_edge}` pixel areas; Nemotron 3.5 Super VL `min_num_patches` and `max_num_patches`). Each key must be one the model's processor config sets (`vision_processor_keys` in the model spec), plus `use_fast`; an unknown key is rejected. A model whose spec records no `vision_processor_keys` is not checked, so a misspelled key is silently ignored there |
 | `precision` | `null` | `bf16` \| `fp16` \| `fp32` \| `fp8`; null auto-detects from the checkpoint. Exception: full-weight distillation with `Adam`/`AdamW` keeps the student in fp32, because those optimizers hold no separate fp32 copy of the weights. Set `precision` to override |
 | `attn_implementation` | `sdpa` | `sdpa` (PyTorch native) \| `flash_attention_2` \| `eager` |
 | `tokenizer_backend` | `null` | **Leave unset** unless the tokenizer fails to load. See **Tokenizer backend** below |
 | `mask_generation_prompt` | `false` | Chat (messages) data only. `true` stops training on the role header and empty `<think></think>` the chat template writes before each reply. See below |
+| `freeze_modules` | `null` | Partial training types only. List of `{"path": ...}` or `{"glob": ...}` selectors to freeze. See **Module freezing** below |
+| `unfreeze_modules` | `null` | Partial training types only. Selectors to make trainable; wins over `freeze_modules`. **With LoRA, not saved** (see below) |
 | `teacher_model` | — | **Model entity ref** (not HF id). Required for distillation; see below |
 | `distillation_ratio` | `0.5` | KD blend (0–1) |
 | `distillation_temperature` | `1.0` | KD temperature |
@@ -173,6 +175,20 @@ At inference, the chat template writes the assistant role header, and for hybrid
 
 Chat-format (messages) data only. Prompt/completion data fails the job, and vision-language and retrieval recipes are rejected at submission.
 
+### Module freezing (`partial_sft` / `partial_distillation`)
+
+Set `training_type` to `partial_sft` or `partial_distillation` to train only some modules. These run the same algorithm as `sft` and `distillation`, with every `finetuning_type`, and need at least one of `freeze_modules` / `unfreeze_modules` (the selectors are rejected on the other training types). The output is the usual one for the `finetuning_type`: a full checkpoint, an adapter, or a merged model.
+
+Each selector is `{"path": "<exact module path>"}` or `{"glob": "<pattern>"}`, where `*` also crosses `.`. A selected module's whole subtree is frozen or unfrozen. Training starts from the `finetuning_type`'s baseline (`all_weights`: everything trains; LoRA: only the adapters train) plus Helix's built-in settings (for VLM jobs, the frozen vision tower). Then `freeze_modules` apply, then `unfreeze_modules`, which win on overlap. To train only some modules, freeze everything and unfreeze those: `"freeze_modules": [{"glob": "*"}], "unfreeze_modules": [...]`. A selector that matches no module fails the job, so check the module names first (for example, the weight names in `model.safetensors.index.json`, minus the trailing `.weight`). For models that Automodel trains with its own implementation, such as Nemotron-H, module paths can differ from those names.
+
+- **`freeze_modules` with LoRA** freezes the adapters inside the selected modules. `lora.exclude_modules` gets the same result by not adding them.
+- **`unfreeze_modules` with LoRA (`lora`, `lora_merged`): the trained modules are lost.** Automodel 0.7.0 trains them, but its adapter save keeps only LoRA tensors, so the adapter and the merged model fall back to the base weights for those modules (a resumed run most likely does too). Use `all_weights` to keep them until Automodel saves them.
+
+Examples:
+- Train a VLM's projector along with the language model: `"training_type": "partial_sft", "finetuning_type": "all_weights", "unfreeze_modules": [{"path": "model.multi_modal_projector"}]`.
+- Keep the embeddings fixed during full fine-tuning: `"training_type": "partial_sft", "finetuning_type": "all_weights", "freeze_modules": [{"glob": "*.embed_tokens"}]`.
+- Train only the last two layers: `"freeze_modules": [{"glob": "*"}], "unfreeze_modules": [{"glob": "*.layers.30.*"}, {"glob": "*.layers.31.*"}]`.
+
 ### Automodel `schedule`
 
 | Field | Default | Notes |
@@ -208,6 +224,7 @@ Example: 1 node, 2 GPUs, TP=1 → DP=2 → GBS must be a multiple of `2 × micro
 | `adam_beta2` | `0.999` | Adam optimizer beta2 |
 | `adam_eps` | `1e-8` | Adam/AdamW epsilon for numerical stability |
 | `optimizer` | `auto` | `auto` \| `Adam` \| `AdamW` \| `FusedAdam`; `auto` picks FusedAdam for retrieval recipes, Adam for SFT |
+| `fused_adam` | `null` | `{master_weights, store_param_remainders, adam_w_mode}`; requires `optimizer: FusedAdam`. `{"master_weights": true, "store_param_remainders": true}` keeps fp32 master weights with bf16 weights, so low-LR full-weight SFT does not lose updates. Alternative: `training.precision: fp32` (more memory) |
 | `lr_decay_style` | `cosine` | `cosine` \| `linear` \| `constant` |
 | `warmup_steps` | `0` | Encoder recipes rewrite unset values (`5` bi-encoder, `100` cross-encoder). Linear warmup; try ~10% of total steps for long SFT runs |
 

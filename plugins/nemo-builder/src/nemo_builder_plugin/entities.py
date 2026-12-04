@@ -93,6 +93,13 @@ class ContainerImage(NemoEntity, entity_type="container_image"):
     registry: str = Field(description="Registry host the image is published to.")
     repository: str = Field(description="Repository path within the registry.")
     provenance: Provenance
+    labels: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "The `labels` of the `BuildSpec` this row came from, written at submit: what the image was built as. "
+            "Empty when the spec set none, and on a row written before Builder recorded them."
+        ),
+    )
 
     # Written once, when the row becomes `ready`.
     digest: str | None = Field(
