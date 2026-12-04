@@ -58,7 +58,8 @@ def ctx(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ClientContext]:
     """A platform with a `review-skills` FileSet and registered Skills that point into it.
 
     `reviewer` and `triage` each name a folder that is a skill. `docs` names a folder with no `SKILL.md`, and
-    `dangling` names a FileSet that doesn't exist: creating a Skill doesn't check its source, submitting does.
+    `upcoming` names a FileSet that doesn't exist yet: a Skill may be registered before its files are
+    uploaded, so creating one doesn't read its source, and submitting does.
     """
     # A Harbor job runs as a host subprocess. Its staging step is compiled for `cpu/default`, which Jobs
     # runs as a subprocess too where that executor is configured, as it is here.
@@ -85,7 +86,7 @@ def ctx(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ClientContext]:
             "reviewer": FilesetSkillSource(fileset="review-skills", path="code-review"),
             "triage": FilesetSkillSource(fileset="review-skills", path="triage"),
             "docs": FilesetSkillSource(fileset="review-skills", path="docs"),
-            "dangling": FilesetSkillSource(fileset="no-such-fileset"),
+            "upcoming": FilesetSkillSource(fileset="upcoming-skills"),
         }.items():
             agents.create_skill(workspace="default", body=CreateSkillRequest(name=name, source=source))
         yield ctx
@@ -161,11 +162,11 @@ def test_a_dry_run_checks_the_skills_and_copies_nothing(ctx: ClientContext) -> N
 def test_a_refused_submission_leaves_no_copy_behind(ctx: ClientContext) -> None:
     before = _fileset_names(ctx)
 
-    # The first skill is fine; the second Skill's FileSet doesn't exist.
-    response = ctx.test_client.post(_JOBS, json=_body([{"skill": "reviewer"}, {"skill": "dangling"}]))
+    # The first skill is fine; the second Skill's FileSet doesn't exist yet.
+    response = ctx.test_client.post(_JOBS, json=_body([{"skill": "reviewer"}, {"skill": "upcoming"}]))
 
     assert response.status_code == 422, response.text
-    assert "skills FileSet default/no-such-fileset does not exist" in response.text
+    assert "skills FileSet default/upcoming-skills does not exist" in response.text
     assert _fileset_names(ctx) == before
 
 
@@ -179,3 +180,20 @@ def test_a_job_the_jobs_service_refuses_leaves_no_copy_behind(ctx: ClientContext
 
     assert refused.status_code == 409, refused.text
     assert _fileset_names(ctx) == after_first
+
+
+def test_a_skill_registered_before_its_files_exist_is_usable_once_they_do(ctx: ClientContext) -> None:
+    refused = ctx.test_client.post(_JOBS, json=_body([{"skill": "upcoming"}]))
+    assert refused.status_code == 422 and "does not exist" in refused.text
+
+    # The files arrive after the Skill that points to them. The Skill isn't touched.
+    files = FilesClient.from_client(ctx.client)
+    files.create_fileset(workspace="default", body=CreateFilesetRequest(name="upcoming-skills"))
+    files.upload_file(workspace="default", name="upcoming-skills", path="SKILL.md", content=b"Now it exists.\n")
+
+    accepted = ctx.test_client.post(_JOBS, json=_body([{"skill": "upcoming"}]))
+
+    assert accepted.status_code == 201, accepted.text
+    source = _source(ctx, accepted.json()["name"])
+    assert source.files is not None
+    assert _paths(ctx, source.files.root.partition("/")[2]) == ["upcoming/SKILL.md"]
