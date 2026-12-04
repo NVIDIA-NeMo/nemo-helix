@@ -8,7 +8,7 @@ import { ADAPTERS_INFIX } from '@nemo/common/src/utils/models';
 import { getGatewayProxyGetQueryKey } from '@nemo/sdk/generated/platform/inference-gateway';
 import { selectOidcBearerToken } from '@nemo/sdk/src/utils/oidcBearerToken';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
-import { readEnv } from '@nemo/sdk/src/utils/runtimeConfig';
+import { readEnv } from '@nemo/runtime-config';
 import { useMutation, type UseMutationOptions } from '@tanstack/react-query';
 import OpenAI from 'openai';
 import type { ChatCompletion, ChatCompletionCreateParams } from 'openai/resources/index.mjs';

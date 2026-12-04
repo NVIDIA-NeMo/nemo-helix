@@ -86,7 +86,7 @@ pnpm test -- --coverage  # coverage report
 
 ### Environment Variables
 
-Studio reads its settings (`VITE_*` names) through `readEnv` in `packages/sdk/src/utils/runtimeConfig.ts`. Where the values come from depends on how Studio is running:
+Studio reads its settings (`VITE_*` names) through `readEnv` in `packages/runtime-config/src/index.ts`. Where the values come from depends on how Studio is running:
 
 - **Served by the Studio FastAPI app** (`pnpm build --mode fastapi`): at startup the service resolves every entry in **`services/studio/src/nhx/studio/env_mappings.py`** (at the NeMo Helix repository root, alongside `web/`) from platform config and writes the results into `index.html` as a `<script type="application/json" id="studio-runtime-config">` block. The built JavaScript is served unmodified. `env_mappings.py` is the full list of settings a deployment can set.
 - **Local development and tests**: values come from the Vite env files below.

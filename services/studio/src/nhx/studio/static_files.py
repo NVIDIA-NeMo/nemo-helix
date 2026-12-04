@@ -20,7 +20,7 @@ from starlette.types import Scope
 logger = logging.getLogger(__name__)
 
 # id of the <script type="application/json"> element that carries the UI's
-# runtime config. The UI reads it in @nemo/sdk/src/utils/runtimeConfig.ts.
+# runtime config. The UI reads it in web/packages/runtime-config (@nemo/runtime-config).
 RUNTIME_CONFIG_ELEMENT_ID = "studio-runtime-config"
 
 # The app's entry page, the only page that runs the app and so the only one

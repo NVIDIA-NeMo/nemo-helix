@@ -11,7 +11,7 @@ import {
   readEnv,
   resetRuntimeConfig,
   setRuntimeConfig,
-} from './runtimeConfig';
+} from './index';
 
 // The SDK's tests run in Node, so stand in a minimal `document` holding the
 // element the Studio service writes.
@@ -126,7 +126,7 @@ describe('element id parity', () => {
   it('matches the id the Studio service writes', () => {
     // If the two drift apart, every deployed setting is silently lost: auth off,
     // default flags, same-origin API. Unit tests on each side would still pass.
-    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
     const staticFiles = fs.readFileSync(
       path.join(repoRoot, 'services/studio/src/nhx/studio/static_files.py'),
       'utf-8'

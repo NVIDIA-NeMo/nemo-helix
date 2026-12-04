@@ -11,7 +11,7 @@ import {
   STUDIO_SOURCE_HEADER,
   STUDIO_SOURCE_VALUE,
 } from './oidcBrowserAuthentication';
-import { readEnv } from './runtimeConfig';
+import { readEnv } from '@nemo/runtime-config';
 import { resolveBrowserBaseUrl } from './url';
 
 interface OidcUserStorage {

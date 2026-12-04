@@ -5,7 +5,7 @@ import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import qs from 'qs';
 import { withHelixBrowserAuthAxios } from '../../src/utils/platformRequest';
-import { readEnv } from '../../src/utils/runtimeConfig';
+import { readEnv } from '@nemo/runtime-config';
 import { resolveBrowserBaseUrl } from '../../src/utils/url';
 
 interface RequestOptions extends AxiosRequestConfig {

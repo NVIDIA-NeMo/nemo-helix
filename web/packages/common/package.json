@@ -68,6 +68,7 @@
   },
   "dependencies": {
     "@nemo/icons": "catalog:",
+    "@nemo/runtime-config": "workspace:*",
     "@assistant-ui/react": "^0.12.28",
     "@codemirror/autocomplete": "^6.20.1",
     "@codemirror/lang-javascript": "^6.2.4",

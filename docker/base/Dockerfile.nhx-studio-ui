@@ -77,7 +77,7 @@ ARG NODE_ENV=production
 RUN echo "Building Studio using env file ${ENV_FILE}"
 COPY web/packages/studio/env/${ENV_FILE} packages/studio/env/.env
 
-# Build the UI with mode set for FastAPI env replacement for subpath routing.
+# Build the UI in fastapi mode, which serves it under the /studio/ subpath.
 # QEMU arm64 builds occasionally hang in Vite chunk rendering; bound each attempt
 # so the Dockerfile can retry before the GitHub job-level timeout cancels the run.
 RUN set -eu; \
