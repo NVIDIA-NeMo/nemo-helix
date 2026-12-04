@@ -33,6 +33,9 @@ const quoteList = (names: readonly string[]) => {
   return `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
 };
 
+const describeInvalidAgents = (names: readonly string[]) =>
+  `${quoteList(names)} ${names.length === 1 ? "isn't a valid agent name" : "aren't valid agent names"}`;
+
 const joinSentences = (...sentences: (string | undefined)[]) =>
   sentences.filter(Boolean).join(' ') || undefined;
 
@@ -76,24 +79,19 @@ export const TracedAgentTarget: FC<TracedAgentTargetProps> = ({
   if (existingAgents.length > 0) {
     const one = existingAgents.length === 1;
     const label = `${quoteList(existingAgents)} ${one ? 'is' : 'are'} already registered`;
+    const newAgentsNote =
+      newAgents.length > 0 ? `${quoteList(newAgents)} will be registered as new.` : undefined;
+    const invalidAgentsNote =
+      invalidAgents.length > 0
+        ? `${describeInvalidAgents(invalidAgents)}; register as a new agent to name these records.`
+        : undefined;
+    const existingTargetHelp =
+      target === ImportTarget.Existing
+        ? joinSentences(newAgentsNote, invalidAgentsNote)
+        : undefined;
     return (
       <Stack gap="density-md" data-testid="existing-agent-choice">
-        <FormField
-          slotLabel={label}
-          labelable={false}
-          slotHelp={
-            target === ImportTarget.Existing
-              ? joinSentences(
-                  newAgents.length > 0
-                    ? `${quoteList(newAgents)} will be registered as new.`
-                    : undefined,
-                  invalidAgents.length > 0
-                    ? `${quoteList(invalidAgents)} ${invalidAgents.length === 1 ? "isn't a valid agent name" : "aren't valid agent names"}; register as a new agent to name these records.`
-                    : undefined
-                )
-              : undefined
-          }
-        >
+        <FormField slotLabel={label} labelable={false} slotHelp={existingTargetHelp}>
           <RadioGroup
             name="import-target"
             aria-label={label}
@@ -128,7 +126,7 @@ export const TracedAgentTarget: FC<TracedAgentTargetProps> = ({
   if (newAgents.length === 0 || invalidAgents.length > 0) {
     const reason =
       invalidAgents.length > 0
-        ? `${quoteList(invalidAgents)} ${invalidAgents.length === 1 ? "isn't a valid agent name" : "aren't valid agent names"}, so the records are registered under this name.`
+        ? `${describeInvalidAgents(invalidAgents)}, so the records are registered under this name.`
         : "These files don't name an agent, so their records are registered under this name.";
     return (
       <NewNameField
