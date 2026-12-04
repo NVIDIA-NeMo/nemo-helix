@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import ClassVar, cast
 
 from anonymizer.config.anonymizer_config import AnonymizerConfig
-from anonymizer.interface.anonymizer import Anonymizer
 from anonymizer.interface.errors import InvalidConfigError
 from data_designer_nemo.errors import NDDInvalidConfigError
 from nemo_anonymizer_plugin.app.context import create_anonymizer_context, require_model_configs_for_execution
@@ -21,7 +20,6 @@ from nemo_anonymizer_plugin.app.task_config import (
     AnonymizerRequest,
     AnonymizerStepConfig,
 )
-from nemo_anonymizer_plugin.tasks.anonymizer.run import run_step_config
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
@@ -89,6 +87,9 @@ class RunJob(NemoJob):
         # against the model selection (e.g. that a ``Substitute`` strategy has
         # a ``replacement_generator`` model defined). Doing it here gives the
         # caller a synchronous 422 instead of an async job failure.
+        # Imported on use: Anonymizer loads data_designer and nltk (~3k modules).
+        from anonymizer.interface.anonymizer import Anonymizer
+
         try:
             Anonymizer().validate_config(config)
         except InvalidConfigError as e:
@@ -132,6 +133,9 @@ class RunJob(NemoJob):
         ctx: JobContext,
         sdk: NemoClient,
     ) -> dict:
+        # Imported on use: the task module loads pandas and the Anonymizer runtime.
+        from nemo_anonymizer_plugin.tasks.anonymizer.run import run_step_config
+
         step_config = AnonymizerStepConfig.model_validate(config)
         return {"exit_code": run_step_config(step_config, ctx=ctx, sdk=sdk)}
 
