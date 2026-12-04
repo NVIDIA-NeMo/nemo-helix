@@ -950,7 +950,6 @@ async def test_the_controller_status_turns_stale_three_intervals_after_its_last_
         "cycle_finished_at": "2026-10-14T12:30:00Z",
         "interval_seconds": 20.0,
         "stale_after_seconds": 60.0,
-        "runs_behind": 0,
         "stale": stale,
     }
 
@@ -1003,12 +1002,22 @@ def test_a_cycle_record_read_back_without_a_timezone_is_judged_as_utc():
     assert to_controller_status(record, now=FINISHED_AT + timedelta(seconds=90)).stale is True
 
 
-async def test_the_controller_status_reports_the_runs_its_last_cycle_left_behind(
-    read_client, run_store, controller_clock
-):
-    """A failed snapshot write leaves one run's counts a cycle old; the controller says so, and the status passes it on."""
-    await run_store.record_cycle(
-        None, started_at=FINISHED_AT, finished_at=FINISHED_AT, interval_seconds=20.0, runs_behind=2
-    )
-    body = (await read_client.get(CONTROLLER_PATH)).json()
-    assert (body["stale"], body["runs_behind"]) == (False, 2)
+def test_the_wildcard_workspace_gives_nobody_the_controller_status(tmp_path, service, run_store):
+    """The platform admits any authenticated GET on workspace "-" and leaves the filtering to the handler. This
+    handler reads one record as the evals service, so there is nothing to filter: it must refuse instead, or a
+    caller who may list runs in no workspace would read the status through "-"."""
+    with create_test_client(
+        RunReadTestService,
+        EntitiesService,
+        client_type=ClientContext,
+        auth_enabled=True,
+        tmp_dir=tmp_path,
+        workspaces=["private"],
+        projects=[],
+        dependency_overrides={get_taskset_run_service: lambda: service, get_service_run_store: lambda: run_store},
+    ) as ctx:
+        wildcard = CONTROLLER_PATH.replace("/default/", "/-/")
+        for principal in ["no-run-permissions@example.com", "service:integration-test"]:
+            response = ctx.test_client.get(wildcard, headers={"X-NHX-Principal-Id": principal})
+            assert response.status_code == 403, response.text
+            assert "cycle_finished_at" not in response.text and "stale" not in response.text

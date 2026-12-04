@@ -63,6 +63,10 @@ class TasksetRunPerms(PermissionSet, namespace="evaluator.taskset-runs"):
 
 router = APIRouter()
 
+ALL_WORKSPACES = "-"
+"""The cross-workspace wildcard. The platform admits any authenticated GET on it and leaves the filtering to the
+handler, so a handler that answers the same for every workspace must refuse it itself."""
+
 _DRY_RUN_DESCRIPTION = (
     "Check the submission without accepting it. Every check submit runs is run, and nothing is written: no run, "
     "plan, Intake Evaluation, agent layer or copy of a registered agent's files. If every check passes, returns 200 "
@@ -353,7 +357,13 @@ async def get_taskset_run(
     summary="Get Taskset Run Controller Status",
     response_model=TasksetRunControllerStatus,
     response_model_exclude_none=True,
-    responses={403: {"description": "Caller lacks permission to read run resources."}},
+    responses={
+        403: {
+            "description": (
+                "Caller lacks permission to list runs in this workspace, or asked for the all-workspaces wildcard."
+            )
+        }
+    },
 )
 @scope.read
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[TasksetRunPerms.LIST])
@@ -365,19 +375,23 @@ async def get_taskset_run_controller(
 
     A run's ``progress`` is rewritten only when one of its counts changes, so it can't show a controller that
     stopped. Poll this beside the run list: while ``stale`` is false, the controller finished a cycle at
-    ``cycle_finished_at`` that read every open run's tasks and stored each changed snapshot, bar the
-    ``runs_behind`` it reports. One record read; it lists no run and no task.
+    ``cycle_finished_at`` that listed every open run's tasks and stored the snapshots that had changed. It
+    speaks for the controller, not for any one run. One record read; it lists no run and no task.
 
     Args:
-        workspace: Workspace whose runs the caller may list; the answer is the same for every workspace.
+        workspace: A workspace whose runs the caller may list; the answer is the same for every workspace. The
+            all-workspaces wildcard is refused: no permission is checked for it, and there is nothing to filter.
         store: Run store acting as the evals service, which owns the controller's record.
 
     Returns:
         The controller's last finished cycle and whether it is recent enough, excluding null optionals.
 
     Raises:
-        HTTPException: Permission denied (403), or an unexpected storage failure (sanitized 500).
+        HTTPException: Permission denied or the wildcard workspace (403), or an unexpected storage failure
+            (sanitized 500).
     """
+    if workspace == ALL_WORKSPACES:
+        raise HTTPException(status_code=403, detail="Forbidden")
     try:
         return to_controller_status(await store.find_controller(), now=utc_now())
     except Exception:

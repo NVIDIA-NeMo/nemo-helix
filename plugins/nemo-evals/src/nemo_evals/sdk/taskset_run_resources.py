@@ -239,8 +239,8 @@ class EvaluatorTasksetRunsResource:
     def controller(self, *, workspace: str | None = None) -> TasksetRunControllerStatus:
         """Whether the run controller is finishing cycles.
 
-        While ``stale`` is False, its last cycle read every open run's tasks and stored each changed progress
-        snapshot, bar the ``runs_behind`` it reports; an old ``progress.changed_at`` then means nothing changed.
+        While ``stale`` is False, it finished a cycle within three intervals that listed every open run's tasks
+        and stored the progress snapshots that had changed. It speaks for the controller, not for any one run.
         """
         request = endpoints.get_run_controller(workspace=self._client.resolve_workspace(workspace))
         return self._client.send(request).data()
@@ -405,8 +405,8 @@ class AsyncEvaluatorTasksetRunsResource:
     async def controller(self, *, workspace: str | None = None) -> TasksetRunControllerStatus:
         """Whether the run controller is finishing cycles.
 
-        While ``stale`` is False, its last cycle read every open run's tasks and stored each changed progress
-        snapshot, bar the ``runs_behind`` it reports; an old ``progress.changed_at`` then means nothing changed.
+        While ``stale`` is False, it finished a cycle within three intervals that listed every open run's tasks
+        and stored the progress snapshots that had changed. It speaks for the controller, not for any one run.
         """
         request = endpoints.get_run_controller(workspace=self._client.resolve_workspace(workspace))
         return (await self._client.send(request)).data()

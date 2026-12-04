@@ -34,7 +34,10 @@ whose creates take ``--create-seconds`` each, on the controller's own schedule (
   finish, the rest change status and the freed slots are refilled. It reports each cycle's duration, member lists
   and snapshot writes, and the snapshot's lag for runs that were and weren't being given slots.
 
-Every run is created in a new workspace, so nothing here touches another workspace's records.
+Every run is created in a new workspace, so nothing here touches another workspace's records. One record is
+platform-wide: ``--freshness`` writes the controller's cycle record while it runs, although its controller reads
+only its own workspace, and puts it back as it found it at the end. ``--load`` writes none. Use a platform nobody
+else is reading.
 """
 
 import argparse
@@ -59,14 +62,16 @@ from nemo_evals.taskset_runs.controller import NO_RETRY, TERMINAL_JOB_STATUSES, 
 from nemo_evals.taskset_runs.entities import (
     TERMINAL_RUN_PHASES,
     MemberPhase,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunProgress,
 )
 from nemo_evals.taskset_runs.progress import build_progress, progress_snapshot
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
-from nemo_evals.taskset_runs.store import TasksetRunStore
+from nemo_evals.taskset_runs.store import CONTROLLER_RECORD, TasksetRunStore
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
+from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import ConflictError
 from nemo_helix_plugin.client_provider import get_async_nemo_client, get_forwarding_headers
@@ -81,6 +86,8 @@ from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
 RUN_CONTROLLER = "evals-taskset-runs"
 ADMIN = "service:platform"
 #: Runs whose members the removed read path listed at once (``MAX_CONCURRENT_PROGRESS_READS``).
+RUN_PAGE = 100
+"""Runs on the page every poll here asks for; a seed larger than a page would never be listed whole."""
 BEFORE_CONCURRENT_RUNS = 10
 SEED_CONCURRENCY = 32
 
@@ -245,7 +252,7 @@ async def seed_page(store: TasksetRunStore, workspace: str, runs: int, members: 
 
 async def read_as_before(store: TasksetRunStore, workspace: str) -> list[TasksetRunProgress]:
     """The removed read: the run page, then every member page of every run, ten runs at a time."""
-    page = await store.list_runs(workspace, page=1, page_size=100)
+    page = await store.list_runs(workspace, page=1, page_size=RUN_PAGE)
     limit = asyncio.Semaphore(BEFORE_CONCURRENT_RUNS)
 
     async def count(run: TasksetRunEntity) -> TasksetRunProgress:
@@ -257,7 +264,7 @@ async def read_as_before(store: TasksetRunStore, workspace: str) -> list[Taskset
 
 async def read_as_now(store: TasksetRunStore, workspace: str) -> list[TasksetRunProgress | None]:
     """What ``TasksetRunService.list_runs(progress=True)`` asks of the store now: the run page."""
-    page = await store.list_runs(workspace, page=1, page_size=100)
+    page = await store.list_runs(workspace, page=1, page_size=RUN_PAGE)
     return [to_status(run, progress=True).progress for run in page.data]
 
 
@@ -285,7 +292,7 @@ async def measure_polling(base_url: str, runs: int, members: int, viewers: Seque
         await seed_page(store, workspace, runs, members)
 
         async def route() -> list[dict[str, Any]]:
-            response = await http.get(runs_url(base_url, workspace), params={"progress": "true", "page_size": 100})
+            response = await http.get(runs_url(base_url, workspace), params={"progress": "true", "page_size": RUN_PAGE})
             return response.raise_for_status().json()["data"]
 
         for count in viewers:
@@ -325,7 +332,7 @@ async def poll_route(base_url: str, workspace: str, viewers: Sequence[int], poll
     async with httpx.AsyncClient(timeout=600) as http:
 
         async def route() -> httpx.Response:
-            response = await http.get(runs_url(base_url, workspace), params={"progress": "true", "page_size": 100})
+            response = await http.get(runs_url(base_url, workspace), params={"progress": "true", "page_size": RUN_PAGE})
             return response.raise_for_status()
 
         for count in viewers:
@@ -545,8 +552,15 @@ def controller_over(
     plans: dict[str, TasksetRunPlan],
     jobs: SlowJobs,
     config: RunControllerConfig,
+    *,
+    records_cycles: bool,
 ) -> TasksetRunReconciler:
-    """The real reconciler over ``store``, seeing only ``workspace``'s runs, their plans in hand and ``jobs`` as Jobs."""
+    """The real reconciler over ``store``, seeing only ``workspace``'s runs, their plans in hand and ``jobs`` as Jobs.
+
+    It reads one workspace, so the platform's cycle record, which speaks for every open run on the platform, is
+    not its to write: with ``records_cycles`` off it writes none. ``measure_freshness`` turns it on to show the
+    status route going stale, and puts the record back afterwards (``cycle_record_restored``).
+    """
 
     @asynccontextmanager
     async def jobs_for(_workspace: str, _run: TasksetRunEntity | None) -> AsyncGenerator[SlowJobs]:
@@ -559,9 +573,37 @@ def controller_over(
         page = await store.list_runs(workspace, active=True, page=1, page_size=1000)
         return sorted(page.data, key=lambda run: run.created_at or run.accepted_at)  # oldest first, as the store lists
 
+    async def no_record(known: TasksetRunControllerEntity | None, **cycle: Any) -> None:
+        return None
+
     store.load_plan = load_plan  # ty: ignore[invalid-assignment]
     store.list_open_runs = open_runs  # ty: ignore[invalid-assignment]
+    if not records_cycles:
+        store.record_cycle = no_record  # ty: ignore[invalid-assignment]
     return TasksetRunReconciler(store, jobs_for, config)
+
+
+@asynccontextmanager
+async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[None]:
+    """Put the platform's cycle record back as it was found once the block is over, or remove it if there was none.
+
+    Left in place, a record written by a controller that read one workspace would say the platform's controller
+    had just finished a cycle over every open run.
+    """
+    before = await store.find_controller()
+    try:
+        yield
+    finally:
+        if before is not None:
+            await store.record_cycle(
+                None,
+                started_at=before.cycle_started_at,
+                finished_at=before.cycle_finished_at,
+                interval_seconds=before.interval_seconds,
+            )
+        elif await store.find_controller() is not None:
+            entities = cast(Any, store.entity_client)
+            await entities.delete(TasksetRunControllerEntity, CONTROLLER_RECORD, workspace=SYSTEM_WORKSPACE)
 
 
 def _span(seconds: Sequence[float]) -> str:
@@ -576,14 +618,18 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
         f"\n== Freshness: a {tasks}-task run starting beside a 5-task run, interval {config.interval_seconds:.0f} s, "
         f"{config.max_creates_per_cycle} creates per cycle at {create_seconds:.0f} s each (workspace {workspace}) =="
     )
-    async with service_client(base_url) as client, httpx.AsyncClient(timeout=30) as http:
+    async with (
+        service_client(base_url) as client,
+        httpx.AsyncClient(timeout=30) as http,
+        cycle_record_restored(run_store(client)),
+    ):
         store = run_store(client)
         steady = await store.entity_client.create(new_run(workspace))  # older: its 5 tasks start first
         run = await store.entity_client.create(new_run(workspace))
         plans = harbor_plans(helpers, [run], tasks) | harbor_plans(helpers, [steady], 5)
         jobs = SlowJobs(workspace, create_seconds)
         recorder = Recorder(store)
-        reconciler = controller_over(store, workspace, plans, jobs, config)
+        reconciler = controller_over(store, workspace, plans, jobs, config, records_cycles=True)
 
         seen: dict[str, float] = {}  # a snapshot's JSON -> when a one-second poller of the route first saw it
         polling = True
@@ -625,10 +671,7 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                     f"cycle {number}: {cycle.ended - cycle.started:5.1f} s, {len(cycle.member_writes):3d} member writes"
                 )
                 if cycle.failed:
-                    behind = (await http.get(controller)).raise_for_status().json()["runs_behind"]
-                    line += (
-                        f", {cycle.failed} snapshot write FAILED (injected; run-controller says runs_behind={behind})"
-                    )
+                    line += f", {cycle.failed} snapshot write FAILED (injected)"
                 if waits:
                     line += f"; the starting run's snapshot stored {min(waits):.1f} to {max(waits):.1f} s after them"
                 steady_waits = cycle.lags({steady.id})
@@ -717,7 +760,8 @@ async def measure_freshness_under_load(
         by_id = {run.id: run for run in created}
         jobs = SlowJobs(workspace, create_seconds)
         recorder = Recorder(store)
-        reconciler = controller_over(store, workspace, harbor_plans(helpers, created, members), jobs, config)
+        plans = harbor_plans(helpers, created, members)
+        reconciler = controller_over(store, workspace, plans, jobs, config, records_cycles=False)
         pacer = Pacer(config.interval_seconds)
         early: list[float] = []
         late: list[float] = []
@@ -777,6 +821,8 @@ async def main() -> None:
     )
     parser.add_argument("--create-seconds", type=float, default=3.0, help="how long each task Job create takes")
     args = parser.parse_args()
+    if max(args.runs) > RUN_PAGE:
+        parser.error(f"--runs takes at most {RUN_PAGE}: that is the run page every poll here asks for")
     run_cap = RunControllerConfig().default_max_concurrent_task_jobs
     if run_cap is not None and args.tasks > run_cap:
         parser.error(f"--tasks {args.tasks} is more than a run may hold at once ({run_cap}): its tasks never all start")

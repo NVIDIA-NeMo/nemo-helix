@@ -3,6 +3,8 @@
 
 """Trial progress read from a task Job's status details, counted per task and per run."""
 
+from statistics import fmean
+
 import pytest
 from nemo_evals.taskset_runs.trials import (
     TRIALS_STATUS_KEY,
@@ -85,3 +87,22 @@ def test_run_totals_sum_counts_and_average_task_rewards() -> None:
         errors={"AgentTimeoutError": 1},
     )
     assert sum_trial_counts([]) is None
+
+
+@pytest.mark.parametrize(
+    "rewards,mean",
+    [
+        ([1e308, 1e308], 1e308),  # their sum is not a float; their mean is
+        ([1.7e308, 1.7e308, -1.7e308], 1.7e308 / 3),
+        ([0.1, 0.2, 0.3], fmean([0.1, 0.2, 0.3])),  # ordinary rewards average exactly as before
+        ([1.0], 1.0),
+    ],
+)
+def test_rewards_average_without_overflowing(rewards, mean):
+    """A reward is any finite float. Both means the controller takes must stay finite for finite rewards: a
+    task's over its trials, and a run's over its tasks' means."""
+    trials = [TrialProgress(trial=f"t{i}", phase=TrialPhase.SUCCEEDED, reward=r) for i, r in enumerate(rewards)]
+    assert count_trials(trials).reward == pytest.approx(mean, rel=1e-12)
+    tasks = [TrialCounts(total=1, phases={TrialPhase.SUCCEEDED: 1}, rewarded=1, reward=r) for r in rewards]
+    summed = sum_trial_counts(tasks)
+    assert summed is not None and summed.reward == pytest.approx(mean, rel=1e-12)

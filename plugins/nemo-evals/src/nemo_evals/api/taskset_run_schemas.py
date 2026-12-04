@@ -319,16 +319,15 @@ class TasksetRunStatus(BaseModel):
         description=(
             "The run controller's stored count of the run's tasks, returned by a GET of this run and by run lists "
             "that ask for it; reading it counts nothing. The controller rewrites it in each cycle that changed "
-            "one of the run's tasks (a create intent, a registration, a Job status, trial counts, a settle): once "
-            "the cycle has settled every open run when this run takes no part in the cycle's task Job creates, "
-            "after those creates when it does. It also writes it with the run's first slot and, as the final "
-            "counts, with the run's terminal phase. A change in a task Job shows when the next cycle reads that "
-            "Job: up to one controller interval later, or the length of the previous cycle when that ran longer, "
-            "plus that cycle's settling, and its creates for a run that takes part in them. A Job read, task write "
-            "or snapshot write that fails is made again in the next cycle. Its changed_at says when the counts "
-            "last changed, not whether the controller is running: GET .../agent-evaluate/run-controller says "
-            "that. None means no snapshot, not zero progress: an open run whose first snapshot the controller "
-            "has not stored yet (it stores one in the first cycle that reads the run's plan with all of its tasks "
+            "one of the run's tasks (a create intent, a registration, a Job status, trial counts, a settle), at "
+            "the latest when that cycle's task Job creates are over. It also writes it with the run's first slot "
+            "and, as the final counts, with the run's terminal phase. A change in a task Job shows once the next "
+            "cycle has read that Job and finished: up to one controller interval later, or the length of the "
+            "previous cycle when that ran longer, plus that cycle's own length. A Job read, task write or "
+            "snapshot write that fails is made again in the next cycle. Its changed_at says when the counts last "
+            "changed, not whether the controller is running: GET .../agent-evaluate/run-controller says that. "
+            "None means no snapshot, not zero progress: an open run whose first snapshot the controller has not "
+            "stored yet (it stores one in the first cycle that reads the run's plan with all of its tasks "
             "created), one that ended before snapshots were stored, or one that ended before any of its tasks "
             "was created. Also None in other run lists and in submit and cancel responses."
         ),
@@ -343,13 +342,13 @@ intervals after which the platform reports the controller unhealthy."""
 
 
 class TasksetRunControllerStatus(BaseModel):
-    """Whether the run controller is finishing cycles, to tell an open run's current progress from stale progress.
+    """Whether the run controller is finishing cycles, to tell possibly stale run progress from current progress.
 
     A run's ``progress`` changes only when one of its counts does, so unchanged counts, or an old
-    ``progress.changed_at``, say nothing about the controller. This does. While ``stale`` is false, the controller
-    finished a cycle at ``cycle_finished_at`` in which it read every open run's tasks and stored each snapshot
-    that had changed, except for the ``runs_behind`` runs it could not bring up to date, which a later cycle
-    catches up. It speaks for the controller's own reading, not for the Jobs service: a task Job the controller
+    ``progress.changed_at``, say nothing about the controller. This does, for the controller as a whole: while
+    ``stale`` is false, it finished a cycle at ``cycle_finished_at`` that listed every open run's tasks and stored
+    the snapshots that had changed. It does not vouch for any one run. A snapshot that cycle could not store is
+    retried by the next, so one run's counts can be a further interval behind; and a task Job the controller
     could not read keeps the status it last read. A run that has ended needs none of this: its progress is final.
     """
 
@@ -372,20 +371,12 @@ class TasksetRunControllerStatus(BaseModel):
         default=None,
         description="How long after cycle_finished_at open runs' progress counts as possibly stale: 3 intervals.",
     )
-    runs_behind: int | None = Field(
-        default=None,
-        description=(
-            "Open runs, in any workspace, whose progress may still be behind their tasks after that cycle: the "
-            "snapshot's write failed or lost to another write, or one of the run's task writes raised. The next "
-            "cycle tries them again. None when no cycle was recorded."
-        ),
-    )
     as_of: datetime = Field(description="The server's time for this answer; compare it with cycle_finished_at.")
     stale: bool = Field(
         description=(
             "True when no cycle finished within stale_after_seconds of as_of, or none was ever recorded: the "
-            "controller is stopped, starting, stuck in a cycle or unable to list its runs, so open runs' progress "
-            "may be behind their tasks. False: the controller finished a cycle within that time."
+            "controller is stopped, starting, unable to list its runs, or in a cycle longer than that, so open "
+            "runs' progress may be behind their tasks. False: the controller finished a cycle within that time."
         )
     )
 
@@ -406,7 +397,6 @@ def to_controller_status(record: TasksetRunControllerEntity | None, *, now: date
         cycle_finished_at=finished,
         interval_seconds=record.interval_seconds,
         stale_after_seconds=stale_after,
-        runs_behind=record.runs_behind,
         as_of=now,
         stale=(now - finished).total_seconds() > stale_after,
     )
