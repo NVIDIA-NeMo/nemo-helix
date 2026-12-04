@@ -8,7 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from config import PodSize
+from config import PodSize, Step
+from pydantic import JsonValue
 
 
 class ClusterWriteError(RuntimeError):
@@ -56,3 +57,32 @@ class Cluster(Protocol):
 
     def remove_prefix(self, prefix: str) -> None:
         """Delete fileset objects under ``prefix`` and keep the fileset."""
+
+
+class GymCluster(Cluster, Protocol):
+    def prepare_gym_model(self, step: Step, *, mock_prefix: str) -> tuple[str, str]:
+        """Ensure the step's Gym model is ready and return ``(model_workspace, model_name)``."""
+
+    def create_gym_job(
+        self,
+        name: str,
+        spec: dict[str, object],
+        profile_name: str,
+        custom_fields: dict[str, JsonValue],
+    ) -> bool:
+        """Submit one agent-evaluate Gym job. Return False on explicit 4xx refusal."""
+
+    def gym_jobs(self, prefix: str) -> list[JobView]:
+        """Agent-evaluate jobs for this run whose names start with ``prefix``."""
+
+    def cancel_gym_job(self, name: str) -> None:
+        """Ask the platform to stop a non-terminal agent-evaluate job."""
+
+    def delete_gym_job(self, name: str) -> None:
+        """Delete one terminal agent-evaluate job."""
+
+    def read_gym_result(self, name: str) -> bytes | None:
+        """Return ``agent-eval-results`` archive bytes, or None when absent."""
+
+    def diagnose_gym_job(self, name: str) -> dict[str, object]:
+        """Platform error messages and a log tail for a Gym job."""

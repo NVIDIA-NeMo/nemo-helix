@@ -50,6 +50,14 @@ def history_path(run_dir: Path, step_id: str, job_name: str) -> Path:
     return step_dir(run_dir, step_id) / f"{job_name}.jsonl"
 
 
+def gym_trials_path(run_dir: Path, step_id: str, job_name: str) -> Path:
+    return step_dir(run_dir, step_id) / f"{job_name}.trials.jsonl"
+
+
+def gym_summary_path(run_dir: Path, step_id: str, job_name: str) -> Path:
+    return step_dir(run_dir, step_id) / f"{job_name}.summary.json"
+
+
 def marker_path(run_dir: Path, step_id: str) -> Path:
     return step_dir(run_dir, step_id) / "complete.json"
 
@@ -90,7 +98,7 @@ def measurement_matches(
     expected = step.measurement()
     if workspaces is not None:
         expected = {**expected, "workspaces": workspaces}
-    return all(_marker_value(stored, field) == expected[field] for field in MEASUREMENT_FIELDS) and all(
+    return all(_marker_value(stored, field) == expected[field] for field in expected) and all(
         stored.get(key) == value for key, value in (inputs or {}).items()
     )
 
@@ -98,13 +106,16 @@ def measurement_matches(
 def execution_inputs(
     sweep: Sweep, step: Step, image: str | None, worker_digest: str, profile: ProfileFacts | None
 ) -> dict[str, str]:
-    if image is None:
+    if step.kind != "gym" and image is None:
         return {}
-    inputs = {
-        "image": image,
+    if step.kind == "gym" and image is None and profile is None:
+        return {}
+    inputs: dict[str, str] = {
+        "image": image or "",
         "worker_digest": worker_digest if step.kind in {"barrier", "hammer"} else "",
-        **sweep.pods[step.kind].measurement(),
     }
+    if step.kind in sweep.pods:
+        inputs.update(sweep.pods[step.kind].measurement())
     if profile is not None:
         inputs.update(profile_name=profile.name, profile_provider=profile.provider, profile_backend=profile.backend)
     if step.service == "files":

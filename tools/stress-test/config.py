@@ -6,17 +6,33 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from names import NameError, check_token, job_name, resource_name
 
-Kind = Literal["exit", "idle", "hammer", "barrier"]
+Kind = Literal["exit", "idle", "hammer", "barrier", "gym"]
 Service = Literal["files", "secrets", "auth"]
-_KINDS = ("exit", "idle", "hammer", "barrier")
+GymEnvironment = Literal["mcqa", "math_with_judge"]
+GymEnvironmentMode = Literal["colocated", "sandboxed"]
+GymModelMode = Literal["igw_mock", "gateway_model"]
+_KINDS = ("exit", "idle", "hammer", "barrier", "gym")
 _SERVICES = ("files", "secrets", "auth")
+_GYM_ENVIRONMENTS = ("mcqa", "math_with_judge")
+_GYM_ENV_MODES = ("colocated", "sandboxed")
+_GYM_MODEL_MODES = ("igw_mock", "gateway_model")
+_DEFAULT_PAYLOAD_BYTES = 1024
+_DEFAULT_MOCK_PREFIX = "igw-mock-"
+_DEFAULT_GYM_TASKS_PER_JOB = 2
+_DEFAULT_GYM_REPEATS = 1
+_DEFAULT_GYM_EVAL_CONCURRENCY = 2
+_DEFAULT_GYM_STARTUP_TIMEOUT_S = 600
+_DEFAULT_GYM_COLLECTION_TIMEOUT_S = 180
+_DEFAULT_GYM_SUBMIT_CONCURRENCY = 16
+_DEFAULT_GYM_CLEANUP_CONCURRENCY = 16
+_DEFAULT_GYM_POLL_SECONDS = 2.0
 
 
 class ConfigError(ValueError):
@@ -49,10 +65,22 @@ class Step:
     rate_per_second: float | None
     timeout_seconds: int | None = None
     workspaces: int = 1
+    environment: GymEnvironment | None = None
+    environment_mode: GymEnvironmentMode | None = None
+    model_mode: GymModelMode | None = None
+    model_name: str | None = None
+    tasks_per_job: int | None = None
+    num_repeats: int | None = None
+    eval_concurrency: int | None = None
+    startup_timeout_s: int | None = None
+    collection_timeout_s: int | None = None
+    submit_concurrency: int | None = None
+    cleanup_concurrency: int | None = None
+    poll_seconds: float | None = None
 
     def measurement(self) -> dict[str, object]:
         """Fields that decide whether a stored result is still current."""
-        return {
+        base: dict[str, object] = {
             "kind": self.kind,
             "count": self.count,
             "duration_seconds": self.duration_seconds,
@@ -61,6 +89,22 @@ class Step:
             "timeout_seconds": self.timeout_seconds,
             "workspaces": self.workspaces,
         }
+        if self.kind == "gym":
+            base.update(
+                environment=self.environment,
+                environment_mode=self.environment_mode,
+                model_mode=self.model_mode,
+                model_name=self.model_name,
+                tasks_per_job=self.tasks_per_job,
+                num_repeats=self.num_repeats,
+                eval_concurrency=self.eval_concurrency,
+                startup_timeout_s=self.startup_timeout_s,
+                collection_timeout_s=self.collection_timeout_s,
+                submit_concurrency=self.submit_concurrency,
+                cleanup_concurrency=self.cleanup_concurrency,
+                poll_seconds=self.poll_seconds,
+            )
+        return base
 
 
 @dataclass(frozen=True)
@@ -70,6 +114,8 @@ class Sweep:
     pods: dict[str, PodSize]
     steps: tuple[Step, ...]
     image: str | None = None
+    internal_base_url: str | None = None
+    mock_prefix: str = _DEFAULT_MOCK_PREFIX
 
     def step(self, step_id: str) -> Step:
         found = [item for item in self.steps if item.id == step_id]
@@ -107,6 +153,12 @@ def _pod(value: object, kind: str) -> PodSize:
     )
 
 
+def _positive_float(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0 or not math.isfinite(value):
+        raise ConfigError(f"{label} must be a finite, positive number")
+    return float(value)
+
+
 def _kind(value: object) -> Kind:
     if value == "exit":
         return "exit"
@@ -116,6 +168,8 @@ def _kind(value: object) -> Kind:
         return "hammer"
     if value == "barrier":
         return "barrier"
+    if value == "gym":
+        return "gym"
     raise ConfigError(f"kind must be one of {', '.join(_KINDS)}")
 
 
@@ -127,6 +181,30 @@ def _service(value: object) -> Service:
     if value == "auth":
         return "auth"
     raise ConfigError(f"service must be one of {', '.join(_SERVICES)}")
+
+
+def _gym_environment(value: object, step_id: str) -> GymEnvironment:
+    if value == "mcqa":
+        return "mcqa"
+    if value == "math_with_judge":
+        return "math_with_judge"
+    raise ConfigError(f"{step_id} environment must be one of {', '.join(_GYM_ENVIRONMENTS)}")
+
+
+def _gym_environment_mode(value: object, step_id: str) -> GymEnvironmentMode:
+    if value == "colocated":
+        return "colocated"
+    if value == "sandboxed":
+        return "sandboxed"
+    raise ConfigError(f"{step_id} environment_mode must be one of {', '.join(_GYM_ENV_MODES)}")
+
+
+def _gym_model_mode(value: object, step_id: str) -> GymModelMode:
+    if value == "igw_mock":
+        return "igw_mock"
+    if value == "gateway_model":
+        return "gateway_model"
+    raise ConfigError(f"{step_id} model_mode must be one of {', '.join(_GYM_MODEL_MODES)}")
 
 
 def _step(value: object, seen: set[str]) -> Step:
@@ -151,15 +229,45 @@ def _step(value: object, seen: set[str]) -> Step:
         timeout = _positive_int(raw.get("timeout_seconds"), f"{step_id} timeout_seconds")
     if kind == "hammer":
         service = _service(raw.get("service"))
-        rate_value = raw.get("rate_per_second")
-        if (
-            isinstance(rate_value, bool)
-            or not isinstance(rate_value, (int, float))
-            or rate_value <= 0
-            or not math.isfinite(rate_value)
-        ):
-            raise ConfigError(f"{step_id} rate_per_second must be a finite, positive number")
-        rate = float(rate_value)
+        rate = _positive_float(raw.get("rate_per_second"), f"{step_id} rate_per_second")
+    environment: GymEnvironment | None = None
+    environment_mode: GymEnvironmentMode | None = None
+    model_mode: GymModelMode | None = None
+    model_name: str | None = None
+    tasks_per_job: int | None = None
+    num_repeats: int | None = None
+    eval_concurrency: int | None = None
+    startup_timeout_s: int | None = None
+    collection_timeout_s: int | None = None
+    submit_concurrency: int | None = None
+    cleanup_concurrency: int | None = None
+    poll_seconds: float | None = None
+    if kind == "gym":
+        environment = _gym_environment(raw.get("environment", "mcqa"), step_id)
+        environment_mode = _gym_environment_mode(raw.get("environment_mode", "colocated"), step_id)
+        model_mode = _gym_model_mode(raw.get("model_mode", "igw_mock"), step_id)
+        if raw.get("model_name") is not None:
+            model_name = _text(raw.get("model_name"), f"{step_id} model_name")
+        elif model_mode == "gateway_model":
+            raise ConfigError(f"{step_id} model_name is required when model_mode is 'gateway_model'")
+        tasks_per_job = _positive_int(raw.get("tasks_per_job", _DEFAULT_GYM_TASKS_PER_JOB), f"{step_id} tasks_per_job")
+        num_repeats = _positive_int(raw.get("num_repeats", _DEFAULT_GYM_REPEATS), f"{step_id} num_repeats")
+        eval_concurrency = _positive_int(
+            raw.get("eval_concurrency", _DEFAULT_GYM_EVAL_CONCURRENCY), f"{step_id} eval_concurrency"
+        )
+        startup_timeout_s = _positive_int(
+            raw.get("startup_timeout_s", _DEFAULT_GYM_STARTUP_TIMEOUT_S), f"{step_id} startup_timeout_s"
+        )
+        collection_timeout_s = _positive_int(
+            raw.get("collection_timeout_s", _DEFAULT_GYM_COLLECTION_TIMEOUT_S), f"{step_id} collection_timeout_s"
+        )
+        submit_concurrency = _positive_int(
+            raw.get("submit_concurrency", _DEFAULT_GYM_SUBMIT_CONCURRENCY), f"{step_id} submit_concurrency"
+        )
+        cleanup_concurrency = _positive_int(
+            raw.get("cleanup_concurrency", _DEFAULT_GYM_CLEANUP_CONCURRENCY), f"{step_id} cleanup_concurrency"
+        )
+        poll_seconds = _positive_float(raw.get("poll_seconds", _DEFAULT_GYM_POLL_SECONDS), f"{step_id} poll_seconds")
     return Step(
         id=step_id,
         kind=kind,
@@ -169,6 +277,18 @@ def _step(value: object, seen: set[str]) -> Step:
         rate_per_second=rate,
         timeout_seconds=timeout,
         workspaces=workspaces,
+        environment=environment,
+        environment_mode=environment_mode,
+        model_mode=model_mode,
+        model_name=model_name,
+        tasks_per_job=tasks_per_job,
+        num_repeats=num_repeats,
+        eval_concurrency=eval_concurrency,
+        startup_timeout_s=startup_timeout_s,
+        collection_timeout_s=collection_timeout_s,
+        submit_concurrency=submit_concurrency,
+        cleanup_concurrency=cleanup_concurrency,
+        poll_seconds=poll_seconds,
     )
 
 
@@ -192,22 +312,40 @@ def _load_sweep(path: Path) -> Sweep:
     run_key = _text(raw.get("run_key"), "run_key")
     check_token(run_key, "run key")
     resource_name(run_key)
-    payload_bytes = _positive_int(raw.get("payload_bytes"), "payload_bytes")
-    image = _text(raw.get("image"), "image") if "image" in raw else None
-    pods_raw = _mapping(raw.get("pods"), "pods")
-    pods = {kind: _pod(pods_raw.get(kind), kind) for kind in _KINDS if kind in pods_raw}
-    if "barrier" not in pods and "idle" in pods:
-        pods["barrier"] = pods["idle"]
     steps_raw = raw.get("steps")
     if not isinstance(steps_raw, list) or not steps_raw:
         raise ConfigError("steps must be a non-empty list")
     seen: set[str] = set()
     steps = tuple(_step(item, seen) for item in steps_raw)
+    only_gym = all(step.kind == "gym" for step in steps)
+    if "payload_bytes" in raw:
+        payload_bytes = _positive_int(raw.get("payload_bytes"), "payload_bytes")
+    elif only_gym:
+        payload_bytes = _DEFAULT_PAYLOAD_BYTES
+    else:
+        payload_bytes = _positive_int(raw.get("payload_bytes"), "payload_bytes")
+    image = _text(raw.get("image"), "image") if "image" in raw else None
+    internal_base_url = _text(raw.get("internal_base_url"), "internal_base_url") if "internal_base_url" in raw else None
+    mock_prefix = _text(raw.get("mock_prefix"), "mock_prefix") if "mock_prefix" in raw else _DEFAULT_MOCK_PREFIX
+    pods_raw = (
+        _mapping(raw.get("pods", {}), "pods") if only_gym and "pods" not in raw else _mapping(raw.get("pods"), "pods")
+    )
+    pods = {kind: _pod(pods_raw.get(kind), kind) for kind in _KINDS if kind in pods_raw}
+    if "barrier" not in pods and "idle" in pods:
+        pods["barrier"] = pods["idle"]
     for step in steps:
-        if step.kind not in pods:
+        if step.kind != "gym" and step.kind not in pods:
             raise ConfigError(f"{step.id} requires pods.{step.kind}")
         check_job_names(run_key, step)
-    return Sweep(run_key=run_key, payload_bytes=payload_bytes, pods=pods, steps=steps, image=image)
+    return Sweep(
+        run_key=run_key,
+        payload_bytes=payload_bytes,
+        pods=pods,
+        steps=steps,
+        image=image,
+        internal_base_url=internal_base_url,
+        mock_prefix=mock_prefix,
+    )
 
 
 def override_run_key(sweep: Sweep, run_key: str | None) -> Sweep:
@@ -218,9 +356,7 @@ def override_run_key(sweep: Sweep, run_key: str | None) -> Sweep:
     resource_name(run_key)
     for step in sweep.steps:
         check_job_names(run_key, step)
-    return Sweep(
-        run_key=run_key, payload_bytes=sweep.payload_bytes, pods=sweep.pods, steps=sweep.steps, image=sweep.image
-    )
+    return replace(sweep, run_key=run_key)
 
 
 def select_step(sweep: Sweep, step_id: str | None) -> Step | None:
@@ -240,6 +376,8 @@ def format_catalog(label: str, sweep: Sweep) -> str:
     lines = [label, f"  run_key: {sweep.run_key}"]
     if sweep.image is not None:
         lines.append(f"  image: {sweep.image}")
+    if sweep.internal_base_url is not None:
+        lines.append(f"  internal_base_url: {sweep.internal_base_url}")
     lines.extend(f"  {_step_line(step)}" for step in sweep.steps)
     return "\n".join(lines)
 
@@ -255,6 +393,21 @@ def _step_line(step: Step) -> str:
         parts.append(f"rate={rate}/s")
     if step.timeout_seconds is not None:
         parts.append(f"timeout={step.timeout_seconds}s")
+    if step.kind == "gym":
+        if step.environment is not None:
+            parts.append(f"env={step.environment}")
+        if step.environment_mode is not None:
+            parts.append(f"mode={step.environment_mode}")
+        if step.model_mode is not None:
+            parts.append(f"model={step.model_mode}")
+        if step.tasks_per_job is not None:
+            parts.append(f"tasks={step.tasks_per_job}")
+        if step.num_repeats is not None:
+            parts.append(f"repeats={step.num_repeats}")
+        if step.eval_concurrency is not None:
+            parts.append(f"eval_concurrency={step.eval_concurrency}")
+        if step.submit_concurrency is not None:
+            parts.append(f"submit_concurrency={step.submit_concurrency}")
     if step.kind == "barrier" or step.workspaces != 1:
         parts.append(f"workspaces={step.workspaces}")
     return " ".join(parts)
