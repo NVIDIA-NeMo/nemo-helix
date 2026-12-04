@@ -69,9 +69,18 @@ a profile the config adds doesn't inherit executor_defaults.
     # each profile apart, so only build steps count here: eval, customizer and other jobs run on other profiles.
     max_active_jobs: {{ . | int }}
     {{- end }}
+    {{- with $.Values.builder.stepConfig.env }}
+    env: {{ toJson . }}
+    {{- end }}
     storage:
       pvc_name: {{ include "nemo-helix.builder.workVolume" $ | quote }}
       volume_permissions_image: {{ $.Values.core.storage.volumePermissionsImage | quote }}
+      {{- with $.Values.builder.stepConfig.additionalVolumes }}
+      additional_volumes: {{ toJson . }}
+      {{- end }}
+      {{- with $.Values.builder.stepConfig.additionalVolumeMounts }}
+      additional_volume_mounts: {{ toJson . }}
+      {{- end }}
     pod_security_context: {{ $.Values.podSecurityContext | toJson }}
 {{- end }}
 {{- end }}
