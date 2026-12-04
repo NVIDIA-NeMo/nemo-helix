@@ -162,7 +162,7 @@ describe('TasksetDetailRoute', () => {
     renderDetail();
     await userEvent.click(await screen.findByRole('button', { name: 'Open quick actions menu' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete Taskset' }));
 
     expect(await screen.findByText('tasksets list')).toBeInTheDocument();
     expect(deleted).toHaveBeenCalledWith('sort-suite');

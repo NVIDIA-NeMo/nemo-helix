@@ -83,7 +83,7 @@ describe('TasksetListRoute', () => {
     renderList();
     const menu = await openRowMenu('phishing-triage');
     await userEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete Taskset' }));
 
     await waitFor(() => expect(deleted).toHaveBeenCalledWith('phishing-triage'));
     expect(screen.queryByText('detail page')).not.toBeInTheDocument();

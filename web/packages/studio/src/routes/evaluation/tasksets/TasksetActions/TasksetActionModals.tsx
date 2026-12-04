@@ -23,7 +23,7 @@ export const TasksetActionModals: FC<Props> = ({ request, onClose, onDeleted }) 
   if (!request) return null;
   const { action, taskset } = request;
 
-  // Errors propagate so ConfirmationModal toasts the server's reason.
+  // Errors propagate so DeleteConfirmationModal toasts the server's reason.
   const handleDelete = async () => {
     await deleteTaskset({ workspace: taskset.workspace, name: taskset.name });
     onDeleted?.();
@@ -36,10 +36,9 @@ export const TasksetActionModals: FC<Props> = ({ request, onClose, onDeleted }) 
   ) : (
     <DeleteConfirmationModal
       open
-      simpleConfirm
-      title={`Delete taskset: ${taskset.name}`}
-      description="This deletes the taskset and all of its revisions. Its member tasks are not deleted."
-      successText="Taskset deleted."
+      entity="taskset"
+      ids={[taskset.name]}
+      description="The taskset and all of its revisions are deleted and can't be restored. Its member tasks are kept."
       onDelete={handleDelete}
       onClose={onClose}
     />
