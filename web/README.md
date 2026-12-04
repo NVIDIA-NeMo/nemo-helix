@@ -35,8 +35,10 @@ NeMo Studio is a UI built on the NeMo Helix, which is aimed at improving agents 
    `pnpm install` also syncs the KUI `kaizen-ui` agent skill from the `@nvidia/foundations-react-core` design system package into `web/.agents/skills/` (via the root `sync-skills` script). The synced skill is gitignored; re-run `pnpm sync-skills` from `web/` to refresh it after upgrading the package.
 
 After changing branches or pulling a web manifest or lockfile change, run
-`pnpm install --frozen-lockfile` from `web/`. Activation supplies the tools;
-the dependency watcher currently maintains Python environments. Rebuild
+`pnpm install --frozen-lockfile` from `web/` when the manifests and lockfile match.
+After editing manifests, use `pnpm install` to update the lockfile too.
+Activation supplies the tools. See the [developer toolchain guide](../CONTRIBUTING.md#developer-toolchain)
+for Python environment synchronization. Rebuild
 the FastAPI bundle with `make bootstrap-studio` from the repository root.
 Each worktree has its own web dependencies and build output.
 

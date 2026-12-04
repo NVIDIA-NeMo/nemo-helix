@@ -112,7 +112,7 @@ When working with the NeMo CLI (`nemo`), always check available skills first bef
 - Mise 2026.11.15 or newer reads the worktree boundary from `.miserc.toml`.
 - Activate with `eval "$(mise activate)"` in Bash or Zsh. In Fish, use `mise activate | source`. Activation enables dependency sync. `make dev-shell` activates the selected shell. `mise exec` provides the pinned tools for Make and CI without running entry hooks.
 - Install Git hooks explicitly with `make install-hooks` from a durable checkout. Linked worktrees share hooks, and pre-commit embeds the installing checkout's `.venv` interpreter; shell entry must not install them automatically.
-- Run `mise run sync-python` after Python dependency changes. Run `pnpm install --frozen-lockfile` from `web/` after web dependency changes.
+- Run `mise run sync-python` after Python dependency changes. After editing web dependency manifests, run `pnpm install` from `web/`; use `pnpm install --frozen-lockfile` when manifests and lockfile already match.
 - The [developer toolchain guide](CONTRIBUTING.md#developer-toolchain) owns Mise setup, activation, worktrees, and troubleshooting. Keep other setup docs brief and link there.
 - Runnable Mise tasks live in `.mise/tasks/`; Make helpers live in `tools/dev/`. Shell hooks must source their helpers: tasks or child processes cannot update the caller's PATH, venv, prompt, or exit-restoration state.
 - For unattended setup, use `make BOOTSTRAP_SHELL=0 bootstrap`. Interactive `make bootstrap` opens the development shell.
