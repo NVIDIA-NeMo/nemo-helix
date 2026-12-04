@@ -86,6 +86,7 @@ export const getGuardrailsSideNavItems = (workspace: string) =>
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Guardrails',
           href: getGuardrailsRoute(workspace),
+          prefetch: GuardrailsRoute.preload,
         },
       ]
     : [];

@@ -44,5 +44,6 @@ export const getBaseModelsSideNavItems = (workspace: string) => [
     slotIcon: <BaseModelsIcon className={iconColorClass} />,
     slotLabel: 'Model Catalog',
     href: getWorkspaceBaseModelsRoute(workspace),
+    prefetch: WorkspaceBaseModelsRoute.preload,
   },
 ];

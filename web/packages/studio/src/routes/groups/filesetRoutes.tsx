@@ -75,6 +75,9 @@ export const filesetRoutes: RouteObject[] = [
   },
 ];
 
+/** WorkspaceSideNav builds the Datasets row itself, so it takes the page's preload from here. */
+export const preloadDatasetListPage = DatasetListRoute.preload;
+
 const NavIcon = ENTITY_ICONS.filesets;
 
 export const getFilesetSideNavItems = (workspace: string) => [
@@ -83,5 +86,6 @@ export const getFilesetSideNavItems = (workspace: string) => [
     slotIcon: <NavIcon className={iconColorClass} />,
     slotLabel: 'Filesets',
     href: getWorkspaceFilesetsRoute(workspace),
+    prefetch: FilesetListRoute.preload,
   },
 ];

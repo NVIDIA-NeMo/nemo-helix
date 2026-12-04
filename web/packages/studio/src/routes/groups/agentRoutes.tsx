@@ -84,6 +84,9 @@ export const agentRoutes: RouteObject[] = [
   },
 ];
 
+/** WorkspaceSideNav builds the Agents row itself, so it takes the page's preload from here. */
+export const preloadAgentsListPage = AgentsListRoute.preload;
+
 const NavIcon = ENTITY_ICONS.agentMonitorRuns;
 
 export const getAgentSideNavItems = (workspace: string) =>
@@ -94,6 +97,7 @@ export const getAgentSideNavItems = (workspace: string) =>
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Monitor',
           href: getAgentMonitorRoute(workspace),
+          prefetch: AgentMonitorRoute.preload,
         },
       ]
     : [];

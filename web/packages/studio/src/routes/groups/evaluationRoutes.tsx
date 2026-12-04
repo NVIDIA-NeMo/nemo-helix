@@ -123,6 +123,11 @@ export const evaluationRoutes: RouteObject[] = gateEvaluationRoutes([
   ]),
 ]);
 
+// The results page renders inside its layout, so both chunks are needed before it can show.
+const preloadEvaluationResultsPage = async () => {
+  await Promise.all([EvaluationResultsLayout.preload(), EvaluationResultsRoute.preload()]);
+};
+
 const NavIcon = ENTITY_ICONS.evaluationResults;
 const TasksetsIcon = ENTITY_ICONS.tasksets;
 const TasksIcon = ENTITY_ICONS.tasks;
@@ -135,6 +140,7 @@ export const getEvaluationSideNavItems = (workspace: string) =>
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Model Evaluations',
           href: getEvaluationResultsRoute(workspace),
+          prefetch: preloadEvaluationResultsPage,
         },
       ]
     : [];
@@ -148,12 +154,14 @@ export const getTasksetSideNavItems = (workspace: string) =>
           slotIcon: <TasksetsIcon className={iconColorClass} />,
           slotLabel: 'Tasksets',
           href: getTasksetsRoute(workspace),
+          prefetch: TasksetListRoute.preload,
         },
         {
           id: 'tasks',
           slotIcon: <TasksIcon className={iconColorClass} />,
           slotLabel: 'Tasks',
           href: getTasksRoute(workspace),
+          prefetch: TaskListRoute.preload,
         },
       ]
     : [];
