@@ -3,7 +3,6 @@
 
 """Check toolchain prerequisites and preparation before bootstrap and shell entry."""
 
-import json
 import os
 import shutil
 import subprocess
@@ -75,19 +74,20 @@ def test_system_dev_shell_syncs_before_launch(tmp_path: Path, existing_venv: boo
 
 
 @pytest.mark.parametrize(
-    ("version", "config_loaded", "accepted"),
+    ("version", "config_loaded", "trusted", "accepted"),
     [
-        ("2026.2.20", True, False),
-        ("2026.11.14", True, False),
-        ("unknown", True, False),
-        ("2026.11.15", True, True),
-        ("2026.12.0", True, True),
-        ("2027.1.1", True, True),
-        ("2026.12.0", False, False),
+        ("2026.2.20", True, True, False),
+        ("2026.11.14", True, True, False),
+        ("unknown", True, True, False),
+        ("2026.11.15", True, True, True),
+        ("2026.12.0", True, True, True),
+        ("2027.1.1", True, True, True),
+        ("2026.12.0", False, True, False),
+        ("2026.12.0", True, False, False),
     ],
 )
 def test_bootstrap_checks_mise_version_and_config_before_install(
-    tmp_path: Path, version: str, config_loaded: bool, accepted: bool
+    tmp_path: Path, version: str, config_loaded: bool, trusted: bool, accepted: bool
 ) -> None:
     make = shutil.which("gmake") or shutil.which("make")
     assert make
@@ -102,7 +102,11 @@ def test_bootstrap_checks_mise_version_and_config_before_install(
         'if [ "$1" = --version ]; then\n'
         '  echo "mise banner"\n'
         '  echo "$MISE_TEST_VERSION macos-arm64 (1980-01-01)"\n'
+        'elif [ "$1" = trust ] && [ "$2" = --show ]; then\n'
+        '  echo "parent: trusted"\n'
+        '  if [ "$MISE_TEST_TRUSTED" = True ]; then echo "checkout: trusted"; else echo "checkout: untrusted"; fi\n'
         'elif [ "$1" = config ]; then\n'
+        '  if [ "$MISE_TEST_TRUSTED" = False ]; then exit 1; fi\n'
         '  if [ "$MISE_TEST_CONFIG_LOADED" = True ]; then\n'
         '    printf \'[{"path": "%s/mise.toml"}]\\n\' "$(pwd -P)"\n'
         "  else\n"
@@ -120,6 +124,7 @@ def test_bootstrap_checks_mise_version_and_config_before_install(
         MISE_TEST_VERSION=version,
         MISE_TEST_INSTALL_LOG=str(install_log),
         MISE_TEST_CONFIG_LOADED=str(config_loaded),
+        MISE_TEST_TRUSTED=str(trusted),
     )
     result = subprocess.run(
         [make, "--no-print-directory", "TOOLCHAIN=mise", "bootstrap-tools"],
@@ -135,7 +140,11 @@ def test_bootstrap_checks_mise_version_and_config_before_install(
         assert install_log.read_text().strip() == "install --locked"
     else:
         assert result.returncode != 0
-        if config_loaded:
+        if not trusted:
+            assert "not trusted" in result.stderr
+            assert "Run mise trust from the checkout, then retry bootstrap." in result.stderr
+            assert "Mise did not load" not in result.stderr
+        elif config_loaded:
             assert "or newer is required" in result.stderr
             assert "Upgrade Mise before bootstrap" in result.stderr
         else:
@@ -144,7 +153,8 @@ def test_bootstrap_checks_mise_version_and_config_before_install(
         assert not install_log.exists()
 
 
-def test_bootstrap_refuses_a_real_ignored_project_config(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ignored", [False, True])
+def test_bootstrap_refuses_a_real_untrusted_or_ignored_project_config(tmp_path: Path, ignored: bool) -> None:
     mise = shutil.which("mise")
     make = shutil.which("gmake") or shutil.which("make")
     if not mise or not make:
@@ -160,10 +170,12 @@ def test_bootstrap_refuses_a_real_ignored_project_config(tmp_path: Path) -> None
         MISE_DATA_DIR=str(tmp_path / "data"),
         MISE_CACHE_DIR=str(tmp_path / "cache"),
         MISE_STATE_DIR=str(tmp_path / "state"),
-        MISE_IGNORED_CONFIG_PATHS=str(project),
     )
-    config = subprocess.run(
-        [mise, "config", "ls", "--json"],
+    if ignored:
+        env["MISE_IGNORED_CONFIG_PATHS"] = str(project)
+    trust_command = [mise, "trust", "--show"]
+    before = subprocess.run(
+        trust_command,
         cwd=project,
         env=env,
         capture_output=True,
@@ -171,7 +183,6 @@ def test_bootstrap_refuses_a_real_ignored_project_config(tmp_path: Path) -> None
         check=True,
         timeout=10,
     )
-    assert json.loads(config.stdout) == []
     result = subprocess.run(
         [make, "--no-print-directory", "TOOLCHAIN=mise", "bootstrap"],
         cwd=project,
@@ -182,5 +193,14 @@ def test_bootstrap_refuses_a_real_ignored_project_config(tmp_path: Path) -> None
         timeout=10,
     )
     assert result.returncode != 0
-    assert "Mise did not load" in result.stderr
+    if ignored:
+        assert "Mise did not load" in result.stderr
+        assert "not trusted" not in result.stderr
+    else:
+        assert ": untrusted" in before.stdout
+        assert "not trusted" in result.stderr
+        assert "Run mise trust from the checkout, then retry bootstrap." in result.stderr
+        assert "Mise did not load" not in result.stderr
+    after = subprocess.run(trust_command, cwd=project, env=env, capture_output=True, text=True, check=True, timeout=10)
+    assert after.stdout == before.stdout
     assert not (tmp_path / "data" / "installs").exists()

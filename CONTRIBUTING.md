@@ -171,8 +171,10 @@ checks still require Mise and their pinned tools.
 
 ##### Troubleshooting Mise
 
-Bootstrap checks both the minimum Mise version and that Mise loaded this
-checkout's `mise.toml` before installing tools. If `mise config ls` is empty,
+Bootstrap checks the minimum Mise version, configuration trust, and that Mise
+loaded this checkout's `mise.toml` before installing tools. An untrusted checkout
+fails with an instruction to run `mise trust` and retry; bootstrap never grants
+trust automatically. If `mise config ls` is empty,
 a named tool install can request `latest` instead of the repository pin.
 Run `mise doctor` and check ignored configs, `MISE_*` overrides, and the
 checkout path. For an outdated Homebrew installation, run `brew update`, then

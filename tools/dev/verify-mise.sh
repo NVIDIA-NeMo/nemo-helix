@@ -18,8 +18,20 @@ if ! awk -v actual="$version" -v required="$required_version" 'BEGIN {
   echo "Upgrade Mise before bootstrap (Homebrew: brew update, then brew upgrade mise)." >&2
   exit 1
 fi
+# Discovery succeeds with no project entry when it is ignored. Check that
+# first: trust --show can also label an ignored checkout as untrusted.
+if ! project_configs=$(mise config ls --json); then
+  # --show is read-only and exits successfully even for untrusted configs.
+  trust_status=$(NO_COLOR=1 mise trust --show)
+  if printf '%s\n' "$trust_status" | grep -Eq ': untrusted$'; then
+    echo "Mise configuration for this checkout is not trusted." >&2
+    printf '%s\n' "$trust_status" >&2
+    echo "Run mise trust from the checkout, then retry bootstrap." >&2
+  fi
+  exit 1
+fi
 project_config="$(pwd -P)/mise.toml"
-if ! mise config ls --json | grep -Fq "\"$project_config\""; then
+if ! printf '%s\n' "$project_configs" | grep -Fq "\"$project_config\""; then
   echo "Mise did not load $project_config; refusing to install unconfigured tools." >&2
   echo "Run mise doctor and check ignored configs, MISE_* overrides, and the checkout path." >&2
   exit 1

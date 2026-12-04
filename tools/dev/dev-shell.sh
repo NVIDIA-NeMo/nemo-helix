@@ -26,12 +26,25 @@ EOF
 if [ "$NHX_DEV_ZDOTDIR_SET" = x ]; then export ZDOTDIR="$NHX_DEV_ZDOTDIR"; else unset ZDOTDIR; fi
 if [ -f "${ZDOTDIR-$HOME}/.zshenv" ]; then . "${ZDOTDIR-$HOME}/.zshenv"; fi
 NHX_DEV_ZDOTDIR_SET=${ZDOTDIR+x}; NHX_DEV_ZDOTDIR=${ZDOTDIR-}
+# macOS /etc/zshrc derives history and Terminal session paths from ZDOTDIR.
+# Defer it until our .zshrc restores the real directory; otherwise history
+# lands in the temporary directory and is deleted when the shell exits.
+NHX_DEV_SOURCE_GLOBAL_ZSHRC=0
+if [[ $OSTYPE == darwin* && -o globalrcs ]]; then
+  NHX_DEV_SOURCE_GLOBAL_ZSHRC=1
+  unsetopt globalrcs
+fi
 export ZDOTDIR="$NHX_DEV_INIT_DIR"
 EOF
           cat > "$init_dir/.zshrc" <<'EOF'
 if [ "$NHX_DEV_ZDOTDIR_SET" = x ]; then export ZDOTDIR="$NHX_DEV_ZDOTDIR"; else unset ZDOTDIR; fi
+if [ "$NHX_DEV_SOURCE_GLOBAL_ZSHRC" = 1 ]; then
+  setopt globalrcs
+  if [ -f /etc/zshrc ]; then . /etc/zshrc; fi
+fi
+unset NHX_DEV_SOURCE_GLOBAL_ZSHRC
 unset NHX_DEV_ZDOTDIR_SET NHX_DEV_ZDOTDIR NHX_DEV_INIT_DIR
-if [ -f "${ZDOTDIR-$HOME}/.zshrc" ]; then . "${ZDOTDIR-$HOME}/.zshrc"; fi
+if [[ -o rcs && -f ${ZDOTDIR-$HOME}/.zshrc ]]; then . "${ZDOTDIR-$HOME}/.zshrc"; fi
 if ! typeset -f _mise_hook >/dev/null; then eval "$(mise activate zsh)"; fi
 EOF
           # Capture the original ZDOTDIR before overriding it for the child.

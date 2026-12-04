@@ -252,6 +252,90 @@ def test_make_dev_shell_syncs_on_entry_only(tmp_path: Path, shell: str, startup_
         assert f"STARTUP=loaded:loaded:{redirected}" in result.stdout, result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Exercises macOS system Zsh history and Terminal session setup")
+@pytest.mark.parametrize("apple_terminal", [False, True])
+@pytest.mark.parametrize("redirected", [False, True])
+@pytest.mark.parametrize("history_mode", ["system", "user", "no_global_rcs"])
+def test_zsh_dev_shell_preserves_macos_history(
+    tmp_path: Path, apple_terminal: bool, redirected: bool, history_mode: str
+) -> None:
+    zsh = shutil.which("zsh")
+    bash = shutil.which("bash")
+    if not zsh or not bash:
+        pytest.skip("zsh and bash are required")
+    startup = tmp_path / "zsh startup"
+    startup.mkdir()
+    config_dir = tmp_path / "zsh redirected" if redirected else startup
+    config_dir.mkdir(exist_ok=True)
+    custom_history = history_mode != "system"
+    (startup / ".zshenv").write_text(
+        ('export ZDOTDIR="$NHX_TEST_CONFIG_DIR"\n' if redirected else "")
+        + ("unsetopt globalrcs\n" if history_mode == "no_global_rcs" else "")
+    )
+    history = tmp_path / "custom-history" if custom_history else config_dir / ".zsh_history"
+    history.write_text("echo previous-history-marker\n")
+    (config_dir / ".zshrc").write_text(
+        "setopt APPEND_HISTORY\n"
+        + ('HISTFILE="$NHX_TEST_HISTORY"\n' if custom_history else "")
+        + ("HISTSIZE=2000\nSAVEHIST=1000\n" if history_mode == "no_global_rcs" else "")
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    mise = bin_dir / "mise"
+    mise.write_text('#!/bin/sh\nprintf "%s\\n" "export NHX_TEST_ACTIVATED=1"\n')
+    mise.chmod(0o755)
+    env = {
+        key: value
+        for key, value in mise_test_env(tmp_path).items()
+        if not key.startswith("SHELL_SESSION_") and key not in {"HISTFILE", "HISTSIZE", "SAVEHIST"}
+    }
+    env.update(
+        SHELL=zsh,
+        TOOLCHAIN="mise",
+        PATH=str(bin_dir) + os.pathsep + env["PATH"],
+        ZDOTDIR=str(startup),
+        NHX_TEST_CONFIG_DIR=str(config_dir),
+        NHX_TEST_HISTORY=str(history),
+        TERM_PROGRAM="Apple_Terminal" if apple_terminal else "",
+        TERM_SESSION_ID="helix-history-test",
+        TMPDIR=str(tmp_path),
+    )
+    result = subprocess.run(
+        [bash, str(REPO_ROOT / "tools" / "dev" / "dev-shell.sh"), str(tmp_path)],
+        cwd=tmp_path,
+        env=env,
+        input=(
+            'print -r -- "ACTIVATED=$NHX_TEST_ACTIVATED"\n'
+            'print -r -- "GLOBAL_RCS=$options[globalrcs]"\n'
+            'print -r -- "SHARED_HISTORY=${SHELL_SESSION_HISTFILE_SHARED:-$HISTFILE}"\n'
+            "fc -l 1\n"
+            "print -r -- new-history-marker\n"
+            "exit\n"
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ACTIVATED=1" in result.stdout, result.stderr
+    assert f"GLOBAL_RCS={'off' if history_mode == 'no_global_rcs' else 'on'}\n" in result.stdout, result.stderr
+    # Apple Terminal captures its shared path before the user's .zshrc can
+    # override HISTFILE. Both that path and a user override must stay durable.
+    session_history = apple_terminal and history_mode != "no_global_rcs"
+    shared = config_dir / ".zsh_history" if session_history else history
+    assert f"SHARED_HISTORY={shared}\n" in result.stdout, result.stderr + result.stdout
+    assert "previous-history-marker" in result.stdout, result.stderr + result.stdout
+    saved_history = shared.read_text() if session_history else history.read_text()
+    assert "new-history-marker" in saved_history, result.stderr
+    assert "previous-history-marker" in history.read_text(), result.stderr
+    if session_history:
+        assert (config_dir / ".zsh_sessions" / "helix-history-test.session").exists()
+    else:
+        assert not (config_dir / ".zsh_sessions").exists()
+    assert not list(tmp_path.glob("nemo-dev-shell.*"))
+
+
 @pytest.mark.parametrize("entry", ["activate", "cd"])
 @pytest.mark.parametrize("shell", ["fish", "bash", "zsh"])
 def test_first_entry_and_exit_with_venv_created_by_prepare(tmp_path: Path, entry: str, shell: str) -> None:
