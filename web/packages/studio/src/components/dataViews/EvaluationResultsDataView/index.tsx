@@ -212,7 +212,9 @@ export const EvaluationResultsDataView = ({
   // the names load, the jobs query key even equals the cached unfiltered one, so "not placeholder"
   // alone does not mean the rows fit the chosen Experiment. Track the Experiment the rows on screen
   // were fetched for, advancing only when the jobs query is live for the current one and has landed.
-  const [settledExperimentId, setSettledExperimentId] = useState(experimentId);
+  // Starts unset, not at the selected Experiment: on a mount with one selected, rows cached for the
+  // unfiltered list must stay hidden until the filtered query has landed.
+  const [settledExperimentId, setSettledExperimentId] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (jobsQueryLive && !isPlaceholderData) setSettledExperimentId(experimentId);
   }, [jobsQueryLive, isPlaceholderData, experimentId]);
