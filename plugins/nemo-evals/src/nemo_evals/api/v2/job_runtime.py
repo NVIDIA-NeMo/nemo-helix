@@ -28,7 +28,12 @@ from nemo_evals.image_builds.runner import TaskImageBuildSpec
 from nemo_evals.image_builds.runtime import JOB_BUILD_PATH, TaskImageBuildProgress, TaskImageBuildState
 from nemo_evals.job_grants import AgentLayerBuildGrant, TaskImageBuildGrant, admit
 from nemo_evals.job_records import RecordProgress
-from nemo_evals.revisions import RevisionNotFoundError, get_revision
+from nemo_evals.revisions import (
+    RevisionConflictError,
+    RevisionContentMismatchError,
+    RevisionNotFoundError,
+    get_revision,
+)
 from nemo_helix_plugin.auth import RuntimeAuthClient, current_auth_client
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client.errors import PermissionDeniedError
@@ -67,6 +72,18 @@ LayerSpec = Annotated[AgentLayerBuildSpec, Depends(_layer_spec)]
 # The exchange-off worker calls as service:evals; the subprocess worker as service:jobs. No permissions: a grant exists
 # only on a Job Evals created after checking the submitter.
 _CALLERS = [CallerKind.PRINCIPAL, CallerKind.SERVICE_PRINCIPAL]
+
+# A refused write stays refused: the Job's client must not resend it.
+_NO_RETRY = {"x-should-retry": "false"}
+
+# The revision can't be used: missing, modified, or the submitter may not read it.
+_UNUSABLE_REVISION = (
+    RevisionNotFoundError,
+    RevisionContentMismatchError,
+    RevisionConflictError,
+    EntityNotFoundError,
+    PermissionDeniedError,
+)
 
 
 @router.get(JOB_BUILD_PATH, include_in_schema=False)
@@ -115,9 +132,15 @@ async def load_job_agent_layer(
         layer = await _layer(entities, head, spec, record_id)
         try:
             revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
-        except Exception as e:  # missing, modified, or a read that failed after retries
+        except _UNUSABLE_REVISION as e:
             # The Job fails the layer with this, so runs waiting for it stop waiting now, not at their deadline.
             return AgentLayerState(layer=layer, revision=str(e) or type(e).__name__)
+        except Exception as e:  # a short outage, such as an Entity Store 5xx or a timeout: the Job retries
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Could not read the task revision; retry",
+                headers={"x-should-retry": "true"},
+            ) from e
     return AgentLayerState(layer=layer, revision=revision)
 
 
@@ -188,9 +211,11 @@ async def _save(
         if progress.replays(record):
             return record
         if record.id != progress.id or record.db_version != progress.db_version:
-            raise HTTPException(status.HTTP_409_CONFLICT, "The record changed since the Job read it")
+            raise HTTPException(status.HTTP_409_CONFLICT, "The record changed since the Job read it", headers=_NO_RETRY)
         if record.status in TERMINAL_BUILD_STATUSES:
-            raise HTTPException(status.HTTP_409_CONFLICT, f"The record already ended {record.status}")
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, f"The record already ended {record.status}", headers=_NO_RETRY
+            )
         progress.apply(record)
         try:
             return await entities.update(record)
@@ -198,7 +223,9 @@ async def _save(
             record = await load()
             if progress.replays(record):
                 return record
-            raise HTTPException(status.HTTP_409_CONFLICT, "The record changed since the Job read it") from None
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "The record changed since the Job read it", headers=_NO_RETRY
+            ) from None
 
 
 @contextmanager

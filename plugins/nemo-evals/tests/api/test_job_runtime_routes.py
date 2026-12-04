@@ -153,24 +153,16 @@ async def test_a_non_harbor_revision_comes_back_as_stored_for_the_runner_to_fail
     [
         ("missing", "no revision with digest"),
         ("modified", "does not match its recorded digest"),
-        ("read fails", "Entity Store timed out"),
     ],
 )
-async def test_a_layer_whose_revision_cant_be_read_comes_back_with_why_for_the_runner_to_fail(
-    job_runtime, entity_store, store_task, monkeypatch, unreadable: str, why: str, modify_revision
+async def test_a_layer_whose_revision_cant_be_used_comes_back_with_why_for_the_runner_to_fail(
+    job_runtime, entity_store, store_task, unreadable: str, why: str, modify_revision
 ) -> None:
     digest = await store_task(config={})
     if unreadable == "missing":
         digest = "c" * 64
-    elif unreadable == "modified":
-        await modify_revision(digest)
     else:
-
-        async def timed_out(*args, **kwargs):
-            raise httpx.ReadTimeout("Entity Store timed out")
-
-        # After the layer read: the Job still gets the layer's ID and version to record the failure with.
-        monkeypatch.setattr(job_runtime_routes, "get_revision", timed_out)
+        await modify_revision(digest)
     layer = await _create(entity_store, _LAYER, digest)
 
     response = await job_runtime.http.get(_LAYER.path(digest, 1))
@@ -179,6 +171,25 @@ async def test_a_layer_whose_revision_cant_be_read_comes_back_with_why_for_the_r
     body = response.json()
     assert (body["layer"]["id"], body["layer"]["db_version"]) == (layer.id, layer.db_version)
     assert why in body["revision"]
+
+
+async def test_a_short_outage_reading_a_layers_revision_is_a_503_the_job_retries(
+    job_runtime, entity_store, store_task, monkeypatch, stored
+) -> None:
+    """A read that may succeed next time must not fail the layer, and the runs waiting for it."""
+    digest = await store_task(config={})
+    await _create(entity_store, _LAYER, digest)
+
+    async def timed_out(*args, **kwargs):
+        raise httpx.ReadTimeout("Entity Store timed out")
+
+    monkeypatch.setattr(job_runtime_routes, "get_revision", timed_out)
+
+    response = await job_runtime.http.get(_LAYER.path(digest, 1))
+
+    assert response.status_code == 503
+    assert response.headers["x-should-retry"] == "true"
+    assert (await stored(_LAYER.spec(digest, 1))).status == "pending"
 
 
 @_KINDS
@@ -320,6 +331,7 @@ async def test_a_late_write_cannot_undo_a_newer_one(job_runtime, entity_store, s
     response = await job_runtime.http.put(kind.path(digest, 1), json=kind.body(record, status="ready"))
 
     assert response.status_code == 409
+    assert response.headers["x-should-retry"] == "false"
     now = await stored(kind.spec(digest, 1))
     assert (now.status, now.error) == ("failed", "task-builder job ended without a result")
 
@@ -338,6 +350,7 @@ async def test_a_write_naming_another_record_is_refused(job_runtime, entity_stor
     response = await job_runtime.http.put(kind.path(digest, 1), json=kind.body(old))
 
     assert response.status_code == 409
+    assert response.headers["x-should-retry"] == "false"
     assert (await stored(kind.spec(digest, 1))).status == "pending"
 
 
@@ -352,6 +365,7 @@ async def test_a_final_record_is_never_rewritten(
     response = await job_runtime.http.put(kind.path(digest, 1), json=kind.body(record))
 
     assert response.status_code == 409
+    assert response.headers["x-should-retry"] == "false"
     assert (await stored(kind.spec(digest, 1))).status == final
 
 
@@ -383,7 +397,9 @@ async def test_a_retry_after_another_writer_changed_the_record_is_refused(
     newer.error = "noted by another writer"
     await entity_store.update(newer)
 
-    assert (await job_runtime.http.put(kind.path(digest, 1), json=body)).status_code == 409
+    response = await job_runtime.http.put(kind.path(digest, 1), json=body)
+    assert response.status_code == 409
+    assert response.headers["x-should-retry"] == "false"
 
 
 @_KINDS
@@ -420,6 +436,7 @@ async def test_a_real_conflict_in_the_entity_store_is_a_409(job_runtime, entity_
     response = await job_runtime.http.put(kind.path(digest, 1), json=kind.body(record))
 
     assert response.status_code == 409
+    assert response.headers["x-should-retry"] == "false"
 
 
 @pytest.mark.parametrize(
