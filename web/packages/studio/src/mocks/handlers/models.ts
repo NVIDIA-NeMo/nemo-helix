@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
+  ModelEntity,
   ModelEntitySortField,
   ModelEntitysPage,
   ModelProvider,
@@ -24,6 +25,25 @@ export const listModelProvidersHandler = (providers: ModelProvider[] = []) =>
       },
     } satisfies ModelProvidersPage)
   );
+
+export const listModelsHandler = (models: ModelEntity[] = []) =>
+  http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models`, ({ request }) => {
+    const nameFilter = new URL(request.url).searchParams.get('filter[name][$like]');
+    const needle = nameFilter?.replaceAll('%', '').toLowerCase();
+    const matching = needle
+      ? models.filter((model) => model.name.toLowerCase().includes(needle))
+      : models;
+    return HttpResponse.json({
+      data: matching,
+      pagination: {
+        page: 1,
+        page_size: 100,
+        current_page_size: matching.length,
+        total_pages: 1,
+        total_results: matching.length,
+      },
+    } satisfies ModelEntitysPage);
+  });
 
 /**
  * Mock handlers for platform model endpoints

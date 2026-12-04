@@ -1,15 +1,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ModelProvider, ServedModelMapping } from '@nemo/sdk/generated/platform/schema';
-import { listModelProvidersHandler } from '@studio/mocks/handlers/models';
+import type {
+  ModelEntity,
+  ModelProvider,
+  ServedModelMapping,
+} from '@nemo/sdk/generated/platform/schema';
+import { listModelProvidersHandler, listModelsHandler } from '@studio/mocks/handlers/models';
 import { server } from '@studio/mocks/node';
 import { PiiReplacementSettings } from '@studio/routes/SafeSynthesizerNewRoute/components/PiiReplacementSettings';
 import {
   type SafeSynthesizerFormData,
   getSafeSynthesizerFormDefaults,
 } from '@studio/routes/SafeSynthesizerNewRoute/schema';
-import { servedModelOptions } from '@studio/routes/SafeSynthesizerNewRoute/servedModelOptions';
+import {
+  isKnownNonChatModel,
+  servedModelOptions,
+} from '@studio/routes/SafeSynthesizerNewRoute/servedModelOptions';
 import { render, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
@@ -19,9 +26,20 @@ vi.mock('@studio/hooks/useWorkspaceFromPath', () => ({
   useWorkspaceFromPath: () => 'test-workspace',
 }));
 
+const entityName = (servedModelName: string) => servedModelName.replace('/', '-');
+
 const served = (servedModelName: string): ServedModelMapping => ({
-  model_entity_id: `test-workspace/${servedModelName.replace('/', '-')}`,
+  model_entity_id: `test-workspace/${entityName(servedModelName)}`,
   served_model_name: servedModelName,
+});
+
+const model = (name: string, overrides: Partial<ModelEntity> = {}): ModelEntity => ({
+  id: name,
+  name,
+  workspace: 'test-workspace',
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+  ...overrides,
 });
 
 const provider = (
@@ -69,7 +87,9 @@ const renderSettings = (defaults = getSafeSynthesizerFormDefaults()) =>
     </FormWrapper>
   );
 
-const modelSelect = () => screen.findByRole('combobox', { name: /^PII detection model/ });
+const modelSelect = () => screen.findByTestId('model-select-v2-trigger');
+
+const listedModels = () => screen.getAllByRole('menuitem').map((item) => item.textContent?.trim());
 
 describe('servedModelOptions', () => {
   it('lists every served model of every provider with its provider reference', () => {
@@ -84,7 +104,27 @@ describe('servedModelOptions', () => {
       ['ws/a', 'meta/llama'],
       ['shared/b', 'nvidia/nemotron'],
     ]);
-    expect(new Set(options.map((option) => option.key)).size).toBe(3);
+  });
+});
+
+describe('isKnownNonChatModel', () => {
+  it.each([
+    ['fastino-gliner2-pii', {}],
+    ['nvidia-privacy-filter', {}],
+    ['snowflake-arctic-embed-l', {}],
+    ['nvidia-rerank-qa', {}],
+    ['plain-name', { metadata: { capabilities: ['embedding'] } }],
+  ] as const)('drops %s', (name, overrides) => {
+    expect(isKnownNonChatModel(model(name, overrides as Partial<ModelEntity>))).toBe(true);
+  });
+
+  it('keeps chat models, including ones without metadata', () => {
+    expect(isKnownNonChatModel(model('claude-opus-5-5'))).toBe(false);
+    expect(
+      isKnownNonChatModel(
+        model('nvidia-nemotron', { metadata: { capabilities: ['tool_calling'] } })
+      )
+    ).toBe(false);
   });
 });
 
@@ -93,44 +133,38 @@ describe('PiiReplacementSettings', () => {
     server.use(
       listModelProvidersHandler([
         provider('test-workspace', 'pii-provider', [served('nvidia/nemotron')]),
-        provider('shared', 'nim-provider', [served('meta/llama')]),
+        provider('shared', 'nim-provider', [
+          served('meta/llama'),
+          served('snowflake/arctic-embed'),
+          served('fastino/gliner2-pii'),
+        ]),
+      ]),
+      listModelsHandler([
+        model('fastino-gliner2-pii'),
+        model('meta-llama'),
+        model('nvidia-nemotron'),
+        model('snowflake-arctic-embed'),
+        model('unserved-model'),
       ])
     );
   });
 
-  it('writes the provider and served model name when a model is picked', async () => {
+  it('lists only served chat models and writes the pick into the form', async () => {
     const user = userEvent.setup();
     renderSettings();
 
     await user.click(await modelSelect());
     await waitFor(() => {
-      expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-        'nvidia/nemotron',
-        'meta/llama',
-      ]);
+      expect(listedModels()).toEqual(['meta-llama', 'nvidia-nemotron']);
     });
-    await user.click(screen.getByRole('option', { name: 'meta/llama' }));
+    await user.click(screen.getByRole('menuitem', { name: 'meta-llama' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('pii-model-provider')).toHaveTextContent('shared/nim-provider');
     });
     expect(screen.getByTestId('pii-model-id')).toHaveTextContent('meta/llama');
+    expect(screen.getByText('Served by shared/nim-provider')).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: /^Model ID/ })).not.toBeInTheDocument();
-    expect(await modelSelect()).toHaveTextContent('meta/llama (shared/nim-provider)');
-  });
-
-  it('narrows the models by provider name when searching', async () => {
-    const user = userEvent.setup();
-    renderSettings();
-
-    await user.click(await modelSelect());
-    await user.type(await screen.findByPlaceholderText('Search models or providers...'), 'nim');
-
-    await waitFor(() => {
-      expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-        'meta/llama',
-      ]);
-    });
   });
 
   it('hides the model fields when PII replacement is turned off', async () => {
@@ -141,7 +175,7 @@ describe('PiiReplacementSettings', () => {
     await user.click(screen.getByRole('switch', { name: 'Enable PII replacement' }));
 
     await waitFor(() => {
-      expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('model-select-v2-trigger')).not.toBeInTheDocument();
     });
   });
 

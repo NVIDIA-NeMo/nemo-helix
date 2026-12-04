@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ControlledSearchableSelect } from '@nemo/common/src/components/form/ControlledSearchableSelect';
+import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSelect';
 import { ControlledSwitch } from '@nemo/common/src/components/form/ControlledSwitch';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { MiddleTruncatedText } from '@nemo/common/src/components/MiddleTruncatedText';
+import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
+import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
 import { getEntityReference } from '@nemo/common/src/namedEntity';
+import { toInferenceModelEntityId } from '@nemo/common/src/utils/models';
 import { InfoCircle } from '@nemo/icons/icons';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
-import type { ModelProvider } from '@nemo/sdk/generated/platform/schema';
-import { Button, Flex, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
+import type { ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
+import { Button, Flex, FormField, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
@@ -18,11 +20,12 @@ import {
   type SafeSynthesizerFormData,
 } from '@studio/routes/SafeSynthesizerNewRoute/schema';
 import {
+  isKnownNonChatModel,
   type ServedModelOption,
   servedModelOptions,
 } from '@studio/routes/SafeSynthesizerNewRoute/servedModelOptions';
-import { useMemo, useState } from 'react';
-import { useForm, useFormContext, useFormState, useWatch } from 'react-hook-form';
+import { useCallback, useMemo, useState } from 'react';
+import { useFormContext, useFormState, useWatch } from 'react-hook-form';
 
 const PROVIDER_FIELD = 'spec.pii_model_provider';
 const MODEL_ID_FIELD = 'spec.config.replace_pii.llm.model_id';
@@ -44,10 +47,6 @@ const labelWithInfo = (label: string, info: string) => (
   </>
 );
 
-interface ServedModelSelection {
-  key: string;
-}
-
 interface ServedModelSelectProps {
   options: ServedModelOption[];
   isLoading: boolean;
@@ -59,34 +58,37 @@ const ServedModelSelect = ({ options, isLoading, onEnterManually }: ServedModelS
   const { errors } = useFormState({ control, name: [PROVIDER_FIELD, MODEL_ID_FIELD] });
   const provider = useWatch({ control, name: PROVIDER_FIELD });
   const modelId = useWatch({ control, name: MODEL_ID_FIELD });
+  const workspace = useWorkspaceFromPath();
+  const [open, setOpen] = useState(false);
 
-  const selectedKey = options.find(
+  const servedEntityIds = useMemo(
+    () => new Set(options.map((option) => option.modelEntityId)),
+    [options]
+  );
+  const include = useCallback(
+    (model: ModelEntity) =>
+      servedEntityIds.has(toInferenceModelEntityId(model)) && !isKnownNonChatModel(model),
+    [servedEntityIds]
+  );
+  const modelSearch = useModelSearch({ workspace, include, enabled: open && !isLoading });
+
+  const selected = options.find(
     (option) => option.provider === provider && option.servedModelName === modelId
-  )?.key;
-  // The select stores one key, while the job form needs the provider and model in two fields.
-  const { control: selectControl } = useForm<ServedModelSelection>({
-    values: { key: selectedKey ?? '' },
-  });
-  const selectOptions = useMemo(
-    () =>
-      options.map((option) => ({
-        value: option.key,
-        label: option.servedModelName,
-        group: option.provider,
-        searchText: `${option.servedModelName} ${option.provider}`,
-      })),
-    [options]
   );
-  const groupLabels = useMemo(
-    () => Object.fromEntries(options.map((option) => [option.provider, option.provider])),
-    [options]
-  );
+  const value: ModelSelection | null = selected ? { model: selected.modelEntityId } : null;
   const hasError = Boolean(
     errors.spec?.pii_model_provider || errors.spec?.config?.replace_pii?.llm?.model_id
   );
 
-  const handleChange = (key: string) => {
-    const option = options.find((entry) => entry.key === key);
+  const handleValueChange = (selection: ModelSelection) => {
+    const entityId = selection.entity
+      ? toInferenceModelEntityId(selection.entity)
+      : selection.model;
+    const preferredProviders = modelSearch.modelFilters.values.providers ?? [];
+    const candidates = options.filter((option) => option.modelEntityId === entityId);
+    const option =
+      candidates.find((candidate) => preferredProviders.includes(candidate.provider)) ??
+      candidates[0];
     if (!option) {
       return;
     }
@@ -94,46 +96,41 @@ const ServedModelSelect = ({ options, isLoading, onEnterManually }: ServedModelS
     setValue(MODEL_ID_FIELD, option.servedModelName, { shouldValidate: true });
   };
 
-  const renderSelected = (key: string | string[] | undefined) => {
-    const option = options.find((entry) => entry.key === key);
-    if (!option) {
-      return undefined;
-    }
-    return <MiddleTruncatedText text={`${option.servedModelName} (${option.provider})`} />;
-  };
-
   return (
     <Stack gap="density-xs">
-      <ControlledSearchableSelect
-        aria-label="PII detection model"
-        options={selectOptions}
-        groupLabels={groupLabels}
-        isLoading={isLoading}
-        triggerPlaceholder="Select a model"
-        searchPlaceholder="Search models or providers..."
-        emptyMessage="No served models match."
-        onChange={handleChange}
-        renderValue={renderSelected}
-        useControllerProps={{ name: 'key', control: selectControl }}
-        status={hasError ? 'error' : undefined}
-        formFieldProps={{
-          ...FIELD_LAYOUT,
-          attributes: {
-            ...FIELD_LAYOUT.attributes,
-            FormFieldContentGroup: { className: '[&>.nv-select-trigger]:min-w-0' },
-          },
-          slotLabel: labelWithInfo(
-            'PII detection model',
-            'Model used to find PII in your data, served through an Inference Gateway model provider.'
-          ),
-          slotError: hasError ? PII_MODEL_REQUIRED : undefined,
+      <FormField
+        {...FIELD_LAYOUT}
+        attributes={{
+          ...FIELD_LAYOUT.attributes,
+          FormFieldContentGroup: { className: 'min-w-0' },
         }}
-      />
-      <Flex className="pl-[235px]">
-        <Button kind="tertiary" size="small" onClick={onEnterManually}>
-          Model not listed? Enter a provider and model ID
-        </Button>
-      </Flex>
+        slotLabel={labelWithInfo(
+          'PII detection model',
+          'Chat model used to find PII in your data, served through an Inference Gateway model provider.'
+        )}
+        status={hasError ? 'error' : undefined}
+        slotError={hasError ? PII_MODEL_REQUIRED : undefined}
+      >
+        <ModelSelect
+          {...modelSearch}
+          loading={modelSearch.loading || isLoading}
+          value={value}
+          onValueChange={handleValueChange}
+          onOpenChange={setOpen}
+          placeholder="Select a model"
+          aria-label="PII detection model"
+          hideAdapters
+          fullWidth
+        />
+      </FormField>
+      <Stack gap="density-xs" className="pl-[235px]">
+        {selected ? <Text kind="body/regular/sm">Served by {selected.provider}</Text> : null}
+        <Flex>
+          <Button kind="tertiary" size="small" onClick={onEnterManually}>
+            Model not listed? Enter a provider and model ID
+          </Button>
+        </Flex>
+      </Stack>
     </Stack>
   );
 };
