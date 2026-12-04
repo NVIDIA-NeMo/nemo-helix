@@ -293,8 +293,10 @@ export const EvaluationResultsDataView = ({
     !!dataViewState.debouncedSearchBar || dataViewState.debouncedColumnFilters.length > 0;
   const isInitialEmpty = jobs.length === 0 && !isLoading && !error && !hasActiveFilters;
 
-  if (error) {
-    return <ErrorPanel errorMessage={getErrorMessage(error)} />;
+  // A failed experiment lookup is reported inside the table so its filter stays reachable and can
+  // be cleared; only a failed jobs request replaces the whole view.
+  if (jobsError && !experimentLookupError) {
+    return <ErrorPanel errorMessage={getErrorMessage(jobsError)} />;
   }
 
   return (
@@ -324,7 +326,9 @@ export const EvaluationResultsDataView = ({
         },
         DataViewTableContent: {
           renderEmptyState: () =>
-            isInitialEmpty ? (
+            experimentLookupError ? (
+              <ErrorPanel errorMessage={getErrorMessage(experimentLookupError)} />
+            ) : isInitialEmpty ? (
               <EntityEmptyState
                 entity="evaluationResults"
                 variant="first-use"

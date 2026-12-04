@@ -215,6 +215,8 @@ describe('EvaluationResultsDataView experiments', () => {
     renderDataView({}, experimentFilterSearch);
 
     expect(await screen.findByText(/too many to filter runs by/)).toBeInTheDocument();
+    // The table and its filters stay, so the filter can be cleared without leaving the page.
+    expect(screen.getByPlaceholderText('Search by name')).toBeInTheDocument();
     expect(sentJobFilters).toHaveLength(0);
   });
 
