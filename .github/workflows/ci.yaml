@@ -842,13 +842,26 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Run tools unit tests
         run: uv run pytest tools -v --junit-xml=report.xml
+      - name: Record test provenance
+        # Same file and fields as in python-unit-test below.
+        if: always()
+        env:
+          LEG: tools
+          PYTHON: "3.13"
+        run: >-
+          jq -n --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT"
+          --arg checkout_sha "$(git rev-parse HEAD)" --arg leg "$LEG" --arg python "$PYTHON"
+          '{version: 1, run_id: $run_id, run_attempt: $run_attempt, checkout_sha: $checkout_sha, leg: $leg, python: $python}'
+          > test-provenance.json
       - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: python-unit-test-tools-results
           retention-days: 30
-          path: report.xml
+          path: |
+            report.xml
+            test-provenance.json
 
   python-unit-test:
     name: Python unit tests (py${{ matrix.python-version }}, ${{ matrix.group }})
@@ -911,6 +924,19 @@ jobs:
           # back to the much slower CTracer.
           PYTEST_COVERAGE: ${{ matrix.python-version == '3.14' }}
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
+      - name: Record test provenance
+        # Flaky-test detection compares report.xml outcomes across attempts of the same
+        # commit. Artifact names repeat across re-run attempts, and a pull request's API
+        # head_sha is not the merge commit checked out here, so record both in the artifact.
+        if: always()
+        env:
+          LEG: py${{ matrix.python-version }}-${{ matrix.group }}
+          PYTHON: ${{ matrix.python-version }}
+        run: >-
+          jq -n --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT"
+          --arg checkout_sha "$(git rev-parse HEAD)" --arg leg "$LEG" --arg python "$PYTHON"
+          '{version: 1, run_id: $run_id, run_attempt: $run_attempt, checkout_sha: $checkout_sha, leg: $leg, python: $python}'
+          > test-provenance.json
       - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -920,6 +946,7 @@ jobs:
           include-hidden-files: true
           path: |
             report.xml
+            test-provenance.json
             coverage.xml
             coverage.json
             coverage-html/
