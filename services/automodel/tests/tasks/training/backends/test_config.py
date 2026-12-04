@@ -19,7 +19,6 @@ from nhx.automodel.tasks.training.backends.config import (
     _configure_moe_backend,
     _configure_retrieval_dataset,
     _configure_sft_dataset,
-    _keep_full_weight_kd_student_in_fp32,
     _resolve_optimizer_target,
     compile_automodel_config,
     estimate_steps_per_epoch,
@@ -856,35 +855,33 @@ def test_causal_lm_freeze_config_carries_only_requested_selectors(
     assert compiled.get("freeze_config") == expected
 
 
+@pytest.mark.parametrize("precision", [None, Precision.FP32], ids=["unset", "fp32"])
 @pytest.mark.parametrize(
-    ("training_type", "peft", "precision", "optimizer", "expected"),
-    [
-        (TrainingType.DISTILLATION, False, None, "torch.optim.Adam", "float32"),
-        (TrainingType.PARTIAL_DISTILLATION, False, None, "torch.optim.Adam", "float32"),
-        (TrainingType.DISTILLATION, True, None, "torch.optim.Adam", "auto"),
-        (TrainingType.DISTILLATION, False, Precision.BF16, "torch.optim.Adam", "bfloat16"),
-        (TrainingType.DISTILLATION, False, None, "transformer_engine.pytorch.optimizers.fused_adam.FusedAdam", "auto"),
-        (TrainingType.SFT, False, None, "torch.optim.Adam", "auto"),
-    ],
-    ids=["full-weight-kd", "full-weight-partial-kd", "lora-kd", "explicit-precision", "fused-adam", "sft"],
+    "training_type",
+    [TrainingType.SFT, TrainingType.PARTIAL_SFT, TrainingType.DISTILLATION, TrainingType.PARTIAL_DISTILLATION],
 )
-def test_full_weight_kd_student_keeps_fp32_weights(
-    training_type: TrainingType, peft: bool, precision: Precision | None, optimizer: str, expected: str
+def test_full_weight_student_storage_follows_precision(
+    tmp_path: Path, training_type: TrainingType, precision: Precision | None
 ) -> None:
-    """torch.optim keeps no fp32 master copy; Automodel r0.6.0's KD recipe stored such a student in fp32."""
-    config = _lora_step_config()
-    config.training.training_type = training_type
+    """Like Automodel, store the weights as the checkpoint does unless precision says otherwise.
+
+    A one-GPU partial job must not store its trainable weights in fp32 by default: Automodel casts
+    the frozen ones to bf16 there, and the forward fails on mixed dtypes.
+    """
+    config = _lora_step_config(training_type=training_type.value)
+    config.training.finetuning_type = FinetuningType.ALL_WEIGHTS
+    config.training.lora = None
     config.model.precision = precision
-    cfg: dict[str, Any] = {
-        "model": {"torch_dtype": "auto" if precision is None else "bfloat16"},
-        "optimizer": {"_target_": optimizer},
-    }
-    if peft:
-        cfg["peft"] = {}
+    if training_type.is_partial:
+        config.training.freeze_modules = [ModuleSelectorConfig(glob="*")]
+        config.training.unfreeze_modules = [ModuleSelectorConfig(path="model.layers.0.mlp")]
 
-    _keep_full_weight_kd_student_in_fp32(cfg, config)
+    with patch(f"{CONFIG_MODULE}._configure_kd"):
+        compiled = _compile_causal_lm(config, tmp_path)
 
-    assert cfg["model"]["torch_dtype"] == expected
+    assert compiled["model"]["torch_dtype"] == ("float32" if precision else "auto")
+    # torch.optim.Adam takes no master_weights argument.
+    assert "master_weights" not in compiled["optimizer"]
 
 
 def test_compile_prepares_training_for_pause_and_resume(tmp_path: Path) -> None:
@@ -1149,6 +1146,7 @@ def test_auto_recipe_maps_cross_encoder_head_to_cross_encoder_model(tmp_path: Pa
     assert compiled["_recipe"] == "cross_encoder"
     assert compiled["model"]["_target_"].endswith("NeMoAutoModelCrossEncoder.from_pretrained")
     assert compiled["optimizer"]["_target_"] == "transformer_engine.pytorch.optimizers.fused_adam.FusedAdam"
+    assert compiled["optimizer"]["master_weights"] is True
     assert compiled["model"]["attn_implementation"] == "sdpa"
 
 
@@ -1184,6 +1182,7 @@ def test_bi_encoder_compile_uses_fused_adam_and_job_retrieval_config(tmp_path: P
     compiled = _compile_retrieval(config, tmp_path, prepared)
 
     assert compiled["optimizer"]["_target_"] == "transformer_engine.pytorch.optimizers.fused_adam.FusedAdam"
+    assert compiled["optimizer"]["master_weights"] is True
     assert compiled["model"]["attn_implementation"] == "sdpa"
     assert compiled["model"]["_target_"].endswith("NeMoAutoModelBiEncoder.from_pretrained")
     assert compiled["_recipe"] == "bi_encoder"
