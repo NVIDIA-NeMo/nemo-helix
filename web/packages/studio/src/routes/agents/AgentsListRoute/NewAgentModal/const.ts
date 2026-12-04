@@ -8,6 +8,9 @@ import { z } from 'zod';
 
 export const AGENT_CONFIG_FILENAME = 'agent.yaml';
 
+// The files service matches these ignoring case, as isTopLevelYaml does.
+export const AGENT_CONFIG_PATTERNS = ['*.yaml', '*.yml'];
+
 export const NEW_AGENT_TABS = [
   'upload',
   'github',
@@ -32,7 +35,7 @@ export const MAX_AGENT_SPEC_FILES = 500;
 // sorting any of them — the ignore list cannot be applied without touching every entry.
 export const MAX_PICKED_FILES = 1_000;
 
-// Each read costs at least two GitHub API requests; without a token GitHub allows 60 an hour.
+// Each read costs a GitHub API request on top of the lookup's three or four; without a token GitHub allows 60 an hour.
 export const MAX_DISCOVERED_CONFIG_READS = 8;
 
 export const IGNORED_DIRECTORIES = new Set([

@@ -10,211 +10,19 @@ import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import { agentsRegisterAgent } from '@nemo/sdk/generated/agents/agents';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
-import {
-  filesCreateFileset,
-  filesDownloadFile,
-  filesListFilesetFiles,
-} from '@nemo/sdk/generated/platform/files';
+import { filesCreateFileset, filesDownloadFile } from '@nemo/sdk/generated/platform/files';
 import type { GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
 import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { claimFileset, rollbackFileset } from '@studio/api/agents/agentSpecFileset';
+import { AGENT_CONFIG_FILENAME } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import {
-  AGENT_CONFIG_FILENAME,
-  MAX_DISCOVERED_CONFIG_READS,
-} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
-import {
-  agentConfigCandidates,
-  type AgentConfigMatch,
+  AGENT_CONFIG_RULE,
   agentSpecFilesetName,
   bindDefaultModel,
-  findAgentConfig,
-  isIgnoredPath,
   parseAgentConfig,
-  pathCollator,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/utils';
 import { type UseMutationOptions, useMutation } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
-
-export interface AgentDirectory {
-  path: string;
-  configFile: string;
-}
-
-interface Discovery {
-  directories: AgentDirectory[];
-  problems: string[];
-  reads: number;
-  skipped: boolean;
-}
-
-const CONFIG_RULE = `An agent config is a YAML file that sets config_format: ${FABRIC_CONFIG_FORMAT}.`;
-
-const notFoundMessage = (
-  sourceLabel: string,
-  { directories, problems, reads, skipped }: Discovery
-): string => {
-  const parts =
-    directories.length > 0
-      ? [`There is no agent config at the root of ${sourceLabel}. Choose an agent directory below.`]
-      : [`There is no agent config in ${sourceLabel}. ${CONFIG_RULE}`];
-  if (problems.length > 0) {
-    parts.push(`These configs could not be used: ${problems.join(' ')}`);
-  } else if (directories.length === 0) {
-    parts.push('Check the branch.');
-  }
-  if (skipped) {
-    parts.push(
-      `Only ${reads} YAML files were read, to stay within GitHub's request limits, so add the agent's directory to the repository URL if it is not listed.`
-    );
-  }
-  return parts.join(' ');
-};
-
-/** The fileset root has no agent config; `directories` are the ones below it that do. */
-export class AgentConfigNotFoundError extends Error {
-  readonly directories: readonly AgentDirectory[];
-
-  constructor(sourceLabel: string, discovery: Discovery, options?: ErrorOptions) {
-    super(notFoundMessage(sourceLabel, discovery), options);
-    this.directories = discovery.directories;
-  }
-}
-
-type ReadText = (path: string) => Promise<string>;
-
-// isIgnoredPath keeps dotfiles and .github, whose YAML is tooling config, not agents.
-const isHiddenPath = (path: string): boolean =>
-  path.split('/').some((segment) => segment.startsWith('.'));
-
-const filesByDirectory = (paths: readonly string[]): Map<string, string[]> => {
-  const directories = new Map<string, string[]>();
-  for (const path of paths) {
-    if (isIgnoredPath(path) || isHiddenPath(path)) {
-      continue;
-    }
-    const slash = path.lastIndexOf('/');
-    const directory = slash === -1 ? '' : path.slice(0, slash);
-    const names = directories.get(directory) ?? [];
-    names.push(path.slice(slash + 1));
-    directories.set(directory, names);
-  }
-  return directories;
-};
-
-interface Candidate {
-  directory: string;
-  names: string[];
-  reads: number;
-}
-
-const discoveryRank = ({ directory, names }: Candidate): number => {
-  if (directory === '') {
-    return 0;
-  }
-  if (names.includes(AGENT_CONFIG_FILENAME)) {
-    return 1;
-  }
-  return 2;
-};
-
-const depthOf = (directory: string): number => directory.split('/').length;
-
-const byDiscoveryOrder = (left: Candidate, right: Candidate): number =>
-  discoveryRank(left) - discoveryRank(right) ||
-  depthOf(left.directory) - depthOf(right.directory) ||
-  pathCollator.compare(left.directory, right.directory);
-
-// A lone YAML file that is not named agent.yaml is just some other file, not a broken config.
-const isBrokenAgentYaml = (
-  match: AgentConfigMatch
-): match is Extract<AgentConfigMatch, { kind: 'invalid' }> =>
-  match.kind === 'invalid' && match.path === AGENT_CONFIG_FILENAME;
-
-const withinBudget = (candidates: Candidate[]): { checked: Candidate[]; reads: number } => {
-  const checked: Candidate[] = [];
-  let reads = 0;
-  for (const candidate of candidates) {
-    if (reads + candidate.reads > MAX_DISCOVERED_CONFIG_READS) {
-      continue;
-    }
-    reads += candidate.reads;
-    checked.push(candidate);
-  }
-  return { checked, reads };
-};
-
-const discoverAgentConfig = async (
-  workspace: string,
-  filesetName: string,
-  sourceLabel: string,
-  readText: ReadText,
-  notFound: unknown
-): Promise<RegisterAgentRequestConfig> => {
-  let listed: string[];
-  try {
-    const { data } = await filesListFilesetFiles(workspace, filesetName);
-    listed = data.map((file) => file.path);
-  } catch (error) {
-    throw new Error(`Could not list the files in ${sourceLabel}. ${await responseDetail(error)}`, {
-      cause: error,
-    });
-  }
-
-  const candidates = [...filesByDirectory(listed)]
-    .map(([directory, names]) => ({
-      directory,
-      names,
-      reads: agentConfigCandidates(names).length,
-    }))
-    .filter(({ reads }) => reads > 0)
-    .sort(byDiscoveryOrder);
-  const { checked, reads } = withinBudget(candidates);
-
-  const root = checked.find(({ directory }) => directory === '');
-  if (root) {
-    const match = await findAgentConfig(root.names, readText);
-    if (match.kind === 'found') {
-      return match.config;
-    }
-    if (match.kind === 'ambiguous') {
-      throw new Error(
-        `${sourceLabel} holds more than one agent config (${match.paths.join(', ')}). Keep one per directory.`,
-        { cause: notFound }
-      );
-    }
-    if (isBrokenAgentYaml(match)) {
-      throw new Error(match.problem, { cause: notFound });
-    }
-  }
-
-  const matches = await Promise.all(
-    checked
-      .filter(({ directory }) => directory !== '')
-      .map(async ({ directory, names }) => ({
-        directory,
-        match: await findAgentConfig(names, (name) => readText(`${directory}/${name}`)),
-      }))
-  );
-
-  const directories: AgentDirectory[] = [];
-  const problems: string[] = [];
-  for (const { directory, match } of matches) {
-    if (match.kind === 'found') {
-      directories.push({ path: directory, configFile: match.path });
-    } else if (match.kind === 'ambiguous') {
-      problems.push(`${directory} holds more than one agent config (${match.paths.join(', ')}).`);
-    } else if (isBrokenAgentYaml(match)) {
-      problems.push(`${directory}/${match.problem}`);
-    }
-  }
-  directories.sort((left, right) => pathCollator.compare(left.path, right.path));
-
-  throw new AgentConfigNotFoundError(
-    sourceLabel,
-    { directories, problems, reads, skipped: checked.length < candidates.length },
-    { cause: notFound }
-  );
-};
 
 export interface CreateAgentFromRepositoryParams {
   workspace: string;
@@ -287,24 +95,16 @@ const readAgentConfig = async (
   sourceLabel: string,
   configPath: string
 ): Promise<RegisterAgentRequestConfig> => {
-  const download: ReadText = async (path) =>
-    (await filesDownloadFile(workspace, filesetName, path)).text();
-
   let text: string;
   try {
-    text = await download(configPath);
+    text = await (await filesDownloadFile(workspace, filesetName, configPath)).text();
   } catch (error) {
-    if (!isNotFoundError(error)) {
-      throw await readFailure(configPath, sourceLabel, error);
+    if (isNotFoundError(error)) {
+      throw new Error(`There is no ${configPath} in ${sourceLabel}. ${AGENT_CONFIG_RULE}`, {
+        cause: error,
+      });
     }
-    const readText: ReadText = async (path) => {
-      try {
-        return await download(path);
-      } catch (readError) {
-        throw await readFailure(path, sourceLabel, readError);
-      }
-    };
-    return discoverAgentConfig(workspace, filesetName, sourceLabel, readText, error);
+    throw await readFailure(configPath, sourceLabel, error);
   }
   return parseAgentConfig(text, configPath);
 };
@@ -326,7 +126,7 @@ const responseDetail = async (error: unknown): Promise<string> => {
   return getErrorMessage(error as Error);
 };
 
-const accessHint = (storage: GithubStorageConfig): string => {
+export const accessHint = (storage: GithubStorageConfig): string => {
   if (storage.token_secret) {
     return `Also check that the token in "${storage.token_secret}" can read this repository.`;
   }

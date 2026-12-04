@@ -34,7 +34,7 @@ Select **Register Agent** to open **Register an agent with NeMo Helix**. The dia
 | Tab | What it does |
 | --- | ------------ |
 | Register with code upload | Choose or drop a folder containing `agent.yaml`, or select **Choose files instead** to pick individual files, then enter a **Name**. |
-| Register from GitHub | Enter a **Repository** (`github.com/owner/repo`, optionally with `@branch` and `#sub/directory`) and a **Name**. Select an **Access token secret** for a private repository. Studio reads the files from GitHub on demand rather than copying them. |
+| Register from GitHub | Enter a **Repository** (`github.com/owner/repo`, optionally with `@branch` and `#sub/directory`) and a **Name**. Select an **Access token secret** for a private repository. Studio lists the repository's agents under **Agent directory** before you register, and reads the files from GitHub on demand rather than copying them. |
 | Register from traces | Select an unregistered agent that appears in ingested traces, identified by the `agent.name` attribute. The agent is registered without a configuration, so it needs one before you can deploy or chat with it. |
 | Coding agent prompt | Shows a prompt to give a coding agent so it can connect your agent to NeMo Helix. |
 
@@ -48,7 +48,7 @@ A private repository needs a GitHub personal access token stored as a secret. Yo
 2. In **Create Secret**, use **Create a token on GitHub** to create a fine-grained personal access token. Limit it to the repository you're registering and set **Contents** to **Read-only**; Studio doesn't need any other permission.
 3. Paste the token as the secret value and save. Studio suggests a secret name based on the repository and selects the new secret for you.
 
-If GitHub rejects the repository, Studio explains whether the repository doesn't exist or the selected token can't read it. For a private repository with no token selected, choose an access token secret and try again.
+If GitHub rejects the repository, Studio explains whether the repository doesn't exist or the selected token can't read it. For a private repository with no token selected, choose an access token secret, and Studio looks for its agents again.
 
 On the upload and GitHub tabs, turn on **Deploy after creating** to deploy the agent as soon as it is registered. Select **Register** to register the agent.
 
