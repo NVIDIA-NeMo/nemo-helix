@@ -118,6 +118,15 @@ def end_of_turn_tokens(checkpoint: Path) -> list[tuple[str, int]]:
 
 
 def apply_chat_export_metadata(checkpoint: Path) -> None:
+    """Set the chat template's end-of-turn token as the checkpoint's stop token; a failure is logged, never raised,
+    so an export still completes."""
+    try:
+        _apply_chat_export_metadata(checkpoint)
+    except Exception as exc:
+        logger.warning("Could not set the end-of-turn stop metadata in %s: %s", checkpoint, exc)
+
+
+def _apply_chat_export_metadata(checkpoint: Path) -> None:
     """Unless ``generation_config.json`` already stops at the end of turn, set the end-of-turn token as the stop token.
 
     Writes it first in ``eos_token_id`` (dropping the base's ``max_new_tokens`` and ``do_sample``), and as ``eos_token_id``

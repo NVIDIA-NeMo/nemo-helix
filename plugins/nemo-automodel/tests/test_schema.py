@@ -137,6 +137,23 @@ def test_distillation_auto_rejects_resolved_encoder_recipe() -> None:
     assert resolved.training.recipe == "auto"
 
 
+def test_an_encoder_recipe_rejects_unfreeze_modules_with_lora() -> None:
+    spec = AutomodelJobInput.model_validate(
+        {
+            "model": "embed",
+            "dataset": {"training": "default/train"},
+            "training": {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"glob": "*pooler*"}],
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="not supported for the bi_encoder recipe"):
+        spec.with_resolved_recipe("embedding")
+    assert spec.with_resolved_recipe("causal_lm").training.recipe == "auto"
+
+
 def test_encoder_recipes_apply_nemotron_job_defaults() -> None:
     embed = AutomodelJobInput.model_validate(
         {

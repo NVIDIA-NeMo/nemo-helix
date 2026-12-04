@@ -11,8 +11,6 @@ would is refused with ``ShardMergeUnsupported`` before anything is written, so t
 ``plan_shard_merge`` needs no torch or peft; ``merge_into_shards`` needs both.
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import os

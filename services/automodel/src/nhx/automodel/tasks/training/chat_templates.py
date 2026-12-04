@@ -202,12 +202,4 @@ def apply_chat_template_to_checkpoint(
         json.dump(config, f, indent=2)
 
     logger.info("Applied chat template to output checkpoint")
-    _apply_chat_export_metadata(output_path)
-
-
-def _apply_chat_export_metadata(output_path: Path) -> None:
-    """Stop metadata for the exported chat template; a failure is logged, never raised, so an export still completes."""
-    try:
-        apply_chat_export_metadata(output_path)
-    except Exception as exc:
-        logger.warning(f"Could not set the end-of-turn stop metadata in {output_path}: {exc}")
+    apply_chat_export_metadata(output_path)
