@@ -33,7 +33,7 @@ from nemo_helix_plugin.models.types import (
 )
 from nemo_helix_plugin.secrets.client import SecretsClient
 from nhx.common.config import Configuration
-from nhx.core.inference_gateway.api.mock_provider import MOCK_RESPONSE_HEADER, MOCK_SERVED_MODELS_HEADER
+from nhx.core.inference_gateway.api.mock_provider import MOCK_RESPONSE_MAP_HEADER, MOCK_SERVED_MODELS_HEADER
 from nhx.core.inference_gateway.config import InferenceGatewayConfig
 from nhx.testing import MockProviderResponse, add_mock_provider
 
@@ -47,8 +47,8 @@ def _unique_suffix() -> str:
     return f"x{uuid.uuid4().hex[:6]}"
 
 
-def _chat_response(content: str, *, calls_tool: bool = True) -> dict[str, Any]:
-    """Return a reply that passes both setup probes, or a chat-only reply."""
+def _chat_response(content: str | None, *, calls_tool: bool = False) -> dict[str, Any]:
+    """Return one OpenAI-compatible assistant turn."""
     message: dict[str, Any] = {"role": "assistant", "content": content}
     if calls_tool:
         message["tool_calls"] = [
@@ -71,6 +71,15 @@ def _chat_response(content: str, *, calls_tool: bool = True) -> dict[str, Any]:
     }
 
 
+def _working_model_responses() -> list[MockProviderResponse]:
+    """Answer the chat probe, call the tool, then answer from its result."""
+    return [
+        MockProviderResponse(response_body=_chat_response("OK")),
+        MockProviderResponse(response_body=_chat_response(None, calls_tool=True)),
+        MockProviderResponse(response_body=_chat_response(setup_commands._TOOL_PROBE_CODE)),
+    ]
+
+
 def _advertise_models_without_routes(client: NemoClient, workspace: str, name: str, entities: list[str]) -> str:
     """Create a mock provider that serves *entities* before their routes exist.
 
@@ -87,7 +96,12 @@ def _advertise_models_without_routes(client: NemoClient, workspace: str, name: s
             name=provider_name,
             host_url="http://mock.local",
             default_extra_headers={
-                MOCK_RESPONSE_HEADER: json.dumps(_chat_response("OK")),
+                MOCK_RESPONSE_MAP_HEADER: json.dumps(
+                    {
+                        f"{workspace}/{entity}": [reply.to_json() for reply in _working_model_responses()]
+                        for entity in entities
+                    }
+                ),
                 MOCK_SERVED_MODELS_HEADER: json.dumps(entities),
             },
         ),
@@ -151,8 +165,8 @@ def test_auto_setup_persists_a_default_the_account_can_serve(client: NemoClient,
                     response_body={"detail": "Function not found for account"},
                 )
             ],
-            f"{workspace}/{large}": [MockProviderResponse(response_body=_chat_response("OK"))],
-            f"{workspace}/{nano}": [MockProviderResponse(response_body=_chat_response("OK"))],
+            f"{workspace}/{large}": _working_model_responses(),
+            f"{workspace}/{nano}": _working_model_responses(),
         },
         served_models={name: name for name in (ultra, large, nano)},
     )
@@ -198,7 +212,7 @@ def test_auto_setup_saves_nothing_when_model_cannot_call_tools(client: NemoClien
         client,
         workspace=workspace,
         name=f"chat-only-{suffix}",
-        mock_response_body=_chat_response("OK", calls_tool=False),
+        mock_response_body=_chat_response("OK"),
         served_models={entity: entity},
     )
 
