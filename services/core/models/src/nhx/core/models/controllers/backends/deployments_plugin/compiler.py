@@ -69,6 +69,16 @@ from nhx.core.models.controllers.backends.vllm_compiler import (
 )
 
 _WEIGHTS_MOUNT = "/model-store"
+# `hf download` can exit 0 while leaving the volume without any model files (only its
+# dot-file bookkeeping), which marks the puller Job successful and sends the server pod
+# into a crash loop on an empty /model-store. Fail the puller instead so the real error
+# surfaces on the Job. The args ("download <repo> --local-dir ...") are passed as "$@".
+_PULLER_SCRIPT = (
+    'hf "$@" || exit $?; '
+    f"ls -A {_WEIGHTS_MOUNT} | grep -qv '^\\.' || "
+    f'{{ echo "hf download exited 0 but {_WEIGHTS_MOUNT} holds no model files" >&2; '
+    f"ls -la {_WEIGHTS_MOUNT} >&2; exit 1; }}"
+)
 _SCRATCH_MOUNT = "/scratch"
 _LORA_MOUNT = "/scratch/loras"
 # The adapters sidecar stages each download in ``.lora-staging`` next to NIM_PEFT_SOURCE, so a startup
@@ -315,7 +325,7 @@ def compile_model_deployment(
         puller = Container(
             name="weight-puller",
             image=resolved.huggingface_model_puller,
-            command=["hf"],
+            command=["sh", "-c", _PULLER_SCRIPT, "hf"],
             args=puller_args,
             env=_env(puller_env),
             volumeMounts=[VolumeMount(name=names.volume, mountPath=_WEIGHTS_MOUNT)],

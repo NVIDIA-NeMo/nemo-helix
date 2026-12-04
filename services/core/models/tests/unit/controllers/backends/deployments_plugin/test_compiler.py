@@ -155,7 +155,12 @@ def test_vllm_server_command_image_args_and_gpu() -> None:
     # HF cache bookkeeping must land on the mounted PVC, not ephemeral container
     # storage, so large checkpoints don't overflow $HOME/.cache with ENOSPC.
     assert puller_env["HF_HOME"] == MODEL_STORE_PATH
-    assert puller.command == ["hf"]
+    # hf runs under a shell wrapper that fails the Job when the volume holds no model
+    # files, since `hf download` can exit 0 without fetching anything.
+    assert puller.command[:2] == ["sh", "-c"]
+    assert puller.command[3:] == ["hf"]
+    assert puller.command[2].startswith('hf "$@" || exit $?;')
+    assert "exit 1" in puller.command[2]
     assert puller.args == ["download", "org/model", "--local-dir", "/model-store"]
     assert "nvidia.com/gpu" not in puller.resources.limits
 
