@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { CancelJobButton } from '@nemo/common/src/components/CancelJobButton';
 import { KVPair } from '@nemo/common/src/components/KVPair';
@@ -10,16 +11,31 @@ import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { useJobLogs } from '@nemo/common/src/hooks/useJobLogs';
 import { getJobRefetchInterval } from '@nemo/common/src/utils/query';
 import { IconClipboard, FolderOpen, IconDocument } from '@nemo/icons/icons';
-import { useJobsGetJob, useJobsListJobResults } from '@nemo/sdk/generated/platform/jobs';
-import { Flex, Grid, PageHeader, Panel, Spinner, Stack } from '@nvidia/foundations-react-core';
+import {
+  jobsListJobAttempts,
+  jobsListAttemptSteps,
+  useJobsGetJob,
+  useJobsListJobResults,
+} from '@nemo/sdk/generated/platform/jobs';
+import {
+  Anchor,
+  Flex,
+  Grid,
+  PageHeader,
+  Panel,
+  Spinner,
+  Stack,
+} from '@nvidia/foundations-react-core';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { ArtifactFilesPanel } from '@studio/routes/JobDetailRoute/components/ArtifactFilesPanel';
+import { resolveJobBackendLinks } from '@studio/routes/JobDetailRoute/utils';
 import { getWorkspaceJobsRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
-import type { FC } from 'react';
+import { skipToken, useQuery } from '@tanstack/react-query';
+import { useEffect, type FC } from 'react';
 
 export const JobDetailRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
@@ -46,6 +62,34 @@ export const JobDetailRoute: FC = () => {
     workspace,
     jobName
   );
+
+  const jobId = job?.id;
+  const pollInterval = getJobRefetchInterval(job?.status);
+  const { data: backendLinks = [], refetch: refreshLinks } = useQuery({
+    queryKey: ['job-backend-links', workspace, jobName, jobId],
+    enabled: !!jobId && pollInterval !== false,
+    refetchInterval: pollInterval,
+    queryFn: jobId
+      ? async ({ signal }) => {
+          const attempts = await fetchAllPages((page, page_size) =>
+            jobsListJobAttempts(workspace, jobId, { page, page_size }, signal)
+          );
+          const links: ReturnType<typeof resolveJobBackendLinks> = [];
+          for (const attempt of attempts) {
+            const steps = await fetchAllPages((page, page_size) =>
+              jobsListAttemptSteps(workspace, jobId, attempt.id, { page, page_size }, signal)
+            );
+            links.push(...resolveJobBackendLinks(steps));
+          }
+          return links;
+        }
+      : skipToken,
+  });
+
+  // Fetch the terminal snapshot with the same cache key as the running job.
+  useEffect(() => {
+    if (jobId && pollInterval === false) void refreshLinks();
+  }, [jobId, workspace, pollInterval, refreshLinks]);
 
   useBreadcrumbs({
     items: [{ href: getWorkspaceJobsRoute(workspace), slotLabel: 'Jobs' }, { slotLabel: jobName }],
@@ -91,6 +135,11 @@ export const JobDetailRoute: FC = () => {
                 value={job?.status ? <StatusBadge status={job.status} /> : '-'}
                 loading={isLoadingJob}
               />
+              {backendLinks.map((link) => (
+                <Anchor key={`${link.stepId}-${link.label}-${link.url}`} href={link.url} external>
+                  {link.label}: {link.stepName}
+                </Anchor>
+              ))}
               <KVPair label="Description" value={job?.description || '-'} loading={isLoadingJob} />
               <KVPair label="Workspace" value={job?.workspace ?? ''} loading={isLoadingJob} />
               <KVPair
