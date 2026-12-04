@@ -11,7 +11,7 @@ import {
   readEnv,
   resetRuntimeConfig,
   setRuntimeConfig,
-} from './index';
+} from '@nemo/runtime-config';
 
 // The SDK's tests run in Node, so stand in a minimal `document` holding the
 // element the Studio service writes.
@@ -79,8 +79,7 @@ describe('readEnv', () => {
   it('reads the page once', () => {
     writeRuntimeConfig('{"VITE_TEST_SETTING":"first"}');
     expect(readEnv('VITE_TEST_SETTING')).toBe('first');
-    document.getElementById(RUNTIME_CONFIG_ELEMENT_ID)!.textContent =
-      '{"VITE_TEST_SETTING":"second"}';
+    writeRuntimeConfig('{"VITE_TEST_SETTING":"second"}');
     expect(readEnv('VITE_TEST_SETTING')).toBe('first');
   });
 });

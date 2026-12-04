@@ -140,6 +140,16 @@ class StudioConfig(create_service_config_class("studio")):  # type: ignore[misc]
         except (AttributeError, TypeError):
             return None
 
+    @property
+    def browser_runtime_config(self) -> dict[str, str]:
+        """The runtime settings the UI reads, which the service writes into index.html.
+
+        Leaves out settings only the service uses (`EnvMapping.browser` is False), since
+        every visitor can read the page.
+        """
+        settings = self.runtime_config
+        return {m.key: settings[m.key] for m in ENV_MAPPINGS if m.browser and m.key in settings}
+
     @cached_property
     def runtime_config(self) -> dict[str, str]:
         """Runtime settings for the UI, keyed by Vite env var name (cached).
