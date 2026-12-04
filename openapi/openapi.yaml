@@ -14060,9 +14060,7 @@ components:
             with them until it ends. Control updates, such as PATCH /jobs/{name}/control,
             keep them. Same limits as a Scoped Access Key''s service_attributes, checked
             in every mode: an invalid value, such as an empty object, gets 422 even
-            with auth off. Not trustworthy in a deployment that runs subprocess Jobs
-            with workload token exchange: a subprocess Job''s token can rewrite a
-            Job''s stored auth context, grant included.'
+            with auth off.'
           nullable: true
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'

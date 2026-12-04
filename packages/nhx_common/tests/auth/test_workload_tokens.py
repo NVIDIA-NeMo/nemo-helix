@@ -335,4 +335,3 @@ async def test_a_scoped_access_key_with_the_same_claim_is_not_a_grant(tmp_path: 
     auth_client.resolved_bearer_token = replace(resolved, token_kind="access_key")
 
     assert auth_client.workload_service_attributes("evals") is None
-

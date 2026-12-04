@@ -5,9 +5,10 @@ import json
 import threading
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from nemo_helix_plugin.auth import ServiceAttributes
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nhx.common.auth import Principal
 from nhx.common.auth.models import NHX_PRINCIPAL_ENVVAR
@@ -107,7 +108,7 @@ def test_controller_secret_fetch_and_child_get_distinct_tokens(tmp_path):
     response.__enter__.return_value = response
     response.__exit__.return_value = None
 
-    grant = {"evals": {"build": "b-1"}}
+    grant: ServiceAttributes = {"evals": {"build": "b-1"}}
 
     with (
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
@@ -191,7 +192,7 @@ def test_write_task_access_token_does_not_follow_a_pre_planted_temp_link(tmp_pat
 
 def test_refresh_subprocess_task_auth_rotates_token_file(tmp_path):
     token_file = tmp_path / ".nhx-access-token"
-    grant = {"evals": {"build": "b-1"}}
+    grant: ServiceAttributes = {"evals": {"build": "b-1"}}
     token_file.write_text("old-token", encoding="utf-8")
     env = {NHX_PRINCIPAL_ENVVAR: Principal(id="creator@example.com").model_dump_json(exclude_none=True)}
     auth_config = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=object()))
