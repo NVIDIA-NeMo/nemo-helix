@@ -36,7 +36,15 @@ from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.evals.types import SubmitAgentEvalJobRequest
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric
 from pydantic import JsonValue
-from records import gym_summary_path, gym_trials_path, marker_path, read_json, record_path, write_json
+from records import (
+    gym_summary_path,
+    gym_timeseries_path,
+    gym_trials_path,
+    marker_path,
+    read_json,
+    record_path,
+    write_json,
+)
 from report import report_files, write_report
 from submit_pool import submit_jobs_pool
 from typer.testing import CliRunner
@@ -851,3 +859,135 @@ def test_gym_ambiguous_post_reconciles_and_cleans_up_landed_job(tmp_path: Path) 
     assert cluster.jobs_state == {}
     assert read_json(record_path(run_dir, s1.id, "gym-gym-02-2"))["submit"] == "accepted"
     assert read_json(record_path(run_dir, s1.id, "gym-gym-02-2"))["finalized"] is True
+
+
+def test_gym_records_status_timeseries_during_submit_and_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    step = Step(
+        id="gym-ts",
+        kind="gym",
+        count=3,
+        duration_seconds=None,
+        service=None,
+        rate_per_second=None,
+        environment="mcqa",
+        environment_mode="colocated",
+        model_mode="igw_mock",
+        tasks_per_job=1,
+        num_repeats=1,
+        eval_concurrency=1,
+        startup_timeout_s=600,
+        collection_timeout_s=120,
+        submit_concurrency=1,
+        cleanup_concurrency=2,
+        poll_seconds=1.0,
+    )
+    sweep = Sweep("gym", 1024, {}, (step,))
+    cluster = _FakeGymCluster()
+    original_create = cluster.create_gym_job
+
+    def _slow_create(
+        name: str,
+        spec: dict[str, object],
+        profile_name: str,
+        custom_fields: dict[str, JsonValue],
+    ) -> bool:
+        cluster.clock.sleep(1.0)
+        return original_create(name, spec, profile_name, custom_fields)
+
+    monkeypatch.setattr(cluster, "create_gym_job", _slow_create)
+    run_dir = tmp_path / "runs"
+    output_dir = tmp_path / "output"
+    facts = ProfileFacts("default", "cpu", "kubernetes_job", None, 600, 3600)
+
+    code = execute_steps(
+        sweep,
+        run_dir,
+        selected_steps(sweep, run_dir, None, profile=facts),
+        cluster,
+        profile_name="default",
+        provider="cpu",
+        fileset="stressr-gym",
+        ttl_before=600,
+        ttl_active=3600,
+        clock=cluster.clock.monotonic,
+        sleep=cluster.step_sleep,
+        poll_seconds=1.0,
+        profile=facts,
+        internal_base_url="http://nemo-helix-api:8080",
+    )
+    assert code == 0
+    ts_lines = [
+        json.loads(line)
+        for line in gym_timeseries_path(run_dir, step.id).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    phases = [entry["phase"] for entry in ts_lines]
+    assert "submit" in phases
+    assert "wait" in phases
+    assert all("scan_duration_s" in entry and entry["scan_duration_s"] >= 0.0 for entry in ts_lines)
+    write_report(sweep, run_dir, output_dir)
+    markdown = (output_dir / "report.md").read_text()
+    assert f"{step.id}` ran on profile" in markdown
+    assert "timeseries: samples=" in markdown
+    assert "scan p50/p95/max=" in markdown
+
+
+def test_gym_aborts_early_when_error_rate_exceeds_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    step = Step(
+        id="gym-abort",
+        kind="gym",
+        count=20,
+        duration_seconds=None,
+        service=None,
+        rate_per_second=None,
+        environment="mcqa",
+        environment_mode="colocated",
+        model_mode="igw_mock",
+        tasks_per_job=1,
+        num_repeats=1,
+        eval_concurrency=1,
+        startup_timeout_s=600,
+        collection_timeout_s=120,
+        submit_concurrency=4,
+        cleanup_concurrency=4,
+        poll_seconds=1.0,
+    )
+    sweep = Sweep("gym", 1024, {}, (step,))
+    cluster = _FakeGymCluster()
+    original_register = cluster._register_job
+    register_count = 0
+
+    def _register_with_early_errors(name: str, spec: dict[str, object], custom_fields: dict[str, JsonValue]) -> None:
+        nonlocal register_count
+        original_register(name, spec, custom_fields)
+        register_count += 1
+        if register_count <= 2:
+            cluster.job_phases[name] = ["error"]
+        else:
+            cluster.job_phases[name] = ["active"] * 50 + ["completed"]
+
+    monkeypatch.setattr(cluster, "_register_job", _register_with_early_errors)
+    run_dir = tmp_path / "runs"
+    facts = ProfileFacts("default", "cpu", "kubernetes_job", None, 600, 3600)
+
+    code = execute_steps(
+        sweep,
+        run_dir,
+        selected_steps(sweep, run_dir, None, profile=facts),
+        cluster,
+        profile_name="default",
+        provider="cpu",
+        fileset="stressr-gym",
+        ttl_before=600,
+        ttl_active=3600,
+        clock=cluster.clock.monotonic,
+        sleep=cluster.step_sleep,
+        poll_seconds=1.0,
+        profile=facts,
+        internal_base_url="http://nemo-helix-api:8080",
+    )
+    assert code == 1
+    assert cluster.jobs_state == {}
+    assert not marker_path(run_dir, step.id).is_file()
+    assert cluster.clock.monotonic() < 10.0
+    assert any(call[0] == "cancel_gym_job" for call in cluster.call_log)

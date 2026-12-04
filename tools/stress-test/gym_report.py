@@ -117,9 +117,20 @@ def gym_chart_row(run_dir: Path, step: Step) -> tuple[str, float]:
 
 def gym_details(run_dir: Path, step: Step) -> list[str]:
     stats = aggregate_gym_metrics(run_dir, step)
-    if not stats.failures:
-        return []
-    return ["", f"### {step.id} failures", "", *stats.failures]
+    lines: list[str] = []
+    if stats.poll_samples > 0:
+        scan_text = (
+            f"scan p50/p95/max={stats.scan_p50:.3f}s/{stats.scan_p95:.3f}s/{stats.scan_max:.3f}s"
+            if stats.scan_p50 is not None and stats.scan_p95 is not None and stats.scan_max is not None
+            else "scan=n/a"
+        )
+        lines.append(
+            f"  - timeseries: samples={stats.poll_samples}, peak_queued={stats.peak_queued}, "
+            f"peak_pending={stats.peak_pending}, peak_active={stats.peak_active}, {scan_text}"
+        )
+    if stats.failures:
+        lines.extend(["", f"### {step.id} failures", "", *stats.failures])
+    return lines
 
 
 def _opt(value: int | None) -> str:

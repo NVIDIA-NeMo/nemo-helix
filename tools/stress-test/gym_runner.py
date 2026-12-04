@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cluster import Cluster, ClusterWriteError, GymCluster, JobView
@@ -20,6 +22,7 @@ from records import (
     attempt_workspaces,
     execution_inputs,
     gym_summary_path,
+    gym_timeseries_path,
     gym_trials_path,
     marker_matches,
     marker_path,
@@ -35,6 +38,9 @@ from submit_pool import SubmitOutcome, cancel_jobs_pool, delete_jobs_pool, submi
 TERMINAL = frozenset({"completed", "error", "cancelled"})
 _QUEUED_STATUSES = frozenset({"creation_pending", "created", "queued"})
 _DEFAULT_CONCURRENCY = 16
+_ABORT_ERROR_RATE = 0.05
+_ABORT_MIN_JOBS = 20
+_ABORT_DRAIN_SECONDS = 60.0
 log = logging.getLogger("stress")
 
 
@@ -161,7 +167,11 @@ def execute_gym_step(
         across,
     )
 
+    step_started = clock()
+    submitted_names: list[str] = []
+
     def _before_submit(name: str, space: str, started_at: float, created_wall: str) -> None:
+        submitted_names.append(name)
         write_json(
             record_path(run_dir, step.id, name),
             {
@@ -204,6 +214,19 @@ def execute_gym_step(
         else:
             log.error("error %s: %s (%s)", outcome.name, outcome.status, outcome.error or "refused")
 
+    def _on_submit_poll() -> None:
+        _sample_gym_status(
+            run_dir,
+            step.id,
+            prefix,
+            list(submitted_names),
+            owners,
+            clock,
+            clock_id=clock_id,
+            step_started=step_started,
+            phase="submit",
+        )
+
     def _reconcile_ambiguous(ambiguous: Sequence[tuple[str, str]]) -> set[str]:
         target_spaces = {space for _name, space in ambiguous}
         subset_owners = {space: owners[space] for space in target_spaces if space in owners}
@@ -217,6 +240,8 @@ def execute_gym_step(
         on_before_submit=_before_submit,
         on_outcome=_on_outcome,
         reconcile_fn=_reconcile_ambiguous,
+        on_poll=_on_submit_poll,
+        poll_interval_s=step_poll,
     )
     if not submit_result.all_accepted:
         if submit_result.accepted:
@@ -236,6 +261,7 @@ def execute_gym_step(
                 budget,
                 owners=owners,
                 clock_id=clock_id,
+                step_started=step_started,
             )
         return False
 
@@ -252,6 +278,7 @@ def execute_gym_step(
         budget,
         owners=owners,
         clock_id=clock_id,
+        step_started=step_started,
     ):
         return False
     if _gym_step_jobs(owners, prefix, clock) or not _all_gym_finalized(run_dir, sweep, step, workspace_count):
@@ -313,8 +340,23 @@ def _finalize_gym(
     *,
     owners: Mapping[str, GymCluster],
     clock_id: str,
+    step_started: float | None = None,
 ) -> bool:
-    if not _wait_gym(run_dir, step, prefix, names, clock, sleep, poll_seconds, budget, owners, clock_id=clock_id):
+    origin = clock() if step_started is None else step_started
+    waited_ok, abort_reason = _wait_gym(
+        run_dir,
+        step,
+        prefix,
+        names,
+        clock,
+        sleep,
+        poll_seconds,
+        budget,
+        owners,
+        clock_id=clock_id,
+        step_started=origin,
+    )
+    if not waited_ok and abort_reason is None:
         return False
     live = _gym_step_jobs(owners, prefix, clock)
     expected_trials = (step.tasks_per_job or 2) * (step.num_repeats or 1)
@@ -396,7 +438,7 @@ def _finalize_gym(
             delete_targets.append((name, workspace))
 
     if not delete_targets:
-        return True
+        return abort_reason is None
 
     cleanup_concurrency = step.cleanup_concurrency or _DEFAULT_CONCURRENCY
     delete_result = delete_jobs_pool(
@@ -415,7 +457,7 @@ def _finalize_gym(
             log.error("error deleting gym job %s: %s", name, err)
         return False
 
-    return _wait_disappeared(
+    disappeared = _wait_disappeared(
         run_dir,
         step,
         prefix,
@@ -426,6 +468,82 @@ def _finalize_gym(
         poll_seconds=poll_seconds,
         budget=budget,
     )
+    return disappeared and abort_reason is None
+
+
+def _sample_gym_status(
+    run_dir: Path,
+    step_id: str,
+    prefix: str,
+    names: Sequence[str],
+    owners: Mapping[str, GymCluster],
+    clock: Callable[[], float],
+    *,
+    clock_id: str,
+    step_started: float,
+    phase: str,
+) -> tuple[dict[str, tuple[str, JobView, float]], int]:
+    scan_started = clock()
+    live = _gym_step_jobs(owners, prefix, clock)
+    scan_duration_s = max(0.0, clock() - scan_started)
+    now = clock()
+    counts: dict[str, int] = {
+        "queued": 0,
+        "pending": 0,
+        "active": 0,
+        "completed": 0,
+        "error": 0,
+        "cancelled": 0,
+        "other": 0,
+        "unlisted": 0,
+    }
+    for name in names:
+        payload = _record(run_dir, step_id, name)
+        listed = live.get(name)
+        if listed is None:
+            history = _history(payload)
+            last_known = history[-1] if history else ""
+            if last_known in TERMINAL:
+                counts[last_known] += 1
+            else:
+                counts["unlisted"] += 1
+            continue
+        workspace, job, observed_at = listed
+        previous = payload.copy()
+        payload["workspace"] = workspace
+        _note(payload, job.status)
+        if job.status in _QUEUED_STATUSES and "queued_at" not in payload:
+            payload["queued_at"] = observed_at
+        if job.status == "pending":
+            payload.setdefault("queued_at", observed_at)
+            if "pending_at" not in payload:
+                payload["pending_at"] = observed_at
+        if job.status == "active" and "active_at" not in payload:
+            payload["active_at"] = observed_at
+        if job.status in TERMINAL:
+            _observe_terminal(payload, observed_at, clock_id=clock_id)
+        if payload != previous:
+            _save(run_dir, step_id, name, payload)
+        if job.status in _QUEUED_STATUSES:
+            counts["queued"] += 1
+        elif job.status in {"pending", "active", "completed", "error", "cancelled"}:
+            counts[job.status] += 1
+        else:
+            counts["other"] += 1
+
+    ts_path = gym_timeseries_path(run_dir, step_id)
+    ts_path.parent.mkdir(parents=True, exist_ok=True)
+    sample = {
+        "elapsed_s": round(max(0.0, now - step_started), 3),
+        "wall_utc": datetime.now(UTC).isoformat(),
+        "phase": phase,
+        "scan_duration_s": round(scan_duration_s, 4),
+        "tracked": len(names),
+        "counts": counts,
+    }
+    with ts_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(sample, sort_keys=True) + "\n")
+    return live, counts["error"]
 
 
 def _wait_gym(
@@ -440,10 +558,23 @@ def _wait_gym(
     owners: Mapping[str, GymCluster],
     *,
     clock_id: str,
-) -> bool:
+    step_started: float,
+) -> tuple[bool, str | None]:
     started = clock()
+    abort_reason: str | None = None
+    abort_deadline: float | None = None
     while True:
-        live = _gym_step_jobs(owners, prefix, clock)
+        live, error_count = _sample_gym_status(
+            run_dir,
+            step.id,
+            prefix,
+            names,
+            owners,
+            clock,
+            clock_id=clock_id,
+            step_started=step_started,
+            phase="abort_drain" if abort_reason is not None else "wait",
+        )
         pending = False
         now = clock()
         active_to_cancel: list[tuple[str, str]] = []
@@ -462,22 +593,7 @@ def _wait_gym(
                         timed_out_status = "unlisted"
                         break
                 continue
-            workspace, job, observed_at = listed
-            previous = payload.copy()
-            payload["workspace"] = workspace
-            _note(payload, job.status)
-            if job.status in _QUEUED_STATUSES and "queued_at" not in payload:
-                payload["queued_at"] = observed_at
-            if job.status == "pending":
-                payload.setdefault("queued_at", observed_at)
-                if "pending_at" not in payload:
-                    payload["pending_at"] = observed_at
-            if job.status == "active" and "active_at" not in payload:
-                payload["active_at"] = observed_at
-            if job.status in TERMINAL:
-                _observe_terminal(payload, observed_at, clock_id=clock_id)
-            if payload != previous:
-                _save(run_dir, step.id, name, payload)
+            workspace, job, _observed_at = listed
             if job.status not in TERMINAL:
                 pending = True
                 active_to_cancel.append((name, workspace))
@@ -485,6 +601,7 @@ def _wait_gym(
                     timed_out_name = name
                     timed_out_status = job.status
                     break
+
         if timed_out_name is not None:
             if active_to_cancel:
                 cancel_jobs_pool(
@@ -493,9 +610,29 @@ def _wait_gym(
                     concurrency=step.cleanup_concurrency or _DEFAULT_CONCURRENCY,
                 )
             log.error("error %s: still %s after %.0fs", timed_out_name, timed_out_status, budget)
-            return False
+            return False, abort_reason
+
+        if abort_reason is None and len(names) >= _ABORT_MIN_JOBS and error_count / len(names) > _ABORT_ERROR_RATE:
+            rate_pct = 100.0 * error_count / len(names)
+            abort_reason = f"job error rate {rate_pct:.1f}% ({error_count}/{len(names)}) exceeds 5.0%"
+            log.error("error %s: aborting step — %s", step.id, abort_reason)
+            if active_to_cancel:
+                cancel_jobs_pool(
+                    active_to_cancel,
+                    lambda jname, space: owners[space].cancel_gym_job(jname),
+                    concurrency=step.cleanup_concurrency or _DEFAULT_CONCURRENCY,
+                )
+            abort_deadline = now + min(_ABORT_DRAIN_SECONDS, budget)
+            if not pending:
+                return False, abort_reason
+            sleep(poll_seconds)
+            continue
+
+        if abort_deadline is not None and (not pending or now >= abort_deadline):
+            return not pending, abort_reason
+
         if not pending:
-            return True
+            return True, None
         sleep(poll_seconds)
 
 

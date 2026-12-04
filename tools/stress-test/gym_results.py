@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from config import Step
-from records import read_json, step_dir
+from records import gym_timeseries_path, read_json, step_dir
 from redact import redact
 
 _TERMINAL = frozenset({"completed", "error", "cancelled"})
@@ -60,6 +60,13 @@ class GymStepStats:
     rollout_throughput_per_s: float | None
     partial: bool
     failures: tuple[str, ...]
+    poll_samples: int = 0
+    peak_queued: int | None = None
+    peak_pending: int | None = None
+    peak_active: int | None = None
+    scan_p50: float | None = None
+    scan_p95: float | None = None
+    scan_max: float | None = None
 
 
 def verify_agent_eval_archive(
@@ -379,6 +386,8 @@ def aggregate_gym_metrics(run_dir: Path, step: Step) -> GymStepStats:
             throughput_jobs_per_s = completed_jobs / elapsed
             rollout_throughput_per_s = trial_completed / elapsed
 
+    ts_summary = _read_timeseries_summary(gym_timeseries_path(run_dir, step.id))
+
     return GymStepStats(
         configured=configured,
         accepted=accepted,
@@ -406,6 +415,55 @@ def aggregate_gym_metrics(run_dir: Path, step: Step) -> GymStepStats:
         rollout_throughput_per_s=rollout_throughput_per_s,
         partial=partial,
         failures=tuple(failures),
+        poll_samples=ts_summary[0],
+        peak_queued=ts_summary[1],
+        peak_pending=ts_summary[2],
+        peak_active=ts_summary[3],
+        scan_p50=ts_summary[4],
+        scan_p95=ts_summary[5],
+        scan_max=ts_summary[6],
+    )
+
+
+def _read_timeseries_summary(
+    path: Path,
+) -> tuple[int, int | None, int | None, int | None, float | None, float | None, float | None]:
+    if not path.is_file():
+        return 0, None, None, None, None, None, None
+    samples = 0
+    queued_vals: list[int] = []
+    pending_vals: list[int] = []
+    active_vals: list[int] = []
+    scan_durations: list[float] = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        samples += 1
+        scan = _num(entry.get("scan_duration_s"))
+        if scan is not None:
+            scan_durations.append(scan)
+        counts = entry.get("counts")
+        if isinstance(counts, dict):
+            queued_vals.append(_int(counts.get("queued")))
+            pending_vals.append(_int(counts.get("pending")))
+            active_vals.append(_int(counts.get("active")))
+    if samples == 0:
+        return 0, None, None, None, None, None, None
+    return (
+        samples,
+        max(queued_vals) if queued_vals else None,
+        max(pending_vals) if pending_vals else None,
+        max(active_vals) if active_vals else None,
+        _percentile(scan_durations, 0.50),
+        _percentile(scan_durations, 0.95),
+        max(scan_durations) if scan_durations else None,
     )
 
 

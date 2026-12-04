@@ -58,6 +58,10 @@ def gym_summary_path(run_dir: Path, step_id: str, job_name: str) -> Path:
     return step_dir(run_dir, step_id) / f"{job_name}.summary.json"
 
 
+def gym_timeseries_path(run_dir: Path, step_id: str) -> Path:
+    return step_dir(run_dir, step_id) / "status_timeseries.jsonl"
+
+
 def marker_path(run_dir: Path, step_id: str) -> Path:
     return step_dir(run_dir, step_id) / "complete.json"
 

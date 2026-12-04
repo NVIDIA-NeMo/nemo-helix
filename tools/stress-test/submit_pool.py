@@ -54,6 +54,8 @@ def submit_jobs_pool(
     on_before_submit: Callable[[str, str, float, str], None] | None = None,
     on_outcome: Callable[[SubmitOutcome], None] | None = None,
     reconcile_fn: Callable[[Sequence[tuple[str, str]]], set[str]] | None = None,
+    on_poll: Callable[[], None] | None = None,
+    poll_interval_s: float | None = None,
 ) -> PoolSubmitResult:
     """Submit jobs up to ``concurrency`` in flight, stopping new submits on the first failure."""
     limit = max(concurrency, 1)
@@ -108,6 +110,20 @@ def submit_jobs_pool(
             error="submit refused",
         )
 
+    last_poll = clock()
+    poll_cadence = (
+        poll_interval_s if (on_poll is not None and poll_interval_s is not None and poll_interval_s > 0) else None
+    )
+
+    def _maybe_poll() -> None:
+        nonlocal last_poll
+        if on_poll is None or poll_cadence is None:
+            return
+        now = clock()
+        if now - last_poll >= poll_cadence:
+            on_poll()
+            last_poll = clock()
+
     if limit == 1:
         for name, space in assignments:
             started_at = clock()
@@ -119,6 +135,7 @@ def submit_jobs_pool(
             if outcome.status != "accepted":
                 aborted = True
                 break
+            _maybe_poll()
     else:
         pending_iter = iter(assignments)
         in_flight: dict[Future[SubmitOutcome], tuple[str, str]] = {}
@@ -135,13 +152,15 @@ def submit_jobs_pool(
                 future = executor.submit(_run_one, name, space, started_at, created_wall)
                 in_flight[future] = item
             while in_flight:
-                done, _ = wait(tuple(in_flight), return_when=FIRST_COMPLETED)
+                timeout = max(0.0, last_poll + poll_cadence - clock()) if poll_cadence is not None else None
+                done, _ = wait(tuple(in_flight), timeout=timeout, return_when=FIRST_COMPLETED)
                 for future in done:
                     in_flight.pop(future)
                     outcome = future.result()
                     _record_outcome(outcome)
                     if outcome.status != "accepted":
                         aborted = True
+                _maybe_poll()
                 while not aborted and len(in_flight) < limit:
                     item = next(pending_iter, None)
                     if item is None:
