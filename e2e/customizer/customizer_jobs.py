@@ -199,7 +199,26 @@ def _run_kubectl(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=_KUBECTL_TIMEOUT_SECONDS)
 
 
-def _collect_substrate_k8s_logs(workspace: str, substrate_name: str, log_dir: Path) -> bool:
+def _snapshot_puller_logs(workspace: str, deployment_name: str) -> None:
+    """Save the weight puller's pod logs while the deployment is still starting.
+
+    A failed puller is torn down with its deployment before the failure collector runs,
+    which loses the one log that says why no weights were written. Overwriting a
+    snapshot on every poll keeps the last output of each puller pod. Best effort.
+    """
+    try:
+        log_dir = Path(os.environ.get("JOB_LOGS_DIR", "docker/customizer-logs"))
+        log_dir.mkdir(parents=True, exist_ok=True)
+        _collect_substrate_k8s_logs(
+            workspace, _substrate_deployment_names(deployment_name)[0], log_dir, include_model_store=False
+        )
+    except Exception as exc:
+        logger.debug("Could not snapshot puller logs: %s", exc)
+
+
+def _collect_substrate_k8s_logs(
+    workspace: str, substrate_name: str, log_dir: Path, *, include_model_store: bool = True
+) -> bool:
     """Write describe output and current/previous container logs for a substrate's pods.
 
     Returns True when at least one pod matched. Best effort: a missing ``kubectl`` or a
@@ -253,7 +272,8 @@ def _collect_substrate_k8s_logs(workspace: str, substrate_name: str, log_dir: Pa
                     text = f"kubectl logs failed: {exc}\n"
                 name = f"k8s-logs-{stem}-{_safe_filename(container)}{suffix}.txt"
                 (log_dir / name).write_text(_redact_sensitive_values(text))
-        _write_model_store_listing(pod, log_dir / f"k8s-model-store-{stem}.txt")
+        if include_model_store:
+            _write_model_store_listing(pod, log_dir / f"k8s-model-store-{stem}.txt")
     return bool(pods)
 
 
@@ -853,6 +873,7 @@ def _wait_for_deployment_ready(
             )
 
         logger.info("Deployment status: %s, waiting...", deployment_status.status)
+        _snapshot_puller_logs(workspace, deployment_name)
         time.sleep(poll_interval)
 
     logger.info("Deployment is ready")

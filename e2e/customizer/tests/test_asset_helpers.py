@@ -528,6 +528,41 @@ def test_collect_substrate_k8s_logs_writes_describe_current_and_previous_logs(tm
     assert listing == "PVC dep-vol-weights mounted at /model-store:\ntotal 0"
 
 
+def test_snapshot_puller_logs_saves_logs_without_listing_the_model_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JOB_LOGS_DIR", str(tmp_path))
+    pods = {
+        "items": [
+            {
+                "metadata": {"namespace": "nemo-helix", "name": "dep-ws-x-puller-abc"},
+                "spec": {
+                    "containers": [
+                        {"name": "weight-puller", "volumeMounts": [{"name": "w", "mountPath": "/model-store"}]}
+                    ],
+                    "volumes": [{"name": "w", "persistentVolumeClaim": {"claimName": "dep-vol-w"}}],
+                },
+            }
+        ]
+    }
+    calls: list[list[str]] = []
+
+    def fake_kubectl(args: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return _completed(json.dumps(pods) if args[0] == "get" else "hf output")
+
+    with (
+        patch.object(customizer_jobs.shutil, "which", return_value="/usr/bin/kubectl"),
+        patch.object(customizer_jobs, "_run_kubectl", side_effect=fake_kubectl),
+    ):
+        customizer_jobs._snapshot_puller_logs("ws", "x")
+
+    selector = calls[0][calls[0].index("-l") + 1]
+    assert "nemo.nvidia.com/deployment-name=x-puller" in selector
+    assert (tmp_path / "k8s-logs-dep-ws-x-puller-abc-weight-puller.txt").read_text() == "hf output"
+    assert not any(call[0] == "run" for call in calls)
+
+
 def test_model_store_claim_name_is_none_without_a_model_store_mount() -> None:
     pod = {"spec": {"containers": [{"name": "server", "volumeMounts": []}], "volumes": []}}
     assert customizer_jobs._model_store_claim_name(pod) is None
