@@ -1,56 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CopyButton } from '@nemo/common/src/components/CopyButton';
 import { useRelativeTimeSince } from '@nemo/common/src/components/RelativeTime';
-import {
-  CodeSnippetActions,
-  CodeSnippetCode,
-  CodeSnippetRoot,
-  FormField,
-  RadioGroup,
-  Stack,
-  Text,
-  TextInput,
-} from '@nvidia/foundations-react-core';
-import type { DeploymentMode } from '@studio/api/agents/useDeploymentModes';
+import { FormField, RadioGroup, Stack, Text, TextInput } from '@nvidia/foundations-react-core';
 import type { ImageSource } from '@studio/api/agents/deploymentTarget';
+import type { DeploymentMode } from '@studio/api/agents/useDeploymentModes';
+import { LocalBuildSteps } from '@studio/components/DeploymentTargetFields/LocalBuildSteps';
 import type { FC, ReactNode } from 'react';
-
-const CommandSnippet: FC<{ command: string }> = ({ command }) => (
-  <CodeSnippetRoot>
-    <CodeSnippetActions>
-      <CopyButton text={command} color="neutral" kind="tertiary" size="tiny" />
-    </CodeSnippetActions>
-    <CodeSnippetCode value={command} language="bash" />
-  </CodeSnippetRoot>
-);
-
-const LocalBuildSteps: FC<{ workspace: string; agentName: string; mode: DeploymentMode }> = ({
-  workspace,
-  agentName,
-  mode,
-}) => {
-  const publishes = mode === 'k8s';
-  return (
-    <Stack gap="density-sm">
-      <Text className="text-secondary" kind="body/regular/sm">
-        This platform can&apos;t build images, because it doesn&apos;t register a subprocess job
-        profile. Build the image yourself from the agent&apos;s directory
-        {publishes ? ', replacing REGISTRY with your registry' : ''}:
-      </Text>
-      <CommandSnippet
-        command={`nemo agents package --agent agent.yaml${publishes ? ' --publish --registry REGISTRY' : ''}`}
-      />
-      <Text className="text-secondary" kind="body/regular/sm">
-        Then enter the tag it printed below, or deploy from the CLI:
-      </Text>
-      <CommandSnippet
-        command={`nemo agents deploy --agent ${agentName} --workspace ${workspace} --mode ${mode} --image IMAGE`}
-      />
-    </Stack>
-  );
-};
 
 const Option: FC<{ label: string; description: ReactNode }> = ({ label, description }) => (
   <Stack gap="0">
