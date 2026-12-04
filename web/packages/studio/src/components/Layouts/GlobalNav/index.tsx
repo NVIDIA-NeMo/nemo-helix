@@ -4,6 +4,7 @@
 import { ChevronDoubleLeft, ChevronDoubleRight } from '@nemo/icons/icons';
 import { AppBar, Button, Flex, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
 import { Breadcrumbs } from '@studio/components/Breadcrumbs';
+import { CommandPaletteTrigger } from '@studio/components/Layouts/GlobalNav/components/CommandPaletteTrigger';
 import { DocumentationLink } from '@studio/components/Layouts/GlobalNav/components/DocumentationLink';
 import { ThemeSwitch } from '@studio/components/Layouts/GlobalNav/components/ThemeSwitch';
 import { UserPopover } from '@studio/components/UserPopover';
@@ -88,6 +89,7 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
         }
         slotEnd={
           <Flex gap="density-md" align="center">
+            <CommandPaletteTrigger />
             <Suspense>
               <WelcomeTour />
             </Suspense>

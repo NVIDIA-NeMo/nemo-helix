@@ -4,9 +4,10 @@
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
+import { CommandPaletteProvider } from '@studio/components/CommandPalette/CommandPaletteProvider';
 import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
-import { ASSISTANT_STUDIO_ENABLED } from '@studio/constants/environment';
+import { ASSISTANT_STUDIO_ENABLED, COMMAND_PALETTE_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
 import { useAuthAutoLogin } from '@studio/providers/auth';
 import { useAuthTokenStatus } from '@studio/providers/auth/useAuthTokenStatus';
@@ -97,16 +98,27 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
     </>
   );
 
+  // Wrapped whenever the path names a workspace and only switched off while the workspace check
+  // is pending, so the page below is never remounted when that check settles.
+  const content =
+    COMMAND_PALETTE_ENABLED && workspace ? (
+      <CommandPaletteProvider workspace={workspace} disabled={hideSideNav}>
+        {layout}
+      </CommandPaletteProvider>
+    ) : (
+      layout
+    );
+
   return (
     <div
       className={`min-h-screen relative grid size-full text-primary grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr] ${gridAreas}`}
     >
       {ASSISTANT_STUDIO_ENABLED && workspace ? (
         <AssistantChatProvider key={workspace} workspace={workspace}>
-          {layout}
+          {content}
         </AssistantChatProvider>
       ) : (
-        layout
+        content
       )}
     </div>
   );
