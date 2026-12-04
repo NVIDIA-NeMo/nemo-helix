@@ -36,7 +36,7 @@ import { STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getEvaluationResultDetailsRoute } from '@studio/routes/utils';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
-import type { ComponentProps } from 'react';
+import { type ComponentProps, useEffect, useRef } from 'react';
 
 const STATUS_OPTIONS_WITH_ALL = [{ value: '', label: 'All' }, ...STATUS_FILTER_OPTIONS];
 
@@ -159,16 +159,29 @@ export const EvaluationResultsDataView = ({
   const experimentEvaluationNames = experimentId
     ? experimentEvaluations?.data.map((evaluation) => evaluation.name)
     : undefined;
+  // More evaluations than the cap means the names are only part of the experiment's membership, so
+  // filtering jobs by them would silently drop runs. Report the limit instead of a partial list.
+  const experimentTooLarge =
+    !!experimentId &&
+    (experimentEvaluations?.pagination?.total_results ?? 0) >
+      (experimentEvaluations?.data.length ?? 0);
+  const experimentLimitError = experimentTooLarge
+    ? new Error(
+        `This experiment has more than ${MAX_EXPERIMENT_EVALUATIONS} evaluations, which is too many to filter runs by.`
+      )
+    : undefined;
+  const experimentLookupError = experimentEvaluationsError ?? experimentLimitError;
   // Wait for the names before querying jobs, so an unfiltered list never flashes in; and with no
   // evaluations to match there are no jobs, which is an empty result rather than an `$in: []`.
   // A failed lookup stops the wait and surfaces as the list's error instead of loading forever.
   const awaitingExperimentNames =
-    !!experimentId && experimentEvaluationNames === undefined && !experimentEvaluationsError;
+    !!experimentId && experimentEvaluationNames === undefined && !experimentLookupError;
   const experimentHasNoRuns = experimentEvaluationNames?.length === 0;
 
   const {
     data: jobsData,
     isLoading,
+    isPlaceholderData,
     error: jobsError,
   } = useEvalsListEvaluateJobs(
     workspace,
@@ -180,7 +193,7 @@ export const EvaluationResultsDataView = ({
     },
     {
       query: {
-        enabled: !awaitingExperimentNames && !experimentHasNoRuns && !experimentEvaluationsError,
+        enabled: !awaitingExperimentNames && !experimentHasNoRuns && !experimentLookupError,
         placeholderData: keepPreviousData,
         staleTime: 0,
         refetchOnWindowFocus: true,
@@ -193,8 +206,18 @@ export const EvaluationResultsDataView = ({
     }
   );
 
-  const error = experimentEvaluationsError ?? jobsError;
-  const jobs = experimentHasNoRuns ? [] : (jobsData?.data ?? []);
+  // `keepPreviousData` holds the last page while a new query loads, which is right for paging and
+  // sorting but wrong when the Experiment changes: those rows belong to the previous filter. Track
+  // the Experiment the rows on screen were fetched for, and treat placeholder rows as loading
+  // while it differs. Polling the same filter never yields placeholder data, so rows persist.
+  const settledExperimentId = useRef(experimentId);
+  useEffect(() => {
+    if (!isPlaceholderData) settledExperimentId.current = experimentId;
+  }, [isPlaceholderData, experimentId]);
+  const showingStaleExperiment = isPlaceholderData && settledExperimentId.current !== experimentId;
+
+  const error = experimentLookupError ?? jobsError;
+  const jobs = experimentHasNoRuns || showingStaleExperiment ? [] : (jobsData?.data ?? []);
 
   const makeColumns: ComponentProps<typeof StudioDataView<EvaluateJob>>['makeColumns'] = ({
     accessor,
@@ -295,7 +318,9 @@ export const EvaluationResultsDataView = ({
           // skeletons every few seconds. `keepPreviousData` was already holding
           // the rows -- the table was simply being told they were not there.
           requestStatus:
-            awaitingExperimentNames || (isLoading && !jobsData) ? 'loading' : undefined,
+            awaitingExperimentNames || showingStaleExperiment || (isLoading && !jobsData)
+              ? 'loading'
+              : undefined,
         },
         DataViewTableContent: {
           renderEmptyState: () =>

@@ -27,7 +27,7 @@ import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getFilesetRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 interface DetailsPanelProps {
@@ -77,10 +77,21 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
   // That same evaluation names the Experiment(s) the run belongs to, so it is fetched whatever the
   // status; only the duration waits for a terminal one.
   const publishedEvaluation = evaluationJob?.spec.publication?.intake?.evaluation_id;
-  const { data: evaluation } = useGetEvaluation(workspace, publishedEvaluation ?? '', {
-    // No retry: a running job may not have created its evaluation yet, and the 404 is expected.
-    query: { enabled: !!workspace && !!publishedEvaluation, retry: false },
-  });
+  const { data: evaluation, refetch: refetchEvaluation } = useGetEvaluation(
+    workspace,
+    publishedEvaluation ?? '',
+    {
+      // No retry: a running job may not have created its evaluation yet, and the 404 is expected.
+      query: { enabled: !!workspace && !!publishedEvaluation, retry: false },
+    }
+  );
+  // The query's inputs do not change when the job finishes, so a 404 taken while it ran would stand.
+  // Look again once it is terminal; the evaluation exists by then.
+  useEffect(() => {
+    if (isTerminalStatus && workspace && publishedEvaluation) {
+      void refetchEvaluation({ cancelRefetch: false });
+    }
+  }, [isTerminalStatus, workspace, publishedEvaluation, refetchEvaluation]);
   const durationMs = isTerminalStatus ? evalDurationMs(evaluation?.metadata) : undefined;
   const experiments = evaluation?.experiments;
 

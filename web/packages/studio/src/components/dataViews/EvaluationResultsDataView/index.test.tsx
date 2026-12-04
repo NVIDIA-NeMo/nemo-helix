@@ -198,6 +198,26 @@ describe('EvaluationResultsDataView experiments', () => {
     });
   });
 
+  it('reports a limit instead of filtering runs by only part of a large experiment', async () => {
+    server.use(
+      http.get(JOBS_URL, ({ request }) => {
+        sentJobFilters.push(new URL(request.url).searchParams.get('filter'));
+        return HttpResponse.json(mockJobsPage);
+      }),
+      http.get(EVALUATIONS_URL, () =>
+        HttpResponse.json({
+          data: [{ name: 'eval-a' }],
+          pagination: { ...emptyPage.pagination, current_page_size: 1, total_results: 201 },
+        })
+      )
+    );
+
+    renderDataView({}, experimentFilterSearch);
+
+    expect(await screen.findByText(/too many to filter runs by/)).toBeInTheDocument();
+    expect(sentJobFilters).toHaveLength(0);
+  });
+
   it('shows no runs, without querying jobs, for an experiment with no evaluations', async () => {
     server.use(
       http.get(JOBS_URL, ({ request }) => {
