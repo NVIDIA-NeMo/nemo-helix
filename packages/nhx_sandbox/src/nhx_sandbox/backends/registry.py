@@ -11,8 +11,11 @@ function that takes the options and returns a ready backend.
 A backend's module is imported only when it's chosen, and only once per process. Each
 ``create_backend`` call returns a new instance, so a runner serving many trials should share one.
 
-Options end up in job specs other people can read, so they never hold secrets: backends read
-credentials from files. nemo-helix registers no backends itself. In particular, the local test
+Options come from job specs, which job authors write and other people can read. So options never
+hold secrets, and never decide where credentials go or what the backend trusts: a ``base_url``
+option would let a job author point the backend, and the operator's credentials, at their own
+server. Backends read their endpoint, credentials and other trust settings from operator config;
+options only shape the sandboxes. nemo-helix registers no backends itself. In particular, the local test
 backend runs commands directly on the host, so it is never selectable by name.
 """
 
@@ -38,6 +41,9 @@ class BackendFactory(Protocol):
 
     async def __call__(self, options: Mapping[str, Any]) -> SandboxBackend:
         """Validate ``options`` and return a ready backend.
+
+        ``options`` come from the job's author, so accept only settings that shape a sandbox. Read the
+        endpoint, credentials and other trust settings from operator config instead.
 
         Raises:
             ValueError: An option is missing, unknown or invalid.

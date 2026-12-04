@@ -15,12 +15,12 @@ One interface for every sandbox backend, so Harbor environments and Gym brokers 
 - `nhx_sandbox.core.errors`: the errors backends raise in place of their SDKs' own, and how a runner should treat each one: retry the call (`TransientBackendError`), retry the trial (`SandboxLost`, `ExecInterrupted`) or refuse the task (`UnsupportedOperation`).
 - `nhx_sandbox.core.archive`: the gzipped tar format directories move in, with safe extraction.
 - `nhx_sandbox.conformance`: `run_suite` checks a live backend against the interface's promises, including that egress is denied by default. It runs against the local backend in CI.
-- `nhx_sandbox.backends.registry`: `create_backend(name, options)` creates a backend registered by an installed package (see [Registering a backend](#registering-a-backend)). Options must not contain secrets; backends read credentials from files. nemo-helix itself registers no backends.
+- `nhx_sandbox.backends.registry`: `create_backend(name, options)` creates a backend registered by an installed package (see [Registering a backend](#registering-a-backend)). Options come from job authors, so they must not contain secrets or anything that decides where credentials go or what the backend trusts, such as its endpoint; backends read those from operator config. nemo-helix itself registers no backends.
 - `nhx_sandbox.backends.local:LocalProcessBackend`: sandboxes as local temporary directories. It isolates nothing and is for tests only, so it isn't registered; `create_local_backend` is an example factory that tests register themselves.
 
 ### Registering a backend
 
-A backend package provides an async factory that validates its options and returns the backend. The local backend's factory is the example:
+A backend package provides an async factory that validates its options and returns the backend. Options only shape the sandboxes; the backend reads its endpoint and credentials from operator config, never from options. The local backend's factory is the example:
 
 ```python
 # nhx_sandbox/backends/local.py
