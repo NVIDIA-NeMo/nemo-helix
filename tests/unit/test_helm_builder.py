@@ -118,6 +118,27 @@ def test_no_cap_leaves_the_build_profiles_at_the_jobs_default() -> None:
     assert {profiles[name].config.max_active_jobs for name in BUILD_PROFILES} == {default}
 
 
+def test_step_config_reaches_every_build_profile() -> None:
+    """The build-* profiles don't inherit executor_defaults, so builder.stepConfig gives them env and volumes."""
+    volume = {"name": "ca", "secret": {"secret_name": "gateway-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]}}
+    mount = {"name": "ca", "mount_path": "/etc/ca", "read_only": True}
+    step_config = {
+        "env": {"SSL_CERT_FILE": "/etc/ca/ca.crt"},
+        "additionalVolumes": [volume],
+        "additionalVolumeMounts": [mount],
+    }
+    profiles = _profiles(
+        _platform_config(_helm_template(values={"builder": {"enabled": True, "stepConfig": step_config}}))
+    )
+
+    for name in BUILD_PROFILES:
+        config = profiles[name].config
+        assert config.env == {"SSL_CERT_FILE": "/etc/ca/ca.crt"}
+        assert config.storage.pvc_name == "nhx-build-work"
+        assert [v.model_dump(exclude_none=True) for v in config.storage.additional_volumes] == [volume]
+        assert [m.model_dump(exclude_none=True) for m in config.storage.additional_volume_mounts] == [mount]
+
+
 def test_a_users_profiles_keep_the_builders() -> None:
     values = {
         "builder": {"enabled": True},
