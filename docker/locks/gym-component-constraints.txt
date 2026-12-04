@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Gym resolves component venvs separately from the image lock. FastAPI 0.165.1
+# calls get_logger(name, version, provider); OpenTelemetry 1.46 made the latter
+# arguments keyword-only, so even a healthy component returns 500 on requests.
+# Revisit once the component FastAPI supports the new calling convention.
+opentelemetry-api<1.46

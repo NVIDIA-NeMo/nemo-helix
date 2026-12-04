@@ -68,7 +68,9 @@ PY
 # Build the per-server venvs now rather than on first run. Gym creates one venv per agent, model and
 # resources server the config selects, which is ~3 GB and several minutes -- paid once here instead
 # of on every container start.
-ENV PATH="/opt/gym-host-venv/bin:$PATH" \
+COPY docker/locks/gym-component-constraints.txt /opt/gym-component-constraints.txt
+ENV UV_CONSTRAINT=/opt/gym-component-constraints.txt \
+    PATH="/opt/gym-host-venv/bin:$PATH" \
     NEMO_GYM_VENV_DIR=/opt/gym_venvs \
     UV_OVERRIDE=/opt/gym-host-overrides.txt \
     UV_CACHE_DIR=/home/ubuntu/.cache/uv
@@ -129,7 +131,9 @@ COPY --from=builder /opt/gym-host-overrides.txt /opt/gym-host-overrides.txt
 # Copy Gym's prebuilt per-component environments to avoid runtime installation.
 COPY --from=builder /opt/gym_venvs /opt/gym_venvs
 
-ENV PATH="/opt/gym-host-venv/bin:$PATH" \
+COPY --from=builder /opt/gym-component-constraints.txt /opt/gym-component-constraints.txt
+ENV UV_CONSTRAINT=/opt/gym-component-constraints.txt \
+    PATH="/opt/gym-host-venv/bin:$PATH" \
     VIRTUAL_ENV=/opt/gym-host-venv \
     PYTHONUNBUFFERED=1 \
     NEMO_GYM_VENV_DIR=/opt/gym_venvs \
