@@ -324,6 +324,23 @@ def test_publication_is_part_of_the_request_identity(run_body):
     assert len({plain, *digests.values()}) == 3
 
 
+def test_a_built_in_agents_mcp_servers_are_part_of_the_request_identity(run_body):
+    """The same idempotency_key with other MCP servers is another request (409), not a replay."""
+
+    def digest(**source: object) -> str:
+        target = {"kind": "harbor", "source": {"name": "codex", **source}}
+        return request_digest(
+            TasksetRunInput.model_validate(run_body | {"spec": run_body["spec"] | {"target": target}})
+        )
+
+    digests = {
+        digest(),
+        digest(mcp_servers=[{"name": "docs", "url": "https://mcp.example.com/sse"}]),
+        digest(mcp_servers=[{"name": "docs", "url": "https://other.example.com/sse"}]),
+    }
+    assert len(digests) == 3
+
+
 @pytest.mark.parametrize(
     "retention_settings",
     [

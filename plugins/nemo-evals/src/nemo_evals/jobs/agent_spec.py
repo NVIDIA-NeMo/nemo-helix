@@ -28,6 +28,7 @@ from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefin
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.filesets import FilesetRef, is_fileset_glob_pattern
 from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, validate_gateway_env
+from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities
 from nemo_evals.jobs.publication_spec import PublicationSpec
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_helix_plugin.agents.types import EnvironmentSpecInline
@@ -35,6 +36,7 @@ from nemo_helix_plugin.models.refs import split_adapter_ref
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
+from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
 from nhx_evals_sdk.agent_eval.runtimes.provenance import require_no_plaintext_credentials
 from nhx_evals_sdk.agent_eval.tasks import SemanticView
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
@@ -270,6 +272,30 @@ HarborAgentModel: TypeAlias = Annotated[
 ]
 
 
+#: What Harbor's ``openhands`` agent can't write into its TOML config: it quotes each value without escaping it.
+_TOML_UNSAFE = re.compile(r'["\\\x00-\x1f\x7f]')
+
+
+def _require_mcp_servers_the_agent_can_take(agent: str, servers: Sequence[HarborMcpServer]) -> None:
+    """Refuse the MCP servers a Harbor 0.24 agent says it supports and then fails on in every trial.
+
+    Raises:
+        ValueError: ``vibe`` is given an ``sse`` server, or ``openhands`` a value its config can't hold.
+    """
+    for server in servers:
+        if agent == "vibe" and server.transport == "sse":
+            raise ValueError(
+                f"Harbor agent 'vibe' can't use MCP server {server.name!r} over `sse`, the default transport; "
+                "set `transport` to `streamable-http` or `stdio`"
+            )
+        values = [server.name, server.url or "", server.command or "", *server.args]
+        if agent == "openhands" and any(_TOML_UNSAFE.search(value) for value in values):
+            raise ValueError(
+                f"Harbor agent 'openhands' can't take MCP server {server.name!r}: its `name`, `url`, `command` "
+                "and `args` can't hold a double quote, a backslash or a control character"
+            )
+
+
 class HarborBuiltinAgentSource(BaseModel):
     """One of Harbor's built-in agents, selected by name."""
 
@@ -281,6 +307,35 @@ class HarborBuiltinAgentSource(BaseModel):
         description='Optional model for the agent: `{"name": ...}` passes a model slug as-is, `{"ref": ...}` '
         "calls a model the Inference Gateway serves.",
     )
+    mcp_servers: list[HarborMcpServer] = Field(
+        default_factory=list,
+        # Left out when empty, so a run without MCP servers serializes as it did before the field existed:
+        # a task Job rebuilt from an older plan still validates on that plan's dispatcher image.
+        exclude_if=lambda servers: not servers,
+        description="MCP servers the agent gets in every trial of this run, on top of the ones a task declares; a "
+        "server named like a task's replaces it. Harbor gives these servers no environment variables or headers, so "
+        "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
+        "network access must itself allow a server's host. The agent must support MCP servers.",
+    )
+
+    @model_validator(mode="after")
+    def _agent_takes_its_mcp_servers(self) -> Self:
+        require_unique_mcp_server_names(self.mcp_servers)
+        # Reading an agent's capabilities imports its module, so only a source that needs them pays for it.
+        if not self.mcp_servers:
+            return self
+        try:
+            capabilities = harbor_agent_capabilities(self.name)
+        except ImportError as error:
+            # Raised as it is, this would be a server error rather than a refused run.
+            raise ValueError(
+                f"Harbor agent {self.name!r} can't be loaded to check that it supports MCP servers: {error}"
+            ) from error
+        # An unknown name is not a built-in agent: the run refuses the name itself.
+        if capabilities is not None and not capabilities.mcp_servers:
+            raise ValueError(f"Harbor agent {self.name!r} doesn't support MCP servers; remove `mcp_servers`")
+        _require_mcp_servers_the_agent_can_take(self.name, self.mcp_servers)
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -341,7 +396,8 @@ class HarborRunnerTarget(_EvalTarget):
     source: HarborAgentSource = Field(
         default_factory=lambda: HarborBuiltinAgentSource(name="oracle"),
         description="The agent Harbor runs in each task container: a built-in agent by `name` (with an optional "
-        "`model`, by name or as a gateway model ref), your own by `import_path`, or a registered platform `agent` "
+        "`model`, by name or as a gateway model ref, and optional `mcp_servers` for this run), your own "
+        "by `import_path`, or a registered platform `agent` "
         "(with an optional `environment`). A registered agent is resolved at submit into the SDK's installed Fabric "
         "agent with the agent's translated config in `agent_kwargs.fabric_config`, so it runs as registered — "
         "identity, skills, MCP servers, and telemetry included — and stays, qualified, as the run's provenance.",
@@ -478,6 +534,11 @@ class HarborRunnerTarget(_EvalTarget):
     def agent_name(self) -> str | None:
         """The built-in Harbor agent the source names, if it names one."""
         return self.source.name if isinstance(self.source, HarborBuiltinAgentSource) else None
+
+    @property
+    def mcp_servers(self) -> list[HarborMcpServer]:
+        """The MCP servers the run gives a built-in agent."""
+        return self.source.mcp_servers if isinstance(self.source, HarborBuiltinAgentSource) else []
 
     @property
     def agent_import_path(self) -> str | None:

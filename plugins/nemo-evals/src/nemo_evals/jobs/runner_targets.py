@@ -116,10 +116,15 @@ def _harbor_target(runner: HarborAgentTaskRunner) -> HarborRunnerTarget:
             raise UnsubmittableRunnerError(f"Harbor {field} must retain its default for job submission.")
     source: HarborBuiltinAgentSource | HarborImportedAgentSource
     if config.agent_import_path is not None:
+        if config.mcp_servers:
+            raise UnsubmittableRunnerError("Harbor mcp_servers travel with a built-in agent only, not an import path.")
         source = HarborImportedAgentSource(import_path=config.agent_import_path, model_name=config.agent_model_name)
     elif config.agent_name is not None:
         model = HarborModelName(name=config.agent_model_name) if config.agent_model_name is not None else None
-        source = HarborBuiltinAgentSource(name=config.agent_name, model=model)
+        try:
+            source = HarborBuiltinAgentSource(name=config.agent_name, model=model, mcp_servers=config.mcp_servers)
+        except ValidationError as error:
+            raise UnsubmittableRunnerError(f"Harbor agent cannot be submitted: {error}") from error
     else:
         raise UnsubmittableRunnerError("Harbor config selects no agent: set agent_name or agent_import_path.")
     carried_fields = (

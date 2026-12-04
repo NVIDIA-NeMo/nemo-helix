@@ -71,6 +71,7 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.env import (
     validate_harbor_env,
     warn_unscrubbed_secret_keys,
 )
+from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
 from nhx_evals_sdk.agent_eval.runtimes.harbor.scoring import harbor_scoring_metrics
 from nhx_evals_sdk.agent_eval.runtimes.harbor.setup_slots import SetupSlots, default_slot_dir, max_concurrent_setups
 from nhx_evals_sdk.agent_eval.runtimes.harbor.tasks import (
@@ -122,6 +123,10 @@ CACHE_STAMP_VERSION = 3
 _CACHE_IRRELEVANT_OPTIONS = frozenset(
     {"jobs_dir", "job_name", "force_rerun", "quiet", "n_concurrent_trials", "agent_dir", "reward_key"}
 )
+# Fingerprinted under its own stamp key, which a stamp written before it existed lacks: such a stamp
+# still matches a run that sets none.
+_CACHE_OWN_KEY_OPTIONS = frozenset({"mcp_servers"})
+_CACHE_UNSET = "<none>"
 # Where Harbor persists the JobConfig it will compare a resume against.
 _HARBOR_JOB_CONFIG_FILENAME = "config.json"
 # Fields Harbor's own JobConfig equality ignores, so they can never be why it refused
@@ -220,6 +225,14 @@ class HarborRuntimeConfig(BaseModel):
             "TOKENS, PASSWORD, CREDENTIAL or AUTH) are rejected; use ``env_secrets`` for credentials."
         ),
     )
+    mcp_servers: list[HarborMcpServer] = Field(
+        default_factory=list,
+        description=(
+            "MCP servers the agent gets in every trial, on top of the ones its task declares; a server named "
+            "like a task's replaces it. Harbor gives them no environment variables or headers, so they carry no "
+            "secrets. The agent must support MCP servers; some don't, for example ``oracle`` and ``nop``."
+        ),
+    )
     n_attempts: int = Field(default=1, ge=1, description="Number of attempts Harbor runs per task.")
     n_concurrent_trials: int = Field(default=4, ge=1, description="Maximum concurrent Harbor trials.")
     quiet: bool = Field(default=True, description="Suppress Harbor's trial progress displays.")
@@ -250,6 +263,11 @@ class HarborRuntimeConfig(BaseModel):
     @model_validator(mode="after")
     def _env_vars_are_harbor_safe(self) -> HarborRuntimeConfig:
         validate_harbor_env(self.env_vars, self.env_secrets)
+        return self
+
+    @model_validator(mode="after")
+    def _mcp_server_names_are_unique(self) -> HarborRuntimeConfig:
+        require_unique_mcp_server_names(self.mcp_servers)
         return self
 
     @model_validator(mode="after")
@@ -376,6 +394,9 @@ class HarborAgentTaskRunner:
                 if config is not None
                 else None,
                 "env_vars": redact_credentials(config.env_vars) if config is not None else None,
+                "mcp_servers": [server.model_dump(mode="json", exclude_none=True) for server in config.mcp_servers]
+                if config is not None
+                else None,
                 "effective_agent": _effective_harbor_agent(config),
                 "n_attempts": config.n_attempts if config is not None else None,
                 # Native mode resolves the concrete job directory inside run_tasks (the name defaults
@@ -878,10 +899,12 @@ def _cache_stamp(
     :func:`build_trials_from_job_dir` reads back and must not cost a Docker re-run.
     ``env_secrets`` participates by ref and ``env_vars`` by value: secret values are not
     fingerprinted, so rotating a credential keeps the cache valid.
+
+    ``mcp_servers`` has its own key: the servers as given.
     """
     # Missing execution storage is invalid configuration, not a best-effort filesystem failure.
     jobs_dir = _require_jobs_dir(config)
-    options = config.model_dump(exclude=set(_CACHE_IRRELEVANT_OPTIONS), mode="json")
+    options = config.model_dump(exclude={*_CACHE_IRRELEVANT_OPTIONS, *_CACHE_OWN_KEY_OPTIONS}, mode="json")
     # `_safe_resolve` throughout, matching `_task_dirs_for`: fingerprinting is
     # best-effort, so a symlink loop or a vanished link under any of these must
     # degrade to an unresolved path rather than raise out of `run_tasks` and fail a
@@ -898,10 +921,15 @@ def _cache_stamp(
             "<unresolved>" if task_dir is None else _digest_directory(_safe_resolve(task_dir), exclude=excluded_roots)
         )
 
+    mcp_servers = json.dumps([server.model_dump(mode="json") for server in config.mcp_servers], sort_keys=True)
+
     return {
         "version": CACHE_STAMP_VERSION,
         "options": hashlib.sha256(json.dumps(options, sort_keys=True, default=str).encode("utf-8")).hexdigest(),
         "agent": agent_digest,
+        "mcp_servers": (
+            hashlib.sha256(mcp_servers.encode("utf-8")).hexdigest() if config.mcp_servers else _CACHE_UNSET
+        ),
         "tasks": task_digests,
     }
 
@@ -931,6 +959,8 @@ def _cache_is_stale(job_dir: Path, stamp: Mapping[str, Any]) -> bool:
         reason = "a result-affecting option changed"
     elif stored.get("agent") != stamp["agent"]:
         reason = "the agent directory changed"
+    elif stored.get("mcp_servers", _CACHE_UNSET) != stamp["mcp_servers"]:
+        reason = "the agent's MCP servers changed"
     else:
         stored_tasks = stored.get("tasks")
         stored_tasks = stored_tasks if isinstance(stored_tasks, Mapping) else {}
@@ -1261,6 +1291,7 @@ def _build_native_job(
             # Secret templates merged last, so a secret always wins over a same-named literal. Literal
             # env_vars reach only the agent: nothing here is written to os.environ.
             "env": {**config.env_vars, **env_templates},
+            "mcp_servers": [server.model_dump() for server in config.mcp_servers],
         }
         if config.agent_import_path is None:
             await _create_and_run(AgentConfig(name=config.agent_name or "oracle", **agent_options))
