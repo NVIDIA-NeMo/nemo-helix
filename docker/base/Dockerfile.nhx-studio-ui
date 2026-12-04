@@ -36,6 +36,7 @@ COPY web/packages/studio/package.json packages/studio/package.json
 COPY web/packages/sdk/generateAll.ts packages/sdk/generateAll.ts
 COPY web/packages/sdk/orval.config.ts packages/sdk/orval.config.ts
 COPY web/packages/sdk/orval packages/sdk/orval
+COPY web/packages/sdk/src/utils/streamFetch.ts packages/sdk/src/utils/streamFetch.ts
 COPY openapi /app/openapi
 COPY plugins/nemo-anonymizer/openapi /app/plugins/nemo-anonymizer/openapi
 COPY plugins/nemo-data-designer/openapi /app/plugins/nemo-data-designer/openapi

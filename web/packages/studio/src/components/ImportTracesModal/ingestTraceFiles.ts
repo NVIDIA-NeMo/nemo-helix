@@ -124,6 +124,41 @@ const spanAgentName = (span: DirectSpanInput): string | undefined => {
   return undefined;
 };
 
+const rawSpansOf = (document: unknown) => {
+  const wrapper = isPlainObject(document) && Array.isArray(document.spans) ? document : undefined;
+  if (wrapper) {
+    return { wrapper, rawSpans: wrapper.spans as unknown[] };
+  }
+  if (Array.isArray(document)) {
+    return { wrapper, rawSpans: document };
+  }
+  return { wrapper, rawSpans: isPlainObject(document) ? [document] : [] };
+};
+
+export const namedAgentsOf = ({ label, detection }: SelectedTraceFile): string[] => {
+  const document = 'document' in detection ? detection.document : undefined;
+  const names = new Set<string>();
+  if (detection.format === 'atif') {
+    for (const { trajectory } of parseAtifValue(label, document).traces) {
+      const name = trajectory.agent?.name;
+      if (name?.trim()) {
+        names.add(name);
+      }
+    }
+  }
+  if (detection.format === 'spans') {
+    for (const entry of rawSpansOf(document).rawSpans) {
+      const name = isPlainObject(entry)
+        ? spanAgentName(entry as unknown as DirectSpanInput)
+        : undefined;
+      if (name?.trim()) {
+        names.add(name);
+      }
+    }
+  }
+  return [...names];
+};
+
 const ingestAtifFile = async (
   { label, detection }: SelectedTraceFile,
   { workspace, agent }: IngestOptions
@@ -169,15 +204,9 @@ const ingestSpansFile = async (
   { label, detection }: SelectedTraceFile,
   { workspace, agent, source }: IngestOptions
 ): Promise<IngestOutcome> => {
-  const document = 'document' in detection ? detection.document : undefined;
-  const wrapper = isPlainObject(document) && Array.isArray(document.spans) ? document : undefined;
-  const rawSpans: unknown[] = wrapper
-    ? (wrapper.spans as unknown[])
-    : Array.isArray(document)
-      ? document
-      : isPlainObject(document)
-        ? [document]
-        : [];
+  const { wrapper, rawSpans } = rawSpansOf(
+    'document' in detection ? detection.document : undefined
+  );
   const batchSource =
     (typeof wrapper?.source === 'string' && wrapper.source) || source || DEFAULT_SPANS_SOURCE;
 

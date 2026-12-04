@@ -60,22 +60,21 @@ export const useAnonymizerPreview = ({
   const [hasRun, setHasRun] = useState(false);
   const [wasStopped, setWasStopped] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-  const runIdRef = useRef(0);
-
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const stopPreview = useCallback(() => {
-    if (!abortRef.current) return;
+    if (!isPreviewing) {
+      return;
+    }
     setWasStopped(true);
-    abortRef.current.abort();
-  }, []);
+    abortRef.current?.abort();
+  }, [isPreviewing]);
 
   const runPreview = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    const runId = ++runIdRef.current;
-    const isCurrent = (): boolean => runIdRef.current === runId;
+    const isCurrent = () => abortRef.current === controller;
 
     const onFrame = (frame: PreviewFrame) => {
       if (!isCurrent()) return;
@@ -113,7 +112,6 @@ export const useAnonymizerPreview = ({
       const request = await getRequest();
       if (!isCurrent()) return;
       if (!request) {
-        abortRef.current = null;
         return;
       }
 
@@ -131,8 +129,7 @@ export const useAnonymizerPreview = ({
       if (isAbortError(err) || !isCurrent()) return;
       setError((err instanceof Error && err.message) || 'The preview run failed.');
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
+      if (isCurrent()) {
         setIsPreviewing(false);
         setIsDownloadingModel(false);
       }

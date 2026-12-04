@@ -1192,16 +1192,13 @@ def _register_platform_commands(app: typer.Typer) -> None:
         """Register an agent on the platform."""
         workspace = resolve_cli_workspace(typer_ctx, workspace)
         base_url = _resolve_base_url()
-        config_dict, config_format, registration = _validate_agent_config_for_register(agent_config, name=name)
+        registration, artifacts = _validate_agent_config_for_register(agent_config, name=name)
         labels = _parse_labels(label)
         resp = _register_agent_from_validated_config(
-            name=name,
             description=description,
             labels=labels,
-            config_dict=config_dict,
-            config_format=config_format,
             registration=registration,
-            agent_config=agent_config,
+            artifacts=artifacts,
             workspace=workspace,
             client=_agents_client(base_url, workspace),
         )
@@ -1498,7 +1495,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
 
         # 1. Fail-fast: validate the new config client-side, before any teardown.
         #    A bad config aborts here with zero side effects.
-        config_dict, config_format, registration = _validate_agent_config_for_register(agent_config, name=agent)
+        registration, artifacts = _validate_agent_config_for_register(agent_config, name=agent)
 
         reference = registration.reference
         if reference is not None and reference.fileset is not None:
@@ -1722,13 +1719,10 @@ def _register_platform_commands(app: typer.Typer) -> None:
                 # 6. Recreate the agent from the new config.
                 stage = "recreate"
                 _register_agent_from_validated_config(
-                    name=agent,
                     description=description,
                     labels=labels,
-                    config_dict=config_dict,
-                    config_format=config_format,
                     registration=registration,
-                    agent_config=agent_config,
+                    artifacts=artifacts,
                     workspace=workspace,
                     client=client,
                     lock_params=lock_params,
@@ -3496,8 +3490,7 @@ def _client_error_request(exc: NemoHTTPError) -> httpx.Request:
 def _collect_text_agent_artifacts(
     agent_root: Path,
     *,
-    excluded_paths: set[Path] | None = None,
-    warn_on_binary: bool = False,
+    ignored: Callable[[Path], bool] | None = None,
 ) -> list[tuple[Path, bytes]]:
     """Return the UTF-8 files that can be delivered as Fabric config files.
 
@@ -3509,7 +3502,7 @@ def _collect_text_agent_artifacts(
     Symlinks are rejected rather than skipped: the upload enumerates them and
     would otherwise ship target content from outside *agent_root*.
     """
-    excluded_paths = excluded_paths or set()
+    excluded_paths = {Path(ETHOS_FILENAME), Path(AGENT_SPEC_FILENAME)}
     total_bytes = 0
     file_count = 0
     artifacts: list[tuple[Path, bytes]] = []
@@ -3522,18 +3515,17 @@ def _collect_text_agent_artifacts(
                 "symlinks, which would stage content from outside the agent directory. "
                 "Replace it with a regular file or move the target inside the agent directory"
             )
-        if not path.is_file() or relative_path in excluded_paths:
+        if not path.is_file() or relative_path in excluded_paths or (ignored and ignored(relative_path)):
             continue
         try:
             content = path.read_bytes()
             content.decode("utf-8")
         except UnicodeDecodeError:
-            if warn_on_binary:
-                typer.echo(
-                    f"Warning: skipping non-UTF-8 agent artifact {relative_path.as_posix()!r}; "
-                    "Fabric fileset staging supports text files only.",
-                    err=True,
-                )
+            typer.echo(
+                f"Warning: skipping non-UTF-8 agent artifact {relative_path.as_posix()!r}; "
+                "Fabric fileset staging supports text files only.",
+                err=True,
+            )
             continue
         file_count += 1
         total_bytes += len(content)
@@ -3591,18 +3583,12 @@ _USE_IMAGE_ENTRYPOINT_MODE_ERROR = (
 
 def _validate_agent_config_for_register(
     agent_config: Path | None, *, name: str
-) -> tuple[dict[str, Any], str, AgentRegistration]:
-    """Load and validate an agent config **client-side**, with zero network calls.
-
-    Returns the resolved ``(config_dict, config_format, registration)`` ready to POST, or raises
-    ``typer.Exit`` on any problem. This is the exact validation the ``register``
-    command runs before it touches the API; ``redeploy`` reuses it as a
-    fail-fast gate so a bad config aborts before any destructive teardown.
-    """
+) -> tuple[RegisterAgentRequest, list[tuple[Path, bytes]] | None]:
+    """Prepare the request and local Fabric files before registration or redeploy teardown."""
     from nemo_agents_plugin.utils import contains_default_model_placeholder, inject_default_model
 
     if agent_config is None:
-        return {}, NEMO_AGENTS_SPEC_CONFIG_FORMAT, AgentRegistration()
+        return RegisterAgentRequest(name=name), None
 
     config_dict = _load_yaml(agent_config)
     if not isinstance(config_dict, dict):
@@ -3614,7 +3600,11 @@ def _validate_agent_config_for_register(
     except ValidationError as error:
         typer.echo(f"Error: invalid registration in agent config {agent_config}: {error}", err=True)
         raise typer.Exit(code=1) from error
-    payload: dict[str, Any] = {"name": name, "config": config_dict, **_registration_fields(registration)}
+    payload: dict[str, Any] = {
+        "name": name,
+        "config": config_dict,
+        **registration.model_dump(mode="json", exclude_none=True),
+    }
     if config_dict.keys() <= {"name", "description", "config_format"}:
         payload["config"] = {}
         if "config_format" in config_dict:
@@ -3628,8 +3618,10 @@ def _validate_agent_config_for_register(
     if config_format not in {NEMO_AGENTS_SPEC_CONFIG_FORMAT, NAT_WORKFLOW_CONFIG_FORMAT}:
         typer.echo(f"Error: unsupported config_format {config_format!r}", err=True)
         raise typer.Exit(code=1)
+    # Send the resolved format explicitly whenever the caller supplied a config file.
+    request = request.model_copy(update={"config_format": config_format})
     if not config_dict:
-        return config_dict, config_format, registration
+        return request, None
     # Resolve ${NEMO_DEFAULT_MODEL} client-side — the agents service has
     # no user context at deploy time.
     config_dict = inject_default_model(config_dict)
@@ -3641,16 +3633,13 @@ def _validate_agent_config_for_register(
             err=True,
         )
         raise typer.Exit(code=1)
+    artifacts = None
     if config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT:
-        config_dict = _validate_platform_agent_config_for_cli(config_dict, base_dir=agent_config.parent)
+        config_dict, artifacts = _prepare_fabric_upload(config_dict, base_dir=agent_config.parent)
         for line in _spec_package_warning(name, agent_config):
             typer.echo(line, err=True)
-    return config_dict, config_format, registration
-
-
-def _registration_fields(registration: AgentRegistration) -> dict[str, Any]:
-    """Return the request fields agent.yaml set, leaving the rest to the API's defaults."""
-    return registration.model_dump(mode="json", exclude_none=True)
+    request.config = config_dict
+    return request, artifacts
 
 
 def _parse_labels(values: list[str]) -> dict[str, str]:
@@ -3671,13 +3660,10 @@ def _parse_labels(values: list[str]) -> dict[str, str]:
 
 def _register_agent_from_validated_config(
     *,
-    name: str,
     description: str,
     labels: dict[str, str],
-    config_dict: dict[str, Any],
-    config_format: str,
-    registration: AgentRegistration,
-    agent_config: Path | None,
+    registration: RegisterAgentRequest,
+    artifacts: list[tuple[Path, bytes]] | None,
     workspace: str,
     client: AgentsClient,
     lock_params: RedeployLockQueryParams | None = None,
@@ -3688,29 +3674,20 @@ def _register_agent_from_validated_config(
     ``register`` command: on a fileset-upload failure it rolls the entity back so a
     half-created agent is not left behind. Shared by ``register`` and ``redeploy``.
     """
-    payload: dict[str, Any] = {"name": name}
+    name = registration.name
     if description:
-        payload["description"] = description
-    payload.update(_registration_fields(registration))
+        registration.description = description
     if labels:
-        payload["labels"] = labels
-    if agent_config is not None:
-        payload.update(config=config_dict, config_format=config_format)
+        registration.labels = labels
     resp = _run_sdk(
         "POST agent API",
         lambda: _json_from_response(
-            client.register_agent(
-                workspace=workspace, body=RegisterAgentRequest.model_validate(payload), query_params=lock_params
-            )
+            client.register_agent(workspace=workspace, body=registration, query_params=lock_params)
         ),
     )
-    if agent_config is not None and config_dict and config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT:
+    if artifacts is not None:
         try:
-            _upload_ethos_fileset(
-                agent_name=name,
-                workspace=workspace,
-                agent_root=agent_config.parent,
-            )
+            _upload_ethos_fileset(agent_name=name, workspace=workspace, artifacts=artifacts)
         except RedeployLockLost:
             raise
         except Exception as exc:
@@ -3764,26 +3741,11 @@ def _upload_ethos_fileset(
     *,
     agent_name: str,
     workspace: str,
-    agent_root: Path,
+    artifacts: list[tuple[Path, bytes]],
 ) -> None:
-    """Replace the executable snapshot in the conventional Ethos fileset.
-
-    *agent_root* is ``agent.yaml``'s parent directory (Fabric ``base_dir``).
-    UTF-8 sibling artifacts such as skills and prompts are uploaded; binary
-    neighbors are skipped because deployment ``ConfigFile`` values are text.
-    Existing runtime artifacts are removed first so recreating an agent cannot
-    reuse a stale bundle. Durable ``ETHOS.md`` is preserved, while
-    ``AGENT-SPEC.md`` is omitted so a spec package does not leave its legacy
-    contract in the Ethos fileset.
-    """
+    """Replace the executable snapshot in the conventional fileset, preserving durable Ethos."""
     from nemo_agents_plugin.jobs.fileset_io import upload_to_fileset
 
-    excluded_paths = {Path(ETHOS_FILENAME), Path(AGENT_SPEC_FILENAME)}
-    artifacts = _collect_text_agent_artifacts(
-        agent_root,
-        excluded_paths=excluded_paths,
-        warn_on_binary=True,
-    )
     fileset = ethos_fileset_name(agent_name)
     sdk = shared_cli_client(NemoClient)
     with tempfile.TemporaryDirectory(prefix=f".{agent_name}-ethos-upload-") as directory:
@@ -3872,8 +3834,11 @@ def _load_yaml(path: Path) -> Any:
         raise typer.Exit(code=1) from error
 
 
-def _validate_platform_agent_config_for_cli(config: dict[str, Any], *, base_dir: Path) -> dict[str, Any]:
+def _prepare_fabric_upload(
+    config: dict[str, Any], *, base_dir: Path
+) -> tuple[dict[str, Any], list[tuple[Path, bytes]]]:
     from nemo_agents_plugin.fabric.validation import FabricValidationError, validate_platform_agent_config
+    from nemo_agents_plugin.helixignore import load_helixignore
 
     try:
         validation_result = asyncio.run(validate_platform_agent_config(config, base_dir=base_dir))
@@ -3881,4 +3846,10 @@ def _validate_platform_agent_config_for_cli(config: dict[str, Any], *, base_dir:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=1) from error
 
-    return validation_result.agent_config.model_dump(exclude_none=True)
+    try:
+        ignored = load_helixignore(base_dir, validation_result.fabric_config)
+        artifacts = _collect_text_agent_artifacts(base_dir, ignored=ignored)
+    except (OSError, ValueError) as error:
+        typer.echo(f"Error preparing agent files: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    return validation_result.agent_config.model_dump(exclude_none=True), artifacts
