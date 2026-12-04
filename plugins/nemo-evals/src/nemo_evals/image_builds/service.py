@@ -31,6 +31,7 @@ from nemo_evals.task_identity import UnsupportedTaskKindError
 from nemo_helix_plugin.client.errors import (
     ConflictError,
     InternalServerError,
+    NemoClientError,
     NemoTransportError,
     NotFoundError,
     PermissionDeniedError,
@@ -115,6 +116,10 @@ class BuildJobs(Protocol):
     async def get(self, name: str) -> BuildJob | None: ...
 
 
+class ImageBuildJobs(BuildJobs, Protocol):
+    async def cancel(self, job_id: str) -> None: ...
+
+
 class JobsServiceBuildJobs:
     """:class:`BuildJobs` over the Jobs service, acting as the request's caller."""
 
@@ -132,6 +137,12 @@ class JobsServiceBuildJobs:
             return None
         return BuildJob(id=job.id, status=job.status.value, custom_fields=job.custom_fields)
 
+    async def cancel(self, job_id: str) -> None:
+        try:
+            await self._jobs.cancel_job(workspace=self._workspace, name=job_id)
+        except NotFoundError:
+            pass
+
 
 class ImageBuildService:
     """Image builds of task revisions, stored under the task and keyed by revision digest.
@@ -139,7 +150,7 @@ class ImageBuildService:
     Revisions with the same contents share builds: their images are the same.
     """
 
-    def __init__(self, entity_client: EntityClient, jobs: BuildJobs, authorize_builds: AuthorizeBuilds) -> None:
+    def __init__(self, entity_client: EntityClient, jobs: ImageBuildJobs, authorize_builds: AuthorizeBuilds) -> None:
         self.entity_client = entity_client
         self.jobs = jobs
         self.authorize_builds = authorize_builds
@@ -351,29 +362,38 @@ class ImageBuildService:
             if current.job_id:
                 return await self._ensure_job(current)
             raise ImageBuildJobConflictError(f"Job {build.job} exists without a trusted build binding") from None
-        for attempt in range(3):
-            build.job_id = job_id
+        try:
+            for attempt in range(3):
+                build.job_id = job_id
+                try:
+                    build = await self.entity_client.update(build)
+                    break
+                except (NemoEntityConflictError, NemoTransportError, InternalServerError):
+                    # Only this request knows the ID returned by successful creation.
+                    # Reload by entity ID so a recreated build cannot inherit its Job.
+                    current = await self.entity_client.get_by_id(TaskImageBuildEntity, build.id)
+                    existing = await self.jobs.get(build.job)
+                    if (
+                        existing is None
+                        or existing.id != job_id
+                        or current.job != build.job
+                        or current.job_id not in (None, job_id)
+                    ):
+                        raise ImageBuildJobConflictError(f"Job {build.job} no longer belongs to this build") from None
+                    if current.job_id == job_id:
+                        # The write committed but its response may have been lost.
+                        return current
+                    if attempt == 2:
+                        raise
+                    build = current
+        except Exception:
+            # Compensate only for the Job successfully created by this request,
+            # even if readback failed or its name is now held by a replacement.
             try:
-                build = await self.entity_client.update(build)
-                break
-            except (NemoEntityConflictError, NemoTransportError, InternalServerError):
-                if attempt == 2:
-                    raise
-                # Only this request knows the ID returned by successful creation.
-                # Reload by entity ID so a recreated build cannot inherit its Job.
-                current = await self.entity_client.get_by_id(TaskImageBuildEntity, build.id)
-                existing = await self.jobs.get(build.job)
-                if (
-                    existing is None
-                    or existing.id != job_id
-                    or current.job != build.job
-                    or current.job_id not in (None, job_id)
-                ):
-                    raise ImageBuildJobConflictError(f"Job {build.job} no longer belongs to this build") from None
-                if current.job_id == job_id:
-                    # The write committed but its response may have been lost.
-                    return current
-                build = current
+                await self.jobs.cancel(job_id)
+            except NemoClientError:
+                logger.exception("Could not cancel Job %s after its build binding failed", job_id)
+            raise
         logger.info("Started image build %s of %s as job %s", build.name, build.task, build.job)
         return build
 

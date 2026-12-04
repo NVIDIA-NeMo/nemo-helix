@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -22,6 +23,7 @@ from nemo_evals.image_builds.service import (
     ImageBuildForbiddenError,
     ImageBuildJobConflictError,
     ImageBuildService,
+    JobsServiceBuildJobs,
 )
 from nemo_evals.jobs.task_image_build import task_image_build_job_request
 from nemo_helix_plugin.client.client import AsyncNemoClient
@@ -29,9 +31,11 @@ from nemo_helix_plugin.client.errors import (
     ConflictError,
     InternalServerError,
     NemoTransportError,
+    NotFoundError,
     PermissionDeniedError,
 )
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
+from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 
 _BASE = "/v2/workspaces/default/tasks/sort-task/revisions"
@@ -43,6 +47,8 @@ class _Jobs:
     def __init__(self) -> None:
         self.created: dict[str, CreateHelixJobRequest] = {}
         self.statuses: dict[str, str] = {}
+        self.ids: dict[str, str] = {}
+        self.cancelled: list[str] = []
         self.refuse: Exception | None = None
 
     async def create(self, request: CreateHelixJobRequest) -> str:
@@ -58,8 +64,16 @@ class _Jobs:
         if name not in self.created:
             return None
         return BuildJob(
-            id=f"id-{name}", status=self.statuses.get(name, "active"), custom_fields=self.created[name].custom_fields
+            id=self.ids.get(name, f"id-{name}"),
+            status=self.statuses.get(name, "active"),
+            custom_fields=self.created[name].custom_fields,
         )
+
+    async def cancel(self, job_id: str) -> None:
+        self.cancelled.append(job_id)
+        for name in self.created:
+            if self.ids.get(name, f"id-{name}") == job_id:
+                self.statuses[name] = "cancelled"
 
 
 @pytest.fixture
@@ -274,6 +288,16 @@ def test_precreated_job_with_matching_metadata_is_not_adopted(client, store_task
     jobs.created[name] = task_image_build_job_request(spec, name=name)
 
     assert client.post(f"{_BASE}/{digest}/image-builds").status_code == 409
+    assert jobs.cancelled == []
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_binding_cleanup_cancels_by_immutable_id(missing):
+    client = AsyncMock(spec=AsyncJobsClient)
+    if missing:
+        client.cancel_job.side_effect = NotFoundError(httpx.Response(404))
+    await JobsServiceBuildJobs(client, workspace="default").cancel("immutable-created-job-id")
+    client.cancel_job.assert_awaited_once_with(workspace="default", name="immutable-created-job-id")
 
 
 @pytest.mark.parametrize("failure", ["conflict", "transport", "server", "lost-response"])
@@ -318,6 +342,43 @@ async def test_binding_recovers_after_job_creation(entity_store, store_task, job
     again = await service.request_build("default", "sort-task", digest, ImageBuildRequest())
     assert again is not None and again.id == result.id
     assert list(jobs.created) == [result.job]
+    assert jobs.cancelled == []
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_exhausted_binding_writes_cancel_only_unbound_job(
+    entity_store, store_task, jobs, authorizer, monkeypatch, committed
+):
+    digest = await store_task()
+    update = entity_store.update
+    calls = 0
+
+    async def unavailable(build):
+        nonlocal calls
+        calls += 1
+        if committed and calls == 3:
+            await update(build)
+        raise NemoTransportError(httpx.ReadTimeout("binding response unavailable"))
+
+    monkeypatch.setattr(entity_store, "update", unavailable)
+    service = ImageBuildService(entity_store, jobs, authorizer)
+    if committed:
+        result = await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+        assert result is not None and result.id == "1"
+        assert jobs.cancelled == []
+    else:
+        with pytest.raises(NemoTransportError):
+            await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+        assert calls == 3
+        old_job = build_job_name("default/sort-task", digest, 1)
+        assert jobs.cancelled == [f"id-{old_job}"]
+        assert jobs.statuses[old_job] == "cancelled"
+
+        monkeypatch.setattr(entity_store, "update", update)
+        retry = await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+        assert retry is not None and retry.id == "2"
+        assert retry.job != old_job
+    assert calls == 3
 
 
 @pytest.mark.parametrize("changed", ["job", "binding"])
@@ -337,6 +398,7 @@ async def test_binding_recovery_rejects_different_owner(
             current.job_id = "another-job-id"
             await update(current)
         else:
+            jobs.ids[build.job] = "replacement-id"
 
             async def replacement(name):
                 existing = await get_job(name)
@@ -353,6 +415,9 @@ async def test_binding_recovery_rejects_different_owner(
         )
     assert calls == 1
     assert len(jobs.created) == 1
+    assert jobs.cancelled == [f"id-{build_job_name('default/sort-task', digest, 1)}"]
+    if changed == "job":
+        assert jobs.statuses == {}
 
 
 def test_replacement_job_with_same_name_and_metadata_is_rejected(client, store_task, jobs, monkeypatch) -> None:

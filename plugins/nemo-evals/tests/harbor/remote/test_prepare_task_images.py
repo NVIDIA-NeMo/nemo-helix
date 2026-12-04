@@ -63,6 +63,9 @@ class _Jobs:
             return None
         return BuildJob(id=f"id-{name}", status="active", custom_fields=self.created[name].custom_fields)
 
+    async def cancel(self, job_id: str) -> None:
+        pass
+
 
 class _Authorizer:
     def __init__(self) -> None:

@@ -73,6 +73,9 @@ class _Jobs:
     async def get(self, name: str) -> BuildJob | None:
         return None
 
+    async def cancel(self, job_id: str) -> None:
+        pass
+
 
 class _Builder:
     """Builder whose images finish with ``outcomes[context_path]`` on the first read after submit."""

@@ -145,6 +145,9 @@ class _BuildJobs:
     async def get(self, name: str):
         return None
 
+    async def cancel(self, job_id: str) -> None:
+        pass
+
 
 @pytest.fixture
 def real_preparer(service, monkeypatch):
