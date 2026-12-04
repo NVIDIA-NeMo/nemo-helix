@@ -4,7 +4,7 @@
 import { Tooltip, VerticalNavListItem } from '@nvidia/foundations-react-core';
 import { StudioNavItem } from '@studio/components/Layouts/NavigationDrawer/components/StudioNavItem';
 import type { NavItem as NavItemData } from '@studio/components/Layouts/NavigationDrawer/types';
-import { resolveActive } from '@studio/components/Layouts/NavigationDrawer/utils';
+import { prefetchHandlers, resolveActive } from '@studio/components/Layouts/NavigationDrawer/utils';
 import type { FC } from 'react';
 import { NavLink } from 'react-router';
 
@@ -34,7 +34,9 @@ export const CollapsedNavItem: FC<CollapsedNavItemProps> = ({ item, isActive }) 
           slotStart={icon}
           {...item.attributes?.VerticalNavItem}
         >
-          <NavLink to={href}>{item.slotLabel}</NavLink>
+          <NavLink to={href} {...prefetchHandlers(item.prefetch)}>
+            {item.slotLabel}
+          </NavLink>
         </StudioNavItem>
       </Tooltip>
     </VerticalNavListItem>
