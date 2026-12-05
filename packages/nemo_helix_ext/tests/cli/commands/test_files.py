@@ -1087,3 +1087,83 @@ def test_filesets_delete_requires_exactly_one_selector(arguments: list[str]) -> 
     result = runner.invoke(app, ["files", "filesets", "delete", *arguments], obj=state)
     assert result.exit_code != 0
     assert not recorder.requests
+
+
+# ---------------------------------------------------------------------------
+# git-repositories
+# ---------------------------------------------------------------------------
+
+RSA_LINE = "gitlab.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQRsaKeyBlob"
+HOST_KEYS = {
+    "host_keys": [{"key_type": "ssh-rsa", "fingerprint": "SHA256:rsafingerprint", "known_hosts_line": RSA_LINE}],
+    "revision": None,
+    "paths": [],
+}
+FOUND = {"host_keys": [], "revision": "a" * 40, "paths": ["agent.yaml", "agents/b/agent.yaml"]}
+FIND_FILES = [
+    *("files", "git-repositories", "find-files", "git@gitlab.example.com:org/repo.git"),
+    *("--ssh-key-secret", "deploy-key", "--file-name", "agent.yaml", "--known-hosts-file"),
+]
+
+
+@pytest.fixture
+def known_hosts(tmp_path: Path) -> Path:
+    path = tmp_path / "known_hosts"
+    path.write_text("")
+    return path
+
+
+def test_find_files_trusts_a_key_from_known_hosts_file_and_searches_with_it(known_hosts: Path) -> None:
+    known_hosts.write_text(RSA_LINE + "\n")
+    recorder = Recorder([httpx.Response(200, json=HOST_KEYS), httpx.Response(200, json=FOUND)])
+    runner, state = make_runner(recorder)
+
+    result = runner.invoke(app, [*FIND_FILES, str(known_hosts), "--revision", "main"], obj=state)
+
+    assert result.exit_code == 0, result.output
+    assert recorder.calls() == [("POST", "/apis/files/v2/workspaces/default/git-repositories/find-files")] * 2
+    scan, search = (json.loads(request.content) for request in recorder.requests)
+    assert scan["storage"]["known_hosts"] == ""
+    assert "ssh_key_secret" not in scan["storage"]
+    assert search["storage"]["ssh_key_secret"] == "deploy-key"
+    assert search["storage"]["known_hosts"] == RSA_LINE
+    assert search["storage"]["revision"] == "main"
+    assert search["file_name"] == "agent.yaml"
+    assert json.loads(result.stdout)["paths"] == FOUND["paths"]
+    assert f"known_hosts: {RSA_LINE}" in result.stderr
+
+
+def test_find_files_scans_the_host_with_only_the_url(known_hosts: Path) -> None:
+    known_hosts.write_text(RSA_LINE + "\n")
+    recorder = Recorder([httpx.Response(200, json=HOST_KEYS), httpx.Response(200, json=FOUND)])
+    runner, state = make_runner(recorder)
+
+    result = runner.invoke(app, [*FIND_FILES, str(known_hosts), "--revision", "main", "--path", "agents"], obj=state)
+
+    assert result.exit_code == 0, result.output
+    scan, search = (json.loads(request.content) for request in recorder.requests)
+    assert scan == {"storage": {"url": "git@gitlab.example.com:org/repo.git", "known_hosts": ""}}
+    assert search["storage"]["revision"] == "main"
+    assert search["storage"]["path"] == "agents"
+
+
+def test_find_files_unknown_host_without_a_terminal_stops_before_reading(known_hosts: Path) -> None:
+    recorder = Recorder([httpx.Response(200, json=HOST_KEYS)])
+    runner, state = make_runner(recorder)
+
+    result = runner.invoke(app, [*FIND_FILES, str(known_hosts)], obj=state)
+
+    assert result.exit_code == 2
+    assert len(recorder.requests) == 1
+    assert "--host-key" in result.stderr
+
+
+def test_find_files_refuses_code_output(known_hosts: Path) -> None:
+    recorder = Recorder()
+    runner, state = make_runner(recorder)
+
+    result = runner.invoke(app, [*FIND_FILES, str(known_hosts), "-f", "code"], obj=state)
+
+    assert result.exit_code == 2
+    assert recorder.requests == []
+    assert "code is not supported" in result.stderr
