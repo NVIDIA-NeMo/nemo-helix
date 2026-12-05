@@ -6,6 +6,7 @@ import type {
   FilesetOutput,
   FilesetPurpose,
 } from '@nemo/sdk/generated/platform/schema';
+import type { ReactNode } from 'react';
 
 export interface FilesetPickerNoun {
   readonly one: string;
@@ -29,3 +30,27 @@ export interface FilesetFileSelection {
   fileset?: FilesetOutput;
   file?: FilesetFileOutput;
 }
+
+export interface FilePreview {
+  text: string;
+  totalRows?: number;
+}
+
+export type LoadFilePreview = (
+  workspace: string,
+  filesetName: string,
+  filePath: string,
+  signal: AbortSignal
+) => Promise<FilePreview | null>;
+
+export interface FilesetFileSection {
+  id: string;
+  label: string;
+  required: boolean;
+  showSampleCount?: boolean;
+  emptyMessage?: ReactNode;
+}
+
+export type AssignFilesetFiles = (
+  files: readonly FilesetFileOutput[]
+) => Partial<Record<string, readonly FilesetFileOutput[]>>;

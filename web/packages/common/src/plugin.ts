@@ -64,7 +64,19 @@ export {
   FilesetFilePickerCore as FilesetFilePicker,
   type FilesetFilePickerCoreProps as FilesetFilePickerProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePickerCore';
+// Pass `host.sdk.platform.filesListFilesetFiles` and `createFilePreviewDownload(host)`, which
+// downloads only the start of large files.
+export {
+  FilesetFileSummaryCore as FilesetFileSummary,
+  type FilesetFileSummaryCoreProps as FilesetFileSummaryProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetFileSummaryCore';
+export {
+  createFilePreviewDownload,
+  type FilePreviewDownloadAccess,
+} from '@nemo/common/src/components/FilesetPicker/createFilePreviewDownload';
 export type {
+  AssignFilesetFiles,
+  FilesetFileSection,
   FilesetFileSelection,
   FilesetFileValue,
   FilesetPickerNoun,
@@ -76,6 +88,7 @@ export {
   type UseFilesetSearchResult,
 } from '@nemo/common/src/api/filesets/useFilesetSearchCore';
 export type {
+  DownloadFilesetFile,
   ListFilesetFiles,
   ListFilesets,
   RetrieveFileset,

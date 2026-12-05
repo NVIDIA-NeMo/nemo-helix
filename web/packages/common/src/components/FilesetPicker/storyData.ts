@@ -56,14 +56,42 @@ const file = (path: string, size: number): FilesetFileOutput => ({
   file_url: path,
 });
 
+const chatLine = (question: string, answer: string) =>
+  JSON.stringify({
+    messages: [
+      { role: 'user', content: question },
+      { role: 'assistant', content: answer },
+    ],
+  });
+
+const chatLines = (...lines: string[]) => `${lines.join('\n')}\n`;
+
+export const STORY_FILE_CONTENT: Record<string, string> = {
+  'train.jsonl': chatLines(
+    chatLine('How do I reset my password?', 'Open Settings, then Security, then Reset password.'),
+    chatLine('Can I export my data?', 'Yes. Use Export under Account to download a ZIP.'),
+    chatLine('Where are invoices?', 'Invoices are under Billing, grouped by month.')
+  ),
+  'validation.jsonl': chatLines(
+    chatLine('How do I change my email?', 'Go to Account and edit the email field.')
+  ),
+  'train/chat-00001.jsonl': chatLines(
+    chatLine('Can I pause my subscription?', 'Yes. Open Billing and choose Pause.'),
+    chatLine('How do I add a teammate?', 'Go to Team and select Invite.')
+  ),
+};
+
+const contentFile = (path: string): FilesetFileOutput =>
+  file(path, new Blob([STORY_FILE_CONTENT[path] ?? '']).size);
+
 export const STORY_FILES: Record<string, FilesetFileOutput[]> = {
   'sft-chat-v3': [
     file('eval/questions.csv', 48_213),
     file('eval/questions.parquet', 21_904),
-    file('train/chat-00001.jsonl', 4_812_334),
+    contentFile('train/chat-00001.jsonl'),
     file('README.md', 1_204),
   ],
-  'sft-chat-v2': [file('train.jsonl', 2_381_002), file('validation.jsonl', 240_118)],
+  'sft-chat-v2': [contentFile('train.jsonl'), contentFile('validation.jsonl')],
   'support-transcripts-raw': [],
 };
 
@@ -121,3 +149,24 @@ export const uploadFileHandler = (filesByFileset: Record<string, FilesetFileOutp
       return HttpResponse.json(uploaded);
     }
   );
+
+const filePathOf = (request: Request) =>
+  decodeURIComponent(new URL(request.url).pathname.split('/-/')[1] ?? '');
+
+const fileResponse = (request: Request, contentByPath: Record<string, string>, body: boolean) => {
+  const content = contentByPath[filePathOf(request)];
+  if (content === undefined) {
+    return HttpResponse.json({ detail: 'Not found' }, { status: 404 });
+  }
+  const headers = { 'content-length': String(new Blob([content]).size) };
+  return new HttpResponse(body ? content : null, { headers });
+};
+
+export const downloadFileHandlers = (contentByPath: Record<string, string>) => [
+  http.head('*/apis/files/v2/workspaces/:workspace/filesets/:name/-/*', ({ request }) =>
+    fileResponse(request, contentByPath, false)
+  ),
+  http.get('*/apis/files/v2/workspaces/:workspace/filesets/:name/-/*', ({ request }) =>
+    fileResponse(request, contentByPath, true)
+  ),
+];
