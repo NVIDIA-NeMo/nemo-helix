@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
@@ -17,7 +18,7 @@ export const CLUSTER_INFO_QUERY_KEY = ['cluster-info'] as const;
 
 /** Version and architecture endpoint exposed by the platform runner; it is not part of the OpenAPI spec. */
 export const getClusterInfoUrl = (): string =>
-  `${PLATFORM_BASE_URL.replace(/\/+$/, '')}/cluster-info`;
+  `${trimTrailingSlashes(PLATFORM_BASE_URL)}/cluster-info`;
 
 // A version a package index can serve: no `dev` segment or `+local` identifier.
 const PUBLISHED_RELEASE = /^v?(\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?)$/;
