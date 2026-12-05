@@ -385,6 +385,15 @@ class Capabilities(BaseModel):
             "since the interface has no other way to pass secrets."
         ),
     )
+    sandbox_resolvers: tuple[str, ...] | None = Field(
+        default=None,
+        description=(
+            "The nameservers this backend's sandboxes use, which an egress policy must keep reachable for "
+            "hostnames to resolve. A backend whose sandboxes run on a different network from its caller sets "
+            "this from operator config, because the caller's own nameservers mean nothing there. `None` leaves "
+            "it to the caller."
+        ),
+    )
 
     @model_validator(mode="after")
     def _fixed_uid_matches_workload_user(self) -> Capabilities:
