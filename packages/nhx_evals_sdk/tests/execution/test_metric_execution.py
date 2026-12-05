@@ -1603,6 +1603,7 @@ class TestEvaluateMetricOnline:
             "response": {"choices": [{"message": {"content": "world"}}]},
         }
         assert row_score.requests == [generation_request, metric_request]
+        assert [entry.get(inference.GENERATION_REQUEST_KEY) for entry in row_score.requests] == [True, None]
         assert row_score.error is None
         assert row_score.metric_errors is None
         execution_logger.debug.assert_called()
@@ -1805,6 +1806,7 @@ class TestEvaluateMetricOnline:
         assert row_score.metrics["metric-a"][0].name == "score"
         assert math.isnan(row_score.metrics["metric-a"][0].value)
         assert row_score.metric_errors == {"metric-a": GENERATION_FAILURE_MESSAGE}
+        assert [entry.get(inference.GENERATION_REQUEST_KEY) for entry in row_score.requests] == [True]
         assert result.aggregate_scores.scores[0].name == "score"
         assert result.aggregate_scores.scores[0].count == 0
         assert result.aggregate_scores.scores[0].nan_count == 1

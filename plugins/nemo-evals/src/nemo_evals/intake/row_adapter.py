@@ -53,6 +53,7 @@ from nhx_evals_sdk.agent_eval.usage_keys import (
     _first_nonnegative_int,
     _first_usage_details,
 )
+from nhx_evals_sdk.inference import GENERATION_REQUEST_KEY
 from nhx_evals_sdk.values.dataset_schemas import _KNOWN_BINDING_FIELDS
 from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_TRACE, CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
@@ -112,15 +113,13 @@ def _output(row: RowScore) -> AgentOutput | None:
 
 
 def _input_text(row: RowScore) -> str | None:
-    """The input the target answered, read from the row's generation request.
+    """The input the target was asked, read from the row's generation request.
 
-    Generation requests are logged ahead of the metrics' judge calls, but only an online row (one
-    with a measured ``runtime_sec``) generated at all: an offline row's first request is a judge
-    call. A generation that failed logged no request, so its row has no input to show.
+    The generation call is the logged request tagged ``GENERATION_REQUEST_KEY``, whether it
+    succeeded or failed; the metrics' judge calls share the list untagged. An offline row, or one
+    whose inference function logged nothing, has no tagged request and so no input.
     """
-    if row.runtime_sec is None or not row.requests:
-        return None
-    request = row.requests[0].get("request")
+    request = next((entry.get("request") for entry in row.requests if entry.get(GENERATION_REQUEST_KEY)), None)
     if not isinstance(request, Mapping):
         return None
     messages = request.get("messages")

@@ -14,6 +14,7 @@ from nemo_evals.intake.mapping import atif_steps_from_trial, score_to_evaluator_
 from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_eval_result
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus, TrialError
+from nhx_evals_sdk.inference import GENERATION_REQUEST_KEY
 from nhx_evals_sdk.metrics.protocol import MetricOutput
 from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
@@ -395,11 +396,11 @@ def test_a_runtime_key_in_the_sample_is_not_treated_as_measured_runtime() -> Non
 # --- input ------------------------------------------------------------------
 
 
-def _online(row: RowScore, *requests: dict[str, Any]) -> RowScore:
-    """``row`` as an online row whose logged requests, generation first, are ``requests``."""
-    return row.model_copy(
-        update={"runtime_sec": 1.0, "requests": [{"request": request, "response": {}} for request in requests]}
-    )
+def _online(row: RowScore, generation: dict[str, Any], *judges: dict[str, Any]) -> RowScore:
+    """``row`` as an online row that logged its ``generation`` request, then the ``judges``' requests."""
+    logged = [{"request": generation, "response": {}, GENERATION_REQUEST_KEY: True}]
+    logged += [{"request": judge, "response": {}} for judge in judges]
+    return row.model_copy(update={"runtime_sec": 1.0, "requests": logged})
 
 
 def _instructions(rows: list[RowScore]) -> dict[str, Any]:
@@ -445,9 +446,26 @@ def test_an_offline_rows_judge_request_is_not_its_input() -> None:
     assert _adapt([row]).tasks == []
 
 
-def test_a_failed_generation_logged_no_request_and_has_no_input() -> None:
+def test_a_failed_generations_logged_request_is_its_input() -> None:
+    failed = {
+        "request": {"prompt": "2+2?"},
+        "response": None,
+        "error": "RuntimeError: boom",
+        GENERATION_REQUEST_KEY: True,
+    }
     row = _row(sample={"output_text": None, "response": {}, "inference_error": "boom"}).model_copy(
-        update={"runtime_sec": 1.0}
+        update={"runtime_sec": 1.0, "requests": [failed]}
+    )
+    result = _adapt([row])
+
+    assert result.trials[0].status == AgentEvalTrialStatus.FAILED
+    assert [task.inputs for task in result.tasks] == [{"instruction": "2+2?"}]
+
+
+def test_an_untagged_first_request_is_not_the_input() -> None:
+    # An inference function that logs nothing leaves the judge's call first in an online row.
+    row = _row().model_copy(
+        update={"runtime_sec": 1.0, "requests": [{"request": {"prompt": "You are a grader."}, "response": {}}]}
     )
     assert _adapt([row]).tasks == []
 
