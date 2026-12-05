@@ -500,7 +500,9 @@ def _row_result() -> EvaluationResult:
                 item={"question": "capital of France?", "qid": "q-1"},
                 sample={"output_text": "Paris", "response": {}},
                 metrics={"exact_match": [MetricOutput(name="score", value=1.0)]},
-                requests=[{"request": {"messages": [{"role": "user", "content": "capital of France?"}]}}],
+                requests=[
+                    {"request": {"messages": [{"role": "user", "content": "capital of France?"}]}, "generation": True}
+                ],
                 runtime_sec=1.0,
             )
         ],

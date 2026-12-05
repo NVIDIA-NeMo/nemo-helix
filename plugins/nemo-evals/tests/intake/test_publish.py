@@ -26,6 +26,7 @@ from nhx_evals_sdk.agent_eval.trials import (
     TrialError,
     TrialMeasurements,
 )
+from nhx_evals_sdk.inference import GENERATION_REQUEST_KEY
 from nhx_evals_sdk.metrics.protocol import MetricOutput
 from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -173,7 +174,13 @@ async def test_an_agent_row_publishes_its_input_ahead_of_its_output_idempotently
         item={"prompt": "2+2?"},
         sample={"output_text": "4", "response": {"choices": []}},
         metrics={},
-        requests=[{"request": {"messages": [{"role": "user", "content": "2+2?"}]}, "response": {}}],
+        requests=[
+            {
+                "request": {"messages": [{"role": "user", "content": "2+2?"}]},
+                "response": {},
+                GENERATION_REQUEST_KEY: True,
+            }
+        ],
         runtime_sec=1.0,
     )
     result = row_result_to_agent_eval_result(
@@ -218,7 +225,13 @@ async def test_a_row_trajectory_publishes_as_steps_intake_ingests_with_input_and
         item={"q": "France"},
         sample={"output_text": "Paris", "response": {}, "trajectory": trajectory},
         metrics={},
-        requests=[{"request": {"messages": [{"role": "user", "content": "capital of France?"}]}, "response": {}}],
+        requests=[
+            {
+                "request": {"messages": [{"role": "user", "content": "capital of France?"}]},
+                "response": {},
+                GENERATION_REQUEST_KEY: True,
+            }
+        ],
         runtime_sec=1.0,
     )
     result = row_result_to_agent_eval_result(
@@ -244,13 +257,19 @@ async def test_a_row_trajectory_publishes_as_steps_intake_ingests_with_input_and
     assert [span.name for span in spans if span.kind == SpanKind.TOOL] == ["lookup"]
 
 
-async def test_a_run_mixing_generated_and_failed_rows_publishes_input_only_where_it_exists() -> None:
+async def test_generated_and_failed_rows_publish_their_input_and_offline_rows_do_not() -> None:
     generated = RowScore(
         row_index=0,
         item={"q": "a"},
         sample={"output_text": "4", "response": {}},
         metrics={},
-        requests=[{"request": {"messages": [{"role": "user", "content": "2+2?"}]}, "response": {}}],
+        requests=[
+            {
+                "request": {"messages": [{"role": "user", "content": "2+2?"}]},
+                "response": {},
+                GENERATION_REQUEST_KEY: True,
+            }
+        ],
         runtime_sec=1.0,
     )
     failed = RowScore(
@@ -258,11 +277,19 @@ async def test_a_run_mixing_generated_and_failed_rows_publishes_input_only_where
         item={"q": "b"},
         sample={"output_text": None, "response": {}, "inference_error": "boom"},
         metrics={},
-        requests=[],
+        requests=[
+            {
+                "request": {"prompt": "3+3?"},
+                "response": None,
+                "error": "RuntimeError: boom",
+                GENERATION_REQUEST_KEY: True,
+            }
+        ],
         runtime_sec=1.0,
     )
+    offline = RowScore(row_index=2, item={"q": "c"}, sample={"output_text": "x"}, metrics={}, requests=[])
     result = row_result_to_agent_eval_result(
-        EvaluationResult(row_scores=[generated, failed], aggregate_scores=AggregatedMetricResult(scores=[])),
+        EvaluationResult(row_scores=[generated, failed, offline], aggregate_scores=AggregatedMetricResult(scores=[])),
         run_id="job-1",
         started_at=STARTED_AT,
     )
@@ -270,9 +297,13 @@ async def test_a_run_mixing_generated_and_failed_rows_publishes_input_only_where
 
     report = await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
 
-    assert report.trial_count == 2
-    sources = sorted([step["source"] for step in body["steps"]] for body in intake.atif_requests)
-    assert sources == [["agent"], ["user", "agent"]]
+    assert report.trial_count == 3
+    published = sorted([(step["source"], step["message"]) for step in body["steps"]] for body in intake.atif_requests)
+    assert published == [
+        [("agent", "x")],
+        [("user", "2+2?"), ("agent", "4")],
+        [("user", "3+3?"), ("agent", "")],
+    ]
 
 
 async def test_a_rejected_trajectory_keeps_the_input_in_its_fallback(tmp_path: Path) -> None:

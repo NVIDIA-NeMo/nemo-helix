@@ -797,10 +797,12 @@ async def _generate_pipeline_item(index: int, runtime: PipelineRuntime) -> None:
         try:
             sample = await runtime.pipeline.generate_sample(index, row)
         except Exception as error:
+            inference.tag_generation_requests(generation_requests)
             runtime.results[index] = runtime.pipeline.handle_generation_error(
                 index, row, error, generation_requests, target_runtime.seconds
             )
             return
+    inference.tag_generation_requests(generation_requests)
 
     await runtime.sample_queue.put(
         GeneratedSampleEvent(
