@@ -33,6 +33,7 @@ def _row(
     metric_errors: dict[str, str] | None = None,
     metric_diagnostics: dict[str, list[Any]] | None = None,
     requests: list[dict[str, Any]] | None = None,
+    generation_request_count: int | None = None,
 ) -> RowScore:
     return RowScore(
         row_index=row_index,
@@ -40,6 +41,7 @@ def _row(
         sample=sample if sample is not None else {"output_text": "4", "response": {"choices": []}},
         metrics=metrics if metrics is not None else {"exact_match": [MetricOutput(name="score", value=1.0)]},
         requests=requests if requests is not None else [],
+        generation_request_count=generation_request_count,
         metric_errors=metric_errors,
         metric_diagnostics=metric_diagnostics,
     )
@@ -431,7 +433,14 @@ async def test_published_trajectory_carries_the_request_before_the_output() -> N
     assert body["steps"][0]["message"] == "Answer with a number."
 
 
-@pytest.mark.parametrize("body", [{"statement": "s", "contract": "c"}, {"messages": ["s"], "prompt": "c"}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"statement": "s", "contract": "c"},
+        {"messages": ["s"], "prompt": "c"},
+        {"messages": [{"statement": "s"}], "contract": "c"},
+    ],
+)
 async def test_a_generic_targets_rendered_body_is_the_user_step(body: dict[str, Any]) -> None:
     row = _row(
         sample={"output_text": "ok", "response": {"answer": "ok"}},
@@ -443,6 +452,34 @@ async def test_a_generic_targets_rendered_body_is_the_user_step(body: dict[str, 
     assert recorded is not None
     assert [step["source"] for step in recorded.steps] == ["user", "agent"]
     assert json.loads(recorded.steps[0]["message"]) == body
+
+
+async def test_agent_target_publishes_raw_request_despite_normalized_response() -> None:
+    raw_reply = {"answer": "4", "trace": ["done"]}
+    sample = {"output_text": "4", "response": {**GENERATION_RESPONSE, "trajectory": raw_reply["trace"]}}
+    row = _row(
+        sample=sample,
+        requests=[
+            {"request": {"question": "2+2?"}, "response": raw_reply},
+            {**JUDGE_CALL, "response": sample["response"]},
+        ],
+        generation_request_count=1,
+    )
+
+    recorded = await atif_steps_from_trial(_adapt([row]).trials[0], started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert json.loads(recorded.steps[0]["message"]) == {"question": "2+2?"}
+    assert recorded.steps[-1]["message"] == "4"
+
+
+def test_known_judge_only_row_does_not_publish_even_a_matching_judge_response() -> None:
+    row = _row(
+        sample={"output_text": "yes", "response": JUDGE_CALL["response"]},
+        requests=[JUDGE_CALL],
+        generation_request_count=0,
+    )
+    assert _adapt([row]).trials[0].evidence is None
 
 
 def test_judge_calls_are_not_mistaken_for_the_request() -> None:

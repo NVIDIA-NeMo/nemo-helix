@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from nemo_evals.intake.mapping import ATIF_SCHEMA_VERSION
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalDiagnostic,
@@ -67,9 +68,6 @@ _INFERENCE_ERROR = "inference_error"
 
 #: Canonical evaluator fields that ``field_mapping`` copies into a row alongside its own columns.
 _CANONICAL_FIELDS = frozenset(_KNOWN_BINDING_FIELDS)
-
-#: ATIF schema version of the inline trace a row's request and output are published as.
-_ATIF_SCHEMA_VERSION = "ATIF-v1.7"
 
 #: Chat roles and the ATIF step source each becomes; any other role is the user's side of the turn.
 _MESSAGE_SOURCES = {"system": "system", "developer": "system", "assistant": "agent"}
@@ -127,13 +125,18 @@ def _generation_error(row: RowScore) -> TrialError:
 def _generation_request(row: RowScore) -> Mapping[str, Any] | None:
     """The request that produced the row's sample, or ``None`` when the row records none.
 
-    ``row.requests`` mixes the generation call with each metric's judge calls, and an offline row
-    has only the judge calls, so the generation call is the one whose response is the sample's.
+    Agent samples normalize the raw reply, so prefer the generation prefix recorded before scoring.
+    If several calls could have produced the sample, or the row predates that boundary, require a
+    matching response rather than guessing.
     """
+    calls = row.requests[: row.generation_request_count]
+    if row.generation_request_count == 1 and calls:
+        request = calls[0].get("request")
+        return request if isinstance(request, Mapping) else None
     response = row.sample.get("response")
     if response is None:
         return None
-    for entry in row.requests:
+    for entry in calls:
         if isinstance(entry, Mapping) and entry.get("response") == response:
             request = entry.get("request")
             return request if isinstance(request, Mapping) else None
@@ -148,13 +151,11 @@ def _request_steps(request: Mapping[str, Any]) -> list[dict[str, Any]]:
     """ATIF steps for what the target was sent: its chat messages, else the whole request body."""
     messages = request.get("messages")
     if isinstance(messages, list) and messages:
-        steps = [
-            {"source": _MESSAGE_SOURCES.get(str(message.get("role")), "user"), "message": _text(message.get("content"))}
-            for message in messages
-            if isinstance(message, Mapping)
-        ]
-        if steps:
-            return steps
+        if all(isinstance(msg, Mapping) and isinstance(msg.get("role"), str) and "content" in msg for msg in messages):
+            return [
+                {"source": _MESSAGE_SOURCES.get(msg["role"], "user"), "message": _text(msg["content"])}
+                for msg in messages
+            ]
     elif isinstance(prompt := request.get("prompt"), str):
         return [{"source": "user", "message": prompt}]
     # A generic target's rendered body is its request; the sampling settings ride along with it.
@@ -175,7 +176,7 @@ def _request_evidence(row: RowScore, output: AgentOutput | None) -> CandidateEvi
         steps.append(agent_step)
     if not steps:
         return None
-    trajectory = {"schema_version": _ATIF_SCHEMA_VERSION, "steps": steps}
+    trajectory = {"schema_version": ATIF_SCHEMA_VERSION, "steps": steps}
     return CandidateEvidence(
         descriptors={
             EVIDENCE_TRACE: EvidenceDescriptor(kind=EVIDENCE_TRACE, format=EVIDENCE_FORMAT_ATIF, data=trajectory)
