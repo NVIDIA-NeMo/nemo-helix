@@ -37,7 +37,6 @@
     "screenshots": "tsx screenshots/capture.ts",
     "screenshot": "tsx screenshots/screenshot.ts",
     "feature-flags": "tsx scripts/feature-flag-matrix.ts",
-    "fetch-styles": "tsx scripts/fetch-styles.ts",
     "traces:bump": "tsx scripts/bump-trace-timestamps.ts",
     "traces:convert": "tsx scripts/convert-trace-formats.ts"
   },
@@ -49,6 +48,7 @@
     "@nemo/common": "workspace:*",
     "@nemo/icons": "catalog:",
     "@nemo/sdk": "workspace:*",
+    "@nvidia/foundations-css": "catalog:",
     "@nvidia/foundations-react-core": "catalog:",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.219.0",

@@ -907,7 +907,7 @@ type PrimitivePropsWithRef$1<E extends React$2.ElementType> = React$2.ComponentP
   asChild?: boolean;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.23.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_d5d0c1f6f827cb28d567244fb3096de9/node_modules/@nvidia/foundations-react-core/dist/sanitize-href-C-UPtCBA.d.ts
+//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.24.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_040bddb4e17ed61660c5529f25531073/node_modules/@nvidia/foundations-react-core/dist/sanitize-href-C-UPtCBA.d.ts
 /**
  * Common attributes
  * @see {@link https://react.dev/reference/react-dom/components/common}
@@ -1191,7 +1191,7 @@ type SafeHrefProp<T extends {
   href: string;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.23.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_d5d0c1f6f827cb28d567244fb3096de9/node_modules/@nvidia/foundations-react-core/dist/index.d.ts
+//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.24.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_040bddb4e17ed61660c5529f25531073/node_modules/@nvidia/foundations-react-core/dist/index.d.ts
 declare const text$1: (props?: ({
   fontFamily?: "sans" | "mono" | null | undefined;
   fontWeight?: "light" | "regular" | "semibold" | "bold" | null | undefined;
