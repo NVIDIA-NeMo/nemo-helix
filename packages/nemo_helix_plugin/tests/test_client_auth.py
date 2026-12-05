@@ -399,11 +399,11 @@ def _public_discovery_config(
     )
 
 
-@pytest.mark.parametrize("source", ["id_token", "refresh_token"])
+@pytest.mark.parametrize("source", ["refresh_token", None])
 def test_sdk_rejects_unsupported_bearer_sources(source: object) -> None:
     from nemo_helix_plugin.client.oidc import parse_bearer_token_source
 
-    with pytest.raises(ValueError, match="ID-token API bearers are no longer supported"):
+    with pytest.raises(ValueError, match="bearer_token_source"):
         parse_bearer_token_source(source)
 
 
@@ -597,6 +597,29 @@ class TestOIDCTokenProvider:
 
         assert result == "opaque-access-token"
         assert provider.tokens.refresh_token == "rotated-refresh"
+
+    def test_direct_id_token_refresh_preserves_rotation_without_an_id_token(self):
+        original = TokenSet(access_token="expired-id-token", refresh_token="old-refresh", expires_at=1)
+        persisted: list[TokenSet] = []
+        provider = OIDCTokenProvider(
+            token_endpoint="https://idp/token",
+            client_id="client",
+            tokens=original,
+            bearer_token_source="id_token",
+            on_tokens_refreshed=persisted.append,
+        )
+
+        with patch("nemo_helix_plugin.client.oidc.refresh_token_grant") as mock_grant:
+            mock_grant.return_value = {"access_token": "idp-access", "refresh_token": "new-refresh"}
+
+            with pytest.raises(RuntimeError, match="did not include the configured id_token"):
+                provider.force_refresh()
+
+            mock_grant.return_value = {"id_token": _make_jwt(exp=time.time() + 3600)}
+            provider.force_refresh()
+            assert mock_grant.call_args.kwargs["refresh_token"] == "new-refresh"
+
+        assert persisted[0] == TokenSet(access_token=original.access_token, refresh_token="new-refresh", expires_at=1)
 
     @pytest.mark.parametrize("token_source", ["access_token"])
     def test_broker_refresh_consumes_canonical_bearer_and_persists_two_rotations(self, token_source):

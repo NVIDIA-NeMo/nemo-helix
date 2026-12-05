@@ -56,7 +56,7 @@ def _confidential_client(**overrides: object) -> OIDCConfidentialClientConfig:
         "client_secret_env_var": "NHX_OIDC_CLIENT_SECRET",
         "login_redirect_uri": "https://127.0.0.1:18082/apis/auth/v2/login/callback",
         "authorization_endpoint": "https://sso.example.com/authorize",
-        "token_endpoint": "http://idp.internal/token",
+        "token_endpoint": "https://idp.internal/token",
         "default_scopes": "openid email offline_access",
     }
     values.update(overrides)
@@ -133,7 +133,30 @@ async def test_discovery_advertises_self_contained_public_and_confidential_clien
     serialized = result.model_dump_json()
     assert "NHX_OIDC_CLIENT_SECRET" not in serialized
     assert "NHX_AUTH_SESSION_ENCRYPTION_KEY" not in serialized
-    assert "http://idp.internal/token" not in serialized
+    assert "https://idp.internal/token" not in serialized
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("server_side_sessions", "expected"), [(False, "id_token"), (True, "access_token")])
+async def test_discovery_advertises_id_token_only_for_a_direct_public_client(
+    server_side_sessions: bool, expected: str
+) -> None:
+    _set_config(
+        OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            issuer="https://sso.example.com",
+            public_client=_public_client(bearer_token_source="id_token", server_side_sessions=server_side_sessions),
+            confidential_client=_confidential_client(bearer_token_source="id_token"),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="NHX_AUTH_SESSION_ENCRYPTION_KEY"),
+        )
+    )
+    result = await get_auth_discovery()
+    assert result.oidc is not None
+    assert [(client.name, client.bearer_token_source) for client in result.oidc.clients] == [
+        ("public", expected),
+        ("confidential", "access_token"),
+    ]
 
 
 @pytest.mark.asyncio
