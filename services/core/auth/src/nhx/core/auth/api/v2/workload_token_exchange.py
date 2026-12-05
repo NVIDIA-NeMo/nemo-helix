@@ -496,7 +496,7 @@ async def auth_jwks_response(
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
-    if config.access_keys.enabled:
+    if config.access_keys.enabled or (config.oidc.brokered_login_enabled and config.token_signing.private_key_file):
         keys.append(await public_jwk_from_private_key_pem_async(config))
     return JsonWebKeySetResponse(keys=[JsonWebKey(**key) for key in _dedupe_public_jwks(keys)])
 
