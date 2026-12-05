@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { enablePageTransitions, shouldAnimateNavigation } from '@studio/util/pageTransitions';
+import {
+  enablePageTransitions,
+  NAV_DIRECTION_ATTRIBUTE,
+  shouldAnimateNavigation,
+} from '@studio/util/pageTransitions';
 import { createMemoryRouter, type DataRouter } from 'react-router';
 
 const CURRENT = '/workspaces/w/models';
@@ -146,5 +150,55 @@ describe('enablePageTransitions', () => {
     await router.navigate('/workspaces/w/jobs');
 
     expect(navigate).toHaveBeenCalledWith('/workspaces/w/jobs', undefined);
+  });
+
+  describe('navigation direction', () => {
+    const direction = () => document.documentElement.getAttribute(NAV_DIRECTION_ATTRIBUTE);
+    const popTo = (idx: number) => {
+      window.history.replaceState({ idx }, '');
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { idx } }));
+    };
+
+    beforeEach(() => {
+      window.history.replaceState({ idx: 3 }, '');
+    });
+
+    afterEach(() => {
+      document.documentElement.removeAttribute(NAV_DIRECTION_ATTRIBUTE);
+    });
+
+    it('marks a page change as forward', async () => {
+      const { router } = setup();
+      document.documentElement.setAttribute(NAV_DIRECTION_ATTRIBUTE, 'back');
+
+      await router.navigate('/workspaces/w/jobs');
+
+      expect(direction()).toBe('forward');
+    });
+
+    it('marks a move to an earlier history entry as back', () => {
+      setup();
+
+      popTo(2);
+
+      expect(direction()).toBe('back');
+    });
+
+    it('marks a move to a later history entry as forward', () => {
+      setup();
+
+      popTo(4);
+
+      expect(direction()).toBe('forward');
+    });
+
+    it('stops tracking when the router is disposed', () => {
+      const { router } = setup();
+      router.dispose();
+
+      popTo(2);
+
+      expect(direction()).toBeNull();
+    });
   });
 });

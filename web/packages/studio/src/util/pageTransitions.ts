@@ -5,6 +5,49 @@ import type { DataRouter, RouterNavigateOptions, To } from 'react-router';
 
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
+/** Attribute on <html> that tells the page-transition CSS which way to slide. */
+export const NAV_DIRECTION_ATTRIBUTE = 'data-nav-direction';
+
+export type NavDirection = 'forward' | 'back';
+
+const setNavDirection = (direction: NavDirection): void => {
+  document.documentElement.setAttribute(NAV_DIRECTION_ATTRIBUTE, direction);
+};
+
+// React Router's browser history stores the entry's position as `idx` in history.state.
+const getHistoryIndex = (state: unknown): number | undefined =>
+  typeof state === 'object' && state !== null && 'idx' in state && typeof state.idx === 'number'
+    ? state.idx
+    : undefined;
+
+/**
+ * Marks Back and Forward navigations with their direction. React Router replays a
+ * page's view transition when the user goes back to it, but doesn't say which way
+ * they went, so this compares the history position before and after each popstate.
+ * Returns a function that stops tracking.
+ */
+const trackHistoryDirection = (router: DataRouter): (() => void) => {
+  let currentIndex = getHistoryIndex(window.history.state);
+
+  const onPopState = (event: PopStateEvent) => {
+    const nextIndex = getHistoryIndex(event.state);
+    const isBack =
+      nextIndex !== undefined && currentIndex !== undefined && nextIndex < currentIndex;
+    setNavDirection(isBack ? 'back' : 'forward');
+  };
+
+  // Capture so the direction is set before React Router handles the same event.
+  window.addEventListener('popstate', onPopState, { capture: true });
+  const unsubscribe = router.subscribe(() => {
+    currentIndex = getHistoryIndex(window.history.state);
+  });
+
+  return () => {
+    window.removeEventListener('popstate', onPopState, { capture: true });
+    unsubscribe();
+  };
+};
+
 const supportsViewTransitions = (): boolean =>
   typeof document !== 'undefined' && typeof document.startViewTransition === 'function';
 
@@ -49,11 +92,12 @@ export const shouldAnimateNavigation = (
 
 /**
  * Opts every page-changing navigation on `router` into a View Transition so
- * route changes cross-fade. Covers Link, NavLink, useNavigate, <Navigate> and
+ * route changes slide. Covers Link, NavLink, useNavigate, <Navigate> and
  * plugin navigations without touching call sites, because all of them call
  * `router.navigate`. A caller that passes `viewTransition` explicitly wins.
  * Browsers without `document.startViewTransition` and users who prefer
- * reduced motion get plain navigations.
+ * reduced motion get plain navigations. Back and Forward are tagged with their
+ * direction (NAV_DIRECTION_ATTRIBUTE) so the slide can run the other way.
  */
 export const enablePageTransitions = (router: DataRouter): DataRouter => {
   const navigate = router.navigate.bind(router);
@@ -75,9 +119,20 @@ export const enablePageTransitions = (router: DataRouter): DataRouter => {
       return navigate(to, opts);
     }
 
+    setNavDirection('forward');
     return navigate(to, { ...opts, viewTransition: true });
   }
 
   router.navigate = navigateWithPageTransition;
+
+  if (typeof window !== 'undefined') {
+    const stopTrackingDirection = trackHistoryDirection(router);
+    const dispose = router.dispose.bind(router);
+    router.dispose = () => {
+      stopTrackingDirection();
+      dispose();
+    };
+  }
+
   return router;
 };
