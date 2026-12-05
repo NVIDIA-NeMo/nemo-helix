@@ -74,7 +74,7 @@ ENV_MAPPINGS: list[EnvMapping] = [
         key="VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL", config_path="studio.nim_proxy_internal_url", browser=False
     ),
     EnvMapping(key="VITE_NIM_PROXY_MICROSERVICE_URL", config_path="studio.nim_proxy_url", browser=False),
-    EnvMapping(key="VITE_OTEL_COLLECTOR_URL", config_path="studio.otel.collector_url"),
+    EnvMapping(key="VITE_OTEL_COLLECTOR_URL", config_path="studio.otel.collector_url", browser=False),
     EnvMapping(key="VITE_OTEL_SERVICE_NAME", config_path="studio.otel.service_name", default="nemo-studio-ui"),
     EnvMapping(key="VITE_SANDBOX_ENABLED", config_path="studio.sandbox_enabled"),
     EnvMapping(key="VITE_STUDIO_FLYWHEEL_ENABLED", config_path="studio.flywheel_enabled"),

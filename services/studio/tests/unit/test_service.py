@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nhx.studio.config import StudioConfig
+from nhx.studio.env_mappings import ENV_MAPPINGS
 from nhx.studio.plugins import PluginManifestResponse
 from nhx.studio.service import StudioService
 
@@ -584,6 +585,7 @@ class TestStudioConfigRuntimeConfig:
                 "data_store_url": "https://ds.example.com/path?x=1",
                 "nim_proxy_url": "https://nim.example.com/v1",
                 "nim_proxy_internal_url": "http://nim-proxy.internal:8000",
+                "otel": {"collector_url": "http://otel-collector.internal:4318"},
             },
         }
         from nhx.common import config as common_config
@@ -598,9 +600,20 @@ class TestStudioConfigRuntimeConfig:
             "VITE_DATA_STORE_MICROSERVICE_URL",
             "VITE_NIM_PROXY_MICROSERVICE_URL",
             "VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL",
+            "VITE_OTEL_COLLECTOR_URL",
         ):
             assert key not in page_settings
             assert config.runtime_config[key]
+
+    def test_browser_runtime_config_includes_unset_settings(self, monkeypatch: pytest.MonkeyPatch):
+        """Every browser setting reaches the page even when unset, so the UI never falls back to build values."""
+        from nhx.common import config as common_config
+
+        monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: {})
+
+        page_settings = StudioConfig().browser_runtime_config
+
+        assert set(page_settings) == {mapping.key for mapping in ENV_MAPPINGS if mapping.browser}
 
     @pytest.mark.parametrize(
         ("source", "server_sessions", "expected"),

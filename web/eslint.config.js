@@ -48,6 +48,11 @@ const baseRestrictedSyntax = [
     selector: "JSXAttribute[name.name='style']",
     message: "Avoid inline 'style'; use Tailwind utility classes or KUI component props.",
   },
+  ...['name', 'value'].map((key) => ({
+    selector: `MemberExpression[object.object.type='MetaProperty'][object.property.name='env'][property.${key}=/^VITE_/]`,
+    message:
+      "Read settings with readEnv from '@nemo/runtime-config'; import.meta.env only sees the build env, not the deployment's settings.",
+  })),
 ];
 
 const dangerMenuItemMessage =
