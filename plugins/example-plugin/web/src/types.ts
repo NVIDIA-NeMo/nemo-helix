@@ -89,3 +89,14 @@ export interface PluginNavGroup {
   group: string;
   items: PluginNavItem[];
 }
+
+/**
+ * A command-palette entry. Declarative like a nav item: the plugin's code may not be loaded when
+ * the user picks it, so it is a destination, not a callback.
+ */
+export interface PluginCommand {
+  id: string;
+  label: string;
+  keywords?: string[];
+  href: string;
+}

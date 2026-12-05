@@ -14,6 +14,8 @@ export const OPEN_PALETTE_COMMAND_ID = 'palette.toggle';
 export const OPEN_PALETTE_SHORTCUT: Shortcut = ['Mod+K'];
 export const SHOW_SHORTCUTS_SHORTCUT: Shortcut = ['?'];
 export const TOGGLE_SIDEBAR_SHORTCUT: Shortcut = ['['];
+/** List pages bind their create action to `c`, under the shared page-action id `create`. */
+export const CREATE_SHORTCUT: Shortcut = ['c'];
 
 /** `g` then a letter jumps to a page, keyed by the side-nav item id. */
 export const GO_TO_SHORTCUTS: Readonly<Record<string, Shortcut>> = {

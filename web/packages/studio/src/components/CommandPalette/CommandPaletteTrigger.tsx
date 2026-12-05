@@ -24,7 +24,7 @@ export const CommandPaletteTrigger: FC = () => {
   const shortcut = opener ? opener.shortcut : OPEN_PALETTE_SHORTCUT;
 
   return (
-    <Tooltip slotContent="Search pages and actions" side="bottom">
+    <Tooltip slotContent="Search pages, actions, and resources" side="bottom">
       <Button
         kind="secondary"
         color="neutral"
