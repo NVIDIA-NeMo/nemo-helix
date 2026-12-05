@@ -25,6 +25,8 @@ class FabricRuntimeSession:
     last_accessed_at: float
     streaming_method: StreamingMethod = StreamingMethod.RELAY
     closing: bool = False
+    runtime_used: bool = False
+    accepted_history: str | None = None
     invocation_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     workspace_dir: Path | None = None
 
