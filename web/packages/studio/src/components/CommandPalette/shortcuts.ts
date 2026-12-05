@@ -10,7 +10,9 @@ import { KBD_MAC_KEYS, KBD_PC_KEYS } from '@nvidia/foundations-react-core';
  */
 export type Shortcut = readonly string[];
 
+export const OPEN_PALETTE_COMMAND_ID = 'palette.toggle';
 export const OPEN_PALETTE_SHORTCUT: Shortcut = ['Mod+K'];
+export const SHOW_SHORTCUTS_COMMAND_ID = 'help.shortcuts';
 export const SHOW_SHORTCUTS_SHORTCUT: Shortcut = ['?'];
 export const TOGGLE_SIDEBAR_SHORTCUT: Shortcut = ['['];
 
@@ -88,6 +90,18 @@ export const isSingleKeyShortcut = (shortcut: Shortcut): boolean =>
     const { modifiers } = parseStep(step, false);
     return !(modifiers.has('Control') || modifiers.has('Alt') || modifiers.has('Meta'));
   });
+
+/**
+ * Two shortcuts collide when one is the other or begins it: with `g` bound, `g d` could never
+ * fire, because the listener runs `g` as soon as it is pressed.
+ */
+export const shortcutsConflict = (a: Shortcut, b: Shortcut, mac: boolean): boolean => {
+  const left = a.map((step) => normalizeStep(step, mac));
+  const right = b.map((step) => normalizeStep(step, mac));
+  const shorter = left.length <= right.length ? left : right;
+  const longer = shorter === left ? right : left;
+  return shorter.length > 0 && shorter.every((step, i) => longer[i] === step);
+};
 
 /** Whether a shortcut responds to the keyboard, given the user's single-key setting. */
 export const isShortcutActive = (shortcut: Shortcut, singleKeyShortcutsEnabled: boolean): boolean =>

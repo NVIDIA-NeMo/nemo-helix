@@ -8,6 +8,7 @@ import {
   isInsideDialog,
   isSingleKeyShortcut,
   normalizeStep,
+  shortcutsConflict,
   stepLabels,
 } from '@studio/components/CommandPalette/shortcuts';
 
@@ -89,5 +90,18 @@ describe('focus guards', () => {
     document.body.innerHTML = `<div role="dialog"><button id="in">x</button></div><button id="out">y</button>`;
     expect(isInsideDialog(document.getElementById('in') as Element)).toBe(true);
     expect(isInsideDialog(document.getElementById('out') as Element)).toBe(false);
+  });
+});
+
+describe('shortcutsConflict', () => {
+  it('flags identical shortcuts and a key that starts another sequence', () => {
+    expect(shortcutsConflict(['Mod+K'], ['Control+k'], false)).toBe(true);
+    expect(shortcutsConflict(['g'], ['g', 'd'], false)).toBe(true);
+    expect(shortcutsConflict(['g', 'd'], ['g'], false)).toBe(true);
+  });
+
+  it('allows siblings that only share a prefix key', () => {
+    expect(shortcutsConflict(['g', 'd'], ['g', 'a'], false)).toBe(false);
+    expect(shortcutsConflict(['Mod+K'], ['k'], false)).toBe(false);
   });
 });
