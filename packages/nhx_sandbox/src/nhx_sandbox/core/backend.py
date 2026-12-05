@@ -377,6 +377,14 @@ class Capabilities(BaseModel):
             "a time, so a call can wait behind a long command."
         )
     )
+    confidential_exec_env: bool = Field(
+        default=False,
+        description=(
+            "`ExecRequest.env` reaches the command and nothing else: no command record, log or object that "
+            "other people can read keeps it. Runners send credentials only to backends that declare this, "
+            "since the interface has no other way to pass secrets."
+        ),
+    )
 
     @model_validator(mode="after")
     def _fixed_uid_matches_workload_user(self) -> Capabilities:
