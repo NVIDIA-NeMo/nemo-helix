@@ -53,7 +53,9 @@ interface ActionSlotProps {
 const ActionSlot: FC<ActionSlotProps> = ({ label, ariaVerb, commandTitle, icon, onClick }) => (
   <span className="inline-flex w-8 justify-center">
     {onClick && (
-      <Tooltip slotContent={label} side="top">
+      // Portaled out of the modal: WebKit offsets an anchored tooltip by the modal's position.
+      // The longer delay keeps labels out of the way of people who already know the icons.
+      <Tooltip slotContent={label} side="top" portal openDelayDuration={800}>
         <Button
           kind="tertiary"
           size="small"
