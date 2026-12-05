@@ -88,6 +88,21 @@ describe('GlobalNav', () => {
     expect(screen.getByTestId('documentation-link')).toBeInTheDocument();
   });
 
+  it('names the sidebar, logo bar and header so page transitions leave them out', async () => {
+    createMatchMediaMock(true);
+
+    await renderGlobalNav();
+
+    // The names sit on layout wrappers that have no role or label to query by.
+    const closestNamed = (element: HTMLElement, name: string) =>
+      // eslint-disable-next-line testing-library/no-node-access
+      element.closest(`[class*="view-transition-name:${name}"]`);
+
+    expect(closestNamed(screen.getByTestId('side-nav'), 'studio-sidebar')).not.toBeNull();
+    expect(closestNamed(screen.getByText('NeMo Studio'), 'studio-logobar')).not.toBeNull();
+    expect(closestNamed(screen.getByTestId('breadcrumbs'), 'studio-header')).not.toBeNull();
+  });
+
   describe('Responsive auto-collapse', () => {
     it('stays expanded when initial viewport is wide', async () => {
       createMatchMediaMock(true);

@@ -65,7 +65,7 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
   return (
     <>
       <Flex
-        className={`[grid-area:logobar] ${sidebarBackground} transition-colors border-r border-b border-base ${expanded ? 'pl-4 pr-2' : ''}`}
+        className={`[grid-area:logobar] [view-transition-name:studio-logobar] ${sidebarBackground} transition-colors border-r border-b border-base ${expanded ? 'pl-4 pr-2' : ''}`}
         align="center"
         gap="density-md"
         justify={expanded ? 'between' : 'center'}
@@ -80,7 +80,7 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
         {ToggleSidebarButton}
       </Flex>
       <AppBar
-        className="[grid-area:navbar] transition-colors"
+        className="[grid-area:navbar] [view-transition-name:studio-header] transition-colors"
         slotStart={
           <Flex gap="density-md" align="center" data-tour="nav-workspace">
             <Breadcrumbs />
@@ -105,7 +105,7 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
       />
       {sideNav && (
         <div
-          className={`h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:sidebar] ${isAssistantChatRoute ? `${sidebarBackground} [&_.nv-vertical-nav-root]:bg-transparent!` : ''}`}
+          className={`h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:sidebar] [view-transition-name:studio-sidebar] ${isAssistantChatRoute ? `${sidebarBackground} [&_.nv-vertical-nav-root]:bg-transparent!` : ''}`}
           data-tour="sidebar"
         >
           {sideNav(!expanded)}
