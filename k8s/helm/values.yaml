@@ -157,6 +157,18 @@ builder:
   maxConcurrentBuilds: 3
   # -- Extra labels for the build namespace, such as one that has a cluster tool copy an image pull secret into it.
   namespaceLabels: {}
+  # -- What every build step's pod gets on top of the chart's: the build-* profiles don't inherit
+  # `platformConfig.jobs.executor_defaults`. Written as the Jobs profile config spells it (`secret_name`, `mount_path`).
+  # Every job on a build-* profile gets these, not only the builder's steps, so mount only what any job may read: no
+  # credentials, which belong in platform secrets.
+  # @default -- This object has the following default values for the build steps.
+  stepConfig:
+    # -- Env vars for each step, such as a CA bundle the steps trust: the profiles' `env`.
+    env: {}
+    # -- Volumes for each step's pod, such as a Secret in the build namespace: the profiles' `storage.additional_volumes`.
+    additionalVolumes: []
+    # -- Where each step mounts them: the profiles' `storage.additional_volume_mounts`.
+    additionalVolumeMounts: []
   # -- The work volume every build step and sandbox mounts.
   # @default -- This object has the following default values for the work volume.
   workVolume:

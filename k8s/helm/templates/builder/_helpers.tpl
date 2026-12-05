@@ -53,6 +53,8 @@ a profile the config adds doesn't inherit executor_defaults.
 */}}
 {{- define "nemo-helix.builder.executors" -}}
 {{- if .Values.builder.enabled }}
+{{- /* A release upgraded with --reuse-values keeps the old chart's defaults, which have no stepConfig. */}}
+{{- $stepConfig := .Values.builder.stepConfig | default dict }}
 {{- range $step := list "fetch" "control" "push" }}
 - provider: cpu
   profile: {{ printf "build-%s" $step }}
@@ -69,9 +71,21 @@ a profile the config adds doesn't inherit executor_defaults.
     # each profile apart, so only build steps count here: eval, customizer and other jobs run on other profiles.
     max_active_jobs: {{ . | int }}
     {{- end }}
+    {{- with $stepConfig.env }}
+    env:
+      {{- range $name, $value := . }}
+      {{ $name | quote }}: {{ toString $value | quote }}
+      {{- end }}
+    {{- end }}
     storage:
       pvc_name: {{ include "nemo-helix.builder.workVolume" $ | quote }}
       volume_permissions_image: {{ $.Values.core.storage.volumePermissionsImage | quote }}
+      {{- with $stepConfig.additionalVolumes }}
+      additional_volumes: {{ toJson . }}
+      {{- end }}
+      {{- with $stepConfig.additionalVolumeMounts }}
+      additional_volume_mounts: {{ toJson . }}
+      {{- end }}
     pod_security_context: {{ $.Values.podSecurityContext | toJson }}
 {{- end }}
 {{- end }}

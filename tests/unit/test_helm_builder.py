@@ -19,12 +19,12 @@ BUILD_PROFILES = ["build-fetch", "build-control", "build-push"]
 ENABLED = ("--set", "builder.enabled=true")
 
 
-def _helm_template(*args: str, values: dict | None = None) -> list[dict]:
+def _helm_template(*args: str, values: dict | None = None, chart: Path = HELM_DIR) -> list[dict]:
     if shutil.which("helm") is None:
         pytest.skip("helm is required to render the NeMo Helix chart")
 
     completed = subprocess.run(
-        ["helm", "template", "nemo-helix", str(HELM_DIR), "--namespace", "nhx", *args, "--values", "-"],
+        ["helm", "template", "nemo-helix", str(chart), "--namespace", "nhx", *args, "--values", "-"],
         input=yaml.safe_dump(values or {}),
         check=True,
         capture_output=True,
@@ -116,6 +116,54 @@ def test_no_cap_leaves_the_build_profiles_at_the_jobs_default() -> None:
     profiles = _profiles(_platform_config(_helm_template(values=values)))
     default = KubernetesJobExecutionProfile.model_validate({"profile": "x", "config": {}}).config.max_active_jobs
     assert {profiles[name].config.max_active_jobs for name in BUILD_PROFILES} == {default}
+
+
+def test_step_config_reaches_every_build_profile() -> None:
+    """The build-* profiles don't inherit executor_defaults, so builder.stepConfig gives them env and volumes."""
+    volume = {"name": "ca", "secret": {"secret_name": "gateway-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]}}
+    mount = {"name": "ca", "mount_path": "/etc/ca", "read_only": True}
+    step_config = {
+        "env": {"SSL_CERT_FILE": "/etc/ca/ca.crt"},
+        "additionalVolumes": [volume],
+        "additionalVolumeMounts": [mount],
+    }
+    profiles = _profiles(
+        _platform_config(_helm_template(values={"builder": {"enabled": True, "stepConfig": step_config}}))
+    )
+
+    for name in BUILD_PROFILES:
+        config = profiles[name].config
+        assert config.env == {"SSL_CERT_FILE": "/etc/ca/ca.crt"}
+        assert config.storage.pvc_name == "nhx-build-work"
+        assert [v.model_dump(exclude_none=True) for v in config.storage.additional_volumes] == [volume]
+        assert [m.model_dump(exclude_none=True) for m in config.storage.additional_volume_mounts] == [mount]
+
+
+def test_step_env_values_render_as_strings() -> None:
+    """Jobs takes only string env values; --set parses 2 as an int."""
+    documents = _helm_template(*ENABLED, "--set", "builder.stepConfig.env.OMP_NUM_THREADS=2")
+    profiles = _profiles(_platform_config(documents))
+    assert {name: profiles[name].config.env for name in BUILD_PROFILES} == dict.fromkeys(
+        BUILD_PROFILES, {"OMP_NUM_THREADS": "2"}
+    )
+
+
+def test_no_step_config_renders_the_build_profiles_without_it(tmp_path: Path) -> None:
+    """helm upgrade --reuse-values keeps the old chart's defaults, which have no builder.stepConfig."""
+    chart = tmp_path / "helm"
+    shutil.copytree(HELM_DIR, chart)
+    defaults = yaml.safe_load((chart / "values.yaml").read_text())
+    del defaults["builder"]["stepConfig"]
+    (chart / "values.yaml").write_text(yaml.safe_dump(defaults))
+
+    for documents in (
+        _helm_template(*ENABLED, "--set", "builder.stepConfig=null"),
+        _helm_template(*ENABLED, chart=chart),
+    ):
+        profiles = _profiles(_platform_config(documents))
+        for name in BUILD_PROFILES:
+            assert profiles[name].config.env == {}
+            assert profiles[name].config.storage.additional_volumes == []
 
 
 def test_a_users_profiles_keep_the_builders() -> None:
