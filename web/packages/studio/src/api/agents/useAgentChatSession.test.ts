@@ -170,6 +170,29 @@ describe('useAgentChatSession', () => {
     );
   });
 
+  it("ignores a late ended-session error from the previous deployment's session", async () => {
+    const requests = mockAgentSessions();
+    const { rerender, result } = renderSession();
+    await waitFor(() => expect(result.current.extraHeaders).toBeDefined());
+    const { recoverFromError: recoverFromPreviousSession } = result.current;
+
+    rerender({ target: deployment('deployment-2') });
+    await waitFor(() =>
+      expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-2' })
+    );
+
+    let recovered = true;
+    act(() => {
+      recovered = recoverFromPreviousSession(
+        gatewayError(404, "Session ID 'agent-session-1' not found in workspace 'ws'.")
+      );
+    });
+
+    expect(recovered).toBe(false);
+    expect(result.current.extraHeaders).toEqual({ 'X-Nemo-Session-Id': 'uuid-2' });
+    expect(requests.attempts).toHaveLength(2);
+  });
+
   it.each([
     gatewayError(409, "Session ID 'agent-session-1' is being modified concurrently."),
     gatewayError(503, "Could not persist activity for session ID 'agent-session-1'."),

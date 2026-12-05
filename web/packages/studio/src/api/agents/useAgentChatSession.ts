@@ -8,7 +8,7 @@ import { agentsCloseSession, agentsCreateSession } from '@nemo/sdk/generated/age
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import type { AgentSession } from '@nemo/sdk/generated/agents/schema/AgentSession';
 import { isAxiosError, isCancel } from 'axios';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 /** Mirrors `SESSION_ID_HEADER` in the nemo-agents plugin's `session_protocol.py`. */
 const SESSION_ID_HEADER = 'X-Nemo-Session-Id';
@@ -158,9 +158,14 @@ export function useAgentChatSession(
   const resetSession = useCallback(() => setGeneration((value) => value + 1), []);
 
   // Gateway rejections name the entity id, not the UUID we send.
-  const sessionEntityId = session?.id;
+  const currentSessionEntityId = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    currentSessionEntityId.current = session?.id;
+  }, [session?.id]);
+
   const recoverFromError = useCallback(
     (error: Error) => {
+      const sessionEntityId = currentSessionEntityId.current;
       if (!sessionEntityId || !statusAllowsEndedSession(error)) {
         return false;
       }
@@ -170,7 +175,7 @@ export function useAgentChatSession(
       resetSession();
       return true;
     },
-    [resetSession, sessionEntityId]
+    [resetSession]
   );
 
   return { extraHeaders, isPending, resetSession, recoverFromError };
