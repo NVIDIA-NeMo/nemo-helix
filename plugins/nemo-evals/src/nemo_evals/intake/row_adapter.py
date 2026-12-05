@@ -3,11 +3,14 @@
 
 """Adapt a dataset-driven (row) evaluation result into the shape ``publish_to_intake`` consumes.
 
-Row evaluation and agent evaluation converge at the Intake boundary: a published trajectory is a
-single step carrying the final output text (see ``mapping.trial_to_atif_ingest``), and a row's
-``sample`` is already ``{"output_text": ..., "response": ...}`` — the field names of ``AgentOutput``.
-So rather than a second mapping and a second publish loop, a row result is adapted to an
-``AgentEvalResult`` and goes through the same publisher, inheriting its idempotency guarantees.
+Row evaluation and agent evaluation converge at the Intake boundary: a row's ``sample`` is already
+``{"output_text": ..., "response": ...}`` — the field names of ``AgentOutput`` — plus any
+``trajectory`` or ``evidence`` the target returned. So rather than a second mapping and a second
+publish loop, a row result is adapted to an ``AgentEvalResult`` and goes through the same publisher,
+inheriting its idempotency guarantees. A trajectory the target returned is published as its steps;
+otherwise the published trace is the row's input followed by its final output text (see
+``mapping.trial_to_atif_ingest``). The input travels on its own trial, under the key an agent-eval
+task carries it as: rows sharing a test case can still have been asked different inputs.
 
 The row vocabulary maps as: one row -> one trial, one (row, metric key) -> one score. A row's
 test case identity is its content hash by default, so repeated rows become repeated trials of a
@@ -23,6 +26,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from nemo_evals.intake.mapping import INSTRUCTION_KEY
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalDiagnostic,
@@ -49,9 +53,12 @@ from nhx_evals_sdk.agent_eval.usage_keys import (
     _first_nonnegative_int,
     _first_usage_details,
 )
+from nhx_evals_sdk.inference import GENERATION_REQUEST_KEY
 from nhx_evals_sdk.values.dataset_schemas import _KNOWN_BINDING_FIELDS
+from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_TRACE, CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.results import EvaluationResult, RowScore
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +96,10 @@ def _task_id(row: RowScore, index: int, test_case_id_field: str | None) -> str:
             f"available columns: {sorted(row.item)}. "
             "Fix `publication.intake.test_case_id_field` or remove it to identify rows by content."
         )
-    return str(row.item[test_case_id_field])
+    task_id = str(row.item[test_case_id_field])
+    if not task_id.strip():
+        raise RowIdentityError(f"Row {index} has a blank {test_case_id_field!r}; every row needs a non-blank id.")
+    return task_id
 
 
 def _output(row: RowScore) -> AgentOutput | None:
@@ -101,6 +111,65 @@ def _output(row: RowScore) -> AgentOutput | None:
     if output_text is None and response is None:
         return None
     return AgentOutput(output_text=output_text, response=response)
+
+
+def _input_text(row: RowScore) -> str | None:
+    """The input the target was asked, read from the row's generation request.
+
+    The generation call is the logged request tagged ``GENERATION_REQUEST_KEY``, whether it
+    succeeded or failed; the metrics' judge calls share the list untagged. An offline row, or one
+    whose inference function logged nothing, has no tagged request and so no input.
+    """
+    request = next((entry.get("request") for entry in row.requests if entry.get(GENERATION_REQUEST_KEY)), None)
+    if not isinstance(request, Mapping):
+        return None
+    messages = request.get("messages")
+    if isinstance(messages, list):
+        value = next(
+            (
+                message.get("content")
+                for message in reversed(messages)
+                if isinstance(message, Mapping) and message.get("role") == "user"
+            ),
+            None,
+        )
+    else:
+        value = request.get("prompt", request.get("input_message"))
+    if value is None:
+        return None
+    return value if isinstance(value, str) else json.dumps(value, default=str)
+
+
+def _evidence(row: RowScore) -> CandidateEvidence | None:
+    """The row's evidence, with a returned ATIF ``trajectory`` as its trace when it has no ATIF one.
+
+    A trace already held in another format, such as OTLP, stays primary; the trajectory is then
+    filed under ``"trace:atif"``, where the publisher's ATIF read finds it.
+
+    The trajectory is filed as ATIF rather than generic JSON because the publisher reads the trace
+    in that format alone. One that does not declare an ATIF schema cannot be published as steps.
+    Evidence that does not validate is dropped with a warning rather than failing the whole run's
+    publish.
+    """
+    evidence = row.sample.get("evidence")
+    if evidence is not None and not isinstance(evidence, CandidateEvidence):
+        try:
+            evidence = CandidateEvidence.model_validate(evidence)
+        except ValidationError as error:
+            logger.warning(
+                "Ignoring malformed evidence on row %s: %s",
+                row.row_index,
+                error.errors(include_url=False, include_input=False),
+            )
+            evidence = None
+    trajectory = row.sample.get("trajectory")
+    if not (isinstance(trajectory, dict) and str(trajectory.get("schema_version", "")).startswith("ATIF")):
+        return evidence
+    descriptors = dict(evidence.descriptors) if evidence is not None else {}
+    atif_trace = EvidenceDescriptor(kind=EVIDENCE_TRACE, format=EVIDENCE_FORMAT_ATIF, data=trajectory)
+    descriptors.setdefault(EVIDENCE_TRACE, atif_trace)
+    descriptors.setdefault(f"{EVIDENCE_TRACE}:{EVIDENCE_FORMAT_ATIF}", atif_trace)
+    return CandidateEvidence(descriptors=descriptors, metadata=dict(evidence.metadata) if evidence is not None else {})
 
 
 def _generation_error(row: RowScore) -> TrialError:
@@ -267,6 +336,7 @@ def row_result_to_agent_eval_result(
         # trajectory would replace the first. They keep one `task_id`, which is what rollups group on.
         trial_id = task_id if repeat == 0 else f"{task_id}#{repeat + 1}"
         output = _output(row)
+        input_text = _input_text(row)
         trials.append(
             AgentEvalTrial(
                 id=trial_id,
@@ -274,7 +344,9 @@ def row_result_to_agent_eval_result(
                 status=AgentEvalTrialStatus.COMPLETED if output is not None else AgentEvalTrialStatus.FAILED,
                 output=output,
                 error=_generation_error(row) if output is None else None,
+                evidence=_evidence(row),
                 measurements=_token_measurements(row).with_runtime(row.runtime_sec),
+                metadata={INSTRUCTION_KEY: input_text} if input_text is not None else {},
             )
         )
         scores.extend(_scores(row, run_id=run_id, task_id=task_id, trial_id=trial_id))
