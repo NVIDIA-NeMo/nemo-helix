@@ -8,6 +8,7 @@ import {
 } from '@studio/components/CommandPalette/hooks';
 import {
   GO_TO_SHORTCUTS,
+  OPEN_PALETTE_COMMAND_ID,
   OPEN_PALETTE_SHORTCUT,
   SHOW_SHORTCUTS_SHORTCUT,
 } from '@studio/components/CommandPalette/shortcuts';
@@ -104,7 +105,7 @@ const HelpCommands: FC = () => {
   const commands = useMemo<StudioCommand[]>(
     () => [
       {
-        id: 'palette.toggle',
+        id: OPEN_PALETTE_COMMAND_ID,
         title: 'Open command palette',
         section: 'Help',
         shortcut: OPEN_PALETTE_SHORTCUT,

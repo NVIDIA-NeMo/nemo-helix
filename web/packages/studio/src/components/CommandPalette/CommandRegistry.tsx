@@ -13,12 +13,18 @@ import {
   isInsideDialog,
   isMacPlatform,
   isShortcutActive,
+  isSingleKeyShortcut,
   normalizeStep,
   SEQUENCE_TIMEOUT_MS,
+  type Shortcut,
 } from '@studio/components/CommandPalette/shortcuts';
-import type { StudioCommand } from '@studio/components/CommandPalette/types';
+import type {
+  ResolvedCommand,
+  ShortcutOverrides,
+  StudioCommand,
+} from '@studio/components/CommandPalette/types';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
-import { SINGLE_KEY_SHORTCUTS_KEY } from '@studio/util/localStorage';
+import { SHORTCUT_OVERRIDES_KEY, SINGLE_KEY_SHORTCUTS_KEY } from '@studio/util/localStorage';
 import {
   useCallback,
   useEffect,
@@ -30,13 +36,17 @@ import {
   type ReactNode,
 } from 'react';
 
-type MatchResult = { exact?: StudioCommand; isPrefix: boolean };
+interface Bound {
+  command: ResolvedCommand;
+  steps: readonly string[];
+  /** Fires while focus is in a field or dialog. */
+  global: boolean;
+}
 
-const match = (
-  candidates: readonly { command: StudioCommand; steps: readonly string[] }[],
-  sequence: readonly string[]
-): MatchResult => {
-  let exact: StudioCommand | undefined;
+type MatchResult = { exact?: ResolvedCommand; isPrefix: boolean };
+
+const match = (candidates: readonly Bound[], sequence: readonly string[]): MatchResult => {
+  let exact: ResolvedCommand | undefined;
   let isPrefix = false;
   for (const { command, steps } of candidates) {
     if (steps.length < sequence.length) continue;
@@ -45,6 +55,22 @@ const match = (
     else isPrefix = true;
   }
   return { exact, isPrefix };
+};
+
+const isOverrides = (value: unknown): value is ShortcutOverrides =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const resolve = (command: StudioCommand, overrides: ShortcutOverrides): ResolvedCommand => {
+  if (!Object.hasOwn(overrides, command.id)) {
+    return { ...command, defaultShortcut: command.shortcut, shortcutOverridden: false };
+  }
+  const override = overrides[command.id];
+  return {
+    ...command,
+    shortcut: Array.isArray(override) && override.length > 0 ? override : undefined,
+    defaultShortcut: command.shortcut,
+    shortcutOverridden: true,
+  };
 };
 
 export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
@@ -68,9 +94,44 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
     },
     [setStoredSingleKey]
   );
+  const [storedOverrides, setStoredOverrides] = useLocalStorage<ShortcutOverrides>(
+    SHORTCUT_OVERRIDES_KEY,
+    {}
+  );
+  // Like the single-key setting, remaps hold for the session even if the storage write fails.
+  const [sessionOverrides, setSessionOverrides] = useState<ShortcutOverrides>();
+  const shortcutOverrides = useMemo<ShortcutOverrides>(
+    () => sessionOverrides ?? (isOverrides(storedOverrides) ? storedOverrides : {}),
+    [sessionOverrides, storedOverrides]
+  );
+  const saveOverrides = useCallback(
+    (next: ShortcutOverrides) => {
+      setSessionOverrides(next);
+      setStoredOverrides(next);
+    },
+    [setStoredOverrides]
+  );
   const isMac = useMemo(isMacPlatform, []);
 
-  const commands = useMemo(() => [...sources.values()].flat(), [sources]);
+  const commands = useMemo(
+    () => [...sources.values()].flat().map((command) => resolve(command, shortcutOverrides)),
+    [sources, shortcutOverrides]
+  );
+
+  const setShortcutOverride = useCallback(
+    (commandId: string, shortcut: Shortcut | null) =>
+      saveOverrides({ ...shortcutOverrides, [commandId]: shortcut }),
+    [shortcutOverrides, saveOverrides]
+  );
+  const resetShortcut = useCallback(
+    (commandId: string) => {
+      const next = { ...shortcutOverrides };
+      delete next[commandId];
+      saveOverrides(next);
+    },
+    [shortcutOverrides, saveOverrides]
+  );
+  const resetAllShortcuts = useCallback(() => saveOverrides({}), [saveOverrides]);
 
   const actions = useMemo<CommandRegistryActions>(
     () => ({
@@ -88,15 +149,22 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
     []
   );
 
-  // The listener is installed once and reads the latest shortcuts through a ref.
-  const shortcutsRef = useRef<{ command: StudioCommand; steps: string[] }[]>([]);
+  // The listener is installed once and reads the latest bindings through a ref.
+  const shortcutsRef = useRef<Bound[]>([]);
   const shortcuts = useMemo(
     () =>
-      commands.flatMap((command) =>
-        command.shortcut && isShortcutActive(command.shortcut, singleKeyShortcutsEnabled)
-          ? [{ command, steps: command.shortcut.map((s) => normalizeStep(s, isMac)) }]
-          : []
-      ),
+      commands.flatMap((command): Bound[] => {
+        const { shortcut } = command;
+        if (!shortcut || !isShortcutActive(shortcut, singleKeyShortcutsEnabled)) return [];
+        return [
+          {
+            command,
+            steps: shortcut.map((step) => normalizeStep(step, isMac)),
+            // A user may remap a global command onto a plain key; it then must not eat typing.
+            global: !!command.global && !isSingleKeyShortcut(shortcut),
+          },
+        ];
+      }),
     [commands, singleKeyShortcutsEnabled, isMac]
   );
   // Written after commit, never during render: a render React discards must not change what the
@@ -128,7 +196,7 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
       const target = event.target instanceof Element ? event.target : null;
       const guarded = target !== null && (isEditableTarget(target) || isInsideDialog(target));
       const candidates = guarded
-        ? shortcutsRef.current.filter(({ command }) => command.global)
+        ? shortcutsRef.current.filter((bound) => bound.global)
         : shortcutsRef.current;
 
       let sequence = [...pending, step];
@@ -164,6 +232,10 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
       helpOpen,
       singleKeyShortcutsEnabled,
       setSingleKeyShortcutsEnabled,
+      shortcutOverrides,
+      setShortcutOverride,
+      resetShortcut,
+      resetAllShortcuts,
       isMac,
     }),
     [
@@ -172,6 +244,10 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
       helpOpen,
       singleKeyShortcutsEnabled,
       setSingleKeyShortcutsEnabled,
+      shortcutOverrides,
+      setShortcutOverride,
+      resetShortcut,
+      resetAllShortcuts,
       isMac,
     ]
   );
