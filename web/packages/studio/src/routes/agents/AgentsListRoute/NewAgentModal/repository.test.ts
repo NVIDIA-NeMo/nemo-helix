@@ -213,12 +213,14 @@ describe('sshKeyTypeLabel', () => {
 });
 
 describe('repository examples', () => {
-  it.each([...GITHUB_REPOSITORY_EXAMPLES, ...SSH_REPOSITORY_EXAMPLES].map(({ label, value }) => [label, value]))(
-    'accepts the %s example',
-    (_label, value) => {
-      expect(() => parseRepositorySource(value)).not.toThrow();
-    }
-  );
+  it.each(
+    [...GITHUB_REPOSITORY_EXAMPLES, ...SSH_REPOSITORY_EXAMPLES].map(({ label, value }) => [
+      label,
+      value,
+    ])
+  )('accepts the %s example', (_label, value) => {
+    expect(() => parseRepositorySource(value)).not.toThrow();
+  });
 
   it('reads the branch and directory out of the examples that carry them', () => {
     expect(
