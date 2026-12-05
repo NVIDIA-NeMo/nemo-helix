@@ -28,9 +28,11 @@ RUNTIME_CONFIG_ELEMENT_ID = "studio-runtime-config"
 # bundle visualizer's stats.html) is served as built.
 APP_ENTRY_PAGE = "index.html"
 
-# Where the runtime config block goes: just before </head>, or else just after
-# the first opening <head>, <html> or doctype, so it never precedes the doctype.
-_HEAD_CLOSE_PATTERN = re.compile(r"</head\s*>", re.IGNORECASE)
+# A <meta charset> right at the top of <head>. It stays first: browsers only honor it
+# within the page's first 1024 bytes, and the config block can be larger than that.
+_LEADING_META_CHARSET_PATTERN = re.compile(r"\s*<meta\s+charset=[^>]*>", re.IGNORECASE)
+# Where the runtime config block goes: just after the first opening <head>, <html>
+# or doctype, checked in that order, so it precedes every script but never the doctype.
 _LEADING_TAG_PATTERNS = tuple(
     re.compile(pattern, re.IGNORECASE) for pattern in (r"<head(\s[^>]*)?>", r"<html(\s[^>]*)?>", r"<!doctype[^>]*>")
 )
@@ -123,20 +125,24 @@ def render_runtime_config(settings: Mapping[str, str]) -> str:
 
 
 def inject_runtime_config(html: str, settings: Mapping[str, str]) -> str:
-    """Insert the runtime config element into *html*, keeping the doctype first.
+    """Insert the runtime config element at the top of *html*'s <head>.
 
-    Goes before </head> when there is one; otherwise right after the opening
-    <head>, <html> or doctype, whichever comes first in that order; otherwise
-    at the start of the document.
+    It goes ahead of every script, so code can read it however the page loads
+    that code, even from a classic or async script. Only a leading
+    <meta charset> stays in front of it. Without a <head>, it goes right after
+    the opening <html> or the doctype, whichever comes first in that order;
+    otherwise at the start of the document.
     """
     element = render_runtime_config(settings)
-    match = _HEAD_CLOSE_PATTERN.search(html)
-    if match is not None:
-        return html[: match.start()] + element + html[match.start() :]
     for pattern in _LEADING_TAG_PATTERNS:
         match = pattern.search(html)
         if match is not None:
-            return html[: match.end()] + element + html[match.end() :]
+            position = match.end()
+            if pattern is _LEADING_TAG_PATTERNS[0]:
+                charset = _LEADING_META_CHARSET_PATTERN.match(html, position)
+                if charset is not None:
+                    position = charset.end()
+            return html[:position] + element + html[position:]
     return element + html
 
 

@@ -251,9 +251,9 @@ class TestRuntimeConfig:
         assert response.status_code == 200
         assert _runtime_config_from(response.text) == self.SETTINGS
 
-    def test_config_precedes_the_closing_head_tag(self, config_client: TestClient):
+    def test_config_precedes_every_script(self, config_client: TestClient):
         html = config_client.get("/studio/").text
-        assert html.index(RUNTIME_CONFIG_ELEMENT_ID) < html.index("</head>")
+        assert html.index("<script") == html.index('<script type="application/json"')
 
     def test_javascript_is_served_unmodified(self, config_client: TestClient, config_dir: Path):
         response = config_client.get("/studio/assets/main.js")
@@ -296,10 +296,18 @@ class TestRenderRuntimeConfig:
         settings = {"VITE_AUTH_SCOPES": "a&b"}
         assert _runtime_config_from(render_runtime_config(settings)) == settings
 
-    def test_injects_before_head_close_case_insensitively(self):
-        html = inject_runtime_config("<HTML><HEAD><title>x</title></HEAD><body></body></HTML>", {"A": "1"})
-        assert html.index(RUNTIME_CONFIG_ELEMENT_ID) < html.index("</HEAD>")
-        assert html.count(RUNTIME_CONFIG_ELEMENT_ID) == 1
+    def test_injects_at_the_top_of_head_case_insensitively(self):
+        page = '<HTML><HEAD><script type="module" src="a.js"></script></HEAD><body></body></HTML>'
+        html = inject_runtime_config(page, {"A": "1"})
+        assert html == page.replace("<HEAD>", "<HEAD>" + render_runtime_config({"A": "1"}))
+
+    def test_keeps_a_leading_meta_charset_first(self):
+        page = (
+            '<!doctype html><html><head>\n  <meta charset="UTF-8" />\n  <script type="module"></script></head></html>'
+        )
+        html = inject_runtime_config(page, {"A": "1"})
+        charset_end = html.index('<meta charset="UTF-8" />') + len('<meta charset="UTF-8" />')
+        assert html.index("<script") == charset_end
 
     @pytest.mark.parametrize(
         ("page", "after"),
