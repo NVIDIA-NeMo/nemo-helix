@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from multidict import CIMultiDict
+from nemo_helix_plugin.models.types import ModelProviderStatus
 from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.v2 import providers
 
@@ -23,6 +24,30 @@ def test_provider_proxy_endpoint(client: TestClient, mock_proxy_client, mock_pro
     mock_proxy_client.request.assert_called_once()
     assert response.status_code == 200
     assert response.content == content
+
+
+@pytest.mark.parametrize(
+    "provider_status", [ModelProviderStatus.READY, ModelProviderStatus.CREATED, ModelProviderStatus.ERROR]
+)
+def test_provider_proxy_without_discovered_models(
+    client: TestClient, mock_proxy_client, model_cache: ModelCache, provider_status: ModelProviderStatus
+):
+    model_info = model_cache.get_from_provider("default", "ollama")
+    assert model_info is not None
+    model_info.model_provider.served_models = []
+    model_info.model_provider.status = provider_status
+    model_info.model_provider.host_url = "https://upstream.example/custom/v1"
+    model_cache.rebuild_model_entity_map()
+    payload = {"model": "vendor/model:not-registered", "messages": [{"role": "user", "content": "hello"}]}
+
+    response = client.post("/v2/workspaces/default/provider/ollama/-/v1/chat/completions?trace=yes", json=payload)
+
+    assert response.status_code == 200
+    mock_proxy_client.request.assert_called_once()
+    upstream = mock_proxy_client.request.call_args.kwargs
+    assert upstream["url"] == "https://upstream.example/custom/v1/chat/completions"
+    assert upstream["params"] == {"trace": "yes"}
+    assert json.loads(upstream["data"]) == payload
 
 
 def test_provider_proxy_with_headers(client: TestClient, mock_proxy_client):
