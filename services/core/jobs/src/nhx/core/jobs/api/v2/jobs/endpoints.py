@@ -62,6 +62,7 @@ from nhx.core.jobs.api.v2.jobs.schemas import (
 )
 from nhx.core.jobs.app.ctx import JobContext
 from nhx.core.jobs.app.dispatcher import (
+    InlineJobSecretError,
     JobAlreadyExistsError,
     JobDeletionConflictError,
     JobDispatcher,
@@ -75,6 +76,7 @@ from nhx.core.jobs.app.dispatcher import (
     PauseTTLLimitError,
     StateTransitionConflictError,
     create_attempt_response,
+    reject_inline_job_secrets,
 )
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.app.providers import CPUExecutionProvider, SubprocessExecutionProvider
@@ -269,7 +271,12 @@ def validate_job_spec(
     job_spec: HelixJobSpec,
     execution_profiles: list[ExecutionProfileT],
 ) -> None:
-    """Validate that the job spec is compatible with the execution profile."""
+    """Validate the job spec before submission."""
+    try:
+        reject_inline_job_secrets(job_spec)
+    except InlineJobSecretError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
     for step in job_spec.steps:
         profile_name = step.executor.profile
         execution_profile = next(

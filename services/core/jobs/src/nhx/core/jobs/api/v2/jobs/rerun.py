@@ -6,7 +6,7 @@ from nhx.common.auth import AuthClient, AuthContext, get_auth_client
 from nhx.core.jobs.api.dependencies import dep_dispatcher
 from nhx.core.jobs.api.v2.jobs.endpoints import job_operation_errors
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobResponse
-from nhx.core.jobs.app.dispatcher import JobDispatcher
+from nhx.core.jobs.app.dispatcher import InlineJobSecretError, JobDispatcher
 
 router = APIRouter()
 
@@ -27,11 +27,14 @@ async def rerun_job(
 ) -> HelixJobResponse:
     """Rerun a failed job from its surviving storage as a new attempt."""
     with job_operation_errors("rerun", job, workspace):
-        job_response = await dispatcher.rerun_job(
-            job,
-            workspace=workspace,
-            auth_context=AuthContext.from_principal(auth_client.principal),
-        )
+        try:
+            job_response = await dispatcher.rerun_job(
+                job,
+                workspace=workspace,
+                auth_context=AuthContext.from_principal(auth_client.principal),
+            )
+        except InlineJobSecretError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     if not job_response:
         raise HTTPException(status_code=404, detail="Job not found")
 
