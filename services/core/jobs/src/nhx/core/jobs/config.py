@@ -70,6 +70,23 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
         default_factory=DefaultExecutionProfileConfig, description="Default executor profile configurations"
     )
     reconcile_interval_seconds: int = Field(default=2, description="Interval in seconds for the job reconciler to run")
+    housekeeping_interval_seconds: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "Minimum seconds between reconciler housekeeping passes: unstarted-rerun recovery, delegation grant "
+            "sweep, and pending-Job cleanup. These scan whole tables and do not need to run every tick. "
+            "0 runs them on every tick. Storage reclaim of deleted jobs is not throttled by this setting."
+        ),
+    )
+    max_concurrent_step_syncs: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "Maximum job steps the reconciler syncs at once within one tick. 1 keeps the serial behavior. "
+            "Raise only after confirming the execution backends' sync() is safe to call from several threads."
+        ),
+    )
     schedule_interval_seconds: int = Field(default=5, description="Interval in seconds for the job scheduler to run")
     max_active_jobs_per_user: int = Field(
         default=50,
