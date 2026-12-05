@@ -9,8 +9,8 @@ Row evaluation and agent evaluation converge at the Intake boundary: a row's ``s
 publish loop, a row result is adapted to an ``AgentEvalResult`` and goes through the same publisher,
 inheriting its idempotency guarantees. A trajectory the target returned is published as its steps;
 otherwise the published trace is the row's input followed by its final output text (see
-``mapping.trial_to_atif_ingest``). The input travels as its test case's ``instruction``, the same
-place an agent-eval task carries it.
+``mapping.trial_to_atif_ingest``). The input travels on its own trial, under the key an agent-eval
+task carries it as: rows sharing a test case can still have been asked different inputs.
 
 The row vocabulary maps as: one row -> one trial, one (row, metric key) -> one score. A row's
 test case identity is its content hash by default, so repeated rows become repeated trials of a
@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from nemo_evals.intake.mapping import INSTRUCTION_KEY
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalDiagnostic,
@@ -33,7 +34,6 @@ from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalScoreStatus,
     AgentEvalTaskScore,
 )
-from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import (
     AgentEvalTrial,
     AgentEvalTrialStatus,
@@ -58,6 +58,7 @@ from nhx_evals_sdk.values.dataset_schemas import _KNOWN_BINDING_FIELDS
 from nhx_evals_sdk.values.evidence import EVIDENCE_FORMAT_ATIF, EVIDENCE_TRACE, CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.results import EvaluationResult, RowScore
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -140,21 +141,34 @@ def _input_text(row: RowScore) -> str | None:
 
 
 def _evidence(row: RowScore) -> CandidateEvidence | None:
-    """The row's evidence, with a returned ATIF ``trajectory`` as its trace when it has none.
+    """The row's evidence, with a returned ATIF ``trajectory`` as its trace when it has no ATIF one.
+
+    A trace already held in another format, such as OTLP, stays primary; the trajectory is then
+    filed under ``"trace:atif"``, where the publisher's ATIF read finds it.
 
     The trajectory is filed as ATIF rather than generic JSON because the publisher reads the trace
     in that format alone. One that does not declare an ATIF schema cannot be published as steps.
+    Evidence that does not validate is dropped with a warning rather than failing the whole run's
+    publish.
     """
     evidence = row.sample.get("evidence")
     if evidence is not None and not isinstance(evidence, CandidateEvidence):
-        evidence = CandidateEvidence.model_validate(evidence)
+        try:
+            evidence = CandidateEvidence.model_validate(evidence)
+        except ValidationError as error:
+            logger.warning(
+                "Ignoring malformed evidence on row %s: %s",
+                row.row_index,
+                error.errors(include_url=False, include_input=False),
+            )
+            evidence = None
     trajectory = row.sample.get("trajectory")
     if not (isinstance(trajectory, dict) and str(trajectory.get("schema_version", "")).startswith("ATIF")):
         return evidence
     descriptors = dict(evidence.descriptors) if evidence is not None else {}
-    descriptors.setdefault(
-        EVIDENCE_TRACE, EvidenceDescriptor(kind=EVIDENCE_TRACE, format=EVIDENCE_FORMAT_ATIF, data=trajectory)
-    )
+    atif_trace = EvidenceDescriptor(kind=EVIDENCE_TRACE, format=EVIDENCE_FORMAT_ATIF, data=trajectory)
+    descriptors.setdefault(EVIDENCE_TRACE, atif_trace)
+    descriptors.setdefault(f"{EVIDENCE_TRACE}:{EVIDENCE_FORMAT_ATIF}", atif_trace)
     return CandidateEvidence(descriptors=descriptors, metadata=dict(evidence.metadata) if evidence is not None else {})
 
 
@@ -303,7 +317,6 @@ def row_result_to_agent_eval_result(
     ``per_metric[key].row_scores`` as well; walking those would publish each row once per metric.
     """
     trials: list[AgentEvalTrial] = []
-    tasks: dict[str, AgentEvalTask] = {}
     scores: list[AgentEvalTaskScore] = []
     first_seen: dict[str, int] = {}
     occurrences: dict[str, int] = {}
@@ -324,8 +337,6 @@ def row_result_to_agent_eval_result(
         trial_id = task_id if repeat == 0 else f"{task_id}#{repeat + 1}"
         output = _output(row)
         input_text = _input_text(row)
-        if input_text is not None:
-            tasks[task_id] = AgentEvalTask(id=task_id, intent="", inputs={"instruction": input_text})
         trials.append(
             AgentEvalTrial(
                 id=trial_id,
@@ -335,13 +346,14 @@ def row_result_to_agent_eval_result(
                 error=_generation_error(row) if output is None else None,
                 evidence=_evidence(row),
                 measurements=_token_measurements(row).with_runtime(row.runtime_sec),
+                metadata={INSTRUCTION_KEY: input_text} if input_text is not None else {},
             )
         )
         scores.extend(_scores(row, run_id=run_id, task_id=task_id, trial_id=trial_id))
 
     return AgentEvalResult(
         run_id=run_id,
-        tasks=list(tasks.values()),
+        tasks=[],
         trials=trials,
         scores=scores,
         summary=AgentEvalSummary(scores=result.aggregate_scores),

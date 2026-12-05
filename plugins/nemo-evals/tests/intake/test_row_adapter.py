@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from nemo_evals.intake.mapping import atif_steps_from_trial, score_to_evaluator_results
+from nemo_evals.intake.mapping import atif_steps_from_trial, score_to_evaluator_results, trial_instruction
 from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_eval_result
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus, TrialError
@@ -403,8 +403,8 @@ def _online(row: RowScore, generation: dict[str, Any], *judges: dict[str, Any]) 
     return row.model_copy(update={"runtime_sec": 1.0, "requests": logged})
 
 
-def _instructions(rows: list[RowScore]) -> dict[str, Any]:
-    return {task.id: task.inputs["instruction"] for task in _adapt(rows).tasks}
+def _inputs(rows: list[RowScore]) -> list[str | None]:
+    return [trial_instruction(trial, None) for trial in _adapt(rows).trials]
 
 
 def test_the_last_user_message_of_the_generation_request_is_the_input() -> None:
@@ -420,10 +420,7 @@ def test_the_last_user_message_of_the_generation_request_is_the_input() -> None:
         },
         {"messages": [{"role": "user", "content": "judge prompt"}]},
     )
-    result = _adapt([row])
-
-    assert [task.inputs for task in result.tasks] == [{"instruction": "2+2?"}]
-    assert result.tasks[0].id == result.trials[0].task_id
+    assert _inputs([row]) == ["2+2?"]
 
 
 @pytest.mark.parametrize(
@@ -438,12 +435,12 @@ def test_the_last_user_message_of_the_generation_request_is_the_input() -> None:
     ],
 )
 def test_prompt_nat_and_multimodal_requests_yield_a_string_input(request_body: dict[str, Any], expected: str) -> None:
-    assert list(_instructions([_online(_row(), request_body)]).values()) == [expected]
+    assert _inputs([_online(_row(), request_body)]) == [expected]
 
 
 def test_an_offline_rows_judge_request_is_not_its_input() -> None:
     row = _row().model_copy(update={"requests": [{"request": {"messages": [{"role": "user", "content": "judge"}]}}]})
-    assert _adapt([row]).tasks == []
+    assert _inputs([row]) == [None]
 
 
 def test_a_failed_generations_logged_request_is_its_input() -> None:
@@ -459,7 +456,7 @@ def test_a_failed_generations_logged_request_is_its_input() -> None:
     result = _adapt([row])
 
     assert result.trials[0].status == AgentEvalTrialStatus.FAILED
-    assert [task.inputs for task in result.tasks] == [{"instruction": "2+2?"}]
+    assert trial_instruction(result.trials[0], None) == "2+2?"
 
 
 def test_an_untagged_first_request_is_not_the_input() -> None:
@@ -467,20 +464,25 @@ def test_an_untagged_first_request_is_not_the_input() -> None:
     row = _row().model_copy(
         update={"runtime_sec": 1.0, "requests": [{"request": {"prompt": "You are a grader."}, "response": {}}]}
     )
-    assert _adapt([row]).tasks == []
+    assert _inputs([row]) == [None]
 
 
 def test_a_request_without_recognized_input_has_no_input() -> None:
-    assert _instructions([_online(_row(), {"args": "x"})]) == {}
-    assert _instructions([_online(_row(), {"messages": [{"role": "system", "content": "x"}]})]) == {}
+    assert _inputs([_online(_row(), {"args": "x"})]) == [None]
+    assert _inputs([_online(_row(), {"messages": [{"role": "system", "content": "x"}]})]) == [None]
 
 
-def test_repeated_rows_share_one_task() -> None:
-    request = {"messages": [{"role": "user", "content": "2+2?"}]}
-    result = _adapt([_online(_row(), request), _online(_row(), request)])
+def test_rows_sharing_a_test_case_keep_their_own_inputs() -> None:
+    # The content hash skips canonical columns such as `input`, so these rows share a test case.
+    rows = [
+        _online(_row(item={"input": "a"}), {"prompt": "a"}),
+        _online(_row(item={"input": "b"}), {"prompt": "b"}),
+        _row(item={"input": "c"}),
+    ]
+    result = _adapt(rows)
 
-    assert len(result.trials) == 2
-    assert len(result.tasks) == 1
+    assert len({trial.task_id for trial in result.trials}) == 1
+    assert _inputs(rows) == ["a", "b", None]
 
 
 # --- trajectory -------------------------------------------------------------
@@ -522,6 +524,38 @@ async def test_a_typed_evidence_trace_wins_over_the_raw_trajectory() -> None:
 
     assert recorded is not None
     assert recorded.steps[-1]["message"] == "typed"
+
+
+async def test_a_trajectory_is_still_published_as_steps_beside_an_otlp_trace() -> None:
+    otlp = EvidenceDescriptor(kind="trace", format="otlp", data={"resourceSpans": []})
+    evidence = CandidateEvidence(descriptors={"trace": otlp})
+    trial = _adapt([_row(sample={"output_text": "4", "evidence": evidence, "trajectory": _atif("4")})]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert recorded.steps[-1]["message"] == "4"
+    assert trial.evidence is not None
+    assert trial.evidence.descriptors["trace"] is otlp
+
+
+async def test_malformed_evidence_is_dropped_with_a_warning_and_the_trajectory_kept(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rows = [
+        _row(row_index=0, sample={"output_text": "4", "evidence": {"descriptors": "nope"}, "trajectory": _atif("4")}),
+        _row(row_index=1, item={"question": "3+3?"}),
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        result = _adapt(rows)
+
+    assert len(result.trials) == 2
+    recorded = await atif_steps_from_trial(result.trials[0], started_at=STARTED_AT)
+    assert recorded is not None
+    assert recorded.steps[-1]["message"] == "4"
+    assert "malformed evidence on row 0" in caplog.text
+    assert "nope" not in caplog.text
 
 
 def test_a_row_without_trajectory_or_evidence_has_no_evidence() -> None:
