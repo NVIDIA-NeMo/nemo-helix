@@ -4,22 +4,24 @@
 import contextlib
 import time
 import uuid
-from collections.abc import Iterator
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
 import pytest
-from nemo_helix_plugin.workspaces.client import WorkspacesClient
-from nemo_helix_plugin.workspaces.types import CreateWorkspaceQueryParams, CreateWorkspaceRequest
+from nemo_helix_plugin.secrets.client import SecretsClient
+from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
 from nhx.testing import grant_workspace_role
+from pydantic import SecretStr
 
 from tests.auth_idp.common import (
     DeploymentDiagnosticsProvider,
+    interactive_user_access_token,
     nhx_api_image,
     require_capability,
     runtime_tls_config,
 )
-from tests.auth_idp.runtime_contract import AuthIdpRuntime, JsonObject
+from tests.auth_idp.runtime_contract import AuthIdpCase, AuthIdpRuntime, JsonObject
 
 pytestmark = [
     pytest.mark.auth_idp,
@@ -32,20 +34,6 @@ DEPLOYMENTS_WAIT_TIMEOUT_SECONDS = 240.0
 DEPLOYMENTS_DELETE_TIMEOUT_SECONDS = 30.0
 DEPLOYMENTS_WAIT_SLEEP_SECONDS = 2.0
 DEPLOYMENT_FAILURE_STATUSES = {"FAILED", "LOST"}
-
-
-@pytest.fixture
-def unbound_workspace(auth_idp_runtime: AuthIdpRuntime) -> Iterator[str]:
-    name = f"unbound-ws-{uuid.uuid4().hex[:8]}"
-    workspaces = WorkspacesClient.from_client(auth_idp_runtime.e2e_setup_client())
-    workspaces.create_workspace(
-        query_params=CreateWorkspaceQueryParams(wait_role_propagation=True),
-        body=CreateWorkspaceRequest(name=name),
-    ).data()
-    try:
-        yield name
-    finally:
-        workspaces.delete_workspace(name=name).data()
 
 
 def _deployment_api_base(auth_idp_runtime: AuthIdpRuntime, workspace: str) -> str:
@@ -174,38 +162,39 @@ def _wait_for_resource_deleted(
 
 
 def test_provider_workload_deployment_runs_with_managed_obo(
-    auth_idp_case,
-    auth_idp_runtime,
-    auth_idp_workspace,
-    unbound_workspace,
-):
+    auth_idp_case: AuthIdpCase,
+    auth_idp_runtime: AuthIdpRuntime,
+    auth_idp_workspace: str,
+    auth_idp_other_workspace: str,
+) -> None:
     require_capability(auth_idp_case, "workspace_rbac")
     require_capability(auth_idp_case, "workload_deployment")
     require_capability(auth_idp_case, "managed_workload_deployment_obo")
-
-    e2e_setup_client = auth_idp_runtime.e2e_setup_client()
-    for principal in auth_idp_runtime.workload_role_principals():
-        grant_workspace_role(
-            e2e_setup_client,
-            workspace=auth_idp_workspace,
-            principal=principal,
-            roles=["Viewer", "Editor", "JobRunner"],
-        )
 
     suffix = uuid.uuid4().hex[:8]
     config_name = f"workload-dep-cfg-{suffix}"
     deployment_name = f"workload-dep-{suffix}"
     base = _deployment_api_base(auth_idp_runtime, auth_idp_workspace)
-    workload_provider_token = auth_idp_runtime.workload_platform_token().access_token
+    creator_token = interactive_user_access_token(auth_idp_case, auth_idp_runtime)
     setup_token = auth_idp_runtime.e2e_setup_token().access_token
     caller = _request_json(
         "GET",
         f"{auth_idp_runtime.gateway_base_url}/apis/auth/authenticate",
-        token=workload_provider_token,
+        token=creator_token,
         auth_idp_runtime=auth_idp_runtime,
     ).json()
-    creator = caller.get("on_behalf_of") or caller["principal"]
-    probe = Path("tests/auth_idp/deployment_probe.py").read_text(encoding="utf-8")
+    creator = caller["principal"]
+    assert isinstance(creator, str)
+    setup_client = auth_idp_runtime.e2e_setup_client()
+    grant_workspace_role(setup_client, workspace=auth_idp_workspace, principal=creator, roles=["Editor"])
+    secret_name = "deployment-probe-secret"
+    secret_value = uuid.uuid4().hex
+    secrets = SecretsClient.from_client(setup_client)
+    for workspace in (auth_idp_workspace, auth_idp_other_workspace):
+        secrets.create_secret(
+            workspace=workspace, body=HelixSecretCreateRequest(name=secret_name, value=SecretStr(secret_value))
+        ).data()
+    probe = (Path(__file__).resolve().parents[1] / "deployment_probe.py").read_text(encoding="utf-8")
     runtime_config = auth_idp_runtime.deployment_workload_runtime_config()
     deployment_config_body: JsonObject = {
         "name": config_name,
@@ -215,7 +204,15 @@ def test_provider_workload_deployment_runs_with_managed_obo(
                 "name": "workload-workspace-get",
                 "image": nhx_api_image(),
                 "command": ["python", "-c"],
-                "args": [probe, "http://127.0.0.1:8090", auth_idp_workspace, unbound_workspace, creator],
+                "args": [
+                    probe,
+                    "http://127.0.0.1:8090",
+                    auth_idp_workspace,
+                    auth_idp_other_workspace,
+                    creator,
+                    secret_name,
+                    sha256(secret_value.encode()).hexdigest(),
+                ],
                 "env": [dict(item) for item in runtime_config.env],
             }
         ],
@@ -233,14 +230,14 @@ def test_provider_workload_deployment_runs_with_managed_obo(
         _request_json(
             "POST",
             f"{base}/deployment-configs",
-            token=workload_provider_token,
+            token=creator_token,
             auth_idp_runtime=auth_idp_runtime,
             json_body=deployment_config_body,
         )
         _request_json(
             "POST",
             f"{base}/deployments",
-            token=workload_provider_token,
+            token=creator_token,
             auth_idp_runtime=auth_idp_runtime,
             json_body={
                 "name": deployment_name,
