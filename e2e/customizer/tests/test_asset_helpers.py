@@ -468,3 +468,93 @@ def test_write_subsampled_keeps_everything_without_caps(tmp_path: Path) -> None:
     # Still unique-keyed: the duplicate q0/d0 judgment is dropped.
     assert len((dst / "eval_beir" / "qrels" / "test.tsv").read_text().splitlines()) == 1 + 5
     assert len((dst / "eval_beir" / "queries.jsonl").read_text().splitlines()) == 5
+
+
+def _completed(stdout: str = "", returncode: int = 0, stderr: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def test_collect_substrate_k8s_logs_writes_describe_current_and_previous_logs(tmp_path: Path) -> None:
+    pods = {
+        "items": [
+            {
+                "metadata": {"namespace": "nemo-helix", "name": "dep-ws-x-server-abc"},
+                "spec": {
+                    "initContainers": [{"name": "puller"}],
+                    "containers": [
+                        {"name": "server", "volumeMounts": [{"name": "weights", "mountPath": "/model-store"}]}
+                    ],
+                    "volumes": [{"name": "weights", "persistentVolumeClaim": {"claimName": "dep-vol-weights"}}],
+                },
+            }
+        ]
+    }
+    calls: list[list[str]] = []
+
+    def fake_kubectl(args: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "get":
+            return _completed(json.dumps(pods))
+        if args[0] == "describe":
+            return _completed("Last State: Terminated (exit 1) HF_TOKEN=hunter2")
+        if args[0] == "run":
+            return _completed("total 0")
+        if "--previous" in args:
+            return _completed("crashed attempt log")
+        return _completed("current log")
+
+    with (
+        patch.object(customizer_jobs.shutil, "which", return_value="/usr/bin/kubectl"),
+        patch.object(customizer_jobs, "_run_kubectl", side_effect=fake_kubectl),
+    ):
+        assert customizer_jobs._collect_substrate_k8s_logs("ws", "x-server", tmp_path) is True
+
+    selector = calls[0][calls[0].index("-l") + 1]
+    assert "nemo.nvidia.com/deployment-name=x-server" in selector
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-server-previous.txt").read_text() == "crashed attempt log"
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-server.txt").read_text() == "current log"
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-puller.txt").exists()
+    describe = (tmp_path / "k8s-describe-dep-ws-x-server-abc.txt").read_text()
+    assert "hunter2" not in describe
+    assert "HF_TOKEN=<redacted>" in describe
+
+    run_args = next(call for call in calls if call[0] == "run")
+    overrides = json.loads(next(arg for arg in run_args if arg.startswith("--overrides="))[len("--overrides=") :])
+    assert overrides["spec"]["volumes"][0]["persistentVolumeClaim"] == {
+        "claimName": "dep-vol-weights",
+        "readOnly": True,
+    }
+    listing = (tmp_path / "k8s-model-store-dep-ws-x-server-abc.txt").read_text()
+    assert listing == "PVC dep-vol-weights mounted at /model-store:\ntotal 0"
+
+
+def test_model_store_claim_name_is_none_without_a_model_store_mount() -> None:
+    pod = {"spec": {"containers": [{"name": "server", "volumeMounts": []}], "volumes": []}}
+    assert customizer_jobs._model_store_claim_name(pod) is None
+
+
+def test_collect_substrate_k8s_logs_reports_no_pods_without_kubectl(tmp_path: Path) -> None:
+    with patch.object(customizer_jobs.shutil, "which", return_value=None):
+        assert customizer_jobs._collect_substrate_k8s_logs("ws", "x-server", tmp_path) is False
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_collect_substrate_logs_falls_back_to_kubectl_when_docker_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JOB_LOGS_DIR", str(tmp_path))
+    seen: list[str] = []
+
+    def fake_k8s(workspace: str, substrate_name: str, log_dir: Path) -> bool:
+        seen.append(substrate_name)
+        return substrate_name.endswith("-server")
+
+    with (
+        patch.dict("sys.modules", {"docker": None}),
+        patch.object(customizer_jobs, "_collect_substrate_k8s_logs", side_effect=fake_k8s),
+    ):
+        customizer_jobs._collect_substrate_logs("ws", "dep")
+
+    assert sorted(seen) == ["dep-puller", "dep-server"]
+    assert not (tmp_path / "containers-dep-server.txt").exists()
+    assert "No Docker containers or Kubernetes pods" in (tmp_path / "containers-dep-puller.txt").read_text()
