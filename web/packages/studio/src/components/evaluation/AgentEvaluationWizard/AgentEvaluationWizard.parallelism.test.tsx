@@ -4,16 +4,14 @@
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { evalsCreateEvaluateJob } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import { getListEvaluationsQueryKey } from '@nemo/sdk/generated/platform/evaluations';
-import {
-  createExperiment,
-  getListExperimentsQueryKey,
-} from '@nemo/sdk/generated/platform/experiments';
+import { getListExperimentsQueryKey } from '@nemo/sdk/generated/platform/experiments';
 import {
   filesDownloadFile,
   getFilesListFilesetFilesQueryKey,
 } from '@nemo/sdk/generated/platform/files';
 import type { EvaluationResponse } from '@nemo/sdk/generated/platform/schema';
 import { AgentEvaluationWizard } from '@studio/components/evaluation/AgentEvaluationWizard';
+import { ensureDefaultExperiment } from '@studio/components/evaluation/defaultExperiment';
 import {
   createRunEvaluation,
   EVAL_CONFIG_FILESET_KEY,
@@ -32,9 +30,9 @@ vi.mock('@nemo/sdk/generated/evals/evals-plugin-jobs-routes', async (importOrigi
   evalsCreateEvaluateJob: vi.fn(),
 }));
 
-vi.mock('@nemo/sdk/generated/platform/experiments', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@nemo/sdk/generated/platform/experiments')>()),
-  createExperiment: vi.fn(),
+vi.mock('@studio/components/evaluation/defaultExperiment', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@studio/components/evaluation/defaultExperiment')>()),
+  ensureDefaultExperiment: vi.fn(),
 }));
 
 vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
@@ -161,9 +159,9 @@ const submittedParallelism = () =>
 beforeEach(() => {
   mockLists();
   vi.mocked(evalsCreateEvaluateJob).mockResolvedValue({ name: 'job-1' } as never);
-  vi.mocked(createExperiment).mockResolvedValue({
-    id: 'grp_new',
-    name: 'model-update-tests',
+  vi.mocked(ensureDefaultExperiment).mockResolvedValue({
+    id: 'grp_default',
+    name: 'my-agent-experiment',
   } as never);
   vi.mocked(createRunEvaluation).mockResolvedValue('eval_new' as never);
   vi.mocked(evaluationConfigError).mockResolvedValue(null);
@@ -176,14 +174,11 @@ afterEach(() => {
 });
 
 describe('AgentEvaluationWizard parallel requests', () => {
-  it('submits the chosen parallelism for a new experiment', async () => {
+  it('submits the chosen parallelism for a new evaluation', async () => {
     const user = userEvent.setup();
     renderWizard();
 
-    await user.click(await screen.findByRole('radio', { name: /Create a new experiment/ }));
-    await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.type(await screen.findByLabelText('Name'), 'model-update-tests');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    await user.click(await screen.findByRole('radio', { name: /Configure a new evaluation run/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
     await user.click(await screen.findByLabelText('Dataset file ref'));
@@ -201,7 +196,9 @@ describe('AgentEvaluationWizard parallel requests', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    await user.type(await screen.findByLabelText('Evaluation Name'), 'run-1');
+    const runName = await screen.findByLabelText('Evaluation Run Name');
+    await user.clear(runName);
+    await user.type(runName, 'run-1');
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
     );
@@ -219,7 +216,7 @@ describe('AgentEvaluationWizard parallel requests', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }));
     await user.click(await screen.findByRole('combobox', { name: /evaluation to re-run/i }));
     await user.click(await screen.findByRole('option', { name: 'baseline' }));
-    const name = await screen.findByLabelText('New Evaluation Name');
+    const name = await screen.findByLabelText('New Evaluation Run Name');
     await user.clear(name);
     await user.type(name, 'baseline-throttled');
     await setParallelism(user, '2');

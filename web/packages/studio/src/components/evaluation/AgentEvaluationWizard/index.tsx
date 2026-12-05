@@ -14,11 +14,6 @@ import { evalsCreateEvaluateJob } from '@nemo/sdk/generated/evals/evals-plugin-j
 import type { AgentEvaluateJobRequest, EvaluateJobRequest } from '@nemo/sdk/generated/evals/schema';
 import { deleteEvaluation, useListEvaluations } from '@nemo/sdk/generated/platform/evaluations';
 import {
-  createExperiment,
-  deleteExperiment,
-  useListExperiments,
-} from '@nemo/sdk/generated/platform/experiments';
-import {
   filesCreateFileset,
   filesDeleteFileset,
   filesDownloadFile,
@@ -60,6 +55,10 @@ import {
   takeDatasetSnapshot,
 } from '@studio/components/evaluation/AgentEvaluationWizard/datasetSnapshot';
 import { EvaluationSourceSelect } from '@studio/components/evaluation/AgentEvaluationWizard/EvaluationSourceSelect';
+import {
+  ExperimentSelect,
+  NO_EXPERIMENT,
+} from '@studio/components/evaluation/AgentEvaluationWizard/ExperimentSelect';
 import { FilesetConfigPicker } from '@studio/components/evaluation/AgentEvaluationWizard/FilesetConfigPicker';
 import { inspectDatasetFile } from '@studio/components/evaluation/AgentEvaluationWizard/inspectDatasetFile';
 import { parquetBatchGroups } from '@studio/components/evaluation/AgentEvaluationWizard/parquetBatchGroups';
@@ -75,6 +74,7 @@ import {
   stepsFor,
   type WizardStep,
 } from '@studio/components/evaluation/AgentEvaluationWizard/wizardSteps';
+import { ensureDefaultExperiment } from '@studio/components/evaluation/defaultExperiment';
 import { EvalWizard } from '@studio/components/evaluation/EvalWizard';
 import { DatasetPanel } from '@studio/components/evaluation/EvalWizard/DatasetPanel';
 import {
@@ -92,12 +92,6 @@ import {
   evaluationFilesetName,
   findEvalConfigFile,
 } from '@studio/components/evaluation/experimentEvalConfig';
-import {
-  EXPERIMENT_SETTINGS_DEFAULTS,
-  experimentSettingsPayload,
-  experimentSettingsSchemaShape,
-} from '@studio/components/evaluation/experimentSettings';
-import { ExperimentSettingsFields } from '@studio/components/evaluation/ExperimentSettingsFields';
 import { ScoreDefinitions } from '@studio/components/evaluation/Jobs/form/ScoreDefinitions';
 import type { PanelScoreFormData } from '@studio/components/evaluation/Jobs/form/ScoreModal';
 import { JudgeModelSelect } from '@studio/components/evaluation/JudgeModelSelect';
@@ -105,11 +99,12 @@ import {
   bareName,
   buildAgentEvalRequestBody,
   buildDatasetEvalRequestBody,
+  buildEvalJobName,
   DEFAULT_PARALLELISM,
   type DatasetEvalSpec,
   type EvalConfigFormat,
   type EvalSpec,
-  filesetNameForExperiment,
+  filesetNameForEvaluation,
   injectJudgeModel,
   isDatasetEvalSpec,
   MODE_DEFAULT,
@@ -119,7 +114,7 @@ import {
   serializeEvalConfig,
 } from '@studio/components/evaluation/submitEvaluationJob';
 import { nameCheckStatus, nameFieldSlots } from '@studio/components/form/entityNameCheck';
-import { LINK_DOCS_STUDIO_EXPERIMENTS, LINK_EVAL_DOCS } from '@studio/constants/links';
+import { LINK_EVAL_DOCS } from '@studio/constants/links';
 import { useJudgeModels } from '@studio/hooks/evaluation/useJudgeModels';
 import { getAgentEvaluationsTabRoute } from '@studio/routes/utils';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -160,10 +155,10 @@ const startItems = (rerunDisabled: boolean) => [
     value: MODE_DEFAULT,
     children: (
       <Stack gap="density-xs">
-        <Text kind="label/bold/md">Create a new experiment</Text>
+        <Text kind="label/bold/md">Configure a new evaluation run</Text>
         <Text className="text-secondary" kind="body/regular/sm">
-          Sets up a fresh experiment to group runs under, then takes a dataset and an eval config to
-          measure them with.
+          Takes a dataset and an eval config to measure the agent with. Adding the run to an
+          experiment is optional.
         </Text>
       </Stack>
     ),
@@ -189,7 +184,7 @@ const MAX_PARALLELISM = 16;
 const EMPTY_PROMPT_MESSAGE = 'Select at least one field, or write a prompt.';
 
 const NO_EVALUATIONS_MESSAGE =
-  'No evaluations with a reusable eval config yet. Go back and create an experiment instead — its run is re-runnable from here afterwards.';
+  'No evaluations with a reusable eval config yet. Go back and start a new evaluation instead — it is re-runnable from here afterwards.';
 
 /** Why the step's primary action is disabled. A reason already shown under its field is not
  *  repeated beside the action. */
@@ -203,12 +198,7 @@ const submitEvaluationBaseSchema = z.object({
   agent: z.string().min(1, 'Agent is required'),
   judgeModel: z.string(),
   mode: z.enum([MODE_DEFAULT, MODE_EXPERIMENT]),
-  /** Name of the experiment created on the "new experiment" path. The fileset holding this run's
-   *  eval config and dataset is derived from it. */
-  newName: entityNameField(),
-  /** Name of the Intake Evaluation this run publishes under. Asked for on both paths: the run's
-   *  name is how it is told apart from its siblings on the leaderboard, so it is the natural
-   *  place to record what changed ("…-temp-1" vs "…-temp-point5"). */
+  experimentId: z.string(),
   evaluationRecordName: entityNameField(),
   /** Name of the existing evaluation whose eval config is reused on the re-run path. */
   evaluationName: z.string(),
@@ -234,7 +224,6 @@ const submitEvaluationBaseSchema = z.object({
     .int('Use a whole number')
     .min(1, 'At least 1')
     .max(MAX_PARALLELISM, `At most ${MAX_PARALLELISM}`),
-  ...experimentSettingsSchemaShape,
 });
 
 type SubmitEvaluationFormData = z.infer<typeof submitEvaluationBaseSchema>;
@@ -251,16 +240,6 @@ const makeSubmitEvaluationSchema = (requiresJudgeModel: () => boolean) =>
       });
     }
     if (data.mode === MODE_DEFAULT) {
-      // Values here are already sanitized by the field transform, so the only naming failures
-      // left are "nothing salvageable" and the derived fileset name — which is longer, so a name
-      // that is legal on its own can still overflow once "-data" is appended, and there is no
-      // fileset field to correct it in.
-      const nameError =
-        unsalvageableNameError(data.newName, 'Experiment name') ??
-        getEntityNameError(filesetNameForExperiment(data.newName), 'Derived fileset name');
-      if (nameError) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: nameError, path: ['newName'] });
-      }
       if (!data.dataset) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -317,7 +296,13 @@ const makeSubmitEvaluationSchema = (requiresJudgeModel: () => boolean) =>
         path: ['evaluationName'],
       });
     }
-    const recordNameError = unsalvageableNameError(data.evaluationRecordName, 'Evaluation name');
+    const recordName = data.evaluationRecordName;
+    const recordNameError =
+      data.mode === MODE_DEFAULT
+        ? recordName &&
+          (unsalvageableNameError(recordName, 'Evaluation name') ??
+            getEntityNameError(filesetNameForEvaluation(recordName), 'Derived fileset name'))
+        : unsalvageableNameError(recordName, 'Evaluation name');
     if (recordNameError) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -335,7 +320,7 @@ const makeDefaultValues = (
   judgeModel: '',
   // Provisional: the preselect effect corrects this once the evaluation list resolves.
   mode: MODE_EXPERIMENT,
-  newName: '',
+  experimentId: NO_EXPERIMENT,
   evaluationRecordName: '',
   evaluationName: sourceEvaluation ?? '',
   configKind: CONFIG_KIND_FORM,
@@ -347,7 +332,6 @@ const makeDefaultValues = (
   configFileset: '',
   configFile: '',
   parallelism: DEFAULT_PARALLELISM,
-  ...EXPERIMENT_SETTINGS_DEFAULTS,
 });
 
 /** A file the user picked, plus why it was rejected when it was. */
@@ -411,16 +395,9 @@ interface AgentEvaluationWizardProps {
 
 interface SeededEntities {
   filesetName?: string;
-  experimentName?: string;
   evaluationName?: string;
 }
 
-/** Undo what a failed submit created, and return the error to raise.
- *
- *  Deleting the Experiment soft-deletes the Evaluations whose only membership was that group, so
- *  the evaluation is only deleted on its own when the experiment pre-existed this submit and is
- *  therefore being kept. Names are freed either way, since the API renames on delete. When a
- *  delete itself fails the returned error names what to remove by hand. */
 const discardSeeded = async (
   workspace: string,
   seeded: SeededEntities,
@@ -428,11 +405,7 @@ const discardSeeded = async (
 ): Promise<unknown> => {
   const leftovers: string[] = [];
   const signal = new AbortController().signal;
-  if (seeded.experimentName) {
-    await deleteExperiment(workspace, seeded.experimentName, signal).catch(() =>
-      leftovers.push(`experiment "${seeded.experimentName}"`)
-    );
-  } else if (seeded.evaluationName) {
+  if (seeded.evaluationName) {
     await deleteEvaluation(workspace, seeded.evaluationName, signal).catch(() =>
       leftovers.push(`evaluation "${seeded.evaluationName}"`)
     );
@@ -450,7 +423,6 @@ const discardSeeded = async (
   );
 };
 
-/** The eval config of the "new experiment" path, built or picked, and the dataset it reads. */
 interface EvalInputs {
   spec: DatasetEvalSpec;
   /** Serialization the config was uploaded in; the stored file keeps it. */
@@ -459,10 +431,6 @@ interface EvalInputs {
   datasetRef: string;
 }
 
-/** Resolves the persisted yardstick spec for this submission. On the "new experiment" path it
- *  takes the built or picked config, bakes in the picked judge and the dataset ref, and seeds it
- *  into a new fileset; on the re-run path it reads the saved spec back verbatim (no re-bake, no
- *  judge re-pick). */
 const loadPersistedSpec = async (
   workspace: string,
   formData: SubmitEvaluationFormData,
@@ -471,8 +439,9 @@ const loadPersistedSpec = async (
 ): Promise<EvalSpec> => {
   if (formData.mode === MODE_DEFAULT) {
     if (!inputs) throw new Error('Pick a dataset and an eval config before submitting');
+    if (!configFileset) throw new Error('Name the run before submitting');
     const signal = new AbortController().signal;
-    const name = filesetNameForExperiment(formData.newName);
+    const name = configFileset;
     const judgeModel = formData.judgeModel || null;
     const spec: DatasetEvalSpec = {
       ...inputs.spec,
@@ -487,7 +456,7 @@ const loadPersistedSpec = async (
     } catch (err) {
       if (isConflictError(err)) {
         throw new Error(
-          `A fileset named "${name}" already exists — choose a different experiment name`
+          `A fileset named "${name}" already exists — choose a different evaluation name`
         );
       }
       throw err;
@@ -712,12 +681,9 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
     ? promptFitIssues(judgePrompt ?? generatedJudgePrompt, columns, true)
     : NO_FIT_ISSUES;
 
-  const rawExperimentName = useWatch({ control, name: 'newName' });
   const rawRecordName = useWatch({ control, name: 'evaluationRecordName' });
-  const experimentPreview = toValidEntityName(rawExperimentName, '');
   const recordPreview = toValidEntityName(rawRecordName, '');
 
-  const [debouncedExperimentName] = useDebounce(experimentPreview, DEFAULT_DEBOUNCE_MS);
   const [debouncedRecordName] = useDebounce(recordPreview, DEFAULT_DEBOUNCE_MS);
   const isCreateMode = mode === MODE_DEFAULT;
 
@@ -733,24 +699,22 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
     setValue('evaluationRecordName', evaluationName, { shouldValidate: false });
   }, [mode, evaluationName, rawRecordName, setValue]);
 
-  // Leaving the re-run path retires the derived name. It is borrowed from whichever run was
-  // selected there, and carrying it onto a brand-new experiment's first evaluation would name that
-  // run after an unrelated one. Only the suggestion is dropped — a name the user typed is theirs,
-  // on either path — and clearing the seed marker lets a switch back suggest again.
+  const seededForAgent = useRef<string | null>(null);
   useEffect(() => {
-    if (mode !== MODE_DEFAULT) return;
-    if (!rawRecordName || rawRecordName !== suggestedRecordName.current) return;
-    suggestedRecordName.current = '';
+    if (mode !== MODE_DEFAULT || !selectedAgent) return;
+    if (seededForAgent.current === selectedAgent) return;
+    if (rawRecordName && rawRecordName !== suggestedRecordName.current) return;
+    seededForAgent.current = selectedAgent;
     seededForSource.current = null;
     modeDefaultApplied.current = false;
-    setValue('evaluationRecordName', '');
-  }, [mode, rawRecordName, setValue]);
+    suggestedRecordName.current = buildEvalJobName(bareName(selectedAgent));
+    setValue('evaluationRecordName', suggestedRecordName.current, { shouldValidate: false });
+  }, [mode, selectedAgent, rawRecordName, setValue]);
 
-  const experimentConflictQuery = useListExperiments(
-    workspace,
-    { page_size: 1, filter: { name: debouncedExperimentName } },
-    { query: { enabled: isCreateMode && !!debouncedExperimentName } }
-  );
+  useEffect(() => {
+    if (mode !== MODE_DEFAULT) seededForAgent.current = null;
+  }, [mode]);
+
   const recordConflictQuery = useListEvaluations(
     workspace,
     { page_size: 1, filter: { name: debouncedRecordName } },
@@ -764,20 +728,7 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
       ? 'Select an eval configuration'
       : undefined);
 
-  const experimentNameStatus = nameCheckStatus(
-    experimentPreview,
-    debouncedExperimentName,
-    experimentConflictQuery
-  );
   const recordNameStatus = nameCheckStatus(recordPreview, debouncedRecordName, recordConflictQuery);
-
-  const experimentNameSlots = nameFieldSlots({
-    entity: 'experiment',
-    preview: experimentPreview,
-    status: experimentNameStatus,
-    schemaError: errors.newName?.message,
-    describe: 'Groups multiple evaluation runs together for comparison.',
-  });
 
   const recordNameSlots = nameFieldSlots({
     entity: 'evaluation',
@@ -785,7 +736,7 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
     status: recordNameStatus,
     schemaError: errors.evaluationRecordName?.message,
     describe: isCreateMode
-      ? 'Names this run within the experiment. Results publish under it.'
+      ? 'Results publish under this name. Rename it to say what this run tests.'
       : 'Names this run alongside the one it re-runs — say what changed, e.g. a new temperature.',
   });
 
@@ -889,12 +840,11 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
             }
           : pickedSpec && { spec: pickedSpec, configFormat: activeConfigPick?.format ?? 'json' };
       const inputs = configInputs && datasetRef ? { ...configInputs, datasetRef } : null;
-      const spec = await loadPersistedSpec(workspace, formData, evaluationFileset, inputs);
-
       const isNew = formData.mode === MODE_DEFAULT;
-      const filesetName = isNew
-        ? filesetNameForExperiment(formData.newName)
-        : (evaluationFileset ?? '');
+      const recordName =
+        formData.evaluationRecordName || (isNew ? buildEvalJobName(bareName(formData.agent)) : '');
+      const filesetName = isNew ? filesetNameForEvaluation(recordName) : (evaluationFileset ?? '');
+      const spec = await loadPersistedSpec(workspace, formData, filesetName || null, inputs);
 
       const seeded: SeededEntities = isNew ? { filesetName } : {};
 
@@ -907,20 +857,16 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
         if (datasetSnapshot === null) {
           throw new Error(`The dataset ${specDataset} no longer exists.`);
         }
-        // The "new experiment" path creates the ExperimentGroup this run lands in, carrying every
-        // setting the Experiments page would have offered; the re-run path reuses the picked
-        // evaluation's group(s) and records the lineage.
         let experimentIds: string[];
         let nameStem: string;
         let parentEvaluationId: string | undefined;
         if (isNew) {
-          const experiment = await createExperiment(workspace, {
-            name: formData.newName,
-            ...experimentSettingsPayload(formData),
-          });
-          seeded.experimentName = experiment.name;
-          experimentIds = [experiment.id];
-          nameStem = experiment.name;
+          experimentIds = [
+            formData.experimentId === NO_EXPERIMENT
+              ? (await ensureDefaultExperiment(workspace, formData.agent)).id
+              : formData.experimentId,
+          ];
+          nameStem = bareName(formData.agent);
         } else {
           if (!selectedEvaluation) throw new Error('No evaluation to re-run');
           experimentIds = selectedEvaluation.experiment_ids;
@@ -930,7 +876,7 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
 
         const evaluationId = await createRunEvaluation(workspace, {
           experimentIds,
-          name: formData.evaluationRecordName,
+          name: recordName,
           nameStem,
           filesetName,
           datasetName: datasetLabel(spec, workspace),
@@ -941,7 +887,7 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
         }).catch((err: unknown) => {
           if (isConflictError(err)) {
             throw new Error(
-              `An evaluation named "${formData.evaluationRecordName}" already exists — choose a different evaluation name`
+              `An evaluation named "${recordName}" already exists — choose a different evaluation name`
             );
           }
           throw err;
@@ -986,15 +932,6 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
   const stepBlocker = (): StepBlocker | undefined => {
     if (step === 'start') {
       return selectedAgent ? undefined : blockedWith('Pick an agent to evaluate.');
-    }
-    if (step === 'experiment') {
-      if (!experimentPreview) {
-        return blockedWith('Name the experiment to continue.');
-      }
-      if (experimentNameStatus === 'checking' || experimentNameStatus === 'conflict') {
-        return SHOWN_ON_FIELD;
-      }
-      return errors.newName ? SHOWN_ON_FIELD : undefined;
     }
     if (step === 'configuration') {
       if (isReadingDataset || isLoadingFilesetConfig) {
@@ -1045,10 +982,6 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
       }
       if (recordNameStatus === 'checking' || recordNameStatus === 'conflict') {
         return SHOWN_ON_FIELD;
-      }
-      // The experiment's name field is a step back, so its conflict is spelled out here.
-      if (isCreateMode && experimentNameStatus === 'conflict') {
-        return blockedWith(`An experiment named ${experimentPreview} already exists.`);
       }
     }
     return undefined;
@@ -1207,51 +1140,11 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
                   value={mode}
                   onValueChange={(value) => {
                     setValue('mode', value as EvaluationMode, { shouldValidate: false });
-                    clearErrors(['evaluationName', 'newName']);
+                    clearErrors(['evaluationName', 'evaluationRecordName']);
                   }}
                   items={startItems(rerunUnavailable)}
                 />
               </FormField>
-            </>
-          )}
-
-          {step === 'experiment' && (
-            <>
-              <Text kind="label/bold/xl">Experiment</Text>
-              <Text className="text-secondary" kind="body/regular/md">
-                Learn more in the{' '}
-                <Anchor
-                  kind="inline"
-                  textKind="body/regular/md"
-                  href={LINK_DOCS_STUDIO_EXPERIMENTS}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  experiments documentation
-                </Anchor>
-                .
-              </Text>
-              <ControlledTextInput
-                useControllerProps={{ control, name: 'newName' }}
-                placeholder="e.g. model-update-tests"
-                formFieldProps={{
-                  slotLabel: 'Name',
-                  ...experimentNameSlots,
-                }}
-              />
-              {/* The same settings the Experiments page offers, so starting from here is not a
-                  lesser way to create an experiment. */}
-              <ExperimentSettingsFields
-                control={control}
-                names={{
-                  description: 'description',
-                  defaultSort: 'defaultSort',
-                  isFavorite: 'isFavorite',
-                  showEvaluationsOverTime: 'showEvaluationsOverTime',
-                }}
-                disabled={isPending}
-                collapseAdvanced
-              />
             </>
           )}
 
@@ -1464,13 +1357,19 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
                 </Banner>
               ) : null}
 
+              {isCreateMode && (
+                <ExperimentSelect<SubmitEvaluationFormData>
+                  name="experimentId"
+                  workspace={workspace}
+                  agent={selectedAgent}
+                  disabled={isPending}
+                />
+              )}
               <ControlledTextInput
                 useControllerProps={{ control, name: 'evaluationRecordName' }}
-                placeholder={
-                  isCreateMode ? 'e.g. initial-baseline' : 'e.g. nemotron-super-3-temp-1'
-                }
+                placeholder="e.g. nemotron-super-3-temp-1"
                 formFieldProps={{
-                  slotLabel: isCreateMode ? 'Evaluation Name' : 'New Evaluation Name',
+                  slotLabel: isCreateMode ? 'Evaluation Run Name' : 'New Evaluation Run Name',
                   ...recordNameSlots,
                 }}
               />
