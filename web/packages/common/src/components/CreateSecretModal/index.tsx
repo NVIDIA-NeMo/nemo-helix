@@ -56,6 +56,8 @@ export interface CreateSecretModalProps extends Pick<FormModalProps, 'open' | 'o
   instruction?: FormModalProps['instruction'];
   initialValues?: Partial<CreateSecretFormData>;
   valueHelp?: ReactNode;
+  /** Takes the value in an unmasked textarea, for secrets such as SSH private keys whose line breaks matter. */
+  multilineValue?: boolean;
 }
 
 export const CreateSecretModal: FC<CreateSecretModalProps> = ({
@@ -68,6 +70,7 @@ export const CreateSecretModal: FC<CreateSecretModalProps> = ({
   instruction = 'To create a new secret, provide a name, description, and value.',
   initialValues,
   valueHelp,
+  multilineValue = false,
 }) => {
   const notify = useNotify(onNotify);
   const defaultValues: CreateSecretFormData = { ...EMPTY_SECRET_FORM, ...initialValues };
@@ -88,6 +91,12 @@ export const CreateSecretModal: FC<CreateSecretModalProps> = ({
   const rawSecretName = watch('name');
   const secretPreview = toValidEntityName(rawSecretName ?? '', '');
   const nameError = touchedFields.name ? errors.name?.message : undefined;
+
+  const valueFormFieldProps = {
+    slotInfo: 'For security, the secret value will be encrypted and not displayed after creation.',
+    slotHelp: valueHelp,
+    slotError: errors.value?.message,
+  };
 
   const resetAndClose = () => {
     resetForm(defaultValues);
@@ -143,18 +152,24 @@ export const CreateSecretModal: FC<CreateSecretModalProps> = ({
           }}
           rows={2}
         />
-        <ControlledTextInput
-          masked
-          useControllerProps={{ control, name: 'value' }}
-          name="value"
-          label="Value"
-          formFieldProps={{
-            slotInfo:
-              'For security, the secret value will be encrypted and not displayed after creation.',
-            slotHelp: valueHelp,
-            slotError: errors.value?.message,
-          }}
-        />
+        {multilineValue ? (
+          <ControlledTextArea
+            useControllerProps={{ control, name: 'value' }}
+            name="value"
+            label="Value"
+            formFieldProps={valueFormFieldProps}
+            rows={6}
+            attributes={{ TextAreaElement: { spellCheck: false, autoComplete: 'off' } }}
+          />
+        ) : (
+          <ControlledTextInput
+            masked
+            useControllerProps={{ control, name: 'value' }}
+            name="value"
+            label="Value"
+            formFieldProps={valueFormFieldProps}
+          />
+        )}
       </Stack>
     </FormModal>
   );

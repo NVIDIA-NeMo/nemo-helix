@@ -10,6 +10,7 @@ export const AGENT_SOURCE_LABEL_KEY = 'nemo/source';
 export const AgentSource = {
   Upload: 'upload',
   GitHub: 'github',
+  Git: 'git',
   Traces: 'traces',
   Clone: 'clone',
   Optimization: 'optimization',
@@ -23,6 +24,7 @@ export type RecordedAgentSource = Exclude<AgentSource, typeof AgentSource.Plugin
 export const AGENT_SOURCE_LABELS: Record<AgentSource, string> = {
   [AgentSource.Upload]: 'Code upload',
   [AgentSource.GitHub]: 'GitHub',
+  [AgentSource.Git]: 'Git',
   [AgentSource.Traces]: 'Traces',
   [AgentSource.Clone]: 'Clone',
   [AgentSource.Optimization]: 'Optimization',
@@ -32,6 +34,7 @@ export const AGENT_SOURCE_LABELS: Record<AgentSource, string> = {
 const RECORDED_SOURCES: ReadonlySet<string> = new Set<RecordedAgentSource>([
   AgentSource.Upload,
   AgentSource.GitHub,
+  AgentSource.Git,
   AgentSource.Traces,
   AgentSource.Clone,
   AgentSource.Optimization,

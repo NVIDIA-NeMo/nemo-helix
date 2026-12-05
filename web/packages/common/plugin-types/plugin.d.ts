@@ -6732,6 +6732,8 @@ interface CreateSecretModalProps extends Pick<FormModalProps, 'open' | 'onClose'
   instruction?: FormModalProps['instruction'];
   initialValues?: Partial<CreateSecretFormData>;
   valueHelp?: ReactNode;
+  /** Takes the value in an unmasked textarea, for secrets such as SSH private keys whose line breaks matter. */
+  multilineValue?: boolean;
 }
 export declare const CreateSecretModal: FC<CreateSecretModalProps>;
 //#endregion
