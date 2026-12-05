@@ -429,7 +429,9 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
         if time.monotonic() - metadata.task_auth_refreshed_at < task_access_token_refresh_interval():
             return
         try:
-            refreshed = refresh_subprocess_task_auth(metadata.task_auth_env, metadata.task_auth_token_file)
+            refreshed = refresh_subprocess_task_auth(
+                metadata.task_auth_env, metadata.task_auth_token_file, task_id=metadata.task_id
+            )
         except Exception:
             # Keep the stale token: the old one stays valid until it expires and the next tick retries.
             logger.warning("Failed to refresh subprocess task access token", exc_info=True)
@@ -637,7 +639,7 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
 
         # The token file goes last: nothing after it can fail and leave it behind on a step that never registers.
         inject_secret_env_vars(env)
-        inject_subprocess_task_auth(env, config_dir / _TASK_ACCESS_TOKEN_FILE_NAME)
+        inject_subprocess_task_auth(env, config_dir / _TASK_ACCESS_TOKEN_FILE_NAME, task_id=task_id)
         return env, task_id, work_dir, log_path, persistent_dir
 
     @staticmethod

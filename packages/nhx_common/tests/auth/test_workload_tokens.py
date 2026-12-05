@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,10 +11,13 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from nemo_helix_plugin.auth.access import AuthContextAccessRule
+from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
 from nhx.common.auth.token_resolver import ResolvedTokenKind
 from nhx.common.auth.workload_tokens import (
     issue_service_workload_access_token_async,
+    issue_subprocess_job_access_token,
     resolve_workload_access_token,
     resolve_workload_subject_token,
 )
@@ -102,6 +106,35 @@ async def test_delegated_service_workload_access_token_preserves_obo_principal(t
     assert resolved.principal.effective_principal.account_id == "account-alice"
     assert resolved.principal.account_id is None
     assert resolved.principal.on_behalf_of_authz_aliases == ["user:alice", "alice@example.test", "legacy-alice"]
+
+
+@pytest.mark.asyncio
+async def test_subprocess_job_token_cannot_write_auth_context(tmp_path: Path) -> None:
+    config = _token_exchange_config(tmp_path)
+    submitter = Principal(id="user:alice", groups=["workspace-editors"], account_id="account-alice")
+    child_token = await asyncio.to_thread(
+        issue_subprocess_job_access_token, config, task_id="task-123", submitter=submitter
+    )
+    controller_token = await issue_service_workload_access_token_async(
+        config, service_name="jobs", on_behalf_of=submitter
+    )
+
+    child = await resolve_workload_access_token(config, child_token)
+    controller = await resolve_workload_access_token(config, controller_token)
+
+    assert child is not None
+    assert controller is not None
+    assert child.principal.id == "nhx:subprocess:jobs:task-123"
+    assert child.principal.verified_workload_delegation
+    assert child.principal.on_behalf_of == submitter.id
+    assert child.principal.on_behalf_of_account_id == submitter.account_id
+    assert child.principal.on_behalf_of_groups == submitter.groups
+    assert not child.principal.groups
+
+    child_auth = AuthClient(principal=child.principal, config=config, resolved_bearer_token=child)
+    controller_auth = AuthClient(principal=controller.principal, config=config, resolved_bearer_token=controller)
+    assert not AuthContextAccessRule.from_auth_client(child_auth).can_write
+    assert AuthContextAccessRule.from_auth_client(controller_auth).can_write
 
 
 @pytest.mark.asyncio

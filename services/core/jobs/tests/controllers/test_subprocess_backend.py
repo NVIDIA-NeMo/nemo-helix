@@ -1149,6 +1149,7 @@ def _auth_metadata(tmp_path, *, exited: bool = False, refreshed_ago: float = 0.0
     process = SimpleNamespace(poll=lambda: 0 if exited else None)
     return SimpleNamespace(
         process=process,
+        task_id="task-123",
         task_auth_env={"NHX_PRINCIPAL": '{"id": "creator"}'},
         task_auth_token_file=tmp_path / ".nhx-access-token",
         task_auth_refreshed_at=time.monotonic() - refreshed_ago,
@@ -1179,7 +1180,7 @@ def test_refresh_task_auth_rotates_token_only_for_running_processes_past_half_tt
 
     assert refresh.called is expect_refresh
     if expect_refresh:
-        refresh.assert_called_once_with(metadata.task_auth_env, metadata.task_auth_token_file)
+        refresh.assert_called_once_with(metadata.task_auth_env, metadata.task_auth_token_file, task_id=metadata.task_id)
         assert time.monotonic() - metadata.task_auth_refreshed_at < 5
 
 
@@ -1304,8 +1305,9 @@ def test_task_token_file_removal_is_retried_after_a_failure(mock_nemo_client, tm
 
 
 def _schedule_with_delegated_token(backend: SubprocessJobBackend, step, token_file_name: str = ".nhx-access-token"):
-    def _inject(env: dict[str, str], token_file) -> dict[str, str]:
+    def _inject(env: dict[str, str], token_file: Path, *, task_id: str) -> dict[str, str]:
         assert token_file.name == token_file_name
+        assert token_file.parent.parent.name == task_id
         token_file.write_text("minted-token", encoding="utf-8")
         env["NHX_ACCESS_TOKEN_FILE"] = str(token_file)
         env["NHX_PRINCIPAL"] = '{"id": "creator"}'
@@ -1354,4 +1356,4 @@ def test_sync_rotates_the_token_of_a_running_process(
         metadata.process.kill()
         metadata.process.wait(timeout=5)
 
-    refresh.assert_called_once_with(metadata.task_auth_env, metadata.task_auth_token_file)
+    refresh.assert_called_once_with(metadata.task_auth_env, metadata.task_auth_token_file, task_id=metadata.task_id)
