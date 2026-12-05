@@ -806,6 +806,44 @@ def test_evaluation_belongs_to_multiple_groups(client: TestClient) -> None:
         assert any(e["name"] == "multi-member" for e in listed.json()["data"])
 
 
+def test_evaluation_responses_include_parent_experiments(client: TestClient) -> None:
+    """Create, get and list resolve experiment_ids into experiments (id + name), in experiment_ids order."""
+    group_a = client.post(EXPERIMENTS, json={"name": "refs-a"}).json()
+    group_b = client.post(EXPERIMENTS, json={"name": "refs-b"}).json()
+    body = _evaluation_body(name="refs-member", experiment_group_id="placeholder")
+    body.pop("experiment_group_id")
+    # Deliberately b before a, so the assertions prove order follows experiment_ids, not name.
+    body["experiment_ids"] = [group_b["id"], group_a["id"]]
+    expected = [{"id": group_b["id"], "name": "refs-b"}, {"id": group_a["id"], "name": "refs-a"}]
+
+    created = client.post(EVALUATIONS, json=body)
+    assert created.status_code == 201, created.text
+    assert created.json()["experiments"] == expected
+
+    fetched = client.get(f"{EVALUATIONS}/refs-member")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["experiments"] == expected
+
+    listed = client.get(EVALUATIONS, params={"filter[experiment_id]": group_a["id"]})
+    assert listed.status_code == 200, listed.text
+    [row] = [e for e in listed.json()["data"] if e["name"] == "refs-member"]
+    assert row["experiments"] == expected
+
+
+def test_evaluation_experiments_follow_membership_changes(client: TestClient) -> None:
+    """PATCHing experiment_ids is reflected in the resolved experiments of the response."""
+    group_a = client.post(EXPERIMENTS, json={"name": "move-a"}).json()
+    group_b = client.post(EXPERIMENTS, json={"name": "move-b"}).json()
+    client.post(EVALUATIONS, json=_evaluation_body(name="move-member", experiment_group_id=group_a["id"]))
+
+    single = client.get(f"{EVALUATIONS}/move-member")
+    assert single.json()["experiments"] == [{"id": group_a["id"], "name": "move-a"}]
+
+    patched = client.patch(f"{EVALUATIONS}/move-member", json={"experiment_ids": [group_b["id"]]})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["experiments"] == [{"id": group_b["id"], "name": "move-b"}]
+
+
 def test_evaluation_create_rejects_empty_experiment_ids(client: TestClient) -> None:
     """The >=1-group invariant: an empty experiment_ids list is rejected."""
     body = _evaluation_body(name="no-groups", experiment_group_id="placeholder")

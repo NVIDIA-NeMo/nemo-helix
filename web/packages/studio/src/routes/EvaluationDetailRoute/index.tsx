@@ -11,6 +11,7 @@ import type { EvaluationSessionResponse } from '@nemo/sdk/generated/platform/sch
 import { Badge, Card, Flex, PageHeader, Stack, Text } from '@nvidia/foundations-react-core';
 import { EvaluationSessionsDataView } from '@studio/components/dataViews/EvaluationSessionsDataView';
 import { listEvaluationSessionsWithModeFallback } from '@studio/components/dataViews/EvaluationSessionsDataView/listEvaluationSessionsWithModeFallback';
+import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { OriginatingInsightLink } from '@studio/components/OriginatingInsightLink';
 import { OPTIMIZER_ENABLED } from '@studio/constants/environment';
@@ -126,6 +127,14 @@ export const EvaluationDetailRoute: FC = () => {
             />
           }
         />
+        {!!evaluation?.experiments?.length && (
+          <Flex align="center" gap="density-sm" className="flex-wrap">
+            <Text kind="label/regular/sm" className="text-secondary">
+              {evaluation.experiments.length > 1 ? 'Experiments' : 'Experiment'}
+            </Text>
+            <ExperimentLinks workspace={workspace} experiments={evaluation.experiments} />
+          </Flex>
+        )}
         <EvaluationDetailMetrics evaluationName={evaluationName} />
         {showInsightCard ? (
           <Card className="!h-fit">

@@ -23,10 +23,11 @@ import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
 import { evalDurationMs } from '@studio/api/evaluation/utils';
 import { ButtonLaunchEvaluation } from '@studio/components/evaluation/ButtonLaunchEvaluation';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
+import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getFilesetRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 interface DetailsPanelProps {
@@ -73,11 +74,26 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
 
   // A finished job has no end time of its own — `updated_at` is stamped at create and on rerun,
   // never on a status change — so the run's length comes from the evaluation it published under.
+  // That same evaluation names the Experiment(s) the run belongs to, so it is fetched whatever the
+  // status; only the duration waits for a terminal one.
   const publishedEvaluation = evaluationJob?.spec.publication?.intake?.evaluation_id;
-  const { data: evaluation } = useGetEvaluation(workspace, publishedEvaluation ?? '', {
-    query: { enabled: !!workspace && !!publishedEvaluation && !!isTerminalStatus },
-  });
-  const durationMs = evalDurationMs(evaluation?.metadata);
+  const { data: evaluation, refetch: refetchEvaluation } = useGetEvaluation(
+    workspace,
+    publishedEvaluation ?? '',
+    {
+      // No retry: a running job may not have created its evaluation yet, and the 404 is expected.
+      query: { enabled: !!workspace && !!publishedEvaluation, retry: false },
+    }
+  );
+  // The query's inputs do not change when the job finishes, so a 404 taken while it ran would stand.
+  // Look again once it is terminal; the evaluation exists by then.
+  useEffect(() => {
+    if (isTerminalStatus && workspace && publishedEvaluation) {
+      void refetchEvaluation({ cancelRefetch: false });
+    }
+  }, [isTerminalStatus, workspace, publishedEvaluation, refetchEvaluation]);
+  const durationMs = isTerminalStatus ? evalDurationMs(evaluation?.metadata) : undefined;
+  const experiments = evaluation?.experiments;
 
   if (error || !evaluationJob) {
     return (
@@ -218,6 +234,12 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
                   {datasetRef}
                 </Link>
               }
+            />
+          )}
+          {!!experiments?.length && (
+            <KVPair
+              label={experiments.length > 1 ? 'Experiments' : 'Experiment'}
+              value={<ExperimentLinks workspace={workspace} experiments={experiments} />}
             />
           )}
           <KVPair
