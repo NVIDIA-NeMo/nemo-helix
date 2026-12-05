@@ -55,6 +55,7 @@ catalog:
   classnames: ^2.5.1
   concurrently: ^10.0.3
   date-fns: ^4.1.0
+  diff: ^9.0.0
   jsdom: ^29.1.1
   handlebars: ^4.7.9
   happy-dom: ^20.10.6
