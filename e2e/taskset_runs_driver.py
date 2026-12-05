@@ -760,6 +760,29 @@ class RunDriver:
         first = failures[0]
         return f"[image-build] {first['job']}: {first['error']}"
 
+    def save_controller_cycles(self, name: str = "controller-cycles.txt", *, end: float | None = None) -> int:
+        """Save the run controller's per-cycle log lines next to the evidence; how many were saved.
+
+        Each line gives a cycle's duration, the task Jobs it created and the progress snapshots it wrote, so the
+        evidence shows how long real cycles take. The cluster's log collection keeps only each container's last
+        lines, which a cycle every few seconds soon pushes out. Needs a kube context and namespace; never raises.
+        ``end`` replaces the test's budget, for the finalizer, which runs after it.
+        """
+        if not (self._kube_context and self._kube_namespace):
+            return 0
+        base = ["--context", self._kube_context, "-n", self._kube_namespace]
+        try:
+            pods = self._kubectl([*base, "get", "pods", "-o", "name"], self.sec_left(30, end)).stdout.split()
+            lines: list[str] = []
+            for pod in (pod for pod in pods if "core-controller" in pod):
+                log = self._kubectl([*base, "logs", pod, "--all-containers", "--tail=-1"], self.sec_left(60, end))
+                lines += [line for line in log.stdout.splitlines() if "Taskset runs: task slots" in line]
+            if lines:
+                self.evidence.save(name, "\n".join(lines) + "\n")
+            return len(lines)
+        except (subprocess.TimeoutExpired, BudgetExhausted, OSError, ValueError):  # ValueError: undecodable log
+            return 0
+
     # --- Cleanup ---------------------------------------------------------------------------------------------
 
     def cancel_open(self) -> None:
@@ -862,6 +885,8 @@ class RunDriver:
                 except (subprocess.TimeoutExpired, OSError) as exc:
                     errors.append(f"kubectl {name}: {type(exc).__name__}: {exc}")
                     complete = False
+        # A run that never ended is the one whose controller cycles are worth reading.
+        self.save_controller_cycles(end=end)
         return "complete" if complete else "partial"
 
 
@@ -899,6 +924,26 @@ def check_run(status: StatusView) -> None:
         row = task.task
         phase, error = (_value(row.phase), row.error) if row else ("not created", None)
         assert phase == "succeeded" and not error, f"[dispatch] task {task.name} is {phase}: {error}"
+    check_final_progress(status, {"succeeded": len(EXPECTED_REWARDS)})
+
+
+def check_final_progress(status: StatusView, expected: Mapping[str, int]) -> None:
+    """An ended run carries its final progress snapshot: ``expected`` members by phase, none queued or running.
+
+    The controller writes the snapshot in the same write as the terminal phase, so the first read that shows the
+    run ended must already show these counts; the run is never reconciled again to add them.
+    """
+    progress = status.run.progress
+    assert progress is not None, f"[progress] run {status.run.run_id} ended without a progress snapshot"
+    members = {_value(phase): count for phase, count in progress.members.items()}
+    assert members == dict(expected), f"[progress] the run's final progress counts {members}, expected {dict(expected)}"
+    assert progress.tasks == len(status.tasks), (
+        f"[progress] progress counts {progress.tasks} tasks of {len(status.tasks)}"
+    )
+    assert not progress.queued and not progress.task_jobs, (
+        f"[progress] an ended run still shows {progress.queued} queued tasks and task Jobs {progress.task_jobs}"
+    )
+    assert progress.changed_at is not None, "[progress] the final progress snapshot has no changed_at"
 
 
 def check_task_jobs(status: StatusView, jobs: Sequence[JobView], attempts: Mapping[str, int]) -> None:
@@ -1104,6 +1149,7 @@ def check_cancelled_while_queued(status: StatusView, jobs: Sequence[JobView]) ->
     phase, error = (_value(row.phase), row.error) if row else ("not created", None)
     assert phase == "cancelled", f"[cancel] its task is {phase}: {error}"
     assert not jobs, f"[cancel] a task Job was created for the queued run: {[job.name for job in jobs]}"
+    check_final_progress(status, {"cancelled": 1})
 
 
 def check_foreign_job_cancel(results: TasksetRunResults, cancelled_job: str) -> None:

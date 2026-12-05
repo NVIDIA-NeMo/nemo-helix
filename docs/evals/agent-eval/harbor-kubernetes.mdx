@@ -281,6 +281,41 @@ for recent in evaluator.taskset_runs.list(page_size=10).data:
     print(recent.run_id, recent.phase)
 ```
 
+`run.progress` is a snapshot of the run's task and trial counts that the run
+controller stores on the run. Reading it never counts the run's tasks, for one run or
+for a page of them with `evaluator.taskset_runs.list(progress=True)`.
+
+- **When it changes.** The controller rewrites the snapshot in each cycle in which one
+  of the run's tasks changed, at the latest when that cycle's task Job creates are
+  over. A run's first slot writes its queued tasks at once, and the final counts are
+  written together with the run's terminal phase.
+- **How old it can be.** A cycle starts every `evals.runs.controller.interval_seconds`
+  (20 seconds by default), or straight after the previous one when that one ran
+  longer; a cycle's task Job creates run one after another, so a cycle that starts
+  many can outlast the interval. A change in a task Job shows once the next cycle has
+  read that Job and finished: up to one interval later, or the length of the previous
+  cycle when that ran longer, plus that cycle's own length. A Job read, task write or
+  snapshot write that fails, or a snapshot write that loses to a cancel request, is
+  made again in the next cycle.
+- **When it is absent.** `progress` is missing when the run has no snapshot: an open
+  run whose first snapshot the controller has not stored yet (it stores one in the
+  first cycle that reads the run's plan with all of its tasks created, which includes
+  a run that was already going when snapshots were introduced), a run that ended
+  before snapshots were stored, or one that ended before any of its tasks was
+  created. Absent means unavailable, not zero progress.
+- **Whether it is current.** `progress.changed_at` is when the counts last changed.
+  Counts that stay the same, or an old `changed_at`, mean no task changed; they don't
+  show whether the controller is running. `evaluator.taskset_runs.controller()`
+  (`GET .../agent-evaluate/run-controller`) does, for the controller as a whole.
+  While its `stale` is false, the controller finished a cycle at `cycle_finished_at`
+  that listed every open run's tasks and stored the snapshots that had changed.
+  `stale` turns true when no cycle has finished for three intervals: the controller
+  is stopped, cannot list its runs, or is in a cycle longer than that. It does not
+  vouch for any one run: a snapshot a cycle could not store is retried by each later
+  cycle, so one run's counts can stay behind until one of them stores it, and a task
+  Job the controller could not read keeps its last status. A run that has ended
+  needs no such check: its progress no longer changes.
+
 Execution and result finalization are separate: a terminal `phase` does not imply
 that the merged result is ready. `results.result` is available once `result_state`
 is `ready`; failed runs can have no result, and cancelled or expired runs can have
