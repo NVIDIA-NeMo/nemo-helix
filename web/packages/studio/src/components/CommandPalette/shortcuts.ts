@@ -12,6 +12,7 @@ export type Shortcut = readonly string[];
 
 export const OPEN_PALETTE_COMMAND_ID = 'palette.toggle';
 export const OPEN_PALETTE_SHORTCUT: Shortcut = ['Mod+K'];
+export const SHOW_SHORTCUTS_COMMAND_ID = 'help.shortcuts';
 export const SHOW_SHORTCUTS_SHORTCUT: Shortcut = ['?'];
 export const TOGGLE_SIDEBAR_SHORTCUT: Shortcut = ['['];
 

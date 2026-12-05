@@ -90,9 +90,24 @@ describe('ShortcutsHelpModal', () => {
     expect(ids).toEqual(['shortcut-test.toggle', 'shortcut-test.first', 'shortcut-test.second']);
   });
 
+  it('names each button by what its shortcut does', async () => {
+    const dialog = await openSheet();
+    expect(
+      within(dialog).getByRole('button', { name: 'Modify shortcut for navigating to Dashboard' })
+    ).toBeVisible();
+    expect(
+      within(row('test.first')).getByRole('button', { name: 'Modify shortcut for First action' })
+    ).toBeVisible();
+    expect(
+      within(row('help.shortcuts')).getByRole('button', {
+        name: 'Modify shortcut to show keyboard shortcuts',
+      })
+    ).toBeVisible();
+  });
+
   it('records a chord for a command that had no shortcut', async () => {
     await openSheet();
-    fireEvent.click(within(row('test.second')).getByRole('button', { name: /Change shortcut/ }));
+    fireEvent.click(within(row('test.second')).getByRole('button', { name: /Modify shortcut/ }));
     expect(within(row('test.second')).getByText(/Press keys/)).toBeVisible();
 
     fireEvent.keyDown(window, { key: 'y', ctrlKey: true });
@@ -105,7 +120,7 @@ describe('ShortcutsHelpModal', () => {
 
   it('refuses a shortcut that overlaps another command', async () => {
     await openSheet();
-    fireEvent.click(within(row('test.second')).getByRole('button', { name: /Change shortcut/ }));
+    fireEvent.click(within(row('test.second')).getByRole('button', { name: /Modify shortcut/ }));
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.keyDown(window, { key: 'x' });
@@ -122,7 +137,7 @@ describe('ShortcutsHelpModal', () => {
 
   it('cancels recording on Escape without closing the sheet', async () => {
     const dialog = await openSheet();
-    fireEvent.click(within(row('test.first')).getByRole('button', { name: /Change shortcut/ }));
+    fireEvent.click(within(row('test.first')).getByRole('button', { name: /Modify shortcut/ }));
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() =>
       expect(within(row('test.first')).queryByText(/Press keys/)).not.toBeInTheDocument()
