@@ -26,6 +26,11 @@ export const listModelProvidersHandler = (providers: ModelProvider[] = []) =>
     } satisfies ModelProvidersPage)
   );
 
+export const listModelProvidersErrorHandler = () =>
+  http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/providers`, () =>
+    HttpResponse.json({ detail: 'boom' }, { status: 500 })
+  );
+
 export const listModelsHandler = (models: ModelEntity[] = []) =>
   http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models`, ({ request }) => {
     const nameFilter = new URL(request.url).searchParams.get('filter[name][$like]');

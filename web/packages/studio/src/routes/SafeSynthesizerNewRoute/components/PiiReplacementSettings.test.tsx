@@ -6,7 +6,11 @@ import type {
   ModelProvider,
   ServedModelMapping,
 } from '@nemo/sdk/generated/platform/schema';
-import { listModelProvidersHandler, listModelsHandler } from '@studio/mocks/handlers/models';
+import {
+  listModelProvidersErrorHandler,
+  listModelProvidersHandler,
+  listModelsHandler,
+} from '@studio/mocks/handlers/models';
 import { server } from '@studio/mocks/node';
 import {
   NO_SERVED_MODELS,
@@ -201,6 +205,18 @@ describe('PiiReplacementSettings', () => {
       expect(screen.getByTestId('pii-model-provider')).toHaveTextContent(/^$/);
     });
     expect(screen.getByTestId('pii-model-id')).toHaveTextContent(/^$/);
+  });
+
+  it('keeps a held model when the provider lookup fails', async () => {
+    server.use(listModelProvidersErrorHandler());
+    const defaults = getSafeSynthesizerFormDefaults();
+    defaults.spec.pii_model_provider = 'shared/nim-provider';
+    defaults.spec.config.replace_pii = { llm: { model_id: 'meta/llama' } };
+    renderSettings(defaults);
+
+    await screen.findByText(NO_SERVED_MODELS);
+    expect(screen.getByTestId('pii-model-provider')).toHaveTextContent('shared/nim-provider');
+    expect(screen.getByTestId('pii-model-id')).toHaveTextContent('meta/llama');
   });
 
   it.each([

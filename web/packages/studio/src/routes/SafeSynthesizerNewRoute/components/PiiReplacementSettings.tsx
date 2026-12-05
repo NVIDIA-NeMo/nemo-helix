@@ -45,7 +45,11 @@ const PiiDiscoveryModelSelect = () => {
   const workspace = useWorkspaceFromPath();
   const [open, setOpen] = useState(false);
 
-  const { data: providersPage, isLoading } = useModelsListProviders(workspace, {
+  const {
+    data: providersPage,
+    isLoading,
+    isSuccess,
+  } = useModelsListProviders(workspace, {
     page_size: DEFAULT_LARGE_PAGE_SIZE,
   });
   const options = useMemo(() => servedModelOptions(providersPage?.data ?? []), [providersPage]);
@@ -64,7 +68,7 @@ const PiiDiscoveryModelSelect = () => {
     (option) => option.provider === provider && option.servedModelName === modelId
   );
   const value: ModelSelection | null = selected ? { model: selected.modelEntityId } : null;
-  const hasStaleSelection = !isLoading && !selected && Boolean(provider || modelId);
+  const hasStaleSelection = isSuccess && !selected && Boolean(provider || modelId);
 
   useEffect(() => {
     if (!hasStaleSelection) {
