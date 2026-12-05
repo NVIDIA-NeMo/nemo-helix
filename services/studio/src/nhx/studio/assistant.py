@@ -1362,7 +1362,7 @@ async def _stream_claude(
                 json.dumps({"exit_code": returncode, "stderr": "".join(stderr_chunks)}),
                 event="error",
             )
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, GeneratorExit):
         await _terminate_process(proc)
         raise
     finally:
