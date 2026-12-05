@@ -19,6 +19,7 @@ import {
 import { ShortcutKeys } from '@studio/components/CommandPalette/ShortcutKeys';
 import {
   isShortcutActive,
+  SHOW_SHORTCUTS_COMMAND_ID,
   shortcutsConflict,
   type Shortcut,
 } from '@studio/components/CommandPalette/shortcuts';
@@ -40,17 +41,16 @@ interface RowProps {
 }
 
 interface ActionSlotProps {
-  /** Tooltip text. */
+  /** Tooltip text, a single verb. The accessible name adds what it acts on. */
   label: string;
-  /** Start of the accessible name, when it should differ from the tooltip. */
-  ariaVerb?: string;
-  commandTitle: string;
+  /** What the shortcut does, read after "<label> shortcut", e.g. "for Collapse sidebar". */
+  target: string;
   icon: ReactNode;
   /** Leave unset to keep the slot empty. */
   onClick?: () => void;
 }
 
-const ActionSlot: FC<ActionSlotProps> = ({ label, ariaVerb, commandTitle, icon, onClick }) => (
+const ActionSlot: FC<ActionSlotProps> = ({ label, target, icon, onClick }) => (
   <span className="inline-flex w-8 justify-center">
     {onClick && (
       // Portaled out of the modal: WebKit offsets an anchored tooltip by the modal's position.
@@ -59,7 +59,7 @@ const ActionSlot: FC<ActionSlotProps> = ({ label, ariaVerb, commandTitle, icon, 
         <Button
           kind="tertiary"
           size="small"
-          aria-label={`${ariaVerb ?? label} for ${commandTitle}`}
+          aria-label={`${label} shortcut ${target}`}
           onClick={onClick}
         >
           {icon}
@@ -80,6 +80,14 @@ const ShortcutRow: FC<RowProps> = ({
   onClear,
   onReset,
 }) => {
+  // Titles that are only a noun (a page, this sheet) get a phrase saying what the shortcut does.
+  const target =
+    command.id === SHOW_SHORTCUTS_COMMAND_ID
+      ? 'to show keyboard shortcuts'
+      : command.section === 'Navigation'
+        ? `for navigating to ${command.title}`
+        : `for ${command.title}`;
+
   const renderKeys = () => {
     if (recording) {
       return recordedSteps.length > 0 ? (
@@ -129,21 +137,20 @@ const ShortcutRow: FC<RowProps> = ({
           ) : (
             <>
               <ActionSlot
-                label="Change shortcut"
-                commandTitle={command.title}
+                label="Modify"
+                target={target}
                 onClick={onChange}
                 icon={<Pencil size="14" aria-hidden />}
               />
               <ActionSlot
-                label="Clear shortcut"
-                commandTitle={command.title}
+                label="Clear"
+                target={target}
                 onClick={command.shortcut ? onClear : undefined}
                 icon={<Close size="14" aria-hidden />}
               />
               <ActionSlot
-                label="Reset to default"
-                ariaVerb="Reset shortcut"
-                commandTitle={command.title}
+                label="Reset"
+                target={target}
                 onClick={command.shortcutOverridden ? onReset : undefined}
                 icon={<Reset size="14" aria-hidden />}
               />

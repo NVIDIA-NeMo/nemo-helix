@@ -10,6 +10,7 @@ import {
   GO_TO_SHORTCUTS,
   OPEN_PALETTE_COMMAND_ID,
   OPEN_PALETTE_SHORTCUT,
+  SHOW_SHORTCUTS_COMMAND_ID,
   SHOW_SHORTCUTS_SHORTCUT,
 } from '@studio/components/CommandPalette/shortcuts';
 import type { StudioCommand } from '@studio/components/CommandPalette/types';
@@ -110,7 +111,7 @@ const HelpCommands: FC = () => {
         perform: () => actions?.setPaletteOpen((open) => !open),
       },
       {
-        id: 'help.shortcuts',
+        id: SHOW_SHORTCUTS_COMMAND_ID,
         title: 'Keyboard shortcuts',
         section: 'Help',
         keywords: ['hotkeys', 'keys', 'help'],
