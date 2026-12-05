@@ -6,7 +6,7 @@ import { useRegisterCommands } from '@studio/components/CommandPalette/hooks';
 import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import { act, fireEvent, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
 import { SHORTCUT_OVERRIDES_KEY } from '@studio/util/localStorage';
-import { useMemo, type FC } from 'react';
+import { useMemo, useState, type FC } from 'react';
 
 const WORKSPACE = 'test-workspace';
 const first = vi.fn();
@@ -30,9 +30,29 @@ const Probe: FC = () => {
   return <span>ready</span>;
 };
 
-const openSheet = async () => {
+/** A source whose command changes title when run, like the theme toggle. */
+const Toggler: FC = () => {
+  const [on, setOn] = useState(false);
+  const commands = useMemo<StudioCommand[]>(
+    () => [
+      {
+        id: 'test.toggle',
+        title: on ? 'Turn off' : 'Turn on',
+        section: 'Actions',
+        shortcut: ['Control+t'],
+        perform: () => setOn((value) => !value),
+      },
+    ],
+    [on]
+  );
+  useRegisterCommands(commands);
+  return null;
+};
+
+const openSheet = async ({ withToggler = false } = {}) => {
   const element = (
     <CommandPaletteRoot>
+      {withToggler && <Toggler />}
       <Probe />
     </CommandPaletteRoot>
   );
@@ -41,6 +61,7 @@ const openSheet = async () => {
     routes: [{ path: '/workspaces/:workspace/*', element }],
   });
   await screen.findByText('ready');
+  if (withToggler) fireEvent.keyDown(document.body, { key: 't', ctrlKey: true });
   fireEvent.keyDown(document.body, { key: '?', shiftKey: true });
   return screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
 };
@@ -58,6 +79,15 @@ describe('ShortcutsHelpModal', () => {
     window.localStorage.clear();
     first.mockClear();
     second.mockClear();
+  });
+
+  it('keeps a row in place when its command changes', async () => {
+    const dialog = await openSheet({ withToggler: true });
+    const ids = within(dialog)
+      .getAllByTestId(/^shortcut-test\./)
+      .map((el) => el.dataset.testid);
+    expect(within(row('test.toggle')).getByText('Turn off')).toBeVisible();
+    expect(ids).toEqual(['shortcut-test.toggle', 'shortcut-test.first', 'shortcut-test.second']);
   });
 
   it('records a chord for a command that had no shortcut', async () => {

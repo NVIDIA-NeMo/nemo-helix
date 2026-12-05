@@ -1,7 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Banner, Button, Flex, Modal, Stack, Switch, Text } from '@nvidia/foundations-react-core';
+import { Close, Pencil, Reset } from '@nemo/icons/icons';
+import {
+  Banner,
+  Button,
+  Flex,
+  Modal,
+  Stack,
+  Switch,
+  Text,
+  Tooltip,
+} from '@nvidia/foundations-react-core';
 import {
   useCommandRegistryActions,
   useCommandRegistryState,
@@ -14,7 +24,7 @@ import {
 } from '@studio/components/CommandPalette/shortcuts';
 import { COMMAND_SECTIONS, type ResolvedCommand } from '@studio/components/CommandPalette/types';
 import { useShortcutRecorder } from '@studio/components/CommandPalette/useShortcutRecorder';
-import { useState, type FC } from 'react';
+import { useState, type FC, type ReactNode } from 'react';
 
 interface RowProps {
   command: ResolvedCommand;
@@ -28,6 +38,34 @@ interface RowProps {
   onClear: () => void;
   onReset: () => void;
 }
+
+interface ActionSlotProps {
+  /** Tooltip text. */
+  label: string;
+  /** Start of the accessible name, when it should differ from the tooltip. */
+  ariaVerb?: string;
+  commandTitle: string;
+  icon: ReactNode;
+  /** Leave unset to keep the slot empty. */
+  onClick?: () => void;
+}
+
+const ActionSlot: FC<ActionSlotProps> = ({ label, ariaVerb, commandTitle, icon, onClick }) => (
+  <span className="inline-flex w-8 justify-center">
+    {onClick && (
+      <Tooltip slotContent={label} side="top">
+        <Button
+          kind="tertiary"
+          size="small"
+          aria-label={`${ariaVerb ?? label} for ${commandTitle}`}
+          onClick={onClick}
+        >
+          {icon}
+        </Button>
+      </Tooltip>
+    )}
+  </span>
+);
 
 const ShortcutRow: FC<RowProps> = ({
   command,
@@ -80,42 +118,36 @@ const ShortcutRow: FC<RowProps> = ({
       </Text>
       <Flex align="center" gap="density-sm">
         {renderKeys()}
-        {recording ? (
-          <Button kind="tertiary" size="small" onClick={onCancel}>
-            Cancel
-          </Button>
-        ) : (
-          <>
-            <Button
-              kind="tertiary"
-              size="small"
-              onClick={onChange}
-              aria-label={`Change shortcut for ${command.title}`}
-            >
-              Change
+        {/* Fixed width with a slot per action, so keycaps line up and buttons never shift. */}
+        <Flex align="center" justify="end" className="w-24 shrink-0">
+          {recording ? (
+            <Button kind="tertiary" size="small" onClick={onCancel}>
+              Cancel
             </Button>
-            {command.shortcut && (
-              <Button
-                kind="tertiary"
-                size="small"
-                onClick={onClear}
-                aria-label={`Clear shortcut for ${command.title}`}
-              >
-                Clear
-              </Button>
-            )}
-            {command.shortcutOverridden && (
-              <Button
-                kind="tertiary"
-                size="small"
-                onClick={onReset}
-                aria-label={`Reset shortcut for ${command.title}`}
-              >
-                Reset
-              </Button>
-            )}
-          </>
-        )}
+          ) : (
+            <>
+              <ActionSlot
+                label="Change shortcut"
+                commandTitle={command.title}
+                onClick={onChange}
+                icon={<Pencil size="14" aria-hidden />}
+              />
+              <ActionSlot
+                label="Clear shortcut"
+                commandTitle={command.title}
+                onClick={command.shortcut ? onClear : undefined}
+                icon={<Close size="14" aria-hidden />}
+              />
+              <ActionSlot
+                label="Reset to default"
+                ariaVerb="Reset shortcut"
+                commandTitle={command.title}
+                onClick={command.shortcutOverridden ? onReset : undefined}
+                icon={<Reset size="14" aria-hidden />}
+              />
+            </>
+          )}
+        </Flex>
       </Flex>
     </Flex>
   );
@@ -154,12 +186,10 @@ export const ShortcutsHelpModal: FC = () => {
     setShortcutOverride(id, shortcut);
   });
 
-  // Commands with a shortcut first, so the sheet still reads as a cheat sheet.
+  // Registration order, so a row stays put when its shortcut is changed or cleared.
   const sections = COMMAND_SECTIONS.map((section) => ({
     section,
-    commands: commands
-      .filter((c) => c.section === section)
-      .sort((a, b) => Number(!a.shortcut) - Number(!b.shortcut)),
+    commands: commands.filter((c) => c.section === section),
   })).filter((s) => s.commands.length > 0);
 
   const onOpenChange = (open: boolean) => {
