@@ -2,18 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { suppressConsoleError } from '@nemo/testing/utils/suppress-console';
-import { listModelProvidersHandler } from '@studio/mocks/handlers/models';
+import { listModelProvidersHandler, listModelsHandler } from '@studio/mocks/handlers/models';
 import { server } from '@studio/mocks/node';
 import { SafeSynthesizerNewRoute } from '@studio/routes/SafeSynthesizerNewRoute';
-import {
-  PII_MODEL_ID_REQUIRED,
-  PII_MODEL_PROVIDER_REQUIRED,
-} from '@studio/routes/SafeSynthesizerNewRoute/schema';
+import { PII_MODEL_REQUIRED } from '@studio/routes/SafeSynthesizerNewRoute/schema';
 import { render, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 
 const WORKSPACE = 'test-workspace';
 const PROVIDER_REF = `${WORKSPACE}/pii-provider`;
+const MODEL_ENTITY_NAME = 'nemotron';
 const mockMutate = vi.fn();
 
 vi.mock('@studio/hooks/useWorkspaceFromPath', () => ({
@@ -41,7 +39,7 @@ vi.mock('@studio/routes/SafeSynthesizerNewRoute/components/TrainingData', async 
 const setupRoute = async () => {
   const user = userEvent.setup();
   render(<SafeSynthesizerNewRoute />);
-  await screen.findByRole('combobox', { name: /^Model provider/ });
+  await screen.findByTestId('model-select-v2-trigger');
   return user;
 };
 
@@ -57,41 +55,44 @@ describe('SafeSynthesizerNewRoute PII discovery model', () => {
           host_url: 'https://example.com',
           created_at: '2026-01-01T00:00:00Z',
           updated_at: '2026-01-01T00:00:00Z',
+          served_models: [
+            { model_entity_id: `${WORKSPACE}/nemotron`, served_model_name: 'nvidia/nemotron' },
+          ],
+        },
+      ]),
+      listModelsHandler([
+        {
+          id: MODEL_ENTITY_NAME,
+          name: MODEL_ENTITY_NAME,
+          workspace: WORKSPACE,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
         },
       ])
     );
   });
 
-  it('blocks submit until a provider and model ID are set', async () => {
+  it('blocks submit until a model is picked', async () => {
     const user = await setupRoute();
 
     await user.click(screen.getByRole('button', { name: 'Continue' }));
 
-    expect(await screen.findByText(PII_MODEL_PROVIDER_REQUIRED)).toBeInTheDocument();
-    expect(screen.getByText(PII_MODEL_ID_REQUIRED)).toBeInTheDocument();
-    expect(mockMutate).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole('combobox', { name: /^Model provider/ }));
-    await user.click(await screen.findByRole('option', { name: PROVIDER_REF }));
-    await user.click(screen.getByRole('button', { name: 'Continue' }));
-
-    expect(await screen.findByText(PII_MODEL_ID_REQUIRED)).toBeInTheDocument();
+    expect(await screen.findByText(PII_MODEL_REQUIRED)).toBeInTheDocument();
     expect(mockMutate).not.toHaveBeenCalled();
   });
 
-  it('shows the PII model fields without opening the advanced parameters', async () => {
+  it('shows the PII model select without opening the advanced parameters', async () => {
     await setupRoute();
 
     expect(screen.getByText('Show Advanced Parameters')).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: /^Model ID/ })).toBeInTheDocument();
+    expect(screen.getByTestId('model-select-v2-trigger')).toBeInTheDocument();
   });
 
-  it('submits the provider and model ID in the job spec', async () => {
+  it('submits the picked model and its provider in the job spec', async () => {
     const user = await setupRoute();
 
-    await user.click(screen.getByRole('combobox', { name: /^Model provider/ }));
-    await user.click(await screen.findByRole('option', { name: PROVIDER_REF }));
-    await user.type(screen.getByRole('textbox', { name: /^Model ID/ }), 'nvidia/nemotron');
+    await user.click(screen.getByTestId('model-select-v2-trigger'));
+    await user.click(await screen.findByRole('menuitem', { name: MODEL_ENTITY_NAME }));
     await user.click(screen.getByRole('button', { name: 'Continue' }));
 
     await waitFor(() => expect(mockMutate).toHaveBeenCalledTimes(1));
