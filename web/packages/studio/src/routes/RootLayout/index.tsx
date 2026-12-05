@@ -3,6 +3,7 @@
 
 import { ToastProvider } from '@nemo/common/src/providers/toast/ToastProvider';
 import { Loading } from '@studio/components/Layouts/Loading';
+import { NewVersionNotifier } from '@studio/components/NewVersionNotifier';
 import { isLocalDevelopmentEnv, REACT_QUERY_DEVTOOLS_ENABLED } from '@studio/constants/environment';
 import { BreadcrumbsProvider } from '@studio/providers/breadcrumbs/BreadcrumbsProvider';
 import { WorkersProvider } from '@studio/providers/workers/WorkersProvider';
@@ -26,6 +27,7 @@ export const RootLayout = () => {
     <PlatformGuard>
       <WorkspaceProvider>
         <ToastProvider>
+          <NewVersionNotifier />
           <WorkersProvider>
             <BreadcrumbsProvider>
               <Suspense fallback={<Loading />}>

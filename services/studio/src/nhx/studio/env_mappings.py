@@ -80,6 +80,8 @@ ENV_MAPPINGS: list[EnvMapping] = [
     # nhx.platform_runner.version.get_revision). Injecting it here instead of at
     # build time keeps the Studio UI build independent of the commit, so it caches.
     EnvMapping(key="VITE_VERSION_SHA", env_var="NHX_CODE_REVISION"),
+    # VITE_BUILD_ID is not mapped here: SPAStaticFiles derives it from the build
+    # itself (see static_files.compute_build_id) and serves it at version.json.
     # Feature Flags (VITE_FF_* prefix)
     EnvMapping(
         key="VITE_FF_AGENT_CONTAINER_DEPLOYMENTS_ENABLED",
