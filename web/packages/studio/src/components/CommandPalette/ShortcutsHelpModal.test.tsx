@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { CommandPaletteRoot } from '@studio/components/CommandPalette';
+import { useRegisterCommands } from '@studio/components/CommandPalette/hooks';
+import type { StudioCommand } from '@studio/components/CommandPalette/types';
+import { act, fireEvent, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
+import { SHORTCUT_OVERRIDES_KEY } from '@studio/util/localStorage';
+import { useMemo, type FC } from 'react';
+
+const WORKSPACE = 'test-workspace';
+const first = vi.fn();
+const second = vi.fn();
+
+const Probe: FC = () => {
+  const commands = useMemo<StudioCommand[]>(
+    () => [
+      {
+        id: 'test.first',
+        title: 'First action',
+        section: 'Actions',
+        shortcut: ['x'],
+        perform: first,
+      },
+      { id: 'test.second', title: 'Second action', section: 'Actions', perform: second },
+    ],
+    []
+  );
+  useRegisterCommands(commands);
+  return <span>ready</span>;
+};
+
+const openSheet = async () => {
+  const element = (
+    <CommandPaletteRoot>
+      <Probe />
+    </CommandPaletteRoot>
+  );
+  renderRoute(element, {
+    history: `/workspaces/${WORKSPACE}/jobs`,
+    routes: [{ path: '/workspaces/:workspace/*', element }],
+  });
+  await screen.findByText('ready');
+  fireEvent.keyDown(document.body, { key: '?', shiftKey: true });
+  return screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+};
+
+const row = (id: string) => screen.getByTestId(`shortcut-${id}`);
+
+const storedOverrides = () =>
+  JSON.parse(window.localStorage.getItem(SHORTCUT_OVERRIDES_KEY) ?? '{}') as Record<
+    string,
+    unknown
+  >;
+
+describe('ShortcutsHelpModal', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    first.mockClear();
+    second.mockClear();
+  });
+
+  it('records a chord for a command that had no shortcut', async () => {
+    await openSheet();
+    fireEvent.click(within(row('test.second')).getByRole('button', { name: /Change shortcut/ }));
+    expect(within(row('test.second')).getByText(/Press keys/)).toBeVisible();
+
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true });
+
+    await waitFor(() => expect(storedOverrides()).toEqual({ 'test.second': ['Control+y'] }));
+    expect(
+      within(row('test.second')).getByRole('button', { name: /Reset shortcut/ })
+    ).toBeVisible();
+  });
+
+  it('refuses a shortcut that overlaps another command', async () => {
+    await openSheet();
+    fireEvent.click(within(row('test.second')).getByRole('button', { name: /Change shortcut/ }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.keyDown(window, { key: 'x' });
+      // A plain key waits for an optional second key before finishing.
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await screen.findByText(/overlaps with "First action"/)).toBeVisible();
+    expect(storedOverrides()).toEqual({});
+  });
+
+  it('cancels recording on Escape without closing the sheet', async () => {
+    const dialog = await openSheet();
+    fireEvent.click(within(row('test.first')).getByRole('button', { name: /Change shortcut/ }));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() =>
+      expect(within(row('test.first')).queryByText(/Press keys/)).not.toBeInTheDocument()
+    );
+    expect(dialog).toBeVisible();
+    expect(storedOverrides()).toEqual({});
+  });
+
+  it('clears and resets a default shortcut', async () => {
+    await openSheet();
+    fireEvent.click(within(row('test.first')).getByRole('button', { name: /Clear shortcut/ }));
+    await waitFor(() => expect(storedOverrides()).toEqual({ 'test.first': null }));
+    expect(within(row('test.first')).getByText('Not set')).toBeVisible();
+
+    fireEvent.click(within(row('test.first')).getByRole('button', { name: /Reset shortcut/ }));
+    await waitFor(() => expect(storedOverrides()).toEqual({}));
+  });
+});
