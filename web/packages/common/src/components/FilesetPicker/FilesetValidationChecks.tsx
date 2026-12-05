@@ -6,9 +6,16 @@ import type {
   FilesetCheckState,
   FilesetValidationStatus,
 } from '@nemo/common/src/components/FilesetPicker/validationTypes';
-import { CheckCircle, IconError, InfoCircle, SubtractCircle } from '@nemo/icons/icons';
-import { Accordion, Flex, Spinner, Stack, Text } from '@nvidia/foundations-react-core';
-import type { FC, ReactNode } from 'react';
+import { CheckCircle, Hourglass, IconError, InfoCircle, SubtractCircle } from '@nemo/icons/icons';
+import {
+  Text,
+  TreeNavBranch,
+  TreeNavBranchTrigger,
+  TreeNavLeaf,
+  TreeNavList,
+  TreeNavRoot,
+} from '@nvidia/foundations-react-core';
+import { useState, type FC } from 'react';
 
 export interface FilesetValidationChecksProps {
   status: FilesetValidationStatus;
@@ -17,8 +24,56 @@ export interface FilesetValidationChecksProps {
 
 type GroupId = 'failed' | 'passed' | 'not-checked';
 
+interface Appearance {
+  icon: typeof CheckCircle;
+  iconClass: string;
+}
+
+interface RowAppearance extends Appearance {
+  /** Carries the state in text, so colour is never the only signal. */
+  statusText: string;
+  textClass: string;
+}
+
+const ROW_APPEARANCE: Record<FilesetCheckState, RowAppearance> = {
+  passed: {
+    icon: CheckCircle,
+    iconClass: 'text-feedback-success',
+    statusText: 'Passed',
+    textClass: 'text-primary',
+  },
+  failed: {
+    icon: IconError,
+    iconClass: 'text-feedback-danger',
+    statusText: 'Failed',
+    textClass: 'text-primary',
+  },
+  // An unmet optional check is informational, never an error.
+  'optional-not-met': {
+    icon: InfoCircle,
+    iconClass: 'text-feedback-info',
+    statusText: 'Optional, not met',
+    textClass: 'text-primary',
+  },
+  'not-checked': {
+    icon: SubtractCircle,
+    iconClass: 'text-disabled',
+    statusText: 'Not checked yet',
+    textClass: 'text-secondary',
+  },
+};
+
+interface Group extends Appearance {
+  id: GroupId;
+  label: string;
+}
+
 /** The order the design shows the groups in. */
-const GROUP_ORDER: readonly GroupId[] = ['passed', 'failed', 'not-checked'];
+const GROUPS: readonly Group[] = [
+  { id: 'passed', label: 'passed', icon: CheckCircle, iconClass: 'text-feedback-success' },
+  { id: 'failed', label: 'failed', icon: IconError, iconClass: 'text-feedback-danger' },
+  { id: 'not-checked', label: 'not checked yet', icon: SubtractCircle, iconClass: 'text-disabled' },
+];
 
 /** An unmet optional check is informational, so it is listed with the passed checks. */
 const getGroupId = (state: FilesetCheckState): GroupId => {
@@ -28,130 +83,113 @@ const getGroupId = (state: FilesetCheckState): GroupId => {
   return state === 'not-checked' ? 'not-checked' : 'passed';
 };
 
-const GROUP_LABEL: Record<GroupId, string> = {
-  failed: 'failed',
-  passed: 'passed',
-  'not-checked': 'not checked yet',
-};
-
-const STATE_TEXT: Record<FilesetCheckState, string> = {
-  passed: 'Passed:',
-  failed: 'Failed:',
-  'optional-not-met': 'Not met (optional):',
-  'not-checked': 'Not checked yet:',
-};
-
-const ICON_SIZE = { width: 16, height: 16, 'aria-hidden': true } as const;
-
-const StateIcon: FC<{ state: FilesetCheckState }> = ({ state }) => {
-  switch (state) {
-    case 'passed':
-      return <CheckCircle variant="fill" className="text-feedback-success" {...ICON_SIZE} />;
-    case 'failed':
-      return <IconError variant="fill" className="text-feedback-danger" {...ICON_SIZE} />;
-    case 'optional-not-met':
-      return <InfoCircle variant="fill" className="text-feedback-info" {...ICON_SIZE} />;
-    default:
-      return <SubtractCircle variant="fill" className="text-secondary" {...ICON_SIZE} />;
-  }
-};
-
-const GroupIcon: FC<{ groupId: GroupId }> = ({ groupId }) => {
-  switch (groupId) {
-    case 'passed':
-      return <CheckCircle variant="fill" className="text-feedback-success" {...ICON_SIZE} />;
-    case 'failed':
-      return <IconError variant="line" className="text-feedback-danger" {...ICON_SIZE} />;
-    default:
-      return <SubtractCircle variant="fill" className="text-secondary" {...ICON_SIZE} />;
-  }
-};
-
 const CheckRow: FC<{ result: FilesetCheckResult }> = ({ result: { check, state } }) => {
+  const { icon: Icon, iconClass, statusText, textClass } = ROW_APPEARANCE[state];
+  // Failures state the fix; everything else states the rule.
   const message = state === 'failed' || state === 'optional-not-met' ? check.remedy : check.rule;
+
   return (
-    <Flex align="start" gap="density-sm" data-testid={`fileset-check-${check.id}`}>
-      <span className="mt-[2px] shrink-0">
-        <StateIcon state={state} />
-      </span>
-      <Text kind="body/regular/md">
-        <span className="sr-only">{STATE_TEXT[state]} </span>
-        {message}
-      </Text>
-    </Flex>
+    <TreeNavLeaf
+      asChild
+      className="h-auto min-h-6 cursor-default items-start py-0.5 pl-4 whitespace-normal hover:!bg-transparent"
+      slotIcon={<Icon size="16px" variant="fill" className={iconClass} aria-hidden="true" />}
+      data-testid={`fileset-check-${check.id}`}
+    >
+      <div className={textClass}>
+        <Text kind="label/regular/md" className="block [overflow-wrap:anywhere] whitespace-normal">
+          <span className="sr-only">{statusText}: </span>
+          {message}
+        </Text>
+      </div>
+    </TreeNavLeaf>
   );
 };
 
-const TitledList: FC<{ children: ReactNode }> = ({ children }) => (
-  <Stack gap="density-sm">
-    <Text kind="body/regular/md" className="text-secondary">
-      Validation checks
-    </Text>
-    {children}
-  </Stack>
-);
-
-const countLabel = (count: number, groupId: GroupId): string =>
-  `${count} check${count === 1 ? '' : 's'} ${GROUP_LABEL[groupId]}`;
+const countLabel = (count: number, label: string): string =>
+  `${count} check${count === 1 ? '' : 's'} ${label}`;
 
 /**
  * The list of validation checks for a picked fileset. Renders what `useFilesetValidation` reports.
  */
 export const FilesetValidationChecks: FC<FilesetValidationChecksProps> = ({ status, results }) => {
+  // The list starts collapsed. When the status or the set of failed checks changes, the failed group
+  // opens if there are failures, so new failures are never hidden. Otherwise the user's choice stays.
+  const failedKey = [
+    status,
+    ...results.filter((result) => result.state === 'failed').map((result) => result.check.id),
+  ].join('|');
+  const [seenFailedKey, setSeenFailedKey] = useState(failedKey);
+  const [failedOpen, setFailedOpen] = useState(false);
+  if (seenFailedKey !== failedKey) {
+    setSeenFailedKey(failedKey);
+    setFailedOpen(results.some((result) => result.state === 'failed'));
+  }
+
   if (results.length === 0) {
     return null;
   }
 
-  if (status === 'checking') {
-    // The Spinner is itself the `role="status"` element, so don't wrap it in a second one.
-    return (
-      <TitledList>
-        <Spinner size="small" description="Checking…" />
-      </TitledList>
-    );
-  }
-
-  const groups = GROUP_ORDER.map((groupId) => ({
-    groupId,
-    rows: results.filter((result) => getGroupId(result.state) === groupId),
+  const groups = GROUPS.map((group) => ({
+    ...group,
+    rows: results.filter((result) => getGroupId(result.state) === group.id),
   })).filter((group) => group.rows.length > 0);
 
-  // Only the failed group opens by default, but with nothing checked yet there is none, so open the
-  // list instead; otherwise the requirements users should read up front would be hidden.
-  const defaultOpen: string[] = groups.some((group) => group.groupId === 'failed')
-    ? ['failed']
-    : groups.every((group) => group.groupId === 'not-checked')
-      ? ['not-checked']
-      : [];
-
-  const items: { value: string; slotTrigger: ReactNode; slotContent: ReactNode }[] = groups.map(
-    ({ groupId, rows }) => ({
-      value: groupId,
-      slotTrigger: (
-        <Flex align="center" gap="inherit">
-          <GroupIcon groupId={groupId} />
-          {countLabel(rows.length, groupId)}
-        </Flex>
-      ),
-      slotContent: (
-        <Stack gap="density-sm">
-          {rows.map((result) => (
-            <CheckRow key={result.check.id} result={result} />
-          ))}
-        </Stack>
-      ),
-    })
-  );
+  const statusMessage =
+    status === 'checking'
+      ? 'Checking…'
+      : status === 'settled'
+        ? `Checks finished: ${groups.map(({ label, rows }) => countLabel(rows.length, label)).join(', ')}.`
+        : '';
 
   return (
-    <TitledList>
-      <Accordion
-        // New results should reopen on their own default, so remount when the groups change.
-        key={groups.map((group) => `${group.groupId}:${group.rows.length}`).join('|')}
-        multiple
-        defaultValue={defaultOpen}
-        items={items}
-      />
-    </TitledList>
+    <div className="flex flex-col gap-2 rounded-lg bg-surface-sunken px-4 py-3">
+      <Text kind="label/semibold/md" className="text-secondary">
+        Validation checks
+      </Text>
+      {/* One live region for the component's whole life, so the outcome of a run is announced
+          as well as its start. The settled summary is for screen readers only; the tree shows it. */}
+      <div
+        role="status"
+        className={status === 'checking' ? 'flex min-h-6 items-center gap-2' : 'sr-only'}
+      >
+        {status === 'checking' && (
+          <Hourglass size="16px" variant="fill" className="text-secondary" aria-hidden="true" />
+        )}
+        <Text kind="label/regular/md" className="text-secondary">
+          {statusMessage}
+        </Text>
+      </div>
+      {status === 'checking' ? null : (
+        <TreeNavRoot aria-label="Validation checks">
+          <TreeNavList>
+            {groups.map(({ id, label, icon: Icon, iconClass, rows }) => (
+              <TreeNavBranch
+                key={id}
+                {...(id === 'failed' ? { open: failedOpen, onOpenChange: setFailedOpen } : {})}
+              >
+                <TreeNavBranchTrigger
+                  className="hover:!bg-transparent"
+                  slotIcon={
+                    <Icon
+                      size="16px"
+                      variant={id === 'failed' ? 'line' : 'fill'}
+                      className={iconClass}
+                      aria-hidden="true"
+                    />
+                  }
+                >
+                  {countLabel(rows.length, label)}
+                </TreeNavBranchTrigger>
+                <TreeNavList className="ml-4 border-l border-base">
+                  {rows.map((result) => (
+                    <CheckRow key={result.check.id} result={result} />
+                  ))}
+                </TreeNavList>
+              </TreeNavBranch>
+            ))}
+          </TreeNavList>
+        </TreeNavRoot>
+      )}
+    </div>
   );
 };
