@@ -26,7 +26,9 @@ export type EnvValues = Record<string, string | undefined>;
 
 /** Parses the runtime config element's text; anything but a JSON object of strings is ignored. */
 export const parseRuntimeConfig = (text: string | null | undefined): Record<string, string> => {
-  if (!text) return {};
+  if (!text) {
+    return {};
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -34,7 +36,9 @@ export const parseRuntimeConfig = (text: string | null | undefined): Record<stri
     console.warn(`Ignoring malformed #${RUNTIME_CONFIG_ELEMENT_ID} element`);
     return {};
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return {};
+  }
   return Object.fromEntries(
     Object.entries(parsed).filter(
       (entry): entry is [string, string] => typeof entry[1] === 'string'
@@ -69,7 +73,9 @@ export const resetRuntimeConfig = (): void => {
 /** A setting's value: the deployment's when it sets one, else the build env's. */
 export const readEnv = (key: string): string | undefined => {
   const config = getRuntimeConfig();
-  if (Object.hasOwn(config, key)) return config[key];
+  if (Object.hasOwn(config, key)) {
+    return config[key];
+  }
   return (import.meta.env as EnvValues)[key];
 };
 

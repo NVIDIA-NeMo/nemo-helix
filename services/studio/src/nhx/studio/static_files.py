@@ -19,20 +19,15 @@ from starlette.types import Scope
 
 logger = logging.getLogger(__name__)
 
-# id of the <script type="application/json"> element that carries the UI's
-# runtime config. The UI reads it in web/packages/runtime-config (@nemo/runtime-config).
+# id of the JSON <script> holding the UI's runtime config; read by @nemo/runtime-config.
 RUNTIME_CONFIG_ELEMENT_ID = "studio-runtime-config"
 
-# The app's entry page, the only page that runs the app and so the only one
-# that gets the runtime config. Other HTML in the build output (such as the
-# bundle visualizer's stats.html) is served as built.
+# The only page that gets the runtime config; other HTML (e.g. stats.html) is served as built.
 APP_ENTRY_PAGE = "index.html"
 
-# A <meta charset> right at the top of <head>. It stays first: browsers only honor it
-# within the page's first 1024 bytes, and the config block can be larger than that.
+# A leading <meta charset> stays first; browsers only honor it in the first 1024 bytes.
 _LEADING_META_CHARSET_PATTERN = re.compile(r"\s*<meta\s+charset=[^>]*>", re.IGNORECASE)
-# Where the runtime config block goes: just after the first opening <head>, <html>
-# or doctype, checked in that order, so it precedes every script but never the doctype.
+# The config goes after the first <head>, else <html>, else doctype: before every script.
 _LEADING_TAG_PATTERNS = tuple(
     re.compile(pattern, re.IGNORECASE) for pattern in (r"<head(\s[^>]*)?>", r"<html(\s[^>]*)?>", r"<!doctype[^>]*>")
 )
