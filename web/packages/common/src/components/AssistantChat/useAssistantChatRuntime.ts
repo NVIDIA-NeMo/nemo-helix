@@ -89,8 +89,10 @@ type UseAssistantChatRuntimeOptions = Pick<
   | 'onMessageComplete'
   | 'onRunningChange'
   | 'onEmptyChange'
+  | 'onReset'
   | 'promptData'
   | 'tools'
+  | 'extraHeaders'
   | 'workspace'
   | 'enableImageAttachments'
 >;
@@ -101,6 +103,7 @@ export const useAssistantChatRuntime = ({
   baseURL,
   promptData,
   tools,
+  extraHeaders,
   disabled = false,
   initialMessages = [],
   describeError,
@@ -108,6 +111,7 @@ export const useAssistantChatRuntime = ({
   onMessageComplete,
   onRunningChange,
   onEmptyChange,
+  onReset,
   broadcast,
   stopCount,
   enableImageAttachments = true,
@@ -182,6 +186,7 @@ export const useAssistantChatRuntime = ({
           stream: true,
           stream_options: { include_usage: true },
           tools: tools?.length ? tools : undefined,
+          extraHeaders,
           signal: runController.signal,
         });
 
@@ -326,6 +331,7 @@ export const useAssistantChatRuntime = ({
       createChatCompletion,
       describeError,
       disabled,
+      extraHeaders,
       model,
       onError,
       onMessageComplete,
@@ -399,7 +405,8 @@ export const useAssistantChatRuntime = ({
     abortRef.current?.abort();
     setIsRunning(false);
     setThreadMessages([]);
-  }, [setThreadMessages]);
+    onReset?.();
+  }, [onReset, setThreadMessages]);
 
   // External broadcast — when the caller bumps `broadcast.seq`, append the
   // payload text as a new user message and run a completion. The ref is seeded
