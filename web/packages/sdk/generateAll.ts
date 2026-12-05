@@ -111,6 +111,7 @@ const computeInputHash = (): string => {
     path.join(ORVAL_DIR, 'constants.ts'),
     path.join(ORVAL_DIR, 'format-generated.ts'),
     path.join(ORVAL_DIR, 'generateCustomFetcher.ts'),
+    path.join(ORVAL_DIR, 'templates', 'customFetcherTemplate.ts'),
     path.join(ORVAL_DIR, 'operationNameOverride.ts'),
     path.join(ORVAL_DIR, 'generate-capabilities.ts'),
     path.join(ORVAL_DIR, 'generate-schema-extensions.ts'),

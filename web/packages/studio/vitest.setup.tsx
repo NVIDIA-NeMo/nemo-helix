@@ -10,6 +10,7 @@
  * Do not static-import @studio/mocks/node here: it pulls in the full MSW handlers graph. Load it once
  * in beforeAll via dynamic import so Vitest "setup" time (setupFiles evaluation) stays smaller.
  */
+import { resetConnectivityState } from '@nemo/sdk/src/utils/connectivity';
 import type { SetupServer } from 'msw/node';
 import failOnConsole from 'vitest-fail-on-console';
 import 'blob-polyfill'; // Certain blob interactions from HF need this polyfill that aren't supported in JSDOM.
@@ -92,6 +93,8 @@ beforeAll(async () => {
 
 afterEach(() => {
   globalThis.__nemoStudioMswServer?.resetHandlers();
+  // The connectivity tracker is module state; keep one test's network errors out of the next.
+  resetConnectivityState();
 });
 
 // Intentionally no server.close(): Vitest setup runs per test file; closing after each file forced a

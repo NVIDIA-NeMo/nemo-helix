@@ -4,6 +4,11 @@
 import type { AxiosRequestConfig } from 'axios';
 
 import {
+  getConnectivityStatus,
+  NETWORK_FAILURE_THRESHOLD,
+  resetConnectivityState,
+} from './connectivity';
+import {
   platformFetch,
   withHelixBrowserAuthAxios,
   withHelixBrowserAuthRequest,
@@ -357,5 +362,55 @@ describe('platformFetch', () => {
     const init = fetchMock.mock.calls.at(-1)?.[1] as RequestInit | undefined;
     const headers = new Headers(init?.headers);
     expect(headers.get('X-Custom')).toBe('init-value');
+  });
+});
+
+describe('platformFetch connectivity tracking', () => {
+  beforeEach(() => {
+    resetConnectivityState();
+    vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test/');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    resetConnectivityState();
+  });
+
+  it('reports the platform unreachable after repeated network failures', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+    for (let attempt = 0; attempt < NETWORK_FAILURE_THRESHOLD; attempt += 1) {
+      await expect(platformFetch('/apis/example')).rejects.toThrow('Failed to fetch');
+    }
+
+    expect(getConnectivityStatus()).toBe('unreachable');
+  });
+
+  it('treats an HTTP error from the platform as the server answering', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(Response.json({ detail: 'Unauthorized' }, { status: 401 }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(platformFetch('/apis/example')).rejects.toThrow();
+    await expect(platformFetch('/apis/example')).rejects.toThrow();
+    await platformFetch('/apis/example');
+    await expect(platformFetch('/apis/example')).rejects.toThrow();
+
+    expect(getConnectivityStatus()).toBe('online');
+  });
+
+  it('does not count failures from non-platform URLs', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+    for (let attempt = 0; attempt < NETWORK_FAILURE_THRESHOLD; attempt += 1) {
+      await expect(platformFetch('https://downloads.example.test/results.json')).rejects.toThrow();
+    }
+
+    expect(getConnectivityStatus()).toBe('online');
   });
 });

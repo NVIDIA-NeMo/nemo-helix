@@ -59,6 +59,8 @@ export const usePlatformHealth = () =>
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: false,
+    // Probe even while connectivity has paused other queries, so the guard can still decide.
+    networkMode: 'always',
     refetchInterval: (query) =>
       query.state.data === 'unreachable' ? PLATFORM_HEALTH_RETRY_INTERVAL_MS : false,
   });
