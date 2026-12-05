@@ -29,7 +29,14 @@ from nhx.common.auth.workload_delegations import (
     reference_delegation_name,
 )
 from nhx.common.config import AuthConfig, Configuration
-from nhx.common.config.base import AccessKeyConfig, OIDCConfig, OIDCWorkloadConfig, TokenSigningConfig
+from nhx.common.config.base import (
+    AccessKeyConfig,
+    OIDCConfig,
+    OIDCPublicClientConfig,
+    OIDCServerSessionsConfig,
+    OIDCWorkloadConfig,
+    TokenSigningConfig,
+)
 from nhx.common.entities import SYSTEM_WORKSPACE, EntityNotFoundError
 from nhx.core.auth.api.v2 import workload_token_exchange as exchange
 from pydantic import ValidationError
@@ -315,6 +322,26 @@ def test_jwks_returns_empty_key_set_when_workload_exchange_and_access_keys_are_d
 
     assert response.status_code == 200
     assert response.json() == {"keys": []}
+
+
+def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
+    tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
+) -> None:
+    workload_key = tmp_path / "workload.pem"
+    workload_key.write_text(_private_key_pem(rsa.generate_private_key(public_exponent=65537, key_size=2048)))
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            public_client=OIDCPublicClientConfig(client_id="public", server_side_sessions=True),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="SESSION_KEY"),
+            workload=OIDCWorkloadConfig(client_id="workload", token_private_key_file=str(workload_key)),
+        ),
+    )
+    response = _jwks_test_client(config, exchange_service).get("/jwks")
+    assert response.status_code == 200
+    assert [key["kid"] for key in response.json()["keys"]] == [config.token_signing.key_id]
 
 
 def test_jwks_returns_only_access_key_signing_key_when_workload_exchange_is_disabled(
@@ -1325,7 +1352,10 @@ def test_workload_exchange_accepts_workload_key_id_when_shared_key_id_unset(tmp_
     assert _workload(config).token_key_id == "workload-signing"
 
 
-def test_workload_exchange_requires_distinct_key_id_for_distinct_access_key_jwks_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("brokered", [False, True])
+def test_workload_exchange_requires_distinct_key_id_for_distinct_platform_jwks_file(
+    tmp_path: Path, brokered: bool
+) -> None:
     with pytest.raises(ValidationError, match="workload.token_key_id must be distinct"):
         AuthConfig(
             enabled=True,
@@ -1336,12 +1366,16 @@ def test_workload_exchange_requires_distinct_key_id_for_distinct_access_key_jwks
             oidc=OIDCConfig(
                 enabled=True,
                 audience="test-audience",
+                public_client=OIDCPublicClientConfig(client_id="public", server_side_sessions=True)
+                if brokered
+                else None,
+                server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="SESSION_KEY") if brokered else None,
                 workload=OIDCWorkloadConfig(
                     client_id="nemo-helix-workload",
                     token_private_key_file=str(tmp_path / "workload-token.pem"),
                 ),
             ),
-            access_keys=AccessKeyConfig(enabled=True),
+            access_keys=AccessKeyConfig(enabled=not brokered),
         )
 
 
