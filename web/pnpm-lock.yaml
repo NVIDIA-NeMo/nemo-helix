@@ -647,9 +647,6 @@ importers:
       '@nemo/sdk':
         specifier: workspace:*
         version: link:../sdk
-      '@nvidia/foundations-css':
-        specifier: 'catalog:'
-        version: 1.24.0
       '@nvidia/foundations-react-core':
         specifier: 'catalog:'
         version: 1.24.0(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -783,6 +780,9 @@ importers:
       '@nemo/testing':
         specifier: workspace:*
         version: link:../testing
+      '@nvidia/foundations-css':
+        specifier: 'catalog:'
+        version: 1.24.0
       '@nvidia/foundations-tailwind-plugin':
         specifier: 'catalog:'
         version: 1.24.0

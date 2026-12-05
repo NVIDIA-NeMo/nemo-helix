@@ -48,7 +48,6 @@
     "@nemo/common": "workspace:*",
     "@nemo/icons": "catalog:",
     "@nemo/sdk": "workspace:*",
-    "@nvidia/foundations-css": "catalog:",
     "@nvidia/foundations-react-core": "catalog:",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.219.0",
@@ -95,6 +94,7 @@
   "devDependencies": {
     "@axe-core/playwright": "^4.12.1",
     "@nemo/testing": "workspace:*",
+    "@nvidia/foundations-css": "catalog:",
     "@nvidia/foundations-tailwind-plugin": "catalog:",
     "@playwright/test": "^1.57.0",
     "@storybook/react": "catalog:",
