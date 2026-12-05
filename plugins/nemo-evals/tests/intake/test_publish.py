@@ -306,6 +306,39 @@ async def test_generated_and_failed_rows_publish_their_input_and_offline_rows_do
     ]
 
 
+async def test_rows_sharing_a_test_case_publish_their_own_inputs() -> None:
+    def row(index: int, value: str, *, generated: bool = True) -> RowScore:
+        logged = {"request": {"prompt": value}, "response": {}, GENERATION_REQUEST_KEY: True}
+        return RowScore(
+            row_index=index,
+            item={"input": value},
+            sample={"output_text": value.upper(), "response": {}},
+            metrics={},
+            requests=[logged] if generated else [],
+            runtime_sec=1.0 if generated else None,
+        )
+
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(
+            row_scores=[row(0, "a"), row(1, "b"), row(2, "c", generated=False)],
+            aggregate_scores=AggregatedMetricResult(scores=[]),
+        ),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+
+    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+
+    assert len({trial.task_id for trial in result.trials}) == 1
+    published = sorted([(step["source"], step["message"]) for step in body["steps"]] for body in intake.atif_requests)
+    assert published == [
+        [("agent", "C")],
+        [("user", "a"), ("agent", "A")],
+        [("user", "b"), ("agent", "B")],
+    ]
+
+
 async def test_a_rejected_trajectory_keeps_the_input_in_its_fallback(tmp_path: Path) -> None:
     from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 
@@ -1294,6 +1327,18 @@ async def test_recorded_task_instruction_beats_descendants_and_never_exposes_gra
     body = intake.otlp_requests[0]["body"]
     assert isinstance(body, bytes)
     assert b"private grader intent" not in body
+
+
+async def test_a_trials_own_instruction_beats_its_tasks() -> None:
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
+
+    trial = _otlp_trial().model_copy(update={"metadata": {"instruction": "trial request"}})
+    result = _result([trial], [])
+    result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": "task request"})]
+    intake = InMemoryIntakeService()
+    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    root = _attributes(_published_spans(intake)[0])
+    assert root["input.value"].string_value == "trial request"
 
 
 async def test_conflicting_descendant_boundaries_stay_unknown_with_diagnostic() -> None:

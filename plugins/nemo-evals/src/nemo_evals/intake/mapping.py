@@ -91,6 +91,19 @@ AGENT_NAME_ATTRIBUTE = "gen_ai.agent.name"
 AGENT_VERSION_ATTRIBUTE = "gen_ai.agent.version"
 MODEL_NAME_ATTRIBUTE = "gen_ai.request.model"
 
+#: Key of the input a trial or its task was asked: a task's ``inputs`` or a trial's ``metadata``.
+INSTRUCTION_KEY = "instruction"
+
+
+def trial_instruction(trial: AgentEvalTrial, task: AgentEvalTask | None) -> str | None:
+    """The input the trial was asked: its own when it records one, otherwise its task's.
+
+    Trials that share a task can be asked different inputs, so a trial's own input wins and is
+    never filled from a sibling's.
+    """
+    value = trial.metadata.get(INSTRUCTION_KEY, task.inputs.get(INSTRUCTION_KEY) if task is not None else None)
+    return value if isinstance(value, str) and value else None
+
 
 def session_id_for(run_id: str, trial_id: str) -> str:
     """Return the stable, adapter-minted session id for a trial.
@@ -568,7 +581,7 @@ def _enrich_trial_boundary(
 
     by_id = {bytes(span.span_id): (span, attrs) for span, attrs in spans if span.trace_id == root.trace_id}
     root_kind = _boundary_kind(root_attributes)
-    instruction = task.inputs.get("instruction") if task is not None else None
+    instruction = trial_instruction(trial, task)
     output = trial.output.output_text if trial.output is not None else None
     for direction, authoritative, aliases in (
         (
