@@ -190,13 +190,17 @@ describe('PiiReplacementSettings', () => {
     });
   });
 
-  it('shows nothing picked when the form holds a model no provider lists', async () => {
+  it('clears a model no provider lists so submission needs a new pick', async () => {
     const defaults = getSafeSynthesizerFormDefaults();
     defaults.spec.pii_model_provider = 'shared/nim-provider';
     defaults.spec.config.replace_pii = { llm: { model_id: 'custom/model' } };
     renderSettings(defaults);
 
     expect(await modelSelect()).toHaveTextContent('Select a model');
+    await waitFor(() => {
+      expect(screen.getByTestId('pii-model-provider')).toHaveTextContent(/^$/);
+    });
+    expect(screen.getByTestId('pii-model-id')).toHaveTextContent(/^$/);
   });
 
   it.each([

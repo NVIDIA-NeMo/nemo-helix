@@ -3,13 +3,13 @@
 
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ControlledSwitch } from '@nemo/common/src/components/form/ControlledSwitch';
+import { LabelWithInfo } from '@nemo/common/src/components/LabelWithInfo';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
 import { toInferenceModelEntityId } from '@nemo/common/src/utils/models';
-import { InfoCircle } from '@nemo/icons/icons';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { Flex, FormField, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
+import { Flex, FormField, Stack, Text } from '@nvidia/foundations-react-core';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
@@ -20,7 +20,7 @@ import {
   isKnownNonChatModel,
   servedModelOptions,
 } from '@studio/routes/SafeSynthesizerNewRoute/servedModelOptions';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useFormContext, useFormState, useWatch } from 'react-hook-form';
 
 const PROVIDER_FIELD = 'spec.pii_model_provider';
@@ -36,15 +36,6 @@ const FIELD_LAYOUT = {
     FormFieldHelper: { className: '!ml-[235px]' },
   },
 } as const;
-
-const labelWithInfo = (label: string, info: string) => (
-  <>
-    {label}
-    <Tooltip slotContent={info} side="bottom">
-      <InfoCircle className="inline ml-density-sm" />
-    </Tooltip>
-  </>
-);
 
 const PiiDiscoveryModelSelect = () => {
   const { control, setValue } = useFormContext<SafeSynthesizerFormData>();
@@ -73,6 +64,15 @@ const PiiDiscoveryModelSelect = () => {
     (option) => option.provider === provider && option.servedModelName === modelId
   );
   const value: ModelSelection | null = selected ? { model: selected.modelEntityId } : null;
+  const hasStaleSelection = !isLoading && !selected && Boolean(provider || modelId);
+
+  useEffect(() => {
+    if (!hasStaleSelection) {
+      return;
+    }
+    setValue(PROVIDER_FIELD, '', { shouldValidate: true });
+    setValue(MODEL_ID_FIELD, '', { shouldValidate: true });
+  }, [hasStaleSelection, setValue]);
   const hasError = Boolean(
     errors.spec?.pii_model_provider || errors.spec?.config?.replace_pii?.llm?.model_id
   );
@@ -105,10 +105,11 @@ const PiiDiscoveryModelSelect = () => {
         ...FIELD_LAYOUT.attributes,
         FormFieldContentGroup: { className: 'min-w-0' },
       }}
-      slotLabel={labelWithInfo(
-        'PII detection model',
-        'Chat model used to find PII in your data, served through an Inference Gateway model provider.'
-      )}
+      slotLabel={
+        <LabelWithInfo info="Chat model used to find PII in your data, served through an Inference Gateway model provider.">
+          PII detection model
+        </LabelWithInfo>
+      }
       slotHelp={help}
       status={hasError ? 'error' : undefined}
       slotError={hasError ? PII_MODEL_REQUIRED : undefined}
@@ -137,13 +138,9 @@ export const PiiReplacementSettings = () => {
       <Text kind="label/bold/lg">PII Replacement Configuration</Text>
       <Flex direction="row" align="center" gap="density-md" className="w-full">
         <Text kind="label/regular/md" className="min-w-[200px]">
-          enable_replace_pii
-          <Tooltip
-            slotContent="Automatically redact or replace Personally Identifiable Information (PII) prior to training the model. Highly recommended to ensure the model has no chance to learn this sensitive information."
-            side="bottom"
-          >
-            <InfoCircle className="inline ml-density-sm" />
-          </Tooltip>
+          <LabelWithInfo info="Automatically redact or replace Personally Identifiable Information (PII) prior to training the model. Highly recommended to ensure the model has no chance to learn this sensitive information.">
+            enable_replace_pii
+          </LabelWithInfo>
         </Text>
         <div className="flex-1">
           <ControlledSwitch
