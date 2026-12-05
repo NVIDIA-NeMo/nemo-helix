@@ -17,6 +17,7 @@ from typing import Generator
 
 import pytest
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.errors import PermissionDeniedError, UnprocessableEntityError
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.secrets.client import SecretsClient
@@ -160,6 +161,65 @@ class TestJobCreationWithSecretsAccess:
 
         msg = str(exc_info.value).lower()
         assert "secret" in msg and ("not found" in msg or "access" in msg or "403" in msg)
+
+    def test_create_job_with_secret_user_may_only_reference_fails(self, client: NemoClient):
+        """A Viewer of the secret's workspace can see and reference the secret, but not take its value into a job."""
+        workspace_own = short_unique_name("user-ws")
+        workspace_shared = short_unique_name("shared-ws")
+        secret_name = short_unique_name("shared-secret")
+        user_email = unique_email("user")
+
+        admin_client = as_user(client, TEST_ADMIN_EMAIL)
+        workspaces = WorkspacesClient.from_client(admin_client)
+        workspaces.create_workspace(body=CreateWorkspaceRequest(name=workspace_own)).data()
+        workspaces.create_workspace(body=CreateWorkspaceRequest(name=workspace_shared)).data()
+        grant_workspace_role(admin_client, workspace=workspace_own, principal=user_email, roles=["Editor"])
+        grant_workspace_role(admin_client, workspace=workspace_shared, principal=user_email, roles=["Viewer"])
+        SecretsClient.from_client(admin_client).create_secret(
+            body=HelixSecretCreateRequest(name=secret_name, value=SecretStr("shared-value")),
+            workspace=workspace_shared,
+        )
+
+        user_client = as_user(client, user_email)
+        # The Viewer role still reads the secret's metadata.
+        visible = SecretsClient.from_client(user_client).get_secret(name=secret_name, workspace=workspace_shared)
+        assert visible.data().name == secret_name
+
+        with pytest.raises(PermissionDeniedError) as exc_info:
+            JobsClient.from_client(user_client).create_job(
+                workspace=workspace_own,
+                body=CreateHelixJobRequest(
+                    name=short_unique_name("job-reference-only"),
+                    source="integration-test",
+                    spec={},
+                    platform_spec=_platform_spec_with_secret(f"{workspace_shared}/{secret_name}"),
+                ),
+            )
+
+        assert "secrets.value.read" in str(exc_info.value)
+        assert workspace_shared in str(exc_info.value)
+
+    @pytest.mark.parametrize("secret_ref", ["a/b/c", "shared/"])
+    def test_create_job_with_malformed_secret_reference_is_a_validation_error(
+        self, client: NemoClient, secret_ref: str
+    ):
+        """A secret reference that cannot be parsed is rejected as invalid input, not as a server error."""
+        workspace = short_unique_name("user-ws")
+        admin_client = as_user(client, TEST_ADMIN_EMAIL)
+        WorkspacesClient.from_client(admin_client).create_workspace(body=CreateWorkspaceRequest(name=workspace)).data()
+
+        with pytest.raises(UnprocessableEntityError) as exc_info:
+            JobsClient.from_client(admin_client).create_job(
+                workspace=workspace,
+                body=CreateHelixJobRequest(
+                    name=short_unique_name("job-bad-secret-ref"),
+                    source="integration-test",
+                    spec={},
+                    platform_spec=_platform_spec_with_secret(secret_ref),
+                ),
+            )
+
+        assert "invalid entity reference" in str(exc_info.value)
 
     def test_create_job_with_nonexistent_secret_fails(self, client: NemoClient):
         """When the referenced secret does not exist, job creation fails."""
