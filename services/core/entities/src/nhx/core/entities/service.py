@@ -8,6 +8,7 @@ import logging
 from typing import List
 
 from fastapi import FastAPI
+from nemo_helix_plugin.asyncio_tasks import cancel_and_wait
 from nhx.common.service import RouterConfig, Service
 from nhx.core.entities.api.error_handlers import register_entity_exception_handlers
 from nhx.core.entities.app.repository import dispose_async_engine, initialize_async_engine, ping_database
@@ -154,11 +155,7 @@ class EntitiesService(Service[EntitiesConfig]):
         """Cleanup resources on shutdown."""
         logger.info("Entities service shutting down")
         if self._db_ping_task is not None and not self._db_ping_task.done():
-            self._db_ping_task.cancel()
-            try:
-                await self._db_ping_task
-            except asyncio.CancelledError:
-                pass
+            await cancel_and_wait(self._db_ping_task)
             self._db_ping_task = None
 
         await dispose_async_engine()
