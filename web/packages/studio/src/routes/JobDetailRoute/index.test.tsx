@@ -8,7 +8,7 @@ import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { server } from '@studio/mocks/node';
 import { JobDetailRoute } from '@studio/routes/JobDetailRoute';
-import { act, renderRoute, screen, waitFor } from '@studio/tests/util/render';
+import { act, fireEvent, renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { QueryCache } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 
@@ -41,7 +41,13 @@ const renderJob = (
   if (!attemptIds.length) attemptIds.push('attempt-1');
   server.use(
     http.get(JOB_URL, () =>
-      HttpResponse.json({ id: JOB_NAME, name: JOB_NAME, status, workspace: DEFAULT_WORKSPACE })
+      HttpResponse.json({
+        id: JOB_NAME,
+        attempt_id: attemptIds.at(-1),
+        name: JOB_NAME,
+        status,
+        workspace: DEFAULT_WORKSPACE,
+      })
     ),
     http.get(`${JOB_URL}/results`, () => HttpResponse.json({ data: [] })),
     http.get(`${JOB_URL}/attempts`, ({ request }) => {
@@ -80,6 +86,8 @@ describe('JobDetailRoute backend links', () => {
     );
     const link = await screen.findByRole('link', { name: /Provider job.*evaluate/ });
     expect(link).toHaveAttribute('href', PROVIDER_URL);
+    expect(link).toHaveTextContent('compute.example');
+    expect(screen.getByText('Links from step status')).toBeInTheDocument();
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
@@ -147,7 +155,10 @@ describe('JobDetailRoute backend links', () => {
         }),
       ],
     ]);
-    const links = await screen.findAllByRole('link', { name: /Provider job.*evaluate/ });
+    await waitFor(() =>
+      expect(screen.getAllByRole('link', { name: /Provider job.*evaluate/ })).toHaveLength(2)
+    );
+    const links = screen.getAllByRole('link', { name: /Provider job.*evaluate/ });
     expect(links).toHaveLength(2);
     expect(links[0]).toHaveAttribute('href', PROVIDER_URL);
     expect(links[1]).toHaveAttribute('href', 'https://compute.example/jobs/job-2');
@@ -222,6 +233,7 @@ describe('JobDetailRoute backend links', () => {
       http.get(JOB_URL, () =>
         HttpResponse.json({
           id: JOB_NAME,
+          attempt_id: 'attempt-1',
           name: JOB_NAME,
           status: 'completed',
           workspace: DEFAULT_WORKSPACE,
@@ -241,6 +253,13 @@ describe('JobDetailRoute backend links', () => {
     finish();
     await waitFor(() => expect(onError).toHaveBeenCalled());
     expect(screen.getByRole('link', { name: /Provider job.*evaluate/ })).toHaveFocus();
+    expect(screen.getByRole('status')).toHaveTextContent('may be out of date');
+    server.use(http.get(ATTEMPT_STEPS, () => HttpResponse.json({ data: [] })));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry links' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('link', { name: /Provider job.*evaluate/ })).toBeNull()
+    );
+    expect(screen.queryByRole('button', { name: 'Retry links' })).toBeNull();
   });
 
   it('keeps focus on an existing link when another step adds a link while polling', async () => {
@@ -267,11 +286,19 @@ describe('JobDetailRoute backend links', () => {
     expect(screen.getByRole('link', { name: /Provider job.*evaluate/ })).toHaveFocus();
   });
 
-  it('polls active steps until a backend supplies a link', async () => {
+  it('polls only the current attempt until a link appears', async () => {
     let requests = 0;
-    renderJob([[]], 'active');
+    let historyRequests = 0;
+    renderJob(
+      [[makeStep('past', 'prepare', 'previous'), makeStep('step-1', 'evaluate', 'attempt-1')]],
+      'active'
+    );
     server.use(
-      http.get(ATTEMPT_STEPS, () => {
+      http.get(ATTEMPT_STEPS, ({ params }) => {
+        if (params.attempt === 'previous') {
+          historyRequests++;
+          return HttpResponse.json({ data: [] });
+        }
         requests += 1;
         return HttpResponse.json({
           data:
@@ -289,5 +316,6 @@ describe('JobDetailRoute backend links', () => {
       await screen.findByRole('link', { name: /Provider job.*evaluate/ }, { timeout: 7000 })
     ).toBeInTheDocument();
     expect(requests).toBeGreaterThanOrEqual(2);
+    expect(historyRequests).toBe(1);
   });
 });

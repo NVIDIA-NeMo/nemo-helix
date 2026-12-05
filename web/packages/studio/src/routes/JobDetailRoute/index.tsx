@@ -19,12 +19,14 @@ import {
 } from '@nemo/sdk/generated/platform/jobs';
 import {
   Anchor,
+  Button,
   Flex,
   Grid,
   PageHeader,
   Panel,
   Spinner,
   Stack,
+  Text,
 } from '@nvidia/foundations-react-core';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -36,6 +38,18 @@ import { getWorkspaceJobsRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useEffect, type FC } from 'react';
+
+async function fetchAttemptLinks(
+  workspace: string,
+  jobId: string,
+  attempt: string,
+  signal: AbortSignal
+) {
+  const steps = await fetchAllPages((page, page_size) =>
+    jobsListAttemptSteps(workspace, jobId, attempt, { page, page_size }, signal)
+  );
+  return resolveJobBackendLinks(steps);
+}
 
 export const JobDetailRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
@@ -65,10 +79,10 @@ export const JobDetailRoute: FC = () => {
 
   const jobId = job?.id;
   const pollInterval = getJobRefetchInterval(job?.status);
-  const { data: backendLinks = [], refetch: refreshLinks } = useQuery({
-    queryKey: ['job-backend-links', workspace, jobName, jobId],
-    enabled: !!jobId && pollInterval !== false,
-    refetchInterval: pollInterval,
+  const currentAttempt = job?.attempt_id;
+  const history = useQuery({
+    queryKey: ['job-link-history', workspace, jobId, currentAttempt],
+    staleTime: Infinity,
     queryFn: jobId
       ? async ({ signal }) => {
           const attempts = await fetchAllPages((page, page_size) =>
@@ -76,20 +90,34 @@ export const JobDetailRoute: FC = () => {
           );
           const links: ReturnType<typeof resolveJobBackendLinks> = [];
           for (const attempt of attempts) {
-            const steps = await fetchAllPages((page, page_size) =>
-              jobsListAttemptSteps(workspace, jobId, attempt.id, { page, page_size }, signal)
-            );
-            links.push(...resolveJobBackendLinks(steps));
+            if (attempt.id !== currentAttempt) {
+              links.push(...(await fetchAttemptLinks(workspace, jobId, attempt.id, signal)));
+            }
           }
           return links;
         }
       : skipToken,
   });
+  const {
+    data: currentLinks,
+    isError: currentLinksFailed,
+    refetch: refreshLinks,
+  } = useQuery({
+    queryKey: ['job-attempt-links', workspace, jobId, currentAttempt],
+    enabled: !!jobId && !!currentAttempt && pollInterval !== false,
+    refetchInterval: pollInterval,
+    queryFn:
+      jobId && currentAttempt
+        ? ({ signal }) => fetchAttemptLinks(workspace, jobId, currentAttempt, signal)
+        : skipToken,
+  });
 
-  // Fetch the terminal snapshot with the same cache key as the running job.
+  // Read the final step status once after polling stops, keeping the last successful links.
   useEffect(() => {
-    if (jobId && pollInterval === false) void refreshLinks();
-  }, [jobId, workspace, pollInterval, refreshLinks]);
+    if (jobId && currentAttempt && pollInterval === false) void refreshLinks();
+  }, [jobId, workspace, currentAttempt, pollInterval, refreshLinks]);
+
+  const backendLinks = [...(history.data ?? []), ...(currentLinks ?? [])];
 
   useBreadcrumbs({
     items: [{ href: getWorkspaceJobsRoute(workspace), slotLabel: 'Jobs' }, { slotLabel: jobName }],
@@ -135,11 +163,35 @@ export const JobDetailRoute: FC = () => {
                 value={job?.status ? <StatusBadge status={job.status} /> : '-'}
                 loading={isLoadingJob}
               />
-              {backendLinks.map((link) => (
-                <Anchor key={`${link.stepId}-${link.label}-${link.url}`} href={link.url} external>
-                  {link.label}: {link.stepName}
-                </Anchor>
-              ))}
+              {backendLinks.length > 0 && (
+                <Stack gap="density-xs">
+                  <Text>Links from step status</Text>
+                  {backendLinks.map((link) => (
+                    <Anchor
+                      key={`${link.stepId}-${link.label}-${link.url}`}
+                      href={link.url}
+                      external
+                    >
+                      {link.label}: {link.stepName} ({new URL(link.url).host})
+                    </Anchor>
+                  ))}
+                </Stack>
+              )}
+              {(history.isError || currentLinksFailed) && (
+                <Stack gap="density-xs">
+                  <Text role="status">
+                    Could not refresh step links. Previously loaded links may be out of date.
+                  </Text>
+                  <Button
+                    onClick={() => {
+                      if (history.isError) void history.refetch();
+                      if (currentLinksFailed) void refreshLinks();
+                    }}
+                  >
+                    Retry links
+                  </Button>
+                </Stack>
+              )}
               <KVPair label="Description" value={job?.description || '-'} loading={isLoadingJob} />
               <KVPair label="Workspace" value={job?.workspace ?? ''} loading={isLoadingJob} />
               <KVPair
