@@ -176,7 +176,7 @@ describe('createChatCompletion', () => {
     expect(body).not.toHaveProperty('extraHeaders');
   });
 
-  it('does not let extra headers override authorization or CORS headers', async () => {
+  it('sends only allowed extra headers', async () => {
     mocks.create.mockReturnValue(Promise.resolve(completion));
 
     await createChatCompletion({
@@ -188,6 +188,7 @@ describe('createChatCompletion', () => {
         Authorization: 'Bearer caller-token',
         authorization: 'Bearer lowercase-token',
         'X-Stainless-OS': 'caller-os',
+        'X-Custom': 'unlisted',
         'X-Nemo-Session-Id': 'session-1',
       },
     });

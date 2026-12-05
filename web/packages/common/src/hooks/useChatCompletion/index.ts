@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ChatMissingModelError, CHAT_CORS_HEADERS } from '@nemo/common/src/constants/chat';
+import {
+  AGENT_SESSION_ID_HEADER,
+  ChatMissingModelError,
+  CHAT_CORS_HEADERS,
+} from '@nemo/common/src/constants/chat';
 import { PLATFORM_BASE_URL } from '@nemo/common/src/constants/environment';
 import type { ChatCompletionRequestReturn } from '@nemo/common/src/types/chat';
 import { ADAPTERS_INFIX } from '@nemo/common/src/utils/models';
@@ -44,15 +48,12 @@ const getClient = (baseURL: string): OpenAI => {
   return clientCache.get(baseURL)!;
 };
 
-const PROTECTED_HEADER_NAMES = new Set(
-  ['Authorization', ...Object.keys(CHAT_CORS_HEADERS)].map((name) => name.toLowerCase())
-);
+const ALLOWED_EXTRA_HEADER_NAMES = new Set([AGENT_SESSION_ID_HEADER.toLowerCase()]);
 
-// Header names are case-insensitive, so a differently cased copy would still reach the request.
-const withoutProtectedHeaders = (headers?: Record<string, string>): Record<string, string> =>
+const allowedExtraHeaders = (headers?: Record<string, string>): Record<string, string> =>
   Object.fromEntries(
-    Object.entries(headers ?? {}).filter(
-      ([name]) => !PROTECTED_HEADER_NAMES.has(name.toLowerCase())
+    Object.entries(headers ?? {}).filter(([name]) =>
+      ALLOWED_EXTRA_HEADER_NAMES.has(name.toLowerCase())
     )
   );
 
@@ -103,7 +104,7 @@ export const createChatCompletion = async (
     },
     {
       headers: {
-        ...withoutProtectedHeaders(extraHeaders),
+        ...allowedExtraHeaders(extraHeaders),
         ...CHAT_CORS_HEADERS,
         ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
       },

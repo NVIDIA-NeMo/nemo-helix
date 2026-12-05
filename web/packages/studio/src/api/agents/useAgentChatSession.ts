@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { unusableChatSessionId } from '@nemo/common/src/components/AssistantChat/describeChatError';
+import { AGENT_SESSION_ID_HEADER } from '@nemo/common/src/constants/chat';
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import { handleGenericError, logger, toError } from '@nemo/common/src/utils/logger';
 import { agentsCloseSession, agentsCreateSession } from '@nemo/sdk/generated/agents/agent-sessions';
@@ -9,9 +10,6 @@ import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDep
 import type { AgentSession } from '@nemo/sdk/generated/agents/schema/AgentSession';
 import { isAxiosError, isCancel } from 'axios';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-
-/** Mirrors `SESSION_ID_HEADER` in the nemo-agents plugin's `session_protocol.py`. */
-const SESSION_ID_HEADER = 'X-Nemo-Session-Id';
 
 const CREATE_RETRY_DELAY_MS = 500;
 const CREATE_TIMEOUT_MS = 10_000;
@@ -152,7 +150,7 @@ export function useAgentChatSession(
     if (!headerValue) {
       return undefined;
     }
-    return { [SESSION_ID_HEADER]: headerValue };
+    return { [AGENT_SESSION_ID_HEADER]: headerValue };
   }, [headerValue]);
 
   const resetSession = useCallback(() => setGeneration((value) => value + 1), []);
