@@ -13,6 +13,8 @@ from nhx.common.config import AuthConfig
 from .json_payload import JsonObject
 
 SUBJECT_ALIASES_CLAIM = "nhx_subject_aliases"
+# Set to false on exchanged workload tokens whose delegation must not read raw Secret values.
+RAW_SECRET_ACCESS_CLAIM = "nhx_raw_secret_access"
 
 logger = logging.getLogger(__name__)
 

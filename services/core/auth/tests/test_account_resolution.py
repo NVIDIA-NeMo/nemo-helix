@@ -279,6 +279,17 @@ async def test_malformed_service_principal_fails_closed_without_materializing(
 
 
 @pytest.mark.asyncio
+async def test_model_metadata_controller_is_a_built_in_service_principal(fake_store: _FakeStore):
+    # The models metadata controller authenticates as service:model-metadata; no allowlist entry is needed.
+    resolver = AccountResolver(AuthServiceConfig())
+
+    context = await resolver.resolve_authz_input({"principal_id": "service:model-metadata"})
+
+    assert context.to_policy_fields()["caller_kind"] == "service_principal"
+    assert fake_store.calls[0]["subject"] == "model-metadata"
+
+
+@pytest.mark.asyncio
 async def test_unknown_service_principal_fails_closed(fake_store: _FakeStore):
     resolver = AccountResolver(AuthServiceConfig())
 
