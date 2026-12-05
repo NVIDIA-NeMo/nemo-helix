@@ -4,9 +4,10 @@
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
+import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
-import { ASSISTANT_STUDIO_ENABLED } from '@studio/constants/environment';
+import { ASSISTANT_STUDIO_ENABLED, COMMAND_PALETTE_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
 import { useAuthAutoLogin } from '@studio/providers/auth';
 import { useAuthTokenStatus } from '@studio/providers/auth/useAuthTokenStatus';
@@ -86,7 +87,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   // Rendered as direct grid children; the provider adds no DOM of its own, so
   // it can wrap both the nav (pop-out chat) and the outlet (full chat) while
   // keeping a single shared chat runtime alive across workspace navigation.
-  const layout = (
+  const content = (
     <>
       <GlobalNav sideNav={hideSideNav ? undefined : sideNav} />
       <div className="bg-surface-sunken transition-colors relative h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:content]">
@@ -95,6 +96,12 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
         </WorkspaceGuard>
       </div>
     </>
+  );
+  // The palette root adds no grid cells of its own: its dialogs portal out of the layout.
+  const layout = COMMAND_PALETTE_ENABLED ? (
+    <CommandPaletteRoot workspaceNav={!hideSideNav}>{content}</CommandPaletteRoot>
+  ) : (
+    content
   );
 
   return (
