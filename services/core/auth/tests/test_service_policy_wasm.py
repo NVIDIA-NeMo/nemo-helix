@@ -88,7 +88,7 @@ def _block_policy_refresh(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Even
     release = asyncio.Event()
     outcomes: list[str] = []
 
-    async def refresh(service_client: object, *, skip_static_bootstrap: bool) -> dict[str, object]:
+    async def refresh() -> dict[str, object]:
         started.set()
         try:
             await release.wait()
