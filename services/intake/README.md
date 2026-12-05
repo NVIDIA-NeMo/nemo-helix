@@ -15,6 +15,7 @@ Active v2 workspace endpoints:
 - `GET /apis/intake/v2/workspaces/{workspace}/spans/groups`
 - `GET /apis/intake/v2/workspaces/{workspace}/spans/{span_id}`
 - `GET /apis/intake/v2/workspaces/{workspace}/sessions/{id}`
+- `DELETE /apis/intake/v2/workspaces/{workspace}/sessions/{id}`
 - `GET /apis/intake/v2/workspaces/{workspace}/traces`
 - `GET /apis/intake/v2/workspaces/{workspace}/traces/{id}`
 - `GET /apis/intake/v2/workspaces/{workspace}/annotations`
@@ -312,29 +313,57 @@ make test-service SERVICE=intake
 
 Run `make refresh-openapi` after Intake route or schema changes.
 
-## Trace identity and historical collisions
+## Session deletion
 
-Trace reads and evaluation usage rollups keep `(workspace, session_id, source_format,
-trace_id)` together. When opening a trace from a session, pass `session_id` to
-`GET /apis/intake/v2/workspaces/{workspace}/traces/{id}`. An omitted session remains
-supported for IDs belonging to one session; IDs present in multiple sessions return
-`409` with a request to supply `session_id`. A supplied session never falls back to a
-trace in another session. Workspace authorization applies to both forms. Individual span detail reads
-(`GET /apis/intake/v2/workspaces/{workspace}/spans/{span_id}`) accept the same
-optional session and return `409` for an unscoped span ID shared by sessions.
+`DELETE /apis/intake/v2/workspaces/{workspace}/sessions/{id}` removes only the
+requested session's current telemetry. Evaluations and experiments are never
+deleted, renamed, or updated. Any evaluation association blocks deletion,
+including historical attribute spellings and references to deleted or missing
+evaluation records. Evaluator results and annotations retain their own policies.
 
-Root selection, page hydration, span usage, and evaluation agent/model facets are
-partitioned by session. Reingesting a span updates its session's rollups without
-choosing a different session as the winner for the same trace/span IDs.
+The caller needs workspace access, `intake.sessions.delete` (workspace Admin by
+default), and the `intake:write` or `platform:write` scope. Deletion also requires
+idle intake in the workspace and unambiguous ownership of the session's trace-index
+entries.
 
-This is a query correction, not a storage migration. The current `trace_index`
-ReplacingMergeTree sorting/replacement key omits `session_id`. Historical records
-with different root start times remain distinguishable and are covered by these
-queries. If two sessions have the same physical replacement key (including the root
-start time), `FINAL` or a background merge can already have discarded one row. Stop
-any proposed metadata replay in that case: query changes cannot recover the lost
-identity, and replaying it against the existing key can replace another session.
-Before such a repair, operators must review a separate migration proposal that adds
-session identity to the physical key, inventories surviving rows and authoritative
-source evidence, validates counts and identity in a replacement table, and defines
-an explicit cutover and rollback. No migration or replay runs automatically.
+| Response | Meaning | Next step |
+| --- | --- | --- |
+| `204` | The session's current telemetry was deleted. | No further action. Later uploads may recreate the session. |
+| `403` | The caller lacks permission, workspace access, or a write scope. | Check the caller's access. |
+| `404` | No live spans or trace-index entries remain for this session. | Check the workspace/session ID. |
+| `409` | The session has an evaluation association, intake or deletion is active, or trace-index ownership conflicts. | Read the conflict detail. Retry after active intake finishes; evaluation-associated sessions cannot be deleted. |
+| `503` | Storage is unavailable or an interrupted operation needs recovery. | Follow the recovery guidance below before retrying an uncertain write. |
+
+Deletion covers the session's current spans and trace-index entries. It
+does not provide a separate trace-delete operation. Deletion is logical; physical
+disk-space reclamation follows ClickHouse retention. Evaluation and experiment
+deletion behavior and permissions are unchanged.
+
+### Concurrency and recovery
+
+Ordinary uploads run concurrently. Activity registration adds entity-store calls
+per batch, but uploads do not acquire an exclusive lock or wait for each other.
+Session deletion immediately returns `409` if intake is active. This check covers
+the workspace because physical trace-index keys can be shared across sessions and
+source formats. An upload arriving during deletion receives `503` and can retry
+after deletion finishes.
+
+Span and trace-index writes can fail independently. Deletion can repair remaining
+index entries even when session detail already returns `404`; retry using the same
+workspace and session ID after any required recovery.
+
+All Intake workers must use the same activity/deletion admission protocol before
+deletion is enabled. Claims live in the `system` workspace under Intake's service
+identity. Successful operations and safe pre-write rejections release them. An
+uncertain upload retains an `intake_ingest_activity` claim that blocks deletion
+only; other uploads can continue. An uncertain deletion retains an
+`intake_write_lock` gate that also prevents new uploads in that workspace. Claims
+never expire automatically because a paused ClickHouse writer could still resume.
+
+For an interrupted operation, an administrator must:
+
+1. Stop the old worker.
+2. Confirm its outstanding ClickHouse writes have finished or been cancelled.
+3. Remove only that operation's claim by immutable entity ID and expected database
+   version. The log records its ID and owner token. Do not clear an active claim.
+4. Retry the original request with the same workspace and session ID.
