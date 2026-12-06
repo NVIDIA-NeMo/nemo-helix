@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib
 import logging
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Self, Sequence
 
@@ -15,15 +17,6 @@ from nemo_helix_plugin.client.client import NemoClient
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.app.schemas import BackendRef, ProfileRef, ProviderRef
 from nhx.core.jobs.controllers.backends.base import DEFAULT_PROFILE, DEFAULT_PROVIDER, JobBackend
-from nhx.core.jobs.controllers.backends.docker import CPUDockerJobBackend, GPUDockerJobBackend
-from nhx.core.jobs.controllers.backends.kubernetes import (
-    CPUKubernetesJobBackend,
-    GPUKubernetesJobBackend,
-    VolcanoJobBackend,
-)
-from nhx.core.jobs.controllers.backends.openshell import OpenShellJobBackend
-from nhx.core.jobs.controllers.backends.subprocess import SubprocessJobBackend
-from nhx.core.jobs.controllers.backends.test import TestE2ECPUJobBackend, TestE2EGPUJobBackend
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import Timeout as RequestsTimeout
 
@@ -69,22 +62,46 @@ class BackendKey:
 
 
 # Type alias for the backend registry mapping provider references to backend classes
-BackendRegistryT = dict[BackendKey, type[JobBackend]]
+BackendRegistryT = Mapping[BackendKey, type[JobBackend]]
+
+_BACKENDS = "nhx.core.jobs.controllers.backends"
+
+
+class _LazyBackendClasses(Mapping[BackendKey, type[JobBackend]]):
+    """Backend classes by key, imported on lookup: the kubernetes backends load the kubernetes client."""
+
+    def __init__(self, paths: dict[BackendKey, str]) -> None:
+        self._paths = paths
+
+    def __getitem__(self, key: BackendKey) -> type[JobBackend]:
+        module_path, class_name = self._paths[key].split(":")
+        return getattr(importlib.import_module(module_path), class_name)
+
+    def __iter__(self) -> Iterator[BackendKey]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
 
 # Global registry of available job backends mapped by provider name
-backend_registry: BackendRegistryT = {
-    BackendKey("cpu", "docker"): CPUDockerJobBackend,
-    BackendKey("gpu", "docker"): GPUDockerJobBackend,
-    BackendKey("cpu", "openshell"): OpenShellJobBackend,
-    BackendKey("gpu", "openshell"): OpenShellJobBackend,
-    BackendKey("cpu", "kubernetes_job"): CPUKubernetesJobBackend,
-    BackendKey("gpu", "kubernetes_job"): GPUKubernetesJobBackend,
-    BackendKey("gpu_distributed", "kubernetes_job"): GPUKubernetesJobBackend,
-    BackendKey("gpu_distributed", "volcano_job"): VolcanoJobBackend,
-    BackendKey("subprocess", "subprocess"): SubprocessJobBackend,
-    BackendKey("cpu", "e2e"): TestE2ECPUJobBackend,
-    BackendKey("gpu", "e2e"): TestE2EGPUJobBackend,
-}
+backend_registry: BackendRegistryT = _LazyBackendClasses(
+    {
+        BackendKey("cpu", "docker"): f"{_BACKENDS}.docker:CPUDockerJobBackend",
+        BackendKey("gpu", "docker"): f"{_BACKENDS}.docker:GPUDockerJobBackend",
+        BackendKey("cpu", "openshell"): f"{_BACKENDS}.openshell.backend:OpenShellJobBackend",
+        BackendKey("gpu", "openshell"): f"{_BACKENDS}.openshell.backend:OpenShellJobBackend",
+        BackendKey("cpu", "kubernetes_job"): f"{_BACKENDS}.kubernetes.kubernetes_job:CPUKubernetesJobBackend",
+        BackendKey("gpu", "kubernetes_job"): f"{_BACKENDS}.kubernetes.kubernetes_job:GPUKubernetesJobBackend",
+        BackendKey(
+            "gpu_distributed", "kubernetes_job"
+        ): f"{_BACKENDS}.kubernetes.kubernetes_job:GPUKubernetesJobBackend",
+        BackendKey("gpu_distributed", "volcano_job"): f"{_BACKENDS}.kubernetes.volcano_job:VolcanoJobBackend",
+        BackendKey("subprocess", "subprocess"): f"{_BACKENDS}.subprocess:SubprocessJobBackend",
+        BackendKey("cpu", "e2e"): f"{_BACKENDS}.test:TestE2ECPUJobBackend",
+        BackendKey("gpu", "e2e"): f"{_BACKENDS}.test:TestE2EGPUJobBackend",
+    }
+)
 
 
 class BackendRegistry:

@@ -45,11 +45,8 @@ from nhx.core.jobs.app.constants import (  # noqa: E402
 )
 from nhx.core.jobs.app.providers import ContainerSpec, CPUExecutionProvider  # noqa: E402
 from nhx.core.jobs.app.schemas import HelixJobStepSpec  # noqa: E402
-from nhx.core.jobs.controllers.backends.openshell import (  # noqa: E402
-    OpenShellJobBackend,
-    OpenShellJobExecutionProfileConfig,
-)
-from nhx.core.jobs.controllers.backends.openshell.backend import _sandbox_name  # noqa: E402
+from nhx.core.jobs.controllers.backends.openshell import OpenShellJobExecutionProfileConfig  # noqa: E402
+from nhx.core.jobs.controllers.backends.openshell.backend import OpenShellJobBackend, _sandbox_name  # noqa: E402
 from nhx.core.jobs.controllers.backends.openshell.policy import PLATFORM_EGRESS_KEY  # noqa: E402
 from nhx.core.jobs.controllers.backends.registry import BackendKey, backend_registry  # noqa: E402
 from openshell._proto import openshell_pb2 as pb  # noqa: E402  ty: ignore[unresolved-import]
