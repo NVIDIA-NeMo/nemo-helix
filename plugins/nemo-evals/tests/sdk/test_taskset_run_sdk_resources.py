@@ -629,3 +629,37 @@ def test_results_fails_fast_on_a_failed_lookup(make_runs):
         make_runs(platform).results(RUN_ID)
     lookups = [p for p in platform.paths if p.endswith("/agent-eval-results")]
     assert len(lookups) == 2
+
+
+def test_list_asks_for_progress_only_when_told_to(make_runs):
+    handler = Sequence(
+        httpx.Response(200, json=page([run_status()], sort="-created_at")),
+        httpx.Response(200, json=page([run_status()], sort="-created_at")),
+    )
+    runs = make_runs(handler)
+    runs.list()
+    runs.list(progress=True)
+    assert "progress" not in handler.requests[0].url.params
+    assert handler.requests[1].url.params["progress"] == "true"
+
+
+def test_controller_reads_the_run_controllers_status(make_runs):
+    body = {
+        "cycle_started_at": "2026-10-14T12:29:30Z",
+        "cycle_finished_at": "2026-10-14T12:30:00Z",
+        "interval_seconds": 20.0,
+        "stale_after_seconds": 60.0,
+        "as_of": "2026-10-14T12:30:10Z",
+        "stale": False,
+    }
+    handler = Sequence(
+        httpx.Response(200, json=body), httpx.Response(200, json={"as_of": body["as_of"], "stale": True})
+    )
+    runs = make_runs(handler)
+
+    current = runs.controller()
+    never_ran = runs.controller()
+
+    assert handler.requests[0].url.path.endswith("/agent-evaluate/run-controller")
+    assert current.stale is False and current.stale_after_seconds == 60.0
+    assert never_ran.stale is True and never_ran.cycle_finished_at is None

@@ -13,9 +13,11 @@ from nemo_evals.taskset_runs.entities import (
     TERMINAL_RUN_PHASES,
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
     assert_member_transition,
     assert_run_transition,
 )
@@ -27,6 +29,7 @@ from nemo_evals.taskset_runs.specs import TasksetRunPlan
 from nemo_evals.taskset_runs.submission import resolve_deadlines
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY, RetryPolicy
 from nemo_helix_plugin.entities import EntityBase, EntityClient, EntityClientProtocol, ListResponse
 from nemo_helix_plugin.entities.base import EntityUpdateClientProtocol
@@ -143,6 +146,9 @@ class RunRequestConflict(RuntimeError):
         self.run_id = run_id
         super().__init__(f"run {run_id!r} already exists with a different request digest")
 
+
+CONTROLLER_RECORD = "evals-taskset-runs"
+"""Name of the run controller's one cycle record (``TasksetRunControllerEntity``), in the system workspace."""
 
 CANCEL_WRITE_ATTEMPTS = 3
 """Reads and versioned writes ``request_cancel`` tries before giving up to a concurrent writer."""
@@ -507,10 +513,13 @@ class TasksetRunStore:
         phase: TasksetRunPhase | None = None,
         result_state: ResultState | None = None,
         error: str | None = None,
+        progress: TasksetRunProgress | None = None,
     ) -> TasksetRunEntity:
-        """Write the run's phase, result state and error; a versioned update of only those fields.
+        """Write the run's phase, result state, error and progress snapshot; a versioned update of only those fields.
 
-        A terminal phase is never changed, and a phase change must pass ``assert_run_transition``.
+        ``progress`` rides in the same write, so a terminal phase and the run's final snapshot commit together:
+        no pass runs after a terminal phase to write it later. A terminal phase is never changed, and a phase
+        change must pass ``assert_run_transition``.
         Raises ``NemoEntityConflictError`` when another writer updated the run first; the controller
         re-reads it on its next pass.
         """
@@ -524,27 +533,95 @@ class TasksetRunStore:
             update["result_state"] = result_state
         if error is not None:
             update["error"] = error
+        if progress is not None and progress != run.progress:
+            update["progress"] = progress
         if not update:
             return run
         return await self._update_run(run.model_copy(update=update))
 
-    async def start(self, run: TasksetRunEntity, *, now: datetime) -> TasksetRunEntity:
+    async def write_progress(self, run: TasksetRunEntity, progress: TasksetRunProgress) -> TasksetRunEntity:
+        """Replace an open run's progress snapshot: one versioned write of that field, none when it is unchanged.
+
+        Never a blind write: it carries the version of ``run`` as the controller read it, so a cancel request that
+        landed since is refused here instead of erased. Returns the run at its new version, for later writes in
+        the same cycle. A terminal run is returned as is: its final snapshot was written with its phase.
+
+        Raises:
+            NemoEntityConflictError: Another writer updated the run first; the next cycle re-reads the run and
+                its members and writes the snapshot then.
+        """
+        if run.phase in TERMINAL_RUN_PHASES or progress == run.progress:
+            return run
+        return await self._update_run(run.model_copy(update={"progress": progress}))
+
+    async def find_controller(self) -> TasksetRunControllerEntity | None:
+        """The run controller's cycle record; None until a controller has finished a cycle on this platform.
+
+        One read by name in the system workspace, so the store must act as the evals service.
+        """
+        client = cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client)
+        try:
+            return await client.get(TasksetRunControllerEntity, name=CONTROLLER_RECORD, workspace=SYSTEM_WORKSPACE)
+        except NemoEntityNotFoundError:
+            return None
+
+    async def record_cycle(
+        self,
+        known: TasksetRunControllerEntity | None,
+        *,
+        started_at: datetime,
+        finished_at: datetime,
+        interval_seconds: float,
+    ) -> TasksetRunControllerEntity:
+        """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
+
+        ``known`` is the record as this controller last wrote it; with None it is read first, and created when
+        the platform has none. Returns the record at its new version, to pass back next cycle.
+
+        Raises:
+            NemoEntityConflictError: Another controller wrote the record first (two overlap during a restart);
+                pass None next cycle to read it again.
+        """
+        known = known or await self.find_controller()
+        if known is None:
+            record = TasksetRunControllerEntity(
+                name=CONTROLLER_RECORD,
+                workspace=SYSTEM_WORKSPACE,
+                cycle_started_at=started_at,
+                cycle_finished_at=finished_at,
+                interval_seconds=interval_seconds,
+            )
+            return await cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client).create(record)
+        fields = {
+            "cycle_started_at": started_at,
+            "cycle_finished_at": finished_at,
+            "interval_seconds": interval_seconds,
+        }
+        client = cast(EntityUpdateClientProtocol[TasksetRunControllerEntity], self.entity_client)
+        return await client.update(known.model_copy(update=fields))
+
+    async def start(
+        self, run: TasksetRunEntity, *, now: datetime, progress: TasksetRunProgress | None = None
+    ) -> TasksetRunEntity:
         """The run's first slot: start its execution clock; one versioned write, before its first create intent.
 
         Writes ``running``, ``started_at`` and both deadlines, counted from ``now``. Every task Job carries the
-        run's execution deadline, so this happens once, before any member has a ``task_job``.
+        run's execution deadline, so this happens once, before any member has a ``task_job``. ``progress``, the
+        run's snapshot before that first intent, rides in the same write when it differs from the stored one.
         Raises ``NemoEntityConflictError`` when another writer (a cancel) updated the run first.
         """
         assert run.started_at is None, f"run {run.name} already started"
         assert_run_transition(run.phase, TasksetRunPhase.RUNNING)
         grace = (run.finalization_deadline_at - run.execution_deadline_at).total_seconds()  # submit's grace
         execution, finalization = resolve_deadlines(now, run.timeout_seconds, int(grace))
-        update = {
+        update: dict[str, object] = {
             "phase": TasksetRunPhase.RUNNING,
             "started_at": now,
             "execution_deadline_at": execution,
             "finalization_deadline_at": finalization,
         }
+        if progress is not None and progress != run.progress:
+            update["progress"] = progress
         return await self._update_run(run.model_copy(update=update))
 
     async def request_cancel(self, workspace: str, run_id: str, *, now: datetime) -> TasksetRunEntity:
