@@ -88,7 +88,6 @@ Resolves a target once and saves it as a manifest. Pass either `--agent` or
 | `--dockerfile <path>` | Project-relative Dockerfile to build the victim from |
 | `--start-command <cmd>` | Absolute command that serves the agent inside the sandbox. Required when the Dockerfile's `ENTRYPOINT`/`CMD` is a shell form |
 | `--harness <name>` | Which harness the agent runs: `deepagents`, `hermes`, `langchain`, `langgraph` or `other` |
-| `--relay-confirmed` | Assert the agent is instrumented with NeMo Relay. Without it the victim emits no telemetry and the run cannot be scored |
 | `--binary <glob>` | In-container glob scoping which processes may egress. Repeatable |
 
 Model defaults can also be set here and are stored on the manifest:
@@ -128,8 +127,11 @@ secrets, models, defenders and the cached benign suite are preserved. A run logs
 warning when the agent is newer than its manifest.
 
 Only manifests created with `init --agent` can be refreshed. A manifest created
-with `init --project-dir` names no agent, so `refresh` returns HTTP 422. To pick
-up changes to the project, run `init --project-dir` again with a new `--name`.
+with `init --project-dir` names no agent, so `refresh` returns HTTP 422. Update it
+by re-running `init --project-dir <path>` with the same name: the project is
+uploaded and read again, the settings above are kept unless you pass them again, and the command
+prints what changed. A victim image you built with `stage` is cleared, because it
+was built from the previous upload.
 
 ### `stage`
 
@@ -142,6 +144,11 @@ builds as it is, and prints the build, push and record commands. War-games that 
 a container, as on a Helm deployment, need this image; see
 [On Kubernetes](/documentation/agents/governance#on-kubernetes). Needs
 `nemo agent-hardener setup`, not Docker or OpenShell.
+
+With `--build`, a platform job stages the context, builds it with the builder
+plugin, and records the image's digest-pinned reference as the manifest's victim
+image. That needs the builder enabled with a registry and its Secrets in the
+workspace, not `nemo agent-hardener setup`.
 
 ### `manifest show`
 
@@ -176,6 +183,9 @@ apply to one launch only.
 | `--safety-base-url <url>` | Custom OpenAI-compatible endpoint for the safety model. Unset uses the analysis endpoint |
 | `--safety-key-secret <name>` | Secrets-store name holding the safety endpoint's API key |
 | `--victim-image <ref>` | Registry image built from `stage`, which war-games that run in a container use as the victim. An empty value clears it |
+
+A custom `--*-base-url` needs its `--*-key-secret` too. The workspace's inference key is only ever sent to the
+default endpoint, so a war-game that sets a custom endpoint without its own key is rejected at submit.
 
 ## Running
 
