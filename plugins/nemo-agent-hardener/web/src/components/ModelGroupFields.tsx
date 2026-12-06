@@ -9,7 +9,6 @@
  * lists the models those credentials can actually reach.
  */
 
-import { apiErrorMessage, describeApiError } from '@agent-hardener/api/apiError';
 import { useHelixSdk } from '@agent-hardener/api/platform';
 import { useAgentHardenerValidateModelConfig } from '@agent-hardener/generated/api';
 import type {
@@ -18,7 +17,7 @@ import type {
   WarGameModels,
 } from '@agent-hardener/generated/schema';
 import { useToast } from '@agent-hardener/host';
-import { CreateSecretModal } from '@nemo/common';
+import { CreateSecretModal, getErrorMessage } from '@nemo/common';
 import {
   Button,
   Flex,
@@ -187,8 +186,8 @@ const CredentialedGroupFields: FC<CredentialedGroupProps> = ({
         },
       });
       setTestResult(formatVerdict(res.ok, res.reason, res.available ?? [], res.detail));
-    } catch (error) {
-      setTestResult(describeApiError('Validation failed', error));
+    } catch {
+      setTestResult('Could not reach the validation service.');
     }
   };
 
@@ -271,7 +270,7 @@ const CredentialedGroupFields: FC<CredentialedGroupProps> = ({
           open={createSecretOpen}
           onClose={() => setCreateSecretOpen(false)}
           pending={createSecret.isPending}
-          errorText={createSecret.error ? apiErrorMessage(createSecret.error, 'Could not create the secret.') : undefined}
+          errorText={createSecret.error ? getErrorMessage(createSecret.error) : undefined}
           onNotify={notify}
           onCreate={async (data) => {
             const created = await createSecret.mutateAsync({ workspace, data });

@@ -45,6 +45,8 @@ export interface AgentHardenerRun {
   error_remediation?: string;
   /** Fileset ref of the garak hitlog this run produced, if any; replay a later run from it. */
   hitlog_fileset?: string;
+  /** Fileset ref of the run's events.jsonl, uploaded at completion for durable history. */
+  events_fileset?: string;
   /** For a validate-only sanity-check run, the name of the harden run it was launched from; lets the Harden tab re-attach the scorecard on reload. Empty for normal war-game runs. */
   source_run?: string;
   readonly id: string;

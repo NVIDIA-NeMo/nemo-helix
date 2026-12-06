@@ -11,20 +11,19 @@ import type { WarGameJobsSortField } from './WarGameJobsSortField.ts';
 
 export type AgentHardenerListJobsParams = {
 /**
- * The field to sort by. To sort in decreasing order, use `-` in front of the field name.
- */
-sort?: WarGameJobsSortField;
-/**
  * Page number.
- * @minimum 1
+ * @exclusiveMinimum 0
  */
 page?: number;
 /**
  * Page size.
- * @minimum 1
- * @maximum 1000
+ * @exclusiveMinimum 0
  */
 page_size?: number;
+/**
+ * The field to sort by. To sort in decreasing order, use `-` in front of the field name.
+ */
+sort?: WarGameJobsSortField;
 /**
  * Filter jobs on various criteria.
  */

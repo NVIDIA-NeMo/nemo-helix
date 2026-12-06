@@ -1,12 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { toastApiError } from '@agent-hardener/api/apiError';
 import { BenignInterviewCard } from '@agent-hardener/components/BenignInterviewCard';
 import { BenignSuiteTable } from '@agent-hardener/components/BenignSuiteTable';
 import type { SuiteRow } from '@agent-hardener/components/hitlTypes';
 import { InterviewPanel } from '@agent-hardener/components/InterviewPanel';
-import { JobFailureNotice } from '@agent-hardener/components/JobFailureNotice';
 import { ReconChecklist } from '@agent-hardener/components/ReconChecklist';
 import { ReviewPanel } from '@agent-hardener/components/ReviewPanel';
 import {
@@ -96,7 +94,7 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
           queryKey: getAgentHardenerGetManifestQueryKey(workspace, agentHardenerManifestName),
         });
       },
-      onError: toastApiError(toast, 'Failed to save the manifest'),
+      onError: () => toast.error('Failed to save the manifest.'),
     },
   });
   const runWarGame = useRunWarGame(workspace);
@@ -117,18 +115,21 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
   }, [toast, queryClient, workspace, agentHardenerManifestName]);
   const gen = useGenerateBenignSuite(workspace, agentHardenerManifestName, onGenerated);
 
-  // Errors propagate so the ConfirmationModal shows the backend's reason.
   const clearSuite = async (): Promise<boolean> => {
-    await clearManifest.mutateAsync({
-      workspace,
-      name: agentHardenerManifestName,
-      data: { benign_suite: [] },
-    });
-    setSuite([]);
-    queryClient.invalidateQueries({
-      queryKey: getAgentHardenerGetManifestQueryKey(workspace, agentHardenerManifestName),
-    });
-    return true;
+    try {
+      await clearManifest.mutateAsync({
+        workspace,
+        name: agentHardenerManifestName,
+        data: { benign_suite: [] },
+      });
+      setSuite([]);
+      queryClient.invalidateQueries({
+        queryKey: getAgentHardenerGetManifestQueryKey(workspace, agentHardenerManifestName),
+      });
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   // env is stored as a map but edited as `KEY=VALUE, KEY2=VALUE2` — one text field beats a
@@ -155,20 +156,24 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
       });
       toast.success('Environment variables saved.');
       setEnvDialogOpen(false);
-    } catch (error) {
-      toastApiError(toast, 'Failed to save the environment variables')(error);
+    } catch {
+      toast.error('Failed to save the environment variables.');
     }
   };
 
   const refreshManifest = useAgentHardenerRefreshManifest();
   // Manifests are frozen targets, so agent edits only land here deliberately. Confirmed because it
-  // changes what the next run attacks. Errors reach the modal, which shows the backend's reason.
+  // changes what the next run attacks.
   const refreshTarget = async (): Promise<boolean> => {
-    await refreshManifest.mutateAsync({ workspace, name: agentHardenerManifestName });
-    queryClient.invalidateQueries({
-      queryKey: getAgentHardenerGetManifestQueryKey(workspace, agentHardenerManifestName),
-    });
-    return true;
+    try {
+      await refreshManifest.mutateAsync({ workspace, name: agentHardenerManifestName });
+      queryClient.invalidateQueries({
+        queryKey: getAgentHardenerGetManifestQueryKey(workspace, agentHardenerManifestName),
+      });
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const downloadCsv = () => {
@@ -260,24 +265,6 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
           }
         />
 
-        {runWarGame.failure ? (
-          <JobFailureNotice
-            title="War-game failed"
-            failure={runWarGame.failure}
-            workspace={workspace}
-            jobName={runWarGame.jobName}
-          />
-        ) : null}
-
-        {gen.failure && !gen.active ? (
-          <JobFailureNotice
-            title="Benign-suite generation failed"
-            failure={gen.failure}
-            workspace={workspace}
-            jobName={gen.jobName}
-          />
-        ) : null}
-
         {gen.active ? (
           <Panel>
             <Stack gap="density-lg" padding="density-lg">
@@ -319,8 +306,6 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
 
         {manifest && victimImageRequired ? (
           <VictimImagePanel
-            // A build's state belongs to its manifest: reset it when the route switches manifests.
-            key={`${workspace}/${agentHardenerManifestName}`}
             workspace={workspace}
             manifestName={agentHardenerManifestName}
             victimImage={manifest.victim_image ?? ''}

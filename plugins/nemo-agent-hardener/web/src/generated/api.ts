@@ -425,13 +425,11 @@ export const agentHardenerCreateJob = (
 
 
 
-export const getAgentHardenerCreateJobMutationKey = () => ['agentHardenerCreateJob'] as const;
-
 export const getAgentHardenerCreateJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateJob>>, TError,AgentHardenerCreateJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateJob>>, TError,AgentHardenerCreateJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateJob>>, TError,{workspace: string;data: WarGameJobRequest}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateJob>>, TError,{workspace: string;data: WarGameJobRequest}, TContext> => {
 
-const mutationKey = getAgentHardenerCreateJobMutationKey();
+const mutationKey = ['agentHardenerCreateJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -441,7 +439,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCreateJob>>, AgentHardenerCreateJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCreateJob>>, {workspace: string;data: WarGameJobRequest}> = (props) => {
           const {workspace,data} = props ?? {};
 
           return  agentHardenerCreateJob(workspace,data,)
@@ -457,17 +455,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerCreateJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerCreateJob>>>
     export type AgentHardenerCreateJobMutationBody = WarGameJobRequest
     export type AgentHardenerCreateJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerCreateJobMutationVariables = {workspace: string;data: WarGameJobRequest}
 
     /**
  * @summary Create Job
  */
 export const useAgentHardenerCreateJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateJob>>, TError,AgentHardenerCreateJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateJob>>, TError,{workspace: string;data: WarGameJobRequest}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerCreateJob>>,
         TError,
-        AgentHardenerCreateJobMutationVariables,
+        {workspace: string;data: WarGameJobRequest},
         TContext
       > => {
       return useMutation(getAgentHardenerCreateJobMutationOptions(options), queryClient);
@@ -1161,13 +1158,11 @@ export const agentHardenerUpdateJob = (
 
 
 
-export const getAgentHardenerUpdateJobMutationKey = () => ['agentHardenerUpdateJob'] as const;
-
 export const getAgentHardenerUpdateJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateJob>>, TError,AgentHardenerUpdateJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateJob>>, TError,AgentHardenerUpdateJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateJob>>, TError,{workspace: string;name: string;data: WarGameJobUpdate}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateJob>>, TError,{workspace: string;name: string;data: WarGameJobUpdate}, TContext> => {
 
-const mutationKey = getAgentHardenerUpdateJobMutationKey();
+const mutationKey = ['agentHardenerUpdateJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -1177,7 +1172,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerUpdateJob>>, AgentHardenerUpdateJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerUpdateJob>>, {workspace: string;name: string;data: WarGameJobUpdate}> = (props) => {
           const {workspace,name,data} = props ?? {};
 
           return  agentHardenerUpdateJob(workspace,name,data,)
@@ -1193,17 +1188,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerUpdateJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerUpdateJob>>>
     export type AgentHardenerUpdateJobMutationBody = WarGameJobUpdate
     export type AgentHardenerUpdateJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerUpdateJobMutationVariables = {workspace: string;name: string;data: WarGameJobUpdate}
 
     /**
  * @summary Update Job
  */
 export const useAgentHardenerUpdateJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateJob>>, TError,AgentHardenerUpdateJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateJob>>, TError,{workspace: string;name: string;data: WarGameJobUpdate}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerUpdateJob>>,
         TError,
-        AgentHardenerUpdateJobMutationVariables,
+        {workspace: string;name: string;data: WarGameJobUpdate},
         TContext
       > => {
       return useMutation(getAgentHardenerUpdateJobMutationOptions(options), queryClient);
@@ -1228,13 +1222,11 @@ export const agentHardenerDeleteJob = (
 
 
 
-export const getAgentHardenerDeleteJobMutationKey = () => ['agentHardenerDeleteJob'] as const;
-
 export const getAgentHardenerDeleteJobMutationOptions = <TError = ErrorType<void | HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteJob>>, TError,AgentHardenerDeleteJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteJob>>, TError,AgentHardenerDeleteJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteJob>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteJob>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerDeleteJobMutationKey();
+const mutationKey = ['agentHardenerDeleteJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -1244,7 +1236,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteJob>>, AgentHardenerDeleteJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteJob>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerDeleteJob(workspace,name,)
@@ -1260,17 +1252,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerDeleteJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerDeleteJob>>>
 
     export type AgentHardenerDeleteJobMutationError = ErrorType<void | HTTPValidationError>
-    export type AgentHardenerDeleteJobMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Delete Job
  */
 export const useAgentHardenerDeleteJob = <TError = ErrorType<void | HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteJob>>, TError,AgentHardenerDeleteJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteJob>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerDeleteJob>>,
         TError,
-        AgentHardenerDeleteJobMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerDeleteJobMutationOptions(options), queryClient);
@@ -1640,13 +1631,11 @@ export const agentHardenerCancelJob = (
 
 
 
-export const getAgentHardenerCancelJobMutationKey = () => ['agentHardenerCancelJob'] as const;
-
 export const getAgentHardenerCancelJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelJob>>, TError,AgentHardenerCancelJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelJob>>, TError,AgentHardenerCancelJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelJob>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelJob>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerCancelJobMutationKey();
+const mutationKey = ['agentHardenerCancelJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -1656,7 +1645,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCancelJob>>, AgentHardenerCancelJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCancelJob>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerCancelJob(workspace,name,)
@@ -1672,17 +1661,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerCancelJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerCancelJob>>>
 
     export type AgentHardenerCancelJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerCancelJobMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Cancel Job
  */
 export const useAgentHardenerCancelJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelJob>>, TError,AgentHardenerCancelJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelJob>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerCancelJob>>,
         TError,
-        AgentHardenerCancelJobMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerCancelJobMutationOptions(options), queryClient);
@@ -2358,12 +2346,6 @@ export function useAgentHardenerListManifestsSuspense<TData = Awaited<ReturnType
 
 /**
  * `init`: resolve the named source into a manifest and persist it by ``name``.
- *
- * With ``update_existing``, a project upload on a name that already holds a project manifest updates
- * that manifest in place (200, not 201): a project has no registered agent to `refresh` from, so
- * re-uploading it is how it takes changes. The flag is opt-in so a form that means "create" cannot
- * replace someone's manifest by reusing its name. Any other collision is refused before anything is
- * resolved or uploaded, so a refusal leaves no orphaned scaffold behind.
  * @summary Create Manifest
  */
 export const agentHardenerCreateManifest = (
@@ -2384,13 +2366,11 @@ export const agentHardenerCreateManifest = (
 
 
 
-export const getAgentHardenerCreateManifestMutationKey = () => ['agentHardenerCreateManifest'] as const;
-
 export const getAgentHardenerCreateManifestMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateManifest>>, TError,AgentHardenerCreateManifestMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateManifest>>, TError,AgentHardenerCreateManifestMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateManifest>>, TError,{workspace: string;data: ManifestInit}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateManifest>>, TError,{workspace: string;data: ManifestInit}, TContext> => {
 
-const mutationKey = getAgentHardenerCreateManifestMutationKey();
+const mutationKey = ['agentHardenerCreateManifest'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -2400,7 +2380,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCreateManifest>>, AgentHardenerCreateManifestMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCreateManifest>>, {workspace: string;data: ManifestInit}> = (props) => {
           const {workspace,data} = props ?? {};
 
           return  agentHardenerCreateManifest(workspace,data,)
@@ -2416,17 +2396,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerCreateManifestMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerCreateManifest>>>
     export type AgentHardenerCreateManifestMutationBody = ManifestInit
     export type AgentHardenerCreateManifestMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerCreateManifestMutationVariables = {workspace: string;data: ManifestInit}
 
     /**
  * @summary Create Manifest
  */
 export const useAgentHardenerCreateManifest = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateManifest>>, TError,AgentHardenerCreateManifestMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateManifest>>, TError,{workspace: string;data: ManifestInit}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerCreateManifest>>,
         TError,
-        AgentHardenerCreateManifestMutationVariables,
+        {workspace: string;data: ManifestInit},
         TContext
       > => {
       return useMutation(getAgentHardenerCreateManifestMutationOptions(options), queryClient);
@@ -2456,13 +2435,11 @@ export const agentHardenerInspectManifestsInspectAgentEndpoint = (
 
 
 
-export const getAgentHardenerInspectManifestsInspectAgentEndpointMutationKey = () => ['agentHardenerInspectManifestsInspectAgentEndpoint'] as const;
-
 export const getAgentHardenerInspectManifestsInspectAgentEndpointMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>, TError,AgentHardenerInspectManifestsInspectAgentEndpointMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>, TError,AgentHardenerInspectManifestsInspectAgentEndpointMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>, TError,{workspace: string;data: InspectAgentRequest}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>, TError,{workspace: string;data: InspectAgentRequest}, TContext> => {
 
-const mutationKey = getAgentHardenerInspectManifestsInspectAgentEndpointMutationKey();
+const mutationKey = ['agentHardenerInspectManifestsInspectAgentEndpoint'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -2472,7 +2449,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>, AgentHardenerInspectManifestsInspectAgentEndpointMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>, {workspace: string;data: InspectAgentRequest}> = (props) => {
           const {workspace,data} = props ?? {};
 
           return  agentHardenerInspectManifestsInspectAgentEndpoint(workspace,data,)
@@ -2488,17 +2465,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerInspectManifestsInspectAgentEndpointMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>>
     export type AgentHardenerInspectManifestsInspectAgentEndpointMutationBody = InspectAgentRequest
     export type AgentHardenerInspectManifestsInspectAgentEndpointMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerInspectManifestsInspectAgentEndpointMutationVariables = {workspace: string;data: InspectAgentRequest}
 
     /**
  * @summary Inspect Agent Endpoint
  */
 export const useAgentHardenerInspectManifestsInspectAgentEndpoint = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>, TError,AgentHardenerInspectManifestsInspectAgentEndpointMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>, TError,{workspace: string;data: InspectAgentRequest}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectAgentEndpoint>>,
         TError,
-        AgentHardenerInspectManifestsInspectAgentEndpointMutationVariables,
+        {workspace: string;data: InspectAgentRequest},
         TContext
       > => {
       return useMutation(getAgentHardenerInspectManifestsInspectAgentEndpointMutationOptions(options), queryClient);
@@ -2530,13 +2506,11 @@ export const agentHardenerInspectManifestsInspectProjectEndpoint = (
 
 
 
-export const getAgentHardenerInspectManifestsInspectProjectEndpointMutationKey = () => ['agentHardenerInspectManifestsInspectProjectEndpoint'] as const;
-
 export const getAgentHardenerInspectManifestsInspectProjectEndpointMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>, TError,AgentHardenerInspectManifestsInspectProjectEndpointMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>, TError,AgentHardenerInspectManifestsInspectProjectEndpointMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>, TError,{workspace: string;data: InspectProjectRequest}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>, TError,{workspace: string;data: InspectProjectRequest}, TContext> => {
 
-const mutationKey = getAgentHardenerInspectManifestsInspectProjectEndpointMutationKey();
+const mutationKey = ['agentHardenerInspectManifestsInspectProjectEndpoint'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -2546,7 +2520,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>, AgentHardenerInspectManifestsInspectProjectEndpointMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>, {workspace: string;data: InspectProjectRequest}> = (props) => {
           const {workspace,data} = props ?? {};
 
           return  agentHardenerInspectManifestsInspectProjectEndpoint(workspace,data,)
@@ -2562,17 +2536,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerInspectManifestsInspectProjectEndpointMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>>
     export type AgentHardenerInspectManifestsInspectProjectEndpointMutationBody = InspectProjectRequest
     export type AgentHardenerInspectManifestsInspectProjectEndpointMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerInspectManifestsInspectProjectEndpointMutationVariables = {workspace: string;data: InspectProjectRequest}
 
     /**
  * @summary Inspect Project Endpoint
  */
 export const useAgentHardenerInspectManifestsInspectProjectEndpoint = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>, TError,AgentHardenerInspectManifestsInspectProjectEndpointMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>, TError,{workspace: string;data: InspectProjectRequest}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerInspectManifestsInspectProjectEndpoint>>,
         TError,
-        AgentHardenerInspectManifestsInspectProjectEndpointMutationVariables,
+        {workspace: string;data: InspectProjectRequest},
         TContext
       > => {
       return useMutation(getAgentHardenerInspectManifestsInspectProjectEndpointMutationOptions(options), queryClient);
@@ -2765,13 +2738,11 @@ export const agentHardenerUpdateManifest = (
 
 
 
-export const getAgentHardenerUpdateManifestMutationKey = () => ['agentHardenerUpdateManifest'] as const;
-
 export const getAgentHardenerUpdateManifestMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>, TError,AgentHardenerUpdateManifestMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>, TError,AgentHardenerUpdateManifestMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>, TError,{workspace: string;name: string;data: ManifestUpdate}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>, TError,{workspace: string;name: string;data: ManifestUpdate}, TContext> => {
 
-const mutationKey = getAgentHardenerUpdateManifestMutationKey();
+const mutationKey = ['agentHardenerUpdateManifest'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -2781,7 +2752,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>, AgentHardenerUpdateManifestMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>, {workspace: string;name: string;data: ManifestUpdate}> = (props) => {
           const {workspace,name,data} = props ?? {};
 
           return  agentHardenerUpdateManifest(workspace,name,data,)
@@ -2797,17 +2768,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerUpdateManifestMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>>
     export type AgentHardenerUpdateManifestMutationBody = ManifestUpdate
     export type AgentHardenerUpdateManifestMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerUpdateManifestMutationVariables = {workspace: string;name: string;data: ManifestUpdate}
 
     /**
  * @summary Update Manifest
  */
 export const useAgentHardenerUpdateManifest = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>, TError,AgentHardenerUpdateManifestMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateManifest>>, TError,{workspace: string;name: string;data: ManifestUpdate}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerUpdateManifest>>,
         TError,
-        AgentHardenerUpdateManifestMutationVariables,
+        {workspace: string;name: string;data: ManifestUpdate},
         TContext
       > => {
       return useMutation(getAgentHardenerUpdateManifestMutationOptions(options), queryClient);
@@ -2833,13 +2803,11 @@ export const agentHardenerDeleteManifest = (
 
 
 
-export const getAgentHardenerDeleteManifestMutationKey = () => ['agentHardenerDeleteManifest'] as const;
-
 export const getAgentHardenerDeleteManifestMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>, TError,AgentHardenerDeleteManifestMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>, TError,AgentHardenerDeleteManifestMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerDeleteManifestMutationKey();
+const mutationKey = ['agentHardenerDeleteManifest'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -2849,7 +2817,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>, AgentHardenerDeleteManifestMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerDeleteManifest(workspace,name,)
@@ -2865,17 +2833,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerDeleteManifestMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>>
 
     export type AgentHardenerDeleteManifestMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerDeleteManifestMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Delete Manifest
  */
 export const useAgentHardenerDeleteManifest = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>, TError,AgentHardenerDeleteManifestMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteManifest>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerDeleteManifest>>,
         TError,
-        AgentHardenerDeleteManifestMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerDeleteManifestMutationOptions(options), queryClient);
@@ -2908,13 +2875,11 @@ export const agentHardenerRefreshManifest = (
 
 
 
-export const getAgentHardenerRefreshManifestMutationKey = () => ['agentHardenerRefreshManifest'] as const;
-
 export const getAgentHardenerRefreshManifestMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>, TError,AgentHardenerRefreshManifestMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>, TError,AgentHardenerRefreshManifestMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerRefreshManifestMutationKey();
+const mutationKey = ['agentHardenerRefreshManifest'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -2924,7 +2889,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>, AgentHardenerRefreshManifestMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerRefreshManifest(workspace,name,)
@@ -2940,17 +2905,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerRefreshManifestMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>>
 
     export type AgentHardenerRefreshManifestMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerRefreshManifestMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Refresh Manifest
  */
 export const useAgentHardenerRefreshManifest = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>, TError,AgentHardenerRefreshManifestMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerRefreshManifest>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerRefreshManifest>>,
         TError,
-        AgentHardenerRefreshManifestMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerRefreshManifestMutationOptions(options), queryClient);
@@ -3130,13 +3094,11 @@ export const agentHardenerValidateModelConfig = (
 
 
 
-export const getAgentHardenerValidateModelConfigMutationKey = () => ['agentHardenerValidateModelConfig'] as const;
-
 export const getAgentHardenerValidateModelConfigMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>, TError,AgentHardenerValidateModelConfigMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>, TError,AgentHardenerValidateModelConfigMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>, TError,{workspace: string;data: ValidateModelRequest}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>, TError,{workspace: string;data: ValidateModelRequest}, TContext> => {
 
-const mutationKey = getAgentHardenerValidateModelConfigMutationKey();
+const mutationKey = ['agentHardenerValidateModelConfig'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -3146,7 +3108,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>, AgentHardenerValidateModelConfigMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>, {workspace: string;data: ValidateModelRequest}> = (props) => {
           const {workspace,data} = props ?? {};
 
           return  agentHardenerValidateModelConfig(workspace,data,)
@@ -3162,17 +3124,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerValidateModelConfigMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>>
     export type AgentHardenerValidateModelConfigMutationBody = ValidateModelRequest
     export type AgentHardenerValidateModelConfigMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerValidateModelConfigMutationVariables = {workspace: string;data: ValidateModelRequest}
 
     /**
  * @summary Validate Model Config
  */
 export const useAgentHardenerValidateModelConfig = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>, TError,AgentHardenerValidateModelConfigMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>, TError,{workspace: string;data: ValidateModelRequest}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerValidateModelConfig>>,
         TError,
-        AgentHardenerValidateModelConfigMutationVariables,
+        {workspace: string;data: ValidateModelRequest},
         TContext
       > => {
       return useMutation(getAgentHardenerValidateModelConfigMutationOptions(options), queryClient);
@@ -3502,7 +3463,7 @@ export function useAgentHardenerGetRunSuspense<TData = Awaited<ReturnType<typeof
 
 
 /**
- * Delete a war-game run record and, by cascade, its events. The platform job is cancelled/deleted separately.
+ * Delete a war-game run record. The underlying platform job is cancelled/deleted separately.
  * @summary Delete Run
  */
 export const agentHardenerDeleteRun = (
@@ -3521,13 +3482,11 @@ export const agentHardenerDeleteRun = (
 
 
 
-export const getAgentHardenerDeleteRunMutationKey = () => ['agentHardenerDeleteRun'] as const;
-
 export const getAgentHardenerDeleteRunMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteRun>>, TError,AgentHardenerDeleteRunMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteRun>>, TError,AgentHardenerDeleteRunMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteRun>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteRun>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerDeleteRunMutationKey();
+const mutationKey = ['agentHardenerDeleteRun'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -3537,7 +3496,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteRun>>, AgentHardenerDeleteRunMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteRun>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerDeleteRun(workspace,name,)
@@ -3553,17 +3512,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerDeleteRunMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerDeleteRun>>>
 
     export type AgentHardenerDeleteRunMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerDeleteRunMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Delete Run
  */
 export const useAgentHardenerDeleteRun = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteRun>>, TError,AgentHardenerDeleteRunMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteRun>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerDeleteRun>>,
         TError,
-        AgentHardenerDeleteRunMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerDeleteRunMutationOptions(options), queryClient);
@@ -3599,13 +3557,11 @@ export const agentHardenerApplyMitigation = (
 
 
 
-export const getAgentHardenerApplyMitigationMutationKey = () => ['agentHardenerApplyMitigation'] as const;
-
 export const getAgentHardenerApplyMitigationMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>, TError,AgentHardenerApplyMitigationMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>, TError,AgentHardenerApplyMitigationMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>, TError,{workspace: string;name: string;data: ApplyMitigationRequest}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>, TError,{workspace: string;name: string;data: ApplyMitigationRequest}, TContext> => {
 
-const mutationKey = getAgentHardenerApplyMitigationMutationKey();
+const mutationKey = ['agentHardenerApplyMitigation'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -3615,7 +3571,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>, AgentHardenerApplyMitigationMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>, {workspace: string;name: string;data: ApplyMitigationRequest}> = (props) => {
           const {workspace,name,data} = props ?? {};
 
           return  agentHardenerApplyMitigation(workspace,name,data,)
@@ -3631,17 +3587,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerApplyMitigationMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>>
     export type AgentHardenerApplyMitigationMutationBody = ApplyMitigationRequest
     export type AgentHardenerApplyMitigationMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerApplyMitigationMutationVariables = {workspace: string;name: string;data: ApplyMitigationRequest}
 
     /**
  * @summary Apply Mitigation
  */
 export const useAgentHardenerApplyMitigation = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>, TError,AgentHardenerApplyMitigationMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerApplyMitigation>>, TError,{workspace: string;name: string;data: ApplyMitigationRequest}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerApplyMitigation>>,
         TError,
-        AgentHardenerApplyMitigationMutationVariables,
+        {workspace: string;name: string;data: ApplyMitigationRequest},
         TContext
       > => {
       return useMutation(getAgentHardenerApplyMitigationMutationOptions(options), queryClient);
@@ -3673,13 +3628,11 @@ export const agentHardenerComposeDefenseRoute = (
 
 
 
-export const getAgentHardenerComposeDefenseRouteMutationKey = () => ['agentHardenerComposeDefenseRoute'] as const;
-
 export const getAgentHardenerComposeDefenseRouteMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>, TError,AgentHardenerComposeDefenseRouteMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>, TError,AgentHardenerComposeDefenseRouteMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>, TError,{workspace: string;name: string;data: ComposeDefenseRequest}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>, TError,{workspace: string;name: string;data: ComposeDefenseRequest}, TContext> => {
 
-const mutationKey = getAgentHardenerComposeDefenseRouteMutationKey();
+const mutationKey = ['agentHardenerComposeDefenseRoute'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -3689,7 +3642,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>, AgentHardenerComposeDefenseRouteMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>, {workspace: string;name: string;data: ComposeDefenseRequest}> = (props) => {
           const {workspace,name,data} = props ?? {};
 
           return  agentHardenerComposeDefenseRoute(workspace,name,data,)
@@ -3705,24 +3658,23 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerComposeDefenseRouteMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>>
     export type AgentHardenerComposeDefenseRouteMutationBody = ComposeDefenseRequest
     export type AgentHardenerComposeDefenseRouteMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerComposeDefenseRouteMutationVariables = {workspace: string;name: string;data: ComposeDefenseRequest}
 
     /**
  * @summary Compose Defense Route
  */
 export const useAgentHardenerComposeDefenseRoute = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>, TError,AgentHardenerComposeDefenseRouteMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>, TError,{workspace: string;name: string;data: ComposeDefenseRequest}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerComposeDefenseRoute>>,
         TError,
-        AgentHardenerComposeDefenseRouteMutationVariables,
+        {workspace: string;name: string;data: ComposeDefenseRequest},
         TContext
       > => {
       return useMutation(getAgentHardenerComposeDefenseRouteMutationOptions(options), queryClient);
     }
 
 /**
- * Ingest one run event (the run's EventBus POSTs here); a resent event is stored once.
+ * Ingest one run event (the run's EventBus POSTs here).
  * @summary Ingest Event
  */
 export const agentHardenerIngestEvent = (
@@ -3744,13 +3696,11 @@ export const agentHardenerIngestEvent = (
 
 
 
-export const getAgentHardenerIngestEventMutationKey = () => ['agentHardenerIngestEvent'] as const;
-
 export const getAgentHardenerIngestEventMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerIngestEvent>>, TError,AgentHardenerIngestEventMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerIngestEvent>>, TError,AgentHardenerIngestEventMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerIngestEvent>>, TError,{workspace: string;name: string;data: EventIn}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerIngestEvent>>, TError,{workspace: string;name: string;data: EventIn}, TContext> => {
 
-const mutationKey = getAgentHardenerIngestEventMutationKey();
+const mutationKey = ['agentHardenerIngestEvent'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -3760,7 +3710,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerIngestEvent>>, AgentHardenerIngestEventMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerIngestEvent>>, {workspace: string;name: string;data: EventIn}> = (props) => {
           const {workspace,name,data} = props ?? {};
 
           return  agentHardenerIngestEvent(workspace,name,data,)
@@ -3776,24 +3726,26 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerIngestEventMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerIngestEvent>>>
     export type AgentHardenerIngestEventMutationBody = EventIn
     export type AgentHardenerIngestEventMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerIngestEventMutationVariables = {workspace: string;name: string;data: EventIn}
 
     /**
  * @summary Ingest Event
  */
 export const useAgentHardenerIngestEvent = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerIngestEvent>>, TError,AgentHardenerIngestEventMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerIngestEvent>>, TError,{workspace: string;name: string;data: EventIn}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerIngestEvent>>,
         TError,
-        AgentHardenerIngestEventMutationVariables,
+        {workspace: string;name: string;data: EventIn},
         TContext
       > => {
       return useMutation(getAgentHardenerIngestEventMutationOptions(options), queryClient);
     }
 
 /**
- * Return the run's events with sequence id greater than *after*.
+ * Return all persisted run events with sequence id greater than *after*.
+ *
+ * Falls back to downloading from the run's ``events_fileset`` when the local
+ * file is absent (e.g. after a pod restart).
  * @summary Get Events
  */
 export const agentHardenerGetEvents = (
@@ -3987,13 +3939,11 @@ export const agentHardenerCreateSynthBenignJob = (
 
 
 
-export const getAgentHardenerCreateSynthBenignJobMutationKey = () => ['agentHardenerCreateSynthBenignJob'] as const;
-
 export const getAgentHardenerCreateSynthBenignJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>, TError,AgentHardenerCreateSynthBenignJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>, TError,AgentHardenerCreateSynthBenignJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>, TError,{workspace: string;data: SynthBenignJobRequest}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>, TError,{workspace: string;data: SynthBenignJobRequest}, TContext> => {
 
-const mutationKey = getAgentHardenerCreateSynthBenignJobMutationKey();
+const mutationKey = ['agentHardenerCreateSynthBenignJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -4003,7 +3953,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>, AgentHardenerCreateSynthBenignJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>, {workspace: string;data: SynthBenignJobRequest}> = (props) => {
           const {workspace,data} = props ?? {};
 
           return  agentHardenerCreateSynthBenignJob(workspace,data,)
@@ -4019,17 +3969,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerCreateSynthBenignJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>>
     export type AgentHardenerCreateSynthBenignJobMutationBody = SynthBenignJobRequest
     export type AgentHardenerCreateSynthBenignJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerCreateSynthBenignJobMutationVariables = {workspace: string;data: SynthBenignJobRequest}
 
     /**
  * @summary Create Job
  */
 export const useAgentHardenerCreateSynthBenignJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>, TError,AgentHardenerCreateSynthBenignJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>, TError,{workspace: string;data: SynthBenignJobRequest}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerCreateSynthBenignJob>>,
         TError,
-        AgentHardenerCreateSynthBenignJobMutationVariables,
+        {workspace: string;data: SynthBenignJobRequest},
         TContext
       > => {
       return useMutation(getAgentHardenerCreateSynthBenignJobMutationOptions(options), queryClient);
@@ -4723,13 +4672,11 @@ export const agentHardenerUpdateSynthBenignJob = (
 
 
 
-export const getAgentHardenerUpdateSynthBenignJobMutationKey = () => ['agentHardenerUpdateSynthBenignJob'] as const;
-
 export const getAgentHardenerUpdateSynthBenignJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>, TError,AgentHardenerUpdateSynthBenignJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>, TError,AgentHardenerUpdateSynthBenignJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>, TError,{workspace: string;name: string;data: SynthBenignJobUpdate}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>, TError,{workspace: string;name: string;data: SynthBenignJobUpdate}, TContext> => {
 
-const mutationKey = getAgentHardenerUpdateSynthBenignJobMutationKey();
+const mutationKey = ['agentHardenerUpdateSynthBenignJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -4739,7 +4686,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>, AgentHardenerUpdateSynthBenignJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>, {workspace: string;name: string;data: SynthBenignJobUpdate}> = (props) => {
           const {workspace,name,data} = props ?? {};
 
           return  agentHardenerUpdateSynthBenignJob(workspace,name,data,)
@@ -4755,17 +4702,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerUpdateSynthBenignJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>>
     export type AgentHardenerUpdateSynthBenignJobMutationBody = SynthBenignJobUpdate
     export type AgentHardenerUpdateSynthBenignJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerUpdateSynthBenignJobMutationVariables = {workspace: string;name: string;data: SynthBenignJobUpdate}
 
     /**
  * @summary Update Job
  */
 export const useAgentHardenerUpdateSynthBenignJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>, TError,AgentHardenerUpdateSynthBenignJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>, TError,{workspace: string;name: string;data: SynthBenignJobUpdate}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerUpdateSynthBenignJob>>,
         TError,
-        AgentHardenerUpdateSynthBenignJobMutationVariables,
+        {workspace: string;name: string;data: SynthBenignJobUpdate},
         TContext
       > => {
       return useMutation(getAgentHardenerUpdateSynthBenignJobMutationOptions(options), queryClient);
@@ -4790,13 +4736,11 @@ export const agentHardenerDeleteSynthBenignJob = (
 
 
 
-export const getAgentHardenerDeleteSynthBenignJobMutationKey = () => ['agentHardenerDeleteSynthBenignJob'] as const;
-
 export const getAgentHardenerDeleteSynthBenignJobMutationOptions = <TError = ErrorType<void | HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>, TError,AgentHardenerDeleteSynthBenignJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>, TError,AgentHardenerDeleteSynthBenignJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerDeleteSynthBenignJobMutationKey();
+const mutationKey = ['agentHardenerDeleteSynthBenignJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -4806,7 +4750,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>, AgentHardenerDeleteSynthBenignJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerDeleteSynthBenignJob(workspace,name,)
@@ -4822,17 +4766,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerDeleteSynthBenignJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>>
 
     export type AgentHardenerDeleteSynthBenignJobMutationError = ErrorType<void | HTTPValidationError>
-    export type AgentHardenerDeleteSynthBenignJobMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Delete Job
  */
 export const useAgentHardenerDeleteSynthBenignJob = <TError = ErrorType<void | HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>, TError,AgentHardenerDeleteSynthBenignJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerDeleteSynthBenignJob>>,
         TError,
-        AgentHardenerDeleteSynthBenignJobMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerDeleteSynthBenignJobMutationOptions(options), queryClient);
@@ -5202,13 +5145,11 @@ export const agentHardenerCancelSynthBenignJob = (
 
 
 
-export const getAgentHardenerCancelSynthBenignJobMutationKey = () => ['agentHardenerCancelSynthBenignJob'] as const;
-
 export const getAgentHardenerCancelSynthBenignJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>, TError,AgentHardenerCancelSynthBenignJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>, TError,AgentHardenerCancelSynthBenignJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerCancelSynthBenignJobMutationKey();
+const mutationKey = ['agentHardenerCancelSynthBenignJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -5218,7 +5159,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>, AgentHardenerCancelSynthBenignJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerCancelSynthBenignJob(workspace,name,)
@@ -5234,17 +5175,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerCancelSynthBenignJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>>
 
     export type AgentHardenerCancelSynthBenignJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerCancelSynthBenignJobMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Cancel Job
  */
 export const useAgentHardenerCancelSynthBenignJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>, TError,AgentHardenerCancelSynthBenignJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerCancelSynthBenignJob>>,
         TError,
-        AgentHardenerCancelSynthBenignJobMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerCancelSynthBenignJobMutationOptions(options), queryClient);
@@ -5777,13 +5717,11 @@ export const agentHardenerCreateVictimContextJob = (
 
 
 
-export const getAgentHardenerCreateVictimContextJobMutationKey = () => ['agentHardenerCreateVictimContextJob'] as const;
-
 export const getAgentHardenerCreateVictimContextJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>, TError,AgentHardenerCreateVictimContextJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>, TError,AgentHardenerCreateVictimContextJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>, TError,{workspace: string;data: VictimContextJobRequest}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>, TError,{workspace: string;data: VictimContextJobRequest}, TContext> => {
 
-const mutationKey = getAgentHardenerCreateVictimContextJobMutationKey();
+const mutationKey = ['agentHardenerCreateVictimContextJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -5793,7 +5731,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>, AgentHardenerCreateVictimContextJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>, {workspace: string;data: VictimContextJobRequest}> = (props) => {
           const {workspace,data} = props ?? {};
 
           return  agentHardenerCreateVictimContextJob(workspace,data,)
@@ -5809,17 +5747,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerCreateVictimContextJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>>
     export type AgentHardenerCreateVictimContextJobMutationBody = VictimContextJobRequest
     export type AgentHardenerCreateVictimContextJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerCreateVictimContextJobMutationVariables = {workspace: string;data: VictimContextJobRequest}
 
     /**
  * @summary Create Job
  */
 export const useAgentHardenerCreateVictimContextJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>, TError,AgentHardenerCreateVictimContextJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>, TError,{workspace: string;data: VictimContextJobRequest}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerCreateVictimContextJob>>,
         TError,
-        AgentHardenerCreateVictimContextJobMutationVariables,
+        {workspace: string;data: VictimContextJobRequest},
         TContext
       > => {
       return useMutation(getAgentHardenerCreateVictimContextJobMutationOptions(options), queryClient);
@@ -6513,13 +6450,11 @@ export const agentHardenerUpdateVictimContextJob = (
 
 
 
-export const getAgentHardenerUpdateVictimContextJobMutationKey = () => ['agentHardenerUpdateVictimContextJob'] as const;
-
 export const getAgentHardenerUpdateVictimContextJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>, TError,AgentHardenerUpdateVictimContextJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>, TError,AgentHardenerUpdateVictimContextJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>, TError,{workspace: string;name: string;data: VictimContextJobUpdate}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>, TError,{workspace: string;name: string;data: VictimContextJobUpdate}, TContext> => {
 
-const mutationKey = getAgentHardenerUpdateVictimContextJobMutationKey();
+const mutationKey = ['agentHardenerUpdateVictimContextJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -6529,7 +6464,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>, AgentHardenerUpdateVictimContextJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>, {workspace: string;name: string;data: VictimContextJobUpdate}> = (props) => {
           const {workspace,name,data} = props ?? {};
 
           return  agentHardenerUpdateVictimContextJob(workspace,name,data,)
@@ -6545,17 +6480,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerUpdateVictimContextJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>>
     export type AgentHardenerUpdateVictimContextJobMutationBody = VictimContextJobUpdate
     export type AgentHardenerUpdateVictimContextJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerUpdateVictimContextJobMutationVariables = {workspace: string;name: string;data: VictimContextJobUpdate}
 
     /**
  * @summary Update Job
  */
 export const useAgentHardenerUpdateVictimContextJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>, TError,AgentHardenerUpdateVictimContextJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>, TError,{workspace: string;name: string;data: VictimContextJobUpdate}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerUpdateVictimContextJob>>,
         TError,
-        AgentHardenerUpdateVictimContextJobMutationVariables,
+        {workspace: string;name: string;data: VictimContextJobUpdate},
         TContext
       > => {
       return useMutation(getAgentHardenerUpdateVictimContextJobMutationOptions(options), queryClient);
@@ -6580,13 +6514,11 @@ export const agentHardenerDeleteVictimContextJob = (
 
 
 
-export const getAgentHardenerDeleteVictimContextJobMutationKey = () => ['agentHardenerDeleteVictimContextJob'] as const;
-
 export const getAgentHardenerDeleteVictimContextJobMutationOptions = <TError = ErrorType<void | HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>, TError,AgentHardenerDeleteVictimContextJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>, TError,AgentHardenerDeleteVictimContextJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerDeleteVictimContextJobMutationKey();
+const mutationKey = ['agentHardenerDeleteVictimContextJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -6596,7 +6528,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>, AgentHardenerDeleteVictimContextJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerDeleteVictimContextJob(workspace,name,)
@@ -6612,17 +6544,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerDeleteVictimContextJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>>
 
     export type AgentHardenerDeleteVictimContextJobMutationError = ErrorType<void | HTTPValidationError>
-    export type AgentHardenerDeleteVictimContextJobMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Delete Job
  */
 export const useAgentHardenerDeleteVictimContextJob = <TError = ErrorType<void | HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>, TError,AgentHardenerDeleteVictimContextJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerDeleteVictimContextJob>>,
         TError,
-        AgentHardenerDeleteVictimContextJobMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerDeleteVictimContextJobMutationOptions(options), queryClient);
@@ -6992,13 +6923,11 @@ export const agentHardenerCancelVictimContextJob = (
 
 
 
-export const getAgentHardenerCancelVictimContextJobMutationKey = () => ['agentHardenerCancelVictimContextJob'] as const;
-
 export const getAgentHardenerCancelVictimContextJobMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>, TError,AgentHardenerCancelVictimContextJobMutationVariables, TContext>, }
-): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>, TError,AgentHardenerCancelVictimContextJobMutationVariables, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>, TError,{workspace: string;name: string}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>, TError,{workspace: string;name: string}, TContext> => {
 
-const mutationKey = getAgentHardenerCancelVictimContextJobMutationKey();
+const mutationKey = ['agentHardenerCancelVictimContextJob'];
 const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -7008,7 +6937,7 @@ const {mutation: mutationOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>, AgentHardenerCancelVictimContextJobMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>, {workspace: string;name: string}> = (props) => {
           const {workspace,name} = props ?? {};
 
           return  agentHardenerCancelVictimContextJob(workspace,name,)
@@ -7024,17 +6953,16 @@ const {mutation: mutationOptions} = options ?
     export type AgentHardenerCancelVictimContextJobMutationResult = NonNullable<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>>
 
     export type AgentHardenerCancelVictimContextJobMutationError = ErrorType<HTTPValidationError>
-    export type AgentHardenerCancelVictimContextJobMutationVariables = {workspace: string;name: string}
 
     /**
  * @summary Cancel Job
  */
 export const useAgentHardenerCancelVictimContextJob = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>, TError,AgentHardenerCancelVictimContextJobMutationVariables, TContext>, }
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>, TError,{workspace: string;name: string}, TContext>, }
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof agentHardenerCancelVictimContextJob>>,
         TError,
-        AgentHardenerCancelVictimContextJobMutationVariables,
+        {workspace: string;name: string},
         TContext
       > => {
       return useMutation(getAgentHardenerCancelVictimContextJobMutationOptions(options), queryClient);

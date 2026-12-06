@@ -9,17 +9,14 @@
 import type { AgentHardenerListJobAttemptsSort } from './AgentHardenerListJobAttemptsSort.ts';
 
 export type AgentHardenerListJobAttemptsParams = {
-sort?: AgentHardenerListJobAttemptsSort;
-filter?: string;
 /**
- * Page number.
- * @minimum 1
+ * @exclusiveMinimum 0
  */
 page?: number;
 /**
- * Page size.
- * @minimum 1
- * @maximum 1000
+ * @exclusiveMinimum 0
  */
 page_size?: number;
+sort?: AgentHardenerListJobAttemptsSort;
+filter?: string;
 };
