@@ -55,6 +55,20 @@ a profile the config adds doesn't inherit executor_defaults.
 {{- if .Values.builder.enabled }}
 {{- /* A release upgraded with --reuse-values keeps the old chart's defaults, which have no stepConfig. */}}
 {{- $stepConfig := .Values.builder.stepConfig | default dict }}
+{{- /* Jobs takes its own spelling. Helm's (mountPath, secretName) would render, then fail every profile at load. */}}
+{{- range $stepConfig.additionalVolumeMounts }}
+{{- if not (and .name .mount_path) }}
+{{- fail "builder.stepConfig.additionalVolumeMounts: each entry needs name and mount_path (Jobs' spelling, not mountPath)" }}
+{{- end }}
+{{- end }}
+{{- range $stepConfig.additionalVolumes }}
+{{- if not .name }}
+{{- fail "builder.stepConfig.additionalVolumes: each entry needs a name" }}
+{{- end }}
+{{- if and .secret (not .secret.secret_name) }}
+{{- fail "builder.stepConfig.additionalVolumes: a secret volume needs secret_name (Jobs' spelling, not secretName)" }}
+{{- end }}
+{{- end }}
 {{- range $step := list "fetch" "control" "push" }}
 - provider: cpu
   profile: {{ printf "build-%s" $step }}

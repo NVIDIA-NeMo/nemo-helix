@@ -291,6 +291,27 @@ class TestWithOpenSandboxOnTheCluster:
             "needs the builder-settle controller",
             id="a-group-without-settle",
         ),
+        # Jobs takes its own spelling; Helm's would render, then fail every profile when Jobs loads its config.
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].mountPath=/etc/ca",
+            ),
+            "needs name and mount_path",
+            id="step-mount-in-helm-spelling",
+        ),
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].secret.secretName=gateway-ca",
+            ),
+            "needs secret_name",
+            id="step-secret-volume-in-helm-spelling",
+        ),
     ],
 )
 def test_what_the_chart_refuses(args: tuple[str, ...], refusal: str) -> None:
