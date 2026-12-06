@@ -8,8 +8,9 @@ import json
 import re
 from collections.abc import Iterator
 from time import monotonic
-from typing import Any
+from typing import Any, Self
 
+from pydantic import ConfigDict, TypeAdapter, ValidationError
 from starlette.datastructures import Headers
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -31,13 +32,33 @@ _LF = ord("\n")
 # skipped, and later frames can still supply output or termination evidence.
 _MAX_OBSERVED_BODY_BYTES = 256 * 1024
 _MAX_TRACKED_CHOICES = 128
+_JSON_DECODER = TypeAdapter(Any, config=ConfigDict(cache_strings="keys"))
+TYPED_SSE_OBSERVATION = "nhx.inference_gateway.observe_parsed_sse"
+
+
+class ParsedSSEBody(bytes):
+    """A complete outbound frame with the Gateway-owned payload it encodes."""
+
+    payload: dict[str, Any] | None
+
+    def __new__(cls, frame: str, payload: dict[str, Any]) -> Self:
+        # Starlette's BaseHTTPMiddleware rewraps ASGI messages but preserves their body object.
+        body = super().__new__(cls, frame, "utf-8")
+        body.payload = payload
+        return body
 
 
 def _json_object(data: bytes | bytearray) -> dict[str, Any]:
-    try:
-        payload = json.loads(data)
-    except (ValueError, RecursionError):
+    if data == b"[DONE]":
         return {}
+    try:
+        payload = _JSON_DECODER.validate_json(data)
+    except ValidationError:
+        # Preserve inputs accepted by the standard-library decoder, such as UTF-16 JSON.
+        try:
+            payload = json.loads(data)
+        except (ValueError, RecursionError):
+            return {}
     return payload if isinstance(payload, dict) else {}
 
 
@@ -108,6 +129,10 @@ class _SSEFrames:
         self._skip_lf = False
         self.skipped_frame = False
 
+    @property
+    def at_frame_boundary(self) -> bool:
+        return self._pending is None and not self._skip_lf
+
     def feed(self, body: bytes | memoryview) -> Iterator[tuple[str, dict[str, Any]]]:
         if not body:
             return
@@ -134,6 +159,17 @@ class _SSEFrames:
 
         for boundary_start, boundary_end in _sse_boundaries(data, search_from):
             if not self._discarding and boundary_start - start <= _MAX_OBSERVED_BODY_BYTES:
+                if (
+                    data.startswith(b"data:", start, boundary_start)
+                    and data.find(b"\n", start, boundary_start) < 0
+                    and data.find(b"\r", start, boundary_start) < 0
+                ):
+                    value_start = start + 5
+                    if data.startswith(b" ", value_start, boundary_start):
+                        value_start += 1
+                    yield "", _json_object(data[value_start:boundary_start])
+                    start = boundary_end
+                    continue
                 lines = data[start:boundary_start].splitlines()
                 if len(lines) == 1:
                     field, _, value = lines[0].partition(b":")
@@ -235,6 +271,7 @@ class _ResponseObservation:
 
     def _observe_choices(self, payload: dict[str, Any]) -> bool:
         useful = False
+        observe_output = self.first_output is None
         choices = payload.get("choices")
         if not isinstance(choices, list):
             return useful
@@ -251,12 +288,13 @@ class _ResponseObservation:
                     self._finished_choices.add(index)
             else:
                 self._unobserved_choice = True
-            delta = choice.get("delta")
-            useful |= (
-                _has_text(choice.get("text"))
-                if self.protocol == "openai_completions"
-                else isinstance(delta, dict) and _has_chat_output(delta)
-            )
+            if observe_output and not useful:
+                delta = choice.get("delta")
+                useful = (
+                    _has_text(choice.get("text"))
+                    if self.protocol == "openai_completions"
+                    else isinstance(delta, dict) and _has_chat_output(delta)
+                )
         return useful
 
     def _observe_payload(self, event: str, payload: dict[str, Any]) -> bool:
@@ -318,7 +356,15 @@ class _ResponseObservation:
             return
         body: bytes = message.get("body", b"")
         if self._frames is not None:
-            for event, payload in self._frames.feed(body):
+            parsed = None
+            if type(body) is ParsedSSEBody:
+                parsed, body.payload = body.payload, None
+            if parsed is not None and len(body) <= _MAX_OBSERVED_BODY_BYTES + 2 and self._frames.at_frame_boundary:
+                # Any named event was derived from the same payload's type field.
+                events = (("", parsed),)
+            else:
+                events = self._frames.feed(body)
+            for event, payload in events:
                 useful = self._observe_payload(event, payload)
                 if (
                     useful
@@ -424,12 +470,14 @@ class InferenceRequestMetricsMiddleware:
             elif message["type"] == "http.response.body":
                 observation.body(message, monotonic() - started)
 
+        scope[TYPED_SSE_OBSERVATION] = True
         try:
             await self._app(scope, receive_observed, send_observed)
         except (asyncio.CancelledError, ClientDisconnect):
             observation.disconnected = True
             raise
         finally:
+            scope.pop(TYPED_SSE_OBSERVATION, None)
             labels = {
                 "protocol": observation.protocol,
                 "streaming": observation.streaming,

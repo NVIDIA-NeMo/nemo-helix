@@ -16,6 +16,7 @@ import pytest
 from fastapi import FastAPI
 from multidict import CIMultiDict, CIMultiDictProxy
 from nhx.core.inference_gateway.api import metrics, request_metrics_middleware
+from nhx.core.inference_gateway.api.proxy import stream_response_result
 from nhx.core.inference_gateway.api.request_metrics_middleware import InferenceRequestMetricsMiddleware
 from nhx.core.inference_gateway.service import InferenceGatewayService
 from opentelemetry.metrics import Counter, Histogram
@@ -256,6 +257,18 @@ def test_real_gateway_uses_unary_response_outcome_when_http_is_200(
     observed_metrics.assert_request(protocol, False, outcome)
 
 
+async def test_provider_passthrough_observes_utf16_unary_error(observed_metrics):
+    body = '{"object": "response", "status": "failed"}'.encode("utf-16")
+    response = Response(body, media_type="application/json")
+    transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        result = await client.post(f"{WORKSPACE_PATH}/provider/private-provider/-/v1/responses")
+
+    assert result.status_code == 200
+    assert result.content == body
+    observed_metrics.assert_request("openai_responses", False, "server_error")
+
+
 @pytest.mark.parametrize(
     ("content_encoding", "outcome", "first_output_s"),
     [("identity", "success", 2.0), ("gzip", "unobserved", None)],
@@ -404,6 +417,75 @@ async def test_provider_passthrough_does_not_count_raw_done_as_completion(observ
     assert result.status_code == 200
     assert result.content == b"data: [DONE]\n\n"
     observed_metrics.assert_request("openai_chat", True, "incomplete")
+
+
+@pytest.mark.parametrize("send_fails", [False, True], ids=["late-provider-error", "caller-disconnect"])
+async def test_typed_gateway_observes_output_only_after_relay_delivers_it(observed_metrics, send_fails):
+    output_frame = {"choices": [{"delta": {"content": "x" * (8 * 1024)}}]}
+    error_frame = {"error": {"message": "provider failed"}}
+
+    async def upstream():
+        yield output_frame
+        yield error_frame
+
+    response = await stream_response_result(upstream(), 200, {}, named_events=False, observe_parsed_events=True)
+
+    async def passthrough(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await call_next(request)
+
+    gateway = InferenceRequestMetricsMiddleware(BaseHTTPMiddleware(response, dispatch=passthrough))
+    scope = {"type": "http", "method": "POST", "path": CHAT_PATH, "asgi": {"spec_version": "2.4"}}
+    delivered = []
+
+    async def receive():
+        await asyncio.Future()
+
+    async def send(message: Message):
+        if message["type"] == "http.response.start":
+            assert message["status"] == 200
+            return
+        if send_fails:
+            raise OSError("client disconnected before receiving output")
+        observed_metrics.clock.return_value = 103.0 if not delivered else 107.0
+        delivered.append(message.get("body", b""))
+
+    async with asyncio.timeout(2):
+        if send_fails:
+            with pytest.raises(OSError, match="client disconnected"):
+                await gateway(scope, receive, send)
+        else:
+            await gateway(scope, receive, send)
+
+    if send_fails:
+        assert not delivered
+        observed_metrics.assert_request("openai_chat", True, "cancelled")
+    else:
+        assert b"".join(delivered) == sse_frame(output_frame) + sse_frame(error_frame) + b"data: [DONE]\n\n"
+        observed_metrics.assert_request("openai_chat", True, "stream_error", first_output_s=3.0)
+
+
+@pytest.mark.parametrize("extra_bytes", [0, 1], ids=["at-limit", "over-limit"])
+def test_real_gateway_preserves_typed_stream_wire_bytes_at_observation_limit(
+    observed_metrics, client, mock_proxy_response, extra_bytes
+):
+    chunk = {"choices": [{"delta": {"content": ""}, "finish_reason": "stop"}]}
+    wire_overhead = len(sse_frame(chunk)) - 2
+    chunk["choices"][0]["delta"]["content"] = "x" * (256 * 1024 - wire_overhead + extra_bytes)
+    wire = sse_frame(chunk)
+
+    async def upstream():
+        observed_metrics.clock.return_value = 102.0
+        yield wire
+
+    set_upstream_sse(mock_proxy_response, upstream())
+    response = client.post(CHAT_PATH, json={"model": MODEL, "stream": True, "messages": CHAT_MESSAGES})
+
+    assert response.status_code == 200
+    assert response.content == wire + b"data: [DONE]\n\n"
+    if extra_bytes:
+        observed_metrics.assert_request("openai_chat", True, "unobserved")
+    else:
+        observed_metrics.assert_request("openai_chat", True, "success", first_output_s=2.0)
 
 
 @pytest.mark.parametrize("asgi_version", ["2.3", "2.4"])
