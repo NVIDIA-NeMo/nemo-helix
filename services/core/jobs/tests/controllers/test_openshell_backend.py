@@ -28,7 +28,6 @@ from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.providers import ComputeResources, ContainerSpec, CPUExecutionProvider, GPUExecutionProvider
 from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable
 from nhx.core.jobs.controllers.backends.openshell import (
-    OpenShellJobBackend,
     OpenShellJobEgressConfig,
     OpenShellJobExecutionProfile,
     OpenShellJobExecutionProfileConfig,
@@ -36,6 +35,7 @@ from nhx.core.jobs.controllers.backends.openshell import (
 from nhx.core.jobs.controllers.backends.openshell import backend as backend_module
 from nhx.core.jobs.controllers.backends.openshell.backend import (
     _DEFAULT_ENTRYPOINT,
+    OpenShellJobBackend,
     _ensure_openshell,
     _sandbox_name,
 )

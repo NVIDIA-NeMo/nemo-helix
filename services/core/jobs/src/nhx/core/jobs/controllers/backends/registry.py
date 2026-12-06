@@ -89,8 +89,8 @@ backend_registry: BackendRegistryT = _LazyBackendClasses(
     {
         BackendKey("cpu", "docker"): f"{_BACKENDS}.docker:CPUDockerJobBackend",
         BackendKey("gpu", "docker"): f"{_BACKENDS}.docker:GPUDockerJobBackend",
-        BackendKey("cpu", "openshell"): f"{_BACKENDS}.openshell:OpenShellJobBackend",
-        BackendKey("gpu", "openshell"): f"{_BACKENDS}.openshell:OpenShellJobBackend",
+        BackendKey("cpu", "openshell"): f"{_BACKENDS}.openshell.backend:OpenShellJobBackend",
+        BackendKey("gpu", "openshell"): f"{_BACKENDS}.openshell.backend:OpenShellJobBackend",
         BackendKey("cpu", "kubernetes_job"): f"{_BACKENDS}.kubernetes.kubernetes_job:CPUKubernetesJobBackend",
         BackendKey("gpu", "kubernetes_job"): f"{_BACKENDS}.kubernetes.kubernetes_job:GPUKubernetesJobBackend",
         BackendKey(
