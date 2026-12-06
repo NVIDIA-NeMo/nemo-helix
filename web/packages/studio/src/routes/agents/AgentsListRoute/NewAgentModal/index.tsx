@@ -37,12 +37,13 @@ import {
 } from '@nvidia/foundations-react-core';
 import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
+import type { DeploymentPlan } from '@studio/api/agents/deploymentTarget';
 import {
   AgentConfigNotFoundError,
   useCreateAgentFromRepository,
 } from '@studio/api/agents/useCreateAgentFromRepository';
 import { useCreateAgentFromUpload } from '@studio/api/agents/useCreateAgentFromUpload';
-import { type DeployOnCreatePlan, useDeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
+import { useDeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
 import { CodingAgentPromptEditor } from '@studio/components/CodingAgentPromptEditor';
 import { DeployOnCreateFields } from '@studio/components/DeployOnCreateFields';
 import { TraceFileImportPanel } from '@studio/components/ImportTracesModal/TraceFileImportPanel';
@@ -166,7 +167,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   // A repository's agent config is only read during registration, so the need surfaces as that attempt's error.
   const [modelRequiredForRepo, setModelRequiredForRepo] = useState<string | null>(null);
   // Set on submit, so an agent created from traces, which has no config to run, is never deployed.
-  const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
+  const deployAfterCreate = useRef<DeploymentPlan | null>(null);
   const deployOnCreate = useDeployOnCreate(workspace, { enabled: open });
 
   // Stays open while the deployment is requested, so submit shows it is still working.
@@ -302,6 +303,10 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const watchedRepoUrl = useWatch({ control, name: 'repoUrl' });
   const watchedSecretKey = useWatch({ control, name: 'secretKey' });
   const watchedDefaultModel = useWatch({ control, name: 'defaultModel' });
+  const [deploymentMode, imageSource, image, registry] = useWatch({
+    control,
+    name: ['deploymentMode', 'imageSource', 'image', 'registry'],
+  });
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
   const parsedRepo = useMemo((): { source?: GitHubAgentSource; problem?: string } => {
@@ -617,7 +622,12 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }, [errorMessage]);
 
   const busy = isPending || isCreatingTraced || deployOnCreate.isDeploying;
-  const awaitingDeployModes = deployOnCreate.isLoading;
+  const awaitingDeployModes = deployOnCreate.blocksSubmit({
+    deploymentMode,
+    imageSource,
+    image,
+    registry,
+  });
   const awaitingModel = needsModel && !watchedDefaultModel;
 
   // A warning, never a block: the model may be created, or its provider recovered, after registering.
@@ -669,12 +679,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     />
   ) : null;
 
-  const deployFields = (
-    <DeployOnCreateFields
-      deployOnCreate={deployOnCreate}
-      modeControllerProps={{ control, name: 'deploymentMode' }}
-    />
-  );
+  const deployFields = <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />;
 
   return (
     <>

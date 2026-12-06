@@ -71,6 +71,7 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.env import (
     validate_harbor_env,
     warn_unscrubbed_secret_keys,
 )
+from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
 from nhx_evals_sdk.agent_eval.runtimes.harbor.scoring import harbor_scoring_metrics
 from nhx_evals_sdk.agent_eval.runtimes.harbor.setup_slots import SetupSlots, default_slot_dir, max_concurrent_setups
 from nhx_evals_sdk.agent_eval.runtimes.harbor.tasks import (
@@ -122,6 +123,10 @@ CACHE_STAMP_VERSION = 3
 _CACHE_IRRELEVANT_OPTIONS = frozenset(
     {"jobs_dir", "job_name", "force_rerun", "quiet", "n_concurrent_trials", "agent_dir", "reward_key"}
 )
+# Fingerprinted under their own stamp keys, which a stamp written before they existed lacks: such a stamp
+# still matches a run that sets neither.
+_CACHE_OWN_KEY_OPTIONS = frozenset({"mcp_servers", "skills"})
+_CACHE_UNSET = "<none>"
 # Where Harbor persists the JobConfig it will compare a resume against.
 _HARBOR_JOB_CONFIG_FILENAME = "config.json"
 # Fields Harbor's own JobConfig equality ignores, so they can never be why it refused
@@ -220,6 +225,22 @@ class HarborRuntimeConfig(BaseModel):
             "TOKENS, PASSWORD, CREDENTIAL or AUTH) are rejected; use ``env_secrets`` for credentials."
         ),
     )
+    mcp_servers: list[HarborMcpServer] = Field(
+        default_factory=list,
+        description=(
+            "MCP servers the agent gets in every trial, on top of the ones its task declares; a server named "
+            "like a task's replaces it. Harbor gives them no environment variables or headers, so they carry no "
+            "secrets. The agent must support MCP servers; some don't, for example ``oracle`` and ``nop``."
+        ),
+    )
+    skills: list[Path] = Field(
+        default_factory=list,
+        description=(
+            "Local directories of agent skills Harbor copies into every trial's container for the agent. Each "
+            "is one skill (it holds a ``SKILL.md``) or a folder of skills (each child folder holds one). The "
+            "agent must support skills; some don't, for example ``oracle`` and ``nop``."
+        ),
+    )
     n_attempts: int = Field(default=1, ge=1, description="Number of attempts Harbor runs per task.")
     n_concurrent_trials: int = Field(default=4, ge=1, description="Maximum concurrent Harbor trials.")
     quiet: bool = Field(default=True, description="Suppress Harbor's trial progress displays.")
@@ -250,6 +271,11 @@ class HarborRuntimeConfig(BaseModel):
     @model_validator(mode="after")
     def _env_vars_are_harbor_safe(self) -> HarborRuntimeConfig:
         validate_harbor_env(self.env_vars, self.env_secrets)
+        return self
+
+    @model_validator(mode="after")
+    def _mcp_server_names_are_unique(self) -> HarborRuntimeConfig:
+        require_unique_mcp_server_names(self.mcp_servers)
         return self
 
     @model_validator(mode="after")
@@ -376,6 +402,10 @@ class HarborAgentTaskRunner:
                 if config is not None
                 else None,
                 "env_vars": redact_credentials(config.env_vars) if config is not None else None,
+                "mcp_servers": [server.model_dump(mode="json", exclude_none=True) for server in config.mcp_servers]
+                if config is not None
+                else None,
+                "skills": [str(path) for path in config.skills] if config is not None else None,
                 "effective_agent": _effective_harbor_agent(config),
                 "n_attempts": config.n_attempts if config is not None else None,
                 # Native mode resolves the concrete job directory inside run_tasks (the name defaults
@@ -878,10 +908,15 @@ def _cache_stamp(
     :func:`build_trials_from_job_dir` reads back and must not cost a Docker re-run.
     ``env_secrets`` participates by ref and ``env_vars`` by value: secret values are not
     fingerprinted, so rotating a credential keeps the cache valid.
+
+    ``mcp_servers`` and ``skills`` have their own keys: the servers as given, the skill
+    directories by content and in order, since Harbor keeps the last of two skills with
+    one name. A directory that is itself a skill is stamped with its name too, since
+    Harbor names the skill after it.
     """
     # Missing execution storage is invalid configuration, not a best-effort filesystem failure.
     jobs_dir = _require_jobs_dir(config)
-    options = config.model_dump(exclude=set(_CACHE_IRRELEVANT_OPTIONS), mode="json")
+    options = config.model_dump(exclude={*_CACHE_IRRELEVANT_OPTIONS, *_CACHE_OWN_KEY_OPTIONS}, mode="json")
     # `_safe_resolve` throughout, matching `_task_dirs_for`: fingerprinting is
     # best-effort, so a symlink loop or a vanished link under any of these must
     # degrade to an unresolved path rather than raise out of `run_tasks` and fail a
@@ -898,12 +933,21 @@ def _cache_stamp(
             "<unresolved>" if task_dir is None else _digest_directory(_safe_resolve(task_dir), exclude=excluded_roots)
         )
 
+    mcp_servers = [server.model_dump(mode="json") for server in config.mcp_servers]
+    skill_digests = [_skill_stamp(_safe_resolve(path.expanduser()), exclude=excluded_roots) for path in config.skills]
+
     return {
         "version": CACHE_STAMP_VERSION,
         "options": hashlib.sha256(json.dumps(options, sort_keys=True, default=str).encode("utf-8")).hexdigest(),
         "agent": agent_digest,
+        "mcp_servers": _json_digest(mcp_servers) if mcp_servers else _CACHE_UNSET,
+        "skills": _json_digest(skill_digests) if skill_digests else _CACHE_UNSET,
         "tasks": task_digests,
     }
+
+
+def _json_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _cache_is_stale(job_dir: Path, stamp: Mapping[str, Any]) -> bool:
@@ -931,6 +975,10 @@ def _cache_is_stale(job_dir: Path, stamp: Mapping[str, Any]) -> bool:
         reason = "a result-affecting option changed"
     elif stored.get("agent") != stamp["agent"]:
         reason = "the agent directory changed"
+    elif stored.get("mcp_servers", _CACHE_UNSET) != stamp["mcp_servers"]:
+        reason = "the agent's MCP servers changed"
+    elif stored.get("skills", _CACHE_UNSET) != stamp["skills"]:
+        reason = "the agent's skills changed"
     else:
         stored_tasks = stored.get("tasks")
         stored_tasks = stored_tasks if isinstance(stored_tasks, Mapping) else {}
@@ -1077,6 +1125,9 @@ def _build_native_job(
                 config.environment.kwargs, field="environment.kwargs", alternative="worker environment"
             )
         validate_harbor_env(config.env_vars, config.env_secrets)
+        # Before the force_rerun rmtree, like every refusal here. Absolute, because Harbor reads a path
+        # that doesn't exist and doesn't start with `/`, `.` or `~` as a GitHub repository to clone.
+        skills = [_existing_skills_dir(path) for path in config.skills]
         # Warn rather than refuse: some agents read a fixed variable name the caller can't rename.
         warn_unscrubbed_secret_keys(config.env_secrets)
         try:
@@ -1261,6 +1312,8 @@ def _build_native_job(
             # Secret templates merged last, so a secret always wins over a same-named literal. Literal
             # env_vars reach only the agent: nothing here is written to os.environ.
             "env": {**config.env_vars, **env_templates},
+            "mcp_servers": [server.model_dump() for server in config.mcp_servers],
+            "skills": skills,
         }
         if config.agent_import_path is None:
             await _create_and_run(AgentConfig(name=config.agent_name or "oracle", **agent_options))
@@ -1279,6 +1332,24 @@ def _build_native_job(
             await _create_and_run(AgentConfig(import_path=config.agent_import_path, **agent_options))
 
     return job_dir, run_job
+
+
+def _skill_stamp(directory: Path, *, exclude: frozenset[Path]) -> list[str]:
+    """A ``skills`` directory as the cache sees it: the name Harbor gives it, and its content.
+
+    Harbor names a skill after its directory. A folder of skills has no name of its own: its skills'
+    names are paths inside it, which the content digest covers.
+    """
+    name = directory.name if (directory / "SKILL.md").is_file() else ""
+    return [name, _digest_directory(directory, exclude=exclude)]
+
+
+def _existing_skills_dir(path: Path) -> str:
+    """The absolute path of a ``skills`` directory, for Harbor's ``AgentConfig.skills``."""
+    resolved = path.expanduser().resolve()
+    if not resolved.is_dir():
+        raise FileNotFoundError(f"skills directory {str(path)!r} does not exist")
+    return str(resolved)
 
 
 async def _partition_by_egress_control(

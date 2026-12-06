@@ -3,15 +3,18 @@
 
 import os
 import re
+import ssl
 import threading
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import BrowserContext, Error, Page, sync_playwright
+
+from tests.auth_idp.authentik_live import _ensure_gateway_tls_certificate
 
 BROWSER_ARTIFACTS_ENV = "NHX_AUTH_IDP_BROWSER_ARTIFACTS_DIR"
 
@@ -67,14 +70,34 @@ def auth_browser(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Aut
                 browser.close()
 
 
-@pytest.fixture
-def cross_origin_url() -> Iterator[str]:
+@contextmanager
+def _serve_other_origin(tls_context: ssl.SSLContext | None = None) -> Iterator[str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _CrossOriginHandler)
+    scheme = "http"
+    if tls_context is not None:
+        server.socket = tls_context.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}"
+        yield f"{scheme}://127.0.0.1:{server.server_port}"
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def cross_origin_url() -> Iterator[str]:
+    with _serve_other_origin() as url:
+        yield url
+
+
+@pytest.fixture
+def same_site_origin_url(tmp_path: Path) -> Iterator[str]:
+    _ensure_gateway_tls_certificate(tmp_path)
+    tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls_context.load_cert_chain(tmp_path / "tls.crt", tmp_path / "tls.key")
+    with _serve_other_origin(tls_context) as url:
+        yield url

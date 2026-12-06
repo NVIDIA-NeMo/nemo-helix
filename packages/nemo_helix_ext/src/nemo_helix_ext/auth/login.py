@@ -175,17 +175,14 @@ def _authenticate_public_client(
 
     claims = decode_jwt_claims(token)
     user_email = _user_email_from_claims(claims)
-    granted_scopes = _granted_scopes(
-        token_response=token_response,
-        claims=claims,
-    )
+    granted_scopes = _granted_scopes(token_response)
     if granted_scopes.raw_was_available:
         validate_requested_scopes_granted(effective_scope, list(granted_scopes.raw), scope_prefix)
 
     tokens = TokenSet.from_access_token(
         token,
         token_response.refresh_token,
-        expires_in=token_response.expires_in,
+        expires_in=token_response.expires_in if client.bearer_token_source == "access_token" else None,
     )
     return OIDCLoginResult(
         access_token=token,
@@ -300,14 +297,13 @@ class _GrantedScopes:
     raw_was_available: bool
 
 
-def _granted_scopes(
-    *,
-    token_response: device_flow.TokenResponse,
-    claims: dict[str, object],
-) -> _GrantedScopes:
+def _granted_scopes(token_response: device_flow.TokenResponse) -> _GrantedScopes:
     raw_granted_scopes: object = token_response.scope
     if raw_granted_scopes is None:
-        raw_granted_scopes = claims.get("scp") or claims.get("scope") or []
+        access_claims = decode_jwt_claims(token_response.access_token)
+        raw_granted_scopes = access_claims.get("scp")
+        if raw_granted_scopes is None:
+            raw_granted_scopes = access_claims.get("scope")
 
     granted_scopes: tuple[str, ...] = ()
     if isinstance(raw_granted_scopes, str):

@@ -356,7 +356,8 @@ def test_model_name_is_read_as_model_name_and_written_in_the_new_shape() -> None
     target = HarborRunnerTarget.model_validate({"source": {"name": "codex", "model_name": "gpt-x"}})
 
     assert target.source == HarborBuiltinAgentSource(name="codex", model=HarborModelName(name="gpt-x"))
-    assert target.model_dump(mode="json")["source"] == {"name": "codex", "model": {"name": "gpt-x"}}
+    source = target.model_dump(mode="json", exclude_defaults=True)["source"]
+    assert source == {"name": "codex", "model": {"name": "gpt-x"}}
 
 
 def test_an_imported_source_with_model_name_is_not_reported_as_deprecated(caplog: pytest.LogCaptureFixture) -> None:

@@ -10,7 +10,8 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from nhx.common.config import Configuration, create_service_config_class
+from nhx.common.config import AuthConfig, Configuration, create_service_config_class
+from nhx.common.config.base import OIDCConfidentialClientConfig, OIDCPublicClientConfig, OIDCTokenSource
 from nhx.studio.env_mappings import ENV_MAPPINGS
 from pydantic import BaseModel, Field
 
@@ -72,6 +73,10 @@ class StudioConfig(create_service_config_class("studio")):  # type: ignore[misc]
     platform_base_url: str = Field(
         default="",
         description="Base URL of the platform. This is used by the Studio UI to make API calls.",
+    )
+    oidc_client_id: str | None = Field(
+        default=None,
+        description="OIDC client ID for Studio. Defaults to the public profile if configured, then the confidential profile.",
     )
     telemetry_enabled: bool = Field(
         default=False,
@@ -141,11 +146,28 @@ class StudioConfig(create_service_config_class("studio")):  # type: ignore[misc]
             return None
 
     @cached_property
+    def oidc_client(self) -> OIDCPublicClientConfig | OIDCConfidentialClientConfig | None:
+        oidc = Configuration.global_settings_to_service_config(self.global_settings, AuthConfig).oidc
+        if self.oidc_client_id is None:
+            return oidc.public_client or oidc.confidential_client
+
+        for client in (oidc.public_client, oidc.confidential_client):
+            if client is not None and client.client_id == self.oidc_client_id:
+                return client
+        raise ValueError("studio.oidc_client_id must match a configured OIDC client ID")
+
+    @property
+    def oidc_bearer_token_source(self) -> OIDCTokenSource:
+        client = self.oidc_client
+        if isinstance(client, OIDCPublicClientConfig) and not client.server_side_sessions:
+            return client.bearer_token_source
+        return "access_token"
+
+    @cached_property
     def env_replacements(self) -> dict[str, str]:
         """Environment variable replacements for the UI bundle (cached).
 
-        Uses ENV_MAPPINGS to dynamically resolve markers to their config values.
-        See env_mappings.py for the mapping definitions.
+        ENV_MAPPINGS defines the source of each marker.
 
         The config_path in ENV_MAPPINGS uses dot notation to access any section:
         - "platform.base_url" -> config['platform']['base_url']
@@ -161,6 +183,8 @@ class StudioConfig(create_service_config_class("studio")):  # type: ignore[misc]
 
             if mapping.env_var:
                 value = os.environ.get(mapping.env_var, "").strip() or None
+            elif mapping.field_path:
+                value = self._resolve_field_path(mapping.field_path)
             elif mapping.config_path == "studio.platform_base_url":
                 # studio.platform_base_url is browser-facing. An explicit empty string
                 # means "same origin" and must not fall back to the in-cluster

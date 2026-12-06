@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from nemo_agent_hardener_plugin.project_resolver import (
+    declared_port,
     derive_binaries,
     derive_port,
     derive_start_command,
@@ -119,9 +120,9 @@ def test_inspect_derives_everything_a_fabric_image_states(tmp_path: Path):
 
 
 def test_unresolved_names_only_what_the_project_cannot_state(tmp_path: Path):
-    """Harness and Relay attachment are facts about how the agent is wired, not about its files."""
+    """The harness is a fact about how the agent is wired, not about its files."""
     derived = inspect_project(_project(tmp_path))
-    assert derived["unresolved"] == ["harness", "relay_integration_confirmed"]
+    assert derived["unresolved"] == ["harness"]
 
 
 def test_a_shell_form_entrypoint_adds_start_command_to_unresolved(tmp_path: Path):
@@ -228,3 +229,8 @@ def test_secrets_come_from_a_committed_dotenv_too(tmp_path: Path):
     derived = inspect_project(_project(tmp_path))
     assert "OPENAI_API_KEY" in derived["secrets"]
     assert "PLAIN" in derived["secrets"]  # a name in the agent's dotenv is a name it needs at run time
+
+
+def test_a_dockerfile_without_a_port_declares_none_but_derives_the_default():
+    assert declared_port("FROM python:3.12\n", {}) is None
+    assert derive_port("FROM python:3.12\n", {}) == 8000

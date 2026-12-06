@@ -4,16 +4,9 @@
 import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSelect';
 import { ControlledSliderWithTextInput } from '@nemo/common/src/components/form/ControlledSliderWithTextInput';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { InfoCircle, Reset } from '@nemo/icons/icons';
-import {
-  Text,
-  Stack,
-  Divider,
-  Flex,
-  Checkbox,
-  Tooltip,
-  Button,
-} from '@nvidia/foundations-react-core';
+import { LabelWithInfo } from '@nemo/common/src/components/LabelWithInfo';
+import { Reset } from '@nemo/icons/icons';
+import { Text, Stack, Divider, Flex, Checkbox, Button } from '@nvidia/foundations-react-core';
 import {
   DEFAULT_NUM_INPUT_RECORDS_TO_SAMPLE,
   PRETRAINED_MODEL_OPTIONS,
@@ -58,15 +51,9 @@ export const AdvancedParameters = () => {
           step={0.01}
           formFieldProps={{
             slotLabel: (
-              <>
+              <LabelWithInfo info="Controls the randomness of responses. Lower values make output more focused and deterministic, while higher values increase creativity and variability.">
                 temperature
-                <Tooltip
-                  slotContent="Controls the randomness of responses. Lower values make output more focused and deterministic, while higher values increase creativity and variability."
-                  side="bottom"
-                >
-                  <InfoCircle className="inline ml-density-sm" />
-                </Tooltip>
-              </>
+              </LabelWithInfo>
             ),
             labelPosition: 'left',
             attributes: {
@@ -95,15 +82,9 @@ export const AdvancedParameters = () => {
           displayName="top_p"
           formFieldProps={{
             slotLabel: (
-              <>
+              <LabelWithInfo info="Controls output diversity by only considering the most likely words until their combined probability reaches this percentage, filtering out improbable options.">
                 top_p
-                <Tooltip
-                  slotContent="Controls output diversity by only considering the most likely words until their combined probability reaches this percentage, filtering out improbable options."
-                  side="bottom"
-                >
-                  <InfoCircle className="inline ml-density-sm" />
-                </Tooltip>
-              </>
+              </LabelWithInfo>
             ),
             labelPosition: 'left',
             attributes: {
@@ -132,15 +113,9 @@ export const AdvancedParameters = () => {
           displayName="repetition_penalty"
           formFieldProps={{
             slotLabel: (
-              <>
+              <LabelWithInfo info="Penalty for the model repeating the same token on generation. A value of 1.0 means no penalty. Values greater than 1.0 reduce the likelihood of repeating the same token.">
                 repetition_penalty
-                <Tooltip
-                  slotContent="Penalty for the model repeating the same token on generation. A value of 1.0 means no penalty. Values greater than 1.0 reduce the likelihood of repeating the same token."
-                  side="bottom"
-                >
-                  <InfoCircle className="inline ml-density-sm" />
-                </Tooltip>
-              </>
+              </LabelWithInfo>
             ),
             labelPosition: 'left',
             attributes: {
@@ -172,15 +147,9 @@ export const AdvancedParameters = () => {
           }))}
           formFieldProps={{
             slotLabel: (
-              <>
+              <LabelWithInfo info="Model that gets fine-tuned to generate synthetic data.">
                 Model
-                <Tooltip
-                  slotContent="Model that gets fine-tuned to generate synthetic data."
-                  side="bottom"
-                >
-                  <InfoCircle className="inline ml-density-sm" />
-                </Tooltip>
-              </>
+              </LabelWithInfo>
             ),
             labelPosition: 'left',
             attributes: {
@@ -196,15 +165,9 @@ export const AdvancedParameters = () => {
               control,
             }}
             label={
-              <>
+              <LabelWithInfo info="Total number of non-unique records seen by the model. It is effectively the product of training data size and the number of epochs. If 'num_input_records_to_sample' is greater than the sample size, the model is trained on each record multiple times; otherwise, the model is trained on a subset of the records. Recommended value 10,000 or more.">
                 num_input_records_to_sample
-                <Tooltip
-                  slotContent="Total number of non-unique records seen by the model. It is effectively the product of training data size and the number of epochs. If 'num_input_records_to_sample' is greater than the sample size, the model is trained on each record multiple times; otherwise, the model is trained on a subset of the records. Recommended value 10,000 or more."
-                  side="bottom"
-                >
-                  <InfoCircle className="inline ml-density-sm" />
-                </Tooltip>
-              </>
+              </LabelWithInfo>
             }
             type="number"
             min={1}
@@ -281,15 +244,9 @@ export const AdvancedParameters = () => {
           displayName="rope_scaling_factor"
           formFieldProps={{
             slotLabel: (
-              <>
+              <LabelWithInfo info="Scaling factor for the model's context window; an integer >=1. 1 means no additional scaling of the model's context window. Lower is better for quality, but higher may be required if your records (or groups of records, in case of event-driven data) are too large to fit in the original context window. Higher values require more GPU RAM, so reduce if hitting OOM errors. Up to 6 typically works and higher values may be possible with large GPUs.">
                 rope_scaling_factor
-                <Tooltip
-                  slotContent="Scaling factor for the model's context window; an integer >=1. 1 means no additional scaling of the model's context window. Lower is better for quality, but higher may be required if your records (or groups of records, in case of event-driven data) are too large to fit in the original context window. Higher values require more GPU RAM, so reduce if hitting OOM errors. Up to 6 typically works and higher values may be possible with large GPUs."
-                  side="bottom"
-                >
-                  <InfoCircle className="inline ml-density-sm" />
-                </Tooltip>
-              </>
+              </LabelWithInfo>
             ),
             labelPosition: 'left',
             attributes: {
