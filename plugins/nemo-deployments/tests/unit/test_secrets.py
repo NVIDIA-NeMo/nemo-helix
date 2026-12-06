@@ -11,10 +11,12 @@ import pytest
 from nemo_deployments_plugin.entities import Container, DeploymentConfig, EnvVar, SecretRef
 from nemo_deployments_plugin.secrets import (
     SecretResolutionError,
+    creator_secrets_client,
     platform_ngc_secret_ref,
     resolve_deployment_config_secrets,
     resolve_deployment_secret_env,
 )
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 
 
@@ -280,3 +282,38 @@ async def test_resolve_deployment_secret_env_omits_unresolved_ngc_key(
         secret_env = await resolve_deployment_secret_env(MagicMock(), config)
 
     assert secret_env == {}
+
+
+@pytest.mark.asyncio
+async def test_creator_secrets_client_acts_for_the_creator_when_auth_is_enabled() -> None:
+    bare = MagicMock()
+    delegated = MagicMock()
+    delegated.__aenter__ = AsyncMock(return_value=delegated)
+    delegated.__aexit__ = AsyncMock(return_value=None)
+    with (
+        patch("nemo_deployments_plugin.secrets.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.secrets.get_async_nemo_client", return_value=delegated) as factory,
+    ):
+        async with creator_secrets_client(bare, AuthContext(principal_id="user:alice")) as client:
+            assert client is delegated
+
+    assert factory.call_args.kwargs["as_service"] == "deployments"
+    assert factory.call_args.kwargs["on_behalf_of"] == AuthContext(principal_id="user:alice").to_principal()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth_enabled", "auth_context"),
+    [(False, AuthContext(principal_id="user:alice")), (True, None)],
+)
+async def test_creator_secrets_client_keeps_the_service_client_without_a_creator_to_act_for(
+    auth_enabled: bool, auth_context: AuthContext | None
+) -> None:
+    bare = MagicMock()
+    with (
+        patch("nemo_deployments_plugin.secrets.platform_auth_enabled", return_value=auth_enabled),
+        patch("nemo_deployments_plugin.secrets.get_async_nemo_client") as factory,
+    ):
+        async with creator_secrets_client(bare, auth_context) as client:
+            assert client is bare
+    factory.assert_not_called()
