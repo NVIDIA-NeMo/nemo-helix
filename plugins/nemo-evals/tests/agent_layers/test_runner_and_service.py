@@ -113,7 +113,15 @@ class _Builder:
         return self.rows.get(name)
 
     async def submit(
-        self, *, name: str, revision: int, source: Any, dockerfile: str | None, platform: str | None, mounts: Any = ()
+        self,
+        *,
+        name: str,
+        revision: int,
+        source: Any,
+        dockerfile: str | None,
+        platform: str | None,
+        mounts: Any = (),
+        role: str | None = None,
     ):
         self.submits.append((name, source, dockerfile))
         self.mounts.append(list(mounts))

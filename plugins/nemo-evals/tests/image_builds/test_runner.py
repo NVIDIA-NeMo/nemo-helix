@@ -9,7 +9,8 @@ import hashlib
 import io
 import tarfile
 from collections.abc import Sequence
-from typing import Literal
+from types import SimpleNamespace
+from typing import Literal, cast
 from unittest.mock import Mock
 
 import httpx
@@ -18,6 +19,7 @@ from nemo_builder_plugin.entities import ContainerImage, ImageRuntimeConfig, Pro
 from nemo_builder_plugin.schema import BuildMount, FileSetSource, ImageSource, SubmitBuildResponse
 from nemo_evals.api.task_definitions.harbor import HarborArchiveSource, HarborTaskDefinition
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity
+from nemo_evals.image_builds import runner
 from nemo_evals.image_builds.builder import builder_name, copy_builder_name
 from nemo_evals.image_builds.models import (
     BuildImage,
@@ -42,13 +44,18 @@ RUNTIME_CONFIG = ImageRuntimeConfig(entrypoint=["/bin/bash", "-l", "-c"], workin
 
 
 def _container_image(
-    name: str, status: Literal["pending", "ready", "failed"] = "pending", *, detail: str | None = None
+    name: str,
+    status: Literal["pending", "ready", "failed"] = "pending",
+    *,
+    detail: str | None = None,
+    helper: bool = False,
 ) -> ContainerImage:
     return ContainerImage(
         name=name,
         workspace="default",
         status=status,
         status_detail=detail,
+        labels={"role": "helper"} if helper else {},
         registry="registry.test",
         repository=f"default/{name}",
         digest="sha256:" + "c" * 64 if status == "ready" else None,
@@ -97,13 +104,18 @@ class _Builder:
         self.submits: list[FileSetSource | ImageSource] = []
         #: The platform each submit named, by Builder name.
         self.platforms: dict[str, str | None] = {}
+        #: The role each submit named, by Builder name; and the images built as a helper, as Builder records them.
+        self.roles: dict[str, str | None] = {}
+        self.helpers: set[str] = set()
 
     async def get_image(self, name: str) -> ContainerImage | None:
         context = self.images.get(name)
         if context is None:
             return None
         outcome = self.outcomes[context]
-        return _container_image(name, outcome, detail="kaniko exited 1" if outcome == "failed" else None)
+        return _container_image(
+            name, outcome, detail="kaniko exited 1" if outcome == "failed" else None, helper=name in self.helpers
+        )
 
     async def submit(
         self,
@@ -114,14 +126,18 @@ class _Builder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        role: str | None = None,
     ) -> SubmitBuildResponse:
         self.platforms[name] = platform
+        self.roles[name] = role
         if self.refuse:
             raise PermissionDeniedError(httpx.Response(403, json={"detail": "not allowed to build"}))
         what = source.image if isinstance(source, ImageSource) else source.context_path
         assert what is not None
         self.submits.append(source)
         self.images[f"{name}-{revision}"] = what
+        if role == "helper":
+            self.helpers.add(f"{name}-{revision}")
         return _submitted(name, revision)
 
     async def job_status(self, job: str) -> str | None:
@@ -558,6 +574,61 @@ async def test_a_request_for_another_platform_than_the_task_pins_fails(
     assert build.status == "failed"
     assert build.error is not None and build.error.startswith("platform_conflict: main is pinned to linux/amd64")
     assert builder.submits == []
+
+
+async def _submit_db_build(builder: _Builder, image_type: str, *, rebuild: bool = False) -> ContainerImage:
+    """Submit an image of ``image_type`` built from one context, the same whichever image it is."""
+    image = BuildImage(
+        type=image_type, source="dockerfile", context_path="db", dockerfile="Dockerfile", context_digest="d"
+    )
+    definition = cast(
+        HarborTaskDefinition, SimpleNamespace(source=SimpleNamespace(fileset_ref="default/tasks#task.tar.gz"))
+    )
+    return await runner._submit_build(builder, image, definition, rebuild=rebuild)
+
+
+@pytest.mark.parametrize("rebuild", [False, True], ids=["build", "rebuild"])
+@pytest.mark.parametrize(("image_type", "role"), [("main", None), ("verifier", None), ("service/db", "helper")])
+async def test_only_a_compose_service_is_built_as_a_helper(
+    image_type: str, role: Literal["helper"] | None, rebuild: bool
+) -> None:
+    builder = _Builder({"db": "ready"})
+
+    await _submit_db_build(builder, image_type, rebuild=rebuild)
+
+    # The role is no part of the name: Builder records it on the build.
+    assert builder.roles == {builder_name(context_digest="d", dockerfile="Dockerfile"): role}
+
+
+@pytest.mark.parametrize(
+    ("image_types", "builds"),
+    [(("main", "service/db"), 1), (("service/db", "service/cache"), 1), (("service/db", "main"), 2)],
+    ids=["a-service-uses-the-main-build", "services-share-a-build", "main-never-uses-a-services-build"],
+)
+async def test_images_built_from_one_context_share_a_build_that_suits_their_role(
+    image_types: tuple[str, str], builds: int
+) -> None:
+    """A remote build service checks only a main image, so a build made as a helper may not run as one."""
+    builder = _Builder({"db": "ready"})
+
+    used = [(await _submit_db_build(builder, image_type)).name for image_type in image_types]
+
+    assert len(builder.submits) == builds
+    assert len(set(used)) == builds
+
+
+async def test_a_rebuild_takes_each_role_to_its_own_build_of_one_context() -> None:
+    """Builder holds a revision for one request, and a role is part of the request: each role rejoins its own."""
+    builder = _Builder({"db": "ready"})
+    name = builder_name(context_digest="d", dockerfile="Dockerfile")
+
+    used = [
+        (await _submit_db_build(builder, image_type, rebuild=True)).name
+        for image_type in ("main", "service/db", "main", "service/db")
+    ]
+
+    assert used == [f"{name}-1", f"{name}-2", f"{name}-1", f"{name}-2"]
+    assert builder.helpers == {f"{name}-2"}
 
 
 async def test_a_prebuilt_image_published_for_one_platform_is_copied_for_it(entity_store, store_task, archive) -> None:
