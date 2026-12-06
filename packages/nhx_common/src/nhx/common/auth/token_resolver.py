@@ -12,7 +12,7 @@ from nhx.common.config import AuthConfig
 from .broker_tokens import is_broker_access_token_candidate, validate_broker_access_token
 from .jwt import JWTValidator
 from .models import Principal
-from .token_claims import SUBJECT_ALIASES_CLAIM, TokenClaims
+from .token_claims import RAW_SECRET_ACCESS_CLAIM, SUBJECT_ALIASES_CLAIM, TokenClaims
 
 
 class ResolvedTokenKind(StrEnum):
@@ -69,7 +69,9 @@ def _workload_access_principal_from_claims(claims: TokenClaims) -> Principal:
         return _signed_direct_principal_from_claims(claims)
     subject_account_id = claims.raw_claims.get("nhx_subject_account_id")
     return Principal(
-        verified_workload_delegation=True,
+        # Withheld whenever the claim is present, whatever its value: a delegation
+        # marked without raw Secret access never reads Secret values with this token.
+        verified_workload_delegation=RAW_SECRET_ACCESS_CLAIM not in claims.raw_claims,
         id=claims.actor.subject,
         groups=claims.actor.groups,
         authz_aliases=[claims.actor.subject],

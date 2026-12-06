@@ -112,6 +112,9 @@ class WorkloadDelegationEntity(NemoEntity, entity_type=WORKLOAD_DELEGATION_ENTIT
     bound_reference_value: str | None = None
     docker_container_id: str | None = Field(default=None, min_length=1)
     opaque_subject_token_hash: str | None = None
+    # False when the workload receives credentials as placeholders (OpenShell): tokens
+    # exchanged for this grant can never read raw Secret values through Helix.
+    raw_secret_access: bool = True
     expires_at: datetime
     # Existing stored markers remain authoritative; new revocations delete the record.
     revoked_at: datetime | None = None

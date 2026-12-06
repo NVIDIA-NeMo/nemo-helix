@@ -18,6 +18,7 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nhx.common.auth import Principal
 from nhx.common.auth.signing_keys import RSASigningKeyCache
+from nhx.common.auth.token_claims import RAW_SECRET_ACCESS_CLAIM
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
     WorkloadDelegationEntity,
@@ -946,6 +947,7 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
         "sub": delegation.name,
         "groups": f"nhx:docker:jobs:{delegation.workload_workspace}",
     }
+    assert RAW_SECRET_ACCESS_CLAIM not in claims
 
 
 def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_row(
@@ -968,6 +970,36 @@ def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_r
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {"sub": delegation.name}
+    assert RAW_SECRET_ACCESS_CLAIM not in claims
+
+
+@pytest.mark.parametrize("kind", ["job", "deployment"])
+def test_delegation_without_raw_secret_access_marks_the_exchanged_token(
+    kind: str,
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+) -> None:
+    if kind == "job":
+        subject_token, token_hash = create_opaque_docker_proof_token(_docker_delegation_name())
+        delegation = _delegation_entity(opaque_subject_token_hash=token_hash, raw_secret_access=False)
+    else:
+        subject_token, token_hash = create_opaque_docker_proof_token(_deployment_docker_delegation_name())
+        delegation = _deployment_delegation_entity(opaque_subject_token_hash=token_hash, raw_secret_access=False)
+    entity_client.entities[delegation.name] = delegation
+
+    response = client.post(
+        "/token",
+        data=_exchange_form(subject_token, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE),
+    )
+
+    assert response.status_code == 200
+    claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
+    assert claims[RAW_SECRET_ACCESS_CLAIM] is False
+    # The token still acts for the creator; only the raw Secret read fact is withheld.
+    assert claims["sub"] == "creator@example.com"
+    assert claims["act"]["sub"] == delegation.name
 
 
 def test_retry_jwt_references_new_grant_and_old_proof_is_rejected(

@@ -1254,6 +1254,8 @@ def test_docker_job_injects_workload_identity_volume_when_token_exchange_enabled
     assert delegation.step_id == test_job_step_with_auth_context.id
     assert delegation.auth_context.principal_id == "creator@example.com"
     assert delegation.opaque_subject_token_hash is not None
+    # Docker jobs read their Secrets through the launcher with the exchanged token.
+    assert delegation.raw_secret_access is True
     write_workload_token.assert_called_once()
     written_subject_token = write_workload_token.call_args.args[1]
     parsed_subject_token = parse_opaque_docker_proof_token(written_subject_token)
