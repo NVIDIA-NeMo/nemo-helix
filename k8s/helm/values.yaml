@@ -899,6 +899,10 @@ ingress:
           pathType: Prefix
           service: '{{ include "nemo-helix.ingressBackendService" . }}'
           port: '{{ include "nemo-helix.ingressBackendPort" . }}'
+        - path: /plugin-ui
+          pathType: Prefix
+          service: '{{ include "nemo-helix.ingressBackendService" . }}'
+          port: '{{ include "nemo-helix.ingressBackendPort" . }}'
         - path: /cluster-info
           pathType: Exact
           service: '{{ include "nemo-helix.ingressBackendService" . }}'
@@ -939,6 +943,8 @@ httpRoute:
         - path: /apis
           type: PathPrefix
         - path: /studio
+          type: PathPrefix
+        - path: /plugin-ui
           type: PathPrefix
         - path: /cluster-info
           type: Exact

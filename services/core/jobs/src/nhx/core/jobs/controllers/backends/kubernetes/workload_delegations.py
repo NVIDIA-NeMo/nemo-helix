@@ -239,6 +239,7 @@ class KubernetesPodBoundWorkloadDelegationManager:
         )
         if delegation.name != delegation_name:
             raise JobStorageError("Kubernetes workload identity delegation name changed during build")
+        delegation.job_uid = step.job_id
         return delegation
 
     def _revoke_names(self, *, target_key: str, delegation_names: set[str]) -> None:

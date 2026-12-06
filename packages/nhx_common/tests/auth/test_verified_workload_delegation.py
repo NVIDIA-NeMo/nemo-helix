@@ -23,10 +23,14 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
         email="creator@example.test",
         groups=["readers"],
         scopes=[],
-        raw_claims={SUBJECT_ALIASES_CLAIM: ["creator-alias", 7, "creator"]},
+        raw_claims={
+            SUBJECT_ALIASES_CLAIM: ["creator-alias", 7, "creator"],
+            "nhx_workload_job": "task-image-build-ad2465ec926c415d-5",
+            "nhx_workload_workspace": "ws",
+        },
         actor=ActorClaims(subject="docker-runtime", groups=[]),
     )
-    workload = ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+    workload = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
     principal = workload.principal
     assert principal.verified_workload_delegation
     assert (principal.id, principal.authz_aliases) == ("docker-runtime", ["docker-runtime"])
@@ -44,9 +48,9 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
     if credential == "workload_access_token":
         resolved = workload
     elif credential == "oidc_access_token":
-        resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
     elif credential == "access_key":
-        resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
 
     requests: list[httpx.Request] = []
 
@@ -63,12 +67,14 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
             config=AuthConfig(enabled=True, policy_decision_point_base_url="http://localhost"),
         )
         await auth.authorize_request("GET", "/apis/secrets/v2/workspaces/ws/secrets/key/access")
-    assert json.loads(requests[0].content)["input"].get("verified_workload_delegation", False) is (
-        credential == "workload_access_token" and substitute == "none"
-    )
+    auth_input = json.loads(requests[0].content)["input"]
+    verified = credential == "workload_access_token" and substitute == "none"
+    assert auth_input.get("verified_workload_delegation", False) is verified
+    for name in ("nhx_workload_job", "nhx_workload_workspace"):
+        assert auth_input.get(name) == (claims.raw_claims[name] if verified else None)
 
 
-@pytest.mark.parametrize("token_kind", ["oidc_access_token", "access_key"])
+@pytest.mark.parametrize("token_kind", [ResolvedTokenKind.OIDC_ACCESS_TOKEN, ResolvedTokenKind.ACCESS_KEY])
 def test_a_direct_credential_ignores_subject_alias_claims(token_kind: ResolvedTokenKind) -> None:
     """Only a verified workload token's delegation carries the creator's alias claim; a direct credential can't add one."""
     claims = TokenClaims(

@@ -12,6 +12,7 @@ import { ROUTES } from '@studio/constants/routes';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { EvaluationDetailRoute } from '@studio/routes/EvaluationDetailRoute';
+import { getEvaluationDetailRoute } from '@studio/routes/utils';
 import { renderRoute, screen } from '@studio/tests/util/render';
 import { http, HttpResponse } from 'msw';
 
@@ -42,6 +43,50 @@ const group = {
 } satisfies Partial<ExperimentResponse>;
 
 describe('EvaluationDetailRoute with Optimizer enabled', () => {
+  it.each([true, false])(
+    'verifies the recorded evaluation before showing results: %s',
+    async (original) => {
+      const listSessions = vi.fn(() =>
+        HttpResponse.json({
+          data: [],
+          pagination: {
+            page: 1,
+            page_size: 25,
+            current_page_size: 0,
+            total_pages: 0,
+            total_results: 0,
+          },
+        })
+      );
+      server.use(
+        http.get(mockApiUrl(getGetEvaluationQueryKey, ':workspace', ':name'), () =>
+          HttpResponse.json({
+            ...evaluation,
+            id: original ? evaluation.id : 'replacement-id',
+            experiment_ids: [group.id],
+          })
+        ),
+        http.get(mockApiUrl(getGetExperimentQueryKey, ':workspace', ':name'), () =>
+          HttpResponse.json({ ...group, insight_id: null })
+        ),
+        http.get(mockApiUrl(getListEvaluationSessionsQueryKey, ':workspace', ':name'), listSessions)
+      );
+
+      renderRoute(<EvaluationDetailRoute />, {
+        history: getEvaluationDetailRoute(WORKSPACE, GROUP_NAME, EVALUATION_NAME, evaluation.id),
+        routes: [{ path: ROUTES.workspace.evaluationDetail, element: <EvaluationDetailRoute /> }],
+      });
+
+      if (original) {
+        expect(await screen.findByText('Test cases')).toBeInTheDocument();
+      } else {
+        expect(await screen.findByText('Recorded evaluation unavailable')).toBeInTheDocument();
+        expect(screen.queryByText('Test cases')).not.toBeInTheDocument();
+        expect(listSessions).not.toHaveBeenCalled();
+      }
+    }
+  );
+
   it('renders the originating insight description instead of relabeling the evaluation description', async () => {
     server.use(
       http.get(mockApiUrl(getGetEvaluationQueryKey, ':workspace', ':name'), () =>

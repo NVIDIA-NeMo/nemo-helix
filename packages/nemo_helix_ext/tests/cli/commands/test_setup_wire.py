@@ -484,16 +484,20 @@ def _tool_ok() -> httpx.Response:
     return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [{"id": "call-1"}]}}]})
 
 
+def _result_ok() -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{"message": {"content": "The code is HELIX-4417."}}]})
+
+
 class TestModelProbeWire:
-    def test_probe_posts_a_chat_completion_and_a_tool_call_per_candidate(self) -> None:
-        recorder = Recorder([_chat_ok(), _tool_ok(), _chat_ok(), _tool_ok()])
+    def test_probe_posts_a_chat_completion_and_a_tool_round_trip_per_candidate(self) -> None:
+        recorder = Recorder([_chat_ok(), _tool_ok(), _result_ok(), _chat_ok(), _tool_ok(), _result_ok()])
         clients = make_clients(recorder)
         entity_ids = ["default/nvidia-model-70b-instruct", "default/nvidia-model-8b-instruct"]
 
         pair = _select_usable_model_pair(clients, "default", entity_ids)
 
         assert pair == ModelPair(default="default/nvidia-model-70b-instruct", fast="default/nvidia-model-8b-instruct")
-        assert recorder.calls() == [("POST", PROBE_PATH)] * 4
+        assert recorder.calls() == [("POST", PROBE_PATH)] * 6
         assert body_of(recorder.requests[0]) == {
             "model": "default/nvidia-model-70b-instruct",
             "messages": [{"role": "user", "content": "Respond with 'OK'"}],
@@ -501,7 +505,11 @@ class TestModelProbeWire:
         }
         assert body_of(recorder.requests[1])["tools"][0]["function"]["name"] == "lookup_secret_code"
         assert body_of(recorder.requests[1])["model"] == "default/nvidia-model-70b-instruct"
-        assert body_of(recorder.requests[2])["model"] == "default/nvidia-model-8b-instruct"
+        assert body_of(recorder.requests[2])["messages"][-2:] == [
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "call-1"}]},
+            {"role": "tool", "tool_call_id": "call-1", "content": [{"type": "text", "text": "HELIX-4417"}]},
+        ]
+        assert body_of(recorder.requests[3])["model"] == "default/nvidia-model-8b-instruct"
 
     def test_probe_retries_a_route_404_then_accepts(self) -> None:
         recorder = Recorder(
@@ -509,6 +517,7 @@ class TestModelProbeWire:
                 httpx.Response(404, json={"detail": "no route"}),
                 _chat_ok(),
                 _tool_ok(),
+                _result_ok(),
             ]
         )
         clients = make_clients(recorder)
@@ -516,7 +525,7 @@ class TestModelProbeWire:
         pair = _select_usable_model_pair(clients, "default", ["default/nvidia-model-8b-instruct"])
 
         assert pair == ModelPair(default="default/nvidia-model-8b-instruct", fast="default/nvidia-model-8b-instruct")
-        assert recorder.calls() == [("POST", PROBE_PATH)] * 3
+        assert recorder.calls() == [("POST", PROBE_PATH)] * 4
 
     def test_probe_does_not_retry_server_errors(self, capsys) -> None:
         """The probe client runs with a zero-retry policy, so a 503 costs exactly one request."""
@@ -533,6 +542,7 @@ class TestModelProbeWire:
                 httpx.ReadTimeout("slow"),
                 _chat_ok(),
                 _tool_ok(),
+                _result_ok(),
             ]
         )
         clients = make_clients(recorder)

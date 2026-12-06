@@ -14,7 +14,7 @@ export interface GitHubAgentSource {
   repo: string;
   /** Branch, tag, or commit. Undefined lets the files service resolve the default branch. */
   ref?: string;
-  /** Directory holding agent.yaml. Empty for the repository root. */
+  /** Directory holding the agent config. Empty for the repository root. */
   path: string;
 }
 

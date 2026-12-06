@@ -13,7 +13,12 @@ import pytest
 from kubernetes import config
 from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.k8s.client import KubernetesClients, build_api_client
-from nemo_deployments_plugin.backends.registry import BACKEND_CLASSES, ExecutorRegistry, ExecutorSpec
+from nemo_deployments_plugin.backends.registry import (
+    BACKEND_LOADERS,
+    ExecutorRegistry,
+    ExecutorSpec,
+    load_backend_class,
+)
 from nemo_helix_plugin.client.client import AsyncNemoClient
 
 
@@ -27,8 +32,8 @@ def _reset_kubernetes_modules_cache() -> Iterator[None]:
 
 
 def test_k8s_backend_registered() -> None:
-    assert "k8s" in BACKEND_CLASSES
-    assert BACKEND_CLASSES["k8s"] is K8sDeploymentBackend
+    assert "k8s" in BACKEND_LOADERS
+    assert load_backend_class("k8s") is K8sDeploymentBackend
 
 
 def test_executor_registry_accepts_k8s_backend() -> None:

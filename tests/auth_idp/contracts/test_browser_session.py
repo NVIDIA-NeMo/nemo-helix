@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlencode, urljoin, urlparse
+from uuid import uuid4
 
 import pytest
 from nhx.common.auth.discovery import AuthDiscoveryResponse, ConfidentialOidcAdvertisedClient
 from nhx.testing import grant_workspace_role
-from playwright.sync_api import expect
+from playwright.sync_api import Page, expect
 
 from tests.auth_idp.browser_fixtures import AuthBrowser
 from tests.auth_idp.common import require_capability, runtime_tls_config
@@ -41,6 +42,52 @@ def _configure_confidential_studio_client(auth_browser: AuthBrowser, gateway_bas
         "**/apis/auth/discovery",
         lambda route: route.fulfill(json=browser_discovery.model_dump(mode="json")),
     )
+
+
+def test_confidential_callback_sets_a_browser_session_cookie(
+    auth_idp_case, auth_idp_runtime, auth_browser: AuthBrowser
+):
+    require_capability(auth_idp_case, "confidential_oidc")
+
+    gateway = auth_idp_runtime.gateway_base_url.rstrip("/")
+    login_path = "/apis/auth/v2/login"
+    session_path = "/apis/auth/v2/session"
+    session_url = gateway + session_path
+    page = auth_browser.page
+    assert auth_browser.context.request.get(session_url).status == 401
+
+    login_query = urlencode({"client": "confidential", "return_to": session_path})
+    with page.expect_response(lambda response: urlparse(response.url).path == login_path) as login_response:
+        page.goto(f"{gateway}{login_path}?{login_query}")
+    response = login_response.value
+    assert response.status in {302, 303, 307, 308}
+    login_cookies = [
+        cookie["name"]
+        for cookie in auth_browser.context.cookies(gateway)
+        if cookie["name"].startswith("__Host-nhx_oidc_login")
+    ]
+    assert len(login_cookies) == 1
+
+    callback_url = auth_idp_runtime.complete_confidential_authorization(
+        authorization_url=urljoin(response.url, response.headers["location"]),
+        username=auth_idp_case.provider.interactive_user_username,
+        password=auth_idp_case.provider.interactive_user_password,
+        tls_config=runtime_tls_config(auth_idp_runtime),
+    )
+    session = page.goto(callback_url)
+    assert session is not None
+    assert session.status == 200
+    destination = session.url.partition("?")[0]
+    assert destination == session_url
+    assert session.json()["email"] == auth_idp_case.provider.interactive_user_expected_email
+
+    cookies = {cookie["name"]: cookie for cookie in auth_browser.context.cookies(gateway)}
+    assert login_cookies[0] not in cookies
+    session_cookie = cookies["nhx_session"]
+    assert session_cookie["httpOnly"] is True
+    assert session_cookie["secure"] is True
+    assert session_cookie["sameSite"] == "Lax"
+    assert session_cookie["path"] == "/"
 
 
 def test_studio_confidential_browser_session_enforces_browser_security_contract(
@@ -107,25 +154,25 @@ def test_studio_confidential_browser_session_enforces_browser_security_contract(
 
     attacker = auth_browser.context.new_page()
     attacker.goto(cross_origin_url)
-    with attacker.expect_request(
-        lambda request: request.method == "POST" and urlparse(request.url).path == "/apis/auth/v2/logout"
-    ) as cross_origin_logout_info:
-        cross_origin_status = attacker.evaluate(
-            """
-            async (logoutUrl) => {
-              const response = await fetch(logoutUrl, {
-                method: 'POST',
-                credentials: 'include',
-                headers: {'X-Source': 'NeMo Studio'},
-              });
-              return response.status;
+    cross_origin_status = attacker.evaluate(
+        """
+        async (logoutUrl) => {
+            try {
+                const response = await fetch(logoutUrl, {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {'X-Source': 'NeMo Studio'},
+                });
+                return response.status;
+            } catch (error) {
+                if (error instanceof TypeError) return null;
+                throw error;
             }
-            """,
-            f"{gateway_base_url}/apis/auth/v2/logout",
-        )
-    cross_origin_logout = cross_origin_logout_info.value
-    assert cross_origin_status == 204
-    assert "nhx_session=" not in (cross_origin_logout.header_value("cookie") or "")
+        }
+        """,
+        f"{gateway_base_url}/apis/auth/v2/logout",
+    )
+    assert cross_origin_status is None
     attacker.close()
 
     session_after_attack = auth_browser.context.request.get(session_url)
@@ -144,3 +191,80 @@ def test_studio_confidential_browser_session_enforces_browser_security_contract(
 
     revoked = auth_browser.context.request.get(session_url)
     assert revoked.status == 401, revoked.text()
+
+
+def _create_workspace_from_page(page: Page, url: str, name: str) -> int | None:
+    return page.evaluate(
+        """async ({url, name}) => {
+          try {
+            const response = await fetch(url, {
+              method: 'POST',
+              credentials: 'include',
+              headers: {'Content-Type': 'application/json', 'X-Source': 'NeMo Studio'},
+              body: JSON.stringify({name}),
+            });
+            return response.status;
+          } catch (error) {
+            if (error instanceof TypeError) return null;
+            throw error;
+          }
+        }""",
+        {"url": url, "name": name},
+    )
+
+
+def test_studio_session_rejects_writes_from_untrusted_same_site_origin(
+    auth_idp_case, auth_idp_runtime, auth_browser: AuthBrowser, same_site_origin_url: str
+) -> None:
+    require_capability(auth_idp_case, "confidential_oidc")
+    gateway = auth_idp_runtime.gateway_base_url.rstrip("/")
+    page = auth_browser.page
+    login_path = "/apis/auth/v2/login"
+    session_path = "/apis/auth/v2/session"
+    with page.expect_response(lambda response: urlparse(response.url).path == login_path) as login:
+        query = urlencode({"client": "confidential", "return_to": session_path})
+        page.goto(f"{gateway}{login_path}?{query}")
+    response = login.value
+    callback_url = auth_idp_runtime.complete_confidential_authorization(
+        authorization_url=urljoin(response.url, response.headers["location"]),
+        username=auth_idp_case.provider.interactive_user_username,
+        password=auth_idp_case.provider.interactive_user_password,
+        tls_config=runtime_tls_config(auth_idp_runtime),
+    )
+    page.goto(callback_url, wait_until="domcontentloaded")
+    assert auth_browser.context.request.get(f"{gateway}/apis/auth/v2/session").status == 200
+
+    assert urlparse(gateway).hostname == urlparse(same_site_origin_url).hostname
+    sibling_origin = same_site_origin_url
+    sibling = auth_browser.context.new_page()
+    sibling.goto(sibling_origin)
+    assert sibling.evaluate("window.location.origin") == sibling_origin
+
+    workspace_url = f"{gateway}/apis/entities/v2/workspaces"
+    create_url = f"{workspace_url}?wait_role_propagation=true"
+    trusted_name = f"r2-trusted-{uuid4().hex[:8]}"
+    untrusted_name = f"r2-untrusted-{uuid4().hex[:8]}"
+    trusted_headers = {"Origin": gateway, "X-Source": "NeMo Studio"}
+    try:
+        assert _create_workspace_from_page(page, create_url, trusted_name) == 201
+        status = _create_workspace_from_page(sibling, create_url, untrusted_name)
+        workspaces = auth_browser.context.request.get(workspace_url)
+        assert workspaces.status == 200, workspaces.text()
+        names = {workspace["name"] for workspace in workspaces.json()["data"]}
+        assert trusted_name in names
+        assert untrusted_name not in names, (
+            f"Untrusted same-site browser write returned {status} and created a workspace"
+        )
+
+        reached_gateway = auth_browser.context.request.post(
+            create_url, data={"name": untrusted_name}, headers={**trusted_headers, "Origin": sibling_origin}
+        )
+        assert reached_gateway.status == 403, reached_gateway.text()
+        logout = auth_browser.context.request.post(
+            f"{gateway}/apis/auth/v2/logout", headers={**trusted_headers, "Origin": sibling_origin}
+        )
+        assert logout.status == 403, logout.text()
+        assert auth_browser.context.request.get(f"{gateway}/apis/auth/v2/session").status == 200
+    finally:
+        for name in (trusted_name, untrusted_name):
+            auth_browser.context.request.delete(f"{workspace_url}/{name}", headers=trusted_headers)

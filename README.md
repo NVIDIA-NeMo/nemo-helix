@@ -18,7 +18,7 @@ NeMo Helix uses modular plugins for the infrastructure agents need to run at sca
 
 ## Get started
 
-**Prerequisites:** Python 3.12-3.14, uv, and an API key for an inference provider (OpenRouter, OpenAI, Anthropic, Google Gemini, NVIDIA Build, or a local Ollama instance). Source development needs Git, GNU Make, a C compiler, and either Flox (recommended) or a system toolchain matching `make toolchain-versions`. Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because deployments default to the Docker executor; remote-deployment, CLI-only, and configs that omit or reconfigure deployments do not require it. See [Local Docker and Executors](docs/get-started/local-docker-and-executors.mdx) for the subprocess vs Docker matrix.
+**Prerequisites:** Python 3.12-3.14, uv, and an API key for an inference provider (OpenRouter, OpenAI, Anthropic, Google Gemini, NVIDIA Build, or a local Ollama instance). Source development needs Git, GNU Make, a C compiler, and either Mise (recommended) or a system toolchain matching `make toolchain-versions`. Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because deployments default to the Docker executor; remote-deployment, CLI-only, and configs that omit or reconfigure deployments do not require it. See [Local Docker and Executors](docs/get-started/local-docker-and-executors.mdx) for the subprocess vs Docker matrix.
 
 Quick install from PyPI:
 
@@ -41,14 +41,24 @@ Source checkout for development:
 git clone https://github.com/NVIDIA-NeMo/nemo-helix.git
 cd nemo-helix
 
-# Install Flox first: https://flox.dev/docs/install-flox/install
+# Install Mise first: https://mise.jdx.dev/installing-mise.html
+mise trust
 make bootstrap
-flox -q activate
+```
 
+Inside the development shell, run:
+
+```bash
 nemo setup
 ```
 
-`make bootstrap` uses the Flox-pinned uv, Node.js, and pnpm toolchain; it does not require a prior `flox -q activate`. Activate Flox after bootstrap to continue development in the managed environment. Without Flox, install the versions printed by `make toolchain-versions` and a C compiler, then run `make TOOLCHAIN=system bootstrap` followed by `source .venv/bin/activate`. See [SETUP.md](SETUP.md#toolchain-uv-nodejs-pnpm).
+`make bootstrap` installs the locked tools and checkout dependencies, builds Studio,
+and opens a development shell when run interactively. Use `make dev-shell` to
+reopen it or `make BOOTSTRAP_SHELL=0 bootstrap` for setup only.
+
+See the [developer toolchain guide](CONTRIBUTING.md#developer-toolchain) for
+shell activation, dependency updates, worktrees, troubleshooting, and the
+`TOOLCHAIN=system` alternative.
 
 `nemo setup` starts local services, registers your LLM provider, discovers available models, selects default and fast agent models, installs agent skills, and deploys a sample agent (see more below).
 
@@ -94,7 +104,7 @@ nemo services run
 <details>
 <summary>Studio (web UI) bootstrap troubleshooting</summary>
 
-If `make bootstrap` reports that Studio asset bootstrap did not complete, the API still runs but the web UI is unavailable until the bundle is built. Ensure Flox is installed, or provide the versions printed by `make toolchain-versions` with `TOOLCHAIN=system`, then run `make bootstrap-studio` from the repository root.
+If `make bootstrap` reports that Studio asset bootstrap did not complete, the API still runs but the web UI is unavailable until the bundle is built. Ensure Mise is installed, or provide the versions printed by `make toolchain-versions` with `TOOLCHAIN=system`, then run `make bootstrap-studio` from the repository root.
 
 </details>
 

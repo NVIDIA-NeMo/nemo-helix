@@ -321,6 +321,37 @@ async def test_failed_and_non_finite_scores_publish_as_failed_rows() -> None:
     assert report.published_trials[0].evaluator_result_count == 3
 
 
+async def test_publishes_failed_outputs_from_retained_metric_declarations() -> None:
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
+    from nhx_evals_sdk.metrics.runner_rewards import GymRewardMetric
+
+    result = _result(
+        trials=[_trial("t-1")],
+        scores=[
+            _score("t-1", "judge", [], status=AgentEvalScoreStatus.FAILED),
+            _score("t-1", "gym_reward", [], status=AgentEvalScoreStatus.FAILED),
+        ],
+    )
+    result.tasks = [AgentEvalTask(id="task-1", intent="test", inputs={}, metrics=[GymRewardMetric()])]
+    intake = InMemoryIntakeService()
+    await publish_to_intake(
+        result,
+        client=intake.client(),
+        experiment_id="exp-1",
+        retained_output_names={
+            ("task-1", "judge"): ["accuracy", "relevance"],
+            ("other-task", "judge"): ["other"],
+            ("task-1", "gym_reward"): ["stale"],
+        },
+    )
+
+    assert {(row["name"], row["status"], row.get("value")) for row in intake.evaluator_result_requests} == {
+        ("judge.accuracy", "FAILED", None),
+        ("judge.relevance", "FAILED", None),
+        ("gym_reward.reward", "FAILED", None),
+    }
+
+
 async def test_one_trial_failure_does_not_block_others_and_is_reported() -> None:
     # Partial uploads are acceptable (intake has no rollback), so a single trial's failure must NOT
     # abort the others — every trial that can land should land, leaving less for an idempotent retry.

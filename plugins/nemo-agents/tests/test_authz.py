@@ -73,6 +73,41 @@ def test_crud_binding_agent_writes_stay_principal_only() -> None:
         assert binding.callers == ["principal"], (path, method)
 
 
+def test_skill_bindings() -> None:
+    contrib = _contribution()
+    expected_bindings = [
+        (f"{_BASE}/skills", "post", "agents.skills.create", ["agents:write", "platform:write"], ["principal"]),
+        (f"{_BASE}/skills", "get", "agents.skills.list", ["agents:read", "platform:read"], ["principal"]),
+        # A service that submits a run with skills reads each one with its own credentials.
+        (
+            f"{_BASE}/skills/{{name}}",
+            "get",
+            "agents.skills.read",
+            ["agents:read", "platform:read"],
+            ["principal", "service_principal"],
+        ),
+        (
+            f"{_BASE}/skills/{{name}}",
+            "delete",
+            "agents.skills.delete",
+            ["agents:write", "platform:write"],
+            ["principal"],
+        ),
+    ]
+    for path, method, permission, scopes, callers in expected_bindings:
+        binding = contrib.endpoints[path][method]
+        assert binding.permissions == [permission], (path, method)
+        assert binding.scopes == scopes, (path, method)
+        assert binding.callers == callers, (path, method)
+        assert permission in contrib.permissions
+
+
+def test_redeploy_lock_requires_deployment_delete_to_acquire_or_renew() -> None:
+    bindings = _contribution().endpoints[f"{_BASE}/agents/{{name}}/redeploy-locks/{{lock_id}}"]
+    for method in ("put", "patch"):
+        assert "agents.deployments.delete" in bindings[method].permissions
+
+
 def test_crud_binding_deployment_read_covers_logs() -> None:
     contrib = _contribution()
     # The two log routes are read-only and share the deployments.read permission.

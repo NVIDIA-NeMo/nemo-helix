@@ -17,6 +17,11 @@ This directory holds the Fern **configuration** for the NeMo Helix documentation
 
 ## Quickstart
 
+Enable the pinned Node.js tools with `eval "$(mise activate)"` in Bash
+or Zsh. Fish uses `mise activate | source`.
+Alternatively, prefix docs Make commands with `mise exec --` from the checkout root.
+Install the tools first with `make bootstrap-tools` if needed.
+
 From the repo root (these wrap `cd docs/fern && npm run …`):
 
 ```bash

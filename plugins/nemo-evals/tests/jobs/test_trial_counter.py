@@ -63,6 +63,19 @@ async def test_finished_rollouts_count_as_succeeded_or_errored_with_their_reward
     }
 
 
+async def test_masked_rollout_is_excluded_from_live_rewards() -> None:
+    reports = Reports()
+    counter = GymTrialCounter(reports, reward_key="score")
+    await counter.finished(
+        [_rollout(0, 0, score=1.0, mask_sample=True, failure_kind="session_lost"), _rollout(1, 0, score=0.0)]
+    )
+
+    report = await reports.last()
+    assert report["rewarded"] == 1
+    assert report["reward"] == 0.0
+    assert report["errors"] == {"session_lost": 1}
+
+
 async def test_a_rollout_whose_agent_never_ran_counts_as_failed_like_its_final_trial() -> None:
     reports = Reports()
     never_ran = _rollout(0, 0, reward=0.0, response={"output": [], "usage": {"input_tokens": 0}})
