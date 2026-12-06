@@ -143,7 +143,6 @@ def test_signed_workload_reads_persisted_secret(
                 scope="platform:read platform:write secrets:read jobs:read",
                 token_private_key_file=str(key_file),
                 token_key_id="local-repro-key",
-                kubernetes_token_review_enabled=proof_kind == "kubernetes",
             ),
         ),
     )
@@ -183,7 +182,7 @@ def test_signed_workload_reads_persisted_secret(
         assert portal is not None
 
         def reload_policy() -> None:
-            portal.call(partial(apply_embedded_policy_document, auth_entities, skip_static_bootstrap=True))
+            portal.call(apply_embedded_policy_document)
 
         assert portal.call(partial(run_seeding, auth_entities))
         reload_policy()
@@ -406,14 +405,20 @@ def _run_launcher_against_service(
         assert result.returncode == 0, result.stderr
         assert child_marker.exists()
         assert "persisted-value" not in result.stdout + result.stderr
-        child_marker.unlink()
         # A selected credential failure must stop before child execution.
         proof_file.write_text("invalid-proof")
         if proof is None:
             env.pop("NHX_PRINCIPAL")
-        result = subprocess.run(child, env=env, capture_output=True, text=True, timeout=60)
+        denied_child_marker = tmp_path / "denied-child-started"
+        result = subprocess.run(
+            [str(binary), "run", "--", "/usr/bin/touch", str(denied_child_marker)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
         assert result.returncode != 0
-        assert not child_marker.exists()
+        assert not denied_child_marker.exists()
     finally:
         server.shutdown()
         thread.join()
