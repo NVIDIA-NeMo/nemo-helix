@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useHelixSdk } from '@agent-hardener/api/platform';
+import { toastApiError } from '@agent-hardener/api/apiError';
+import type { JobFailure } from '@agent-hardener/api/jobFailure';
+import { useHelixSdk, usePolledJob } from '@agent-hardener/api/platform';
+import { waitForJobRun } from '@agent-hardener/api/runJobs';
 import {
   pendingInterview,
   pendingReview,
@@ -16,20 +19,23 @@ import {
   type ReconStep,
 } from '@agent-hardener/components/swarm/swarmModel';
 import { useSwarmEvents } from '@agent-hardener/components/swarm/useSwarmEvents';
+import { useJobFailure } from '@agent-hardener/components/useJobFailure';
 import {
   agentHardenerListRuns,
   useAgentHardenerCreateSynthBenignJob,
 } from '@agent-hardener/generated/api';
 import type { AgentHardenerRun } from '@agent-hardener/generated/schema';
 import { useToast } from '@agent-hardener/host';
-import { CJobTerminalStatuses, getJobRefetchInterval } from '@nemo/common';
+import { CJobTerminalStatuses } from '@nemo/common';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 export interface GenerateBenignSuite {
   start: () => void;
-  active: boolean; // a generate job is running or awaiting input
+  active: boolean; // a generate job is being submitted, running, or awaiting input
   starting: boolean; // job submitted, still resolving its run / first events
   status?: string;
+  jobName: string;
+  failure?: JobFailure; // why the last generate job ended without a suite
   activity?: string; // live label for the current lifecycle stage (sandbox build, victim health, recon…)
   recon: ReconStep[];
   interview: InterviewPrompt | null;
@@ -56,14 +62,11 @@ export const useGenerateBenignSuite = (
   // The service-driven job creates its run record shortly after start (linked by job_id); poll for it so we
   // can subscribe to its event stream.
   const resolveRun = async (job: string): Promise<void> => {
-    for (let attempt = 0; attempt < 15; attempt++) {
-      const { data } = await agentHardenerListRuns(workspace, { sort: '-created_at', page_size: 20 });
-      const run = (data as AgentHardenerRun[] | undefined)?.find((r) => r.job_id === job);
-      if (run?.name) {
-        setRunName(run.name);
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      const run = await waitForJobRun(workspace, job, { attempts: 15, intervalMs: 1000 });
+      if (run) setRunName(run);
+    } catch (error) {
+      toastApiError(toast, 'Could not follow the generation run')(error);
     }
   };
 
@@ -74,23 +77,29 @@ export const useGenerateBenignSuite = (
   // answer with no UI asking for it. From the user's side the interview simply vanished, and the
   // job held its sandbox until the HITL timeout, which then collided with the next attempt.
   const adoptedFor = useRef('');
+  const [adopted, setAdopted] = useState(false);
   useEffect(() => {
     if (jobName || adoptedFor.current === manifestName) return;
     adoptedFor.current = manifestName;
     void (async () => {
-      const { data } = await agentHardenerListRuns(workspace, {
-        sort: '-created_at',
-        page_size: 1,
-        filter: { manifest_id: manifestName, status: 'running' },
-      });
-      const run = (data as AgentHardenerRun[] | undefined)?.[0];
-      // The job poll decides whether it is really still live; a stale run just resolves to terminal.
-      if (run?.job_id) {
-        setRunName(run.name ?? '');
-        setJobName(run.job_id);
+      try {
+        const { data } = await agentHardenerListRuns(workspace, {
+          sort: '-created_at',
+          page_size: 1,
+          filter: { manifest_id: manifestName, status: 'running' },
+        });
+        const run = (data as AgentHardenerRun[] | undefined)?.[0];
+        // The job poll decides whether it is really still live; a stale run just resolves to terminal.
+        if (run?.job_id) {
+          setRunName(run.name ?? '');
+          setJobName(run.job_id);
+          setAdopted(true);
+        }
+      } catch (error) {
+        toastApiError(toast, 'Could not check for a generation in progress')(error);
       }
     })();
-  }, [workspace, manifestName, jobName]);
+  }, [workspace, manifestName, jobName, toast]);
 
   const create = useAgentHardenerCreateSynthBenignJob({
     mutation: {
@@ -98,20 +107,16 @@ export const useGenerateBenignSuite = (
         setRunName('');
         completedFor.current = '';
         adoptedFor.current = manifestName; // this session supersedes anything we might adopt
+        setAdopted(false);
         setJobName(job.name);
         void resolveRun(job.name);
       },
-      onError: () => toast.error('Failed to start benign-suite generation.'),
+      onError: toastApiError(toast, 'Failed to start benign-suite generation'),
     },
   });
 
-  const { useJobsGetJob, useJobsUpdateJobAttemptStatusDetails } = useHelixSdk();
-  const { data: job } = useJobsGetJob(workspace, jobName, {
-    query: {
-      enabled: Boolean(jobName),
-      refetchInterval: (query) => getJobRefetchInterval(query.state.data?.status),
-    },
-  });
+  const { useJobsUpdateJobAttemptStatusDetails } = useHelixSdk();
+  const { data: job } = usePolledJob(workspace, jobName);
   const details = job?.status_details as Record<string, unknown> | undefined;
   const interview = pendingInterview(details);
   const review = pendingReview(details);
@@ -126,6 +131,7 @@ export const useGenerateBenignSuite = (
 
   const status = job?.status;
   const terminal = Boolean(status && CJobTerminalStatuses.includes(status));
+  const failure = useJobFailure('Benign-suite generation', jobName, job, { announce: !adopted });
 
   // Declared after `terminal` so the event poll can stop with the job; the synth run emits nothing once
   // its job reaches a terminal status.
@@ -146,9 +152,12 @@ export const useGenerateBenignSuite = (
         workspace,
         data: { spec: { manifest_id: manifestName, driver: 'service' } },
       }),
-    active: Boolean(jobName) && !terminal,
-    starting: Boolean(jobName) && !runName,
+    // Counted from the click, not from job creation, so a second click cannot queue a duplicate job.
+    active: create.isPending || (Boolean(jobName) && !terminal),
+    starting: create.isPending || (Boolean(jobName) && !runName),
     status,
+    jobName,
+    failure,
     activity,
     recon,
     interview,

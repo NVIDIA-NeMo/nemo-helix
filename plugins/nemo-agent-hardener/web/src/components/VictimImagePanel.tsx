@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { JobFailureNotice } from '@agent-hardener/components/JobFailureNotice';
 import { useStageVictimContext } from '@agent-hardener/components/useStageVictimContext';
 import {
   Banner,
@@ -29,6 +30,16 @@ const IMAGE_PLACEHOLDER = '<registry>/<image>:<tag>';
 const isValidImageRef = (value: string): boolean => !/\s/.test(value);
 
 /**
+ * A digest-pinned reference cannot be a build tag, so the recipe drops the digest: `repo:v2@sha256:...`
+ * keeps its tag, and `repo@sha256:...` is tagged `latest`. A colon before the last `/` is a registry port.
+ */
+export const buildTag = (image: string): string => {
+  if (!image.includes('@')) return image;
+  const name = image.slice(0, image.indexOf('@'));
+  return name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : `${name}:latest`;
+};
+
+/**
  * The victim image a containerized war-game runs, and the steps to produce it.
  *
  * Where war-games run in a container (NeMo Helix on Kubernetes) the job cannot build the victim, and
@@ -47,7 +58,7 @@ export const VictimImagePanel: FC<VictimImagePanelProps> = ({
   useEffect(() => setDraft(victimImage), [victimImage]);
   const valid = isValidImageRef(draft.trim());
 
-  const image = draft.trim() || IMAGE_PLACEHOLDER;
+  const image = buildTag(draft.trim()) || IMAGE_PLACEHOLDER;
   const commands = [`docker build -t ${image} - < ${stage.archiveName}`, `docker push ${image}`].join('\n');
 
   return (
@@ -55,10 +66,10 @@ export const VictimImagePanel: FC<VictimImagePanelProps> = ({
       <Stack gap="density-lg" padding="density-lg">
         <Text kind="body/semibold/md">Victim Image</Text>
         <Text kind="body/regular/sm" className="text-fg-secondary">
-          War-games here run on Kubernetes, which cannot build the victim. Stage its build context, build
-          and push the image to a registry the OpenShell gateway can pull from, then record it below.
-          Re-stage after refreshing the target or upgrading Agent Hardener: a run rejects an image built
-          from a different context.
+          War-games here run on Kubernetes, which cannot build the victim. Build it in the cluster with the
+          builder, which records the image below; or stage its build context, build and push the image to a
+          registry the OpenShell gateway can pull from, then record it below. Rebuild after refreshing the
+          target or upgrading Agent Hardener: a run rejects an image built from a different context.
         </Text>
 
         {victimImage ? null : (
@@ -70,8 +81,11 @@ export const VictimImagePanel: FC<VictimImagePanelProps> = ({
         )}
 
         <Flex gap="density-sm" className="items-center">
+          <Button kind="secondary" size="small" disabled={stage.staging} onClick={stage.startBuild}>
+            {stage.staging && stage.build ? 'Building…' : 'Build in Cluster'}
+          </Button>
           <Button kind="secondary" size="small" disabled={stage.staging} onClick={stage.start}>
-            {stage.staging ? 'Staging…' : 'Stage Build Context'}
+            {stage.staging && !stage.build ? 'Staging…' : 'Stage Build Context'}
           </Button>
           {stage.ready ? (
             <Button
@@ -84,10 +98,13 @@ export const VictimImagePanel: FC<VictimImagePanelProps> = ({
             </Button>
           ) : null}
         </Flex>
-        {stage.failedJob ? (
-          <Text kind="body/regular/sm" className="text-fg-error">
-            Staging failed. See the logs of job {stage.failedJob}.
-          </Text>
+        {stage.failure && !stage.staging ? (
+          <JobFailureNotice
+            title={stage.build ? 'Build failed' : 'Staging failed'}
+            failure={stage.failure}
+            workspace={workspace}
+            jobName={stage.jobName}
+          />
         ) : null}
 
         <pre className="overflow-auto rounded bg-surface-sunken p-2 text-xs text-primary">{commands}</pre>
