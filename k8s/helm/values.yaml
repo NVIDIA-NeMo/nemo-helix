@@ -166,8 +166,8 @@ builder:
   namespaceLabels: {}
   # -- What every build step's pod gets on top of the chart's: the build-* profiles don't inherit
   # `platformConfig.jobs.executor_defaults`. Written as the Jobs profile config spells it (`secret_name`, `mount_path`).
-  # Every job on a build-* profile gets these, not only the builder's steps, so mount only what any job may read: no
-  # credentials, which belong in platform secrets.
+  # Every job on a build-* profile gets these, not only the builder's steps, and Jobs' execution-profile listing shows
+  # the env: set only what any job and any profile reader may see. No credentials: those belong in platform secrets.
   # @default -- This object has the following default values for the build steps.
   stepConfig:
     # -- Env vars for each step, such as a CA bundle the steps trust: the profiles' `env`.
