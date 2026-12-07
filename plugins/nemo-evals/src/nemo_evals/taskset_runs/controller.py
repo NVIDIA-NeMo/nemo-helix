@@ -556,6 +556,7 @@ class TasksetRunReconciler:
         self._inherited: set[tuple[str, str]] = set()
         self._inherited_named: dict[str, dict[str, datetime]] = {}
         self._inherited_since: datetime | None = None
+        self._record_read = False  # whether this process has read what the last one recorded
         # Planned grants, per run, of runs close to a deadline that this cycle's grant phase has yet to attempt,
         # and the event set once none is left: the early snapshot pass counts from then.
         self._urgent_grants: Counter[str] = Counter()
@@ -1395,45 +1396,48 @@ class TasksetRunReconciler:
         """Keep, for each open run whose stored snapshot this cycle left behind, when that began; False if it can't.
 
         Called in every cycle whose snapshot passes ran, whether or not the cycle is recorded, so a run's time
-        runs from the first cycle that failed it. A run this cycle brought up to date, or one that is no longer
-        open, drops out. A run whose members couldn't be listed this cycle keeps what it had: nothing was
-        learned about it. A run new to the map gets this cycle's start.
+        runs from the first cycle that failed it. What this process saw itself never waits on a read: a run new
+        to the map gets this cycle's start. A run this cycle brought up to date, or one that is no longer open,
+        drops out. A run whose members couldn't be listed this cycle keeps what it had.
 
         A process has no history of the runs that were open before it started. Until it has seen such a run
-        current, a failure of that run may be older than the process: it takes the time the last process
-        recorded for the run, else the earliest time that record can't rule out, which is since when its
-        unnamed runs had been behind, or its own cycle start. A failure whose age is unknown is never dated
-        later than it was.
+        current, the run's failure may be older than the process: it takes the time the last process recorded
+        for it, else the earliest time that record can't rule out (since when its unnamed runs had been behind,
+        or its own cycle start). That time is never put before the run was last known current, which is when
+        its stored snapshot was written, or when it was accepted. Until the record has been read, a failure of
+        such a run can't be dated, so the cycle records nothing.
 
         The record keeps runs by workspace ID, read here once per workspace, all together and within the
-        budget of a snapshot pass: these reads must not hold the cycle either. A workspace that is gone has
-        no reader, so its runs are not recorded. False when the last record or a workspace can't be read: the
-        cycle then records nothing, as it must not vouch for a run it could not name, and the times are kept.
+        budget of a snapshot pass. The ID is of the workspace now under that name, which may be a new one: a
+        run is recorded under it only if the run this cycle settled is still there, by its own ID. A run whose
+        workspace is gone, or no longer holds it, has no reader and is not recorded. False when the last
+        record, a workspace or a run can't be read: the cycle then records nothing, as it must not vouch for
+        a run it could not name, and the times are kept.
         """
         open_runs = {(run.workspace, run.name) for run in runs}
         if self._behind is None:
+            self._behind, self._inherited = {}, set(open_runs)
+        if not self._record_read:
             try:
                 record = self._cycle_record or await self.store.find_controller()
             except Exception as exc:
                 logger.warning("Reading the run controller's cycle record failed (%s); the next cycle reads it", exc)
-                return False
-            self._cycle_record, self._behind, self._inherited = record, {}, set(open_runs)
-            if record is not None:
-                oldest_unknown = record.more_behind_since or record.cycle_started_at
-                self._inherited_named = record.behind
-                self._inherited_since = min(_utc(oldest_unknown), _utc(record.cycle_started_at), started_at)
-        settled = {(state.run.workspace, state.run.name) for state in ordered}
+            else:
+                self._cycle_record, self._record_read = record, True
+                if record is not None:
+                    oldest_unknown = record.more_behind_since or record.cycle_started_at
+                    self._inherited_named = record.behind
+                    self._inherited_since = min(_utc(oldest_unknown), _utc(record.cycle_started_at))
+        settled = {(state.run.workspace, state.run.name): state.run for state in ordered}
         now_behind = set(report.snapshots_behind)
         behind = {key: since for key, since in self._behind.items() if key in open_runs and key not in settled}
         for key in now_behind:
-            unknown = self._inherited_since if key in self._inherited else None
-            behind[key] = self._behind.get(key) or unknown or started_at
-        self._inherited = (self._inherited & open_runs) - (settled - now_behind)  # seen current: history is ours
-        self._inherited -= {key for key in now_behind if key in self._behind_workspace}
+            behind[key] = self._behind.get(key) or started_at
+        self._inherited = (self._inherited & open_runs) - (settled.keys() - now_behind)  # seen current: ours
         self._behind = behind
         self._behind_workspace = {key: ws for key, ws in self._behind_workspace.items() if key in behind}
 
-        unplaced = {key for key in behind if key not in self._behind_workspace}
+        unplaced = {key: settled[key] for key in behind if key not in self._behind_workspace and key in settled}
         names = sorted({workspace for workspace, _ in unplaced})
 
         async def workspace_id(name: str) -> str | None:
@@ -1442,26 +1446,39 @@ class TasksetRunReconciler:
             except NotFoundError:
                 return None
 
+        async def still_there(run: TasksetRunEntity) -> bool:
+            found = await self.store.find(run.workspace, run.name)
+            return found is not None and found.id == run.id
+
         try:
             async with asyncio.timeout(PROGRESS_WRITE_BUDGET_SECONDS):
                 found = await asyncio.gather(*(workspace_id(name) for name in names), return_exceptions=True)
+                # After the IDs: a run that is still there now belongs to the workspace the ID was read for,
+                # or to one that replaced it and holds the very same run, which can't be.
+                there = await asyncio.gather(*(still_there(run) for run in unplaced.values()), return_exceptions=True)
         except TimeoutError:
-            found = [TimeoutError("timed out")] * len(names)
+            found, there = [TimeoutError("timed out")] * len(names), [TimeoutError("timed out")] * len(unplaced)
         ids = dict(zip(names, found, strict=True))
-        placed = True
-        for key in unplaced:
+        placed = self._record_read
+        for (key, run), present in zip(unplaced.items(), there, strict=True):
             workspace = ids[key[0]]
-            if isinstance(workspace, BaseException):
-                logger.warning(
-                    "Reading workspace %s failed (%s); run %s is recorded behind later", key[0], workspace, key[1]
-                )
+            if isinstance(workspace, BaseException) or isinstance(present, BaseException):
+                failure = workspace if isinstance(workspace, BaseException) else present
+                logger.warning("Placing run %s/%s failed (%s); it is recorded behind later", *key, failure)
                 placed = False
                 continue
-            self._behind_workspace[key] = workspace
-            named = self._inherited_named.get(workspace or "", {}).get(key[1])
-            if key in self._inherited and named is not None:
-                behind[key] = min(behind[key], _utc(named))  # the last process had it behind since then
-            self._inherited.discard(key)
+            if key in self._inherited:
+                if not self._record_read:
+                    continue  # its age depends on the record: placed once that has been read
+                named = self._inherited_named.get(workspace or "", {}).get(key[1])
+                inherited = _utc(named) if named is not None else self._inherited_since
+                if inherited is not None:
+                    # Never before the run was last known current: when its stored snapshot was written.
+                    current_at = run.progress.changed_at if run.progress is not None else None
+                    floor = max(_utc(current_at or run.accepted_at), _utc(run.accepted_at))
+                    behind[key] = min(behind[key], max(inherited, floor))
+                self._inherited.discard(key)
+            self._behind_workspace[key] = workspace if present else None
         return placed
 
     async def _record_cycle(self, started_at: datetime) -> None:
