@@ -552,6 +552,8 @@ class TasksetRunReconciler:
         self._inherited: set[tuple[str, str]] = set()
         self._inherited_named: dict[str, dict[str, datetime]] = {}
         self._inherited_since: datetime | None = None
+        self._awaiting_start: set[str] = set()  # runs this cycle's grant phase has yet to try to start
+        self._starts_settled = asyncio.Event()  # set once it has tried them all: the early pass counts from then
         self._left_behind: set[tuple[str, str]] = set()  # runs the last cycle left with a snapshot that may be behind
         # The run each of a cycle's two snapshot passes last began a write for: where its next one starts.
         self._progress_after: dict[bool, tuple[str, str]] = {}
@@ -617,6 +619,14 @@ class TasksetRunReconciler:
         # snapshot write that hangs can't hold up a slot this cycle hands out, least of all for a run whose
         # queue timeout is about to pass. The cycle still ends only when they are done, as it does for the
         # settle phase's own writes.
+        # Counting those snapshots is not I/O: it holds the loop. So that pass waits until every run this cycle
+        # is about to start has had its start attempted: until then a run's queue timeout is still running.
+        self._awaiting_start = {
+            s.run.id for s in ordered if plan is not None and s.run.id in plan.grants and s.run.started_at is None
+        }
+        self._starts_settled = asyncio.Event()
+        if not self._awaiting_start:
+            self._starts_settled.set()
         early = asyncio.ensure_future(
             self._store_progress([s for s in ordered if s.run.id not in granting], report, writes, early=True)
         )
@@ -629,6 +639,7 @@ class TasksetRunReconciler:
                 report.grant_skipped = "shutting down"
             else:
                 await self._hand_out(ordered, plan, report)
+            self._starts_settled.set()  # whatever the grant phase did not reach is not started this cycle
             # After the grants, so these snapshots count this cycle's create intents and registrations.
             stored = await self._store_progress(
                 [s for s in ordered if s.run.id in granting], report, writes, early=False
@@ -1203,6 +1214,7 @@ class TasksetRunReconciler:
         now = self._clock()
         if now >= _utc(state.run.execution_deadline_at):  # the queue timeout until it starts, its budget after
             state.no_grant = True
+            self._start_settled(state.run.id)
             return True
         assert state.plan is not None
         try:
@@ -1215,6 +1227,7 @@ class TasksetRunReconciler:
                 if now >= _utc(state.run.execution_deadline_at):
                     state.no_grant = True
                     return True
+            self._start_settled(state.run.id)  # started: its queue timeout no longer runs
             # The state takes the member writes, so each one is in ``state.members`` as soon as it is stored.
             outcome, _ = await register_member(member, state.run, state.plan, jobs, state, now=now, grace=self.grace)
             if outcome is Registration.REGISTERED:
@@ -1223,7 +1236,15 @@ class TasksetRunReconciler:
             logger.exception("Run %s/%s: registering %s failed", state.run.workspace, state.run.name, member.name)
             state.no_grant = True
             return True
+        finally:
+            self._start_settled(state.run.id)
         return outcome is not Registration.AMBIGUOUS
+
+    def _start_settled(self, run_id: str) -> None:
+        """``run_id`` no longer waits to be started this cycle: once no run does, the early snapshot pass may count."""
+        self._awaiting_start.discard(run_id)
+        if not self._awaiting_start:
+            self._starts_settled.set()
 
     async def _store_progress(
         self, states: list[_RunState], report: CycleReport, writes: asyncio.Semaphore, *, early: bool
@@ -1275,6 +1296,8 @@ class TasksetRunReconciler:
         shutdown requested meanwhile sends no further write: the next process stores the rest in its first
         cycle.
         """
+        if early:
+            await self._starts_settled.wait()
         now = self._clock()
         deadline: float | None = None  # set when the pass begins its first write
 

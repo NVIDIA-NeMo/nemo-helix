@@ -3184,7 +3184,10 @@ async def test_counting_other_runs_snapshots_never_keeps_a_planned_grant_waiting
 
     async def the_create_is_out() -> None:
         monkeypatch.setattr(controller_module, "progress_snapshot", slow_count)
-        await asyncio.sleep(0)  # the loop runs whatever else is ready: the other pass
+        loop = asyncio.get_running_loop()
+        answered = loop.create_future()
+        loop.call_soon(answered.set_result, None)
+        await answered  # the loop runs whatever else is ready, more than once, before the create returns
 
     jobs.script("create", the_create_is_out)
     report = await harness.cycle()
