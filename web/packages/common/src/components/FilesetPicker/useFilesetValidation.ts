@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type {
+  SampleRow,
+  FieldMapping,
+} from '@nemo/common/src/components/FilesetPicker/fieldMapping';
 import { runFilesetChecks } from '@nemo/common/src/components/FilesetPicker/runFilesetChecks';
+import { useUploadRevision } from '@nemo/common/src/components/FilesetPicker/useUploadRevision';
 import type {
   FilesetCheckResult,
   FilesetValidationCheck,
@@ -13,7 +18,7 @@ import { useEffect, useRef, useState } from 'react';
 export interface UseFilesetValidationOptions {
   /**
    * Checks to run. A new array each render still re-renders the hook, but it does not restart the
-   * checks: a run restarts only when a check's id or scope changes.
+   * checks: a run restarts only when a check's id, scope or column changes.
    */
   checks: readonly FilesetValidationCheck[];
   fileset?: FilesetOutput;
@@ -22,6 +27,17 @@ export interface UseFilesetValidationOptions {
   file?: FilesetFileOutput;
   /** While true, existing results stay and no rerun starts. One recheck follows when it ends. */
   uploading?: boolean;
+  /**
+   * The chosen file's sample rows, with a stable identity per read. Leave undefined while they
+   * haven't loaded: with a file chosen and a column check present, nothing runs until they do. A new
+   * array restarts the run.
+   */
+  rows?: readonly SampleRow[];
+  /**
+   * The effective required-to-source column pairs, auto-selected ones included. A fresh object with
+   * the same pairs does not restart the run; different pairs do.
+   */
+  mapping?: FieldMapping;
   readSample?: (path: string, signal: AbortSignal) => Promise<string>;
 }
 
@@ -47,36 +63,43 @@ export const useFilesetValidation = ({
   files,
   file,
   uploading = false,
+  rows,
+  mapping,
   readSample,
 }: UseFilesetValidationOptions): UseFilesetValidationResult => {
-  // The run effect reads these through a ref so it restarts only when the selection changes.
-  const latest = useRef({ checks, fileset, files, file, readSample });
+  // The run effect reads these through a ref; `rows` and `mapping` restart it through `liveKey`.
+  const latest = useRef({ checks, fileset, files, file, rows, mapping, readSample });
   useEffect(() => {
-    latest.current = { checks, fileset, files, file, readSample };
+    latest.current = { checks, fileset, files, file, rows, mapping, readSample };
   });
 
-  // An upload can change content without changing path or size, so the end of every upload counts
-  // as a change. Bumped while rendering so it lands with the new listing and the recheck runs once.
-  const [uploadRevision, setUploadRevision] = useState(0);
-  const [wasUploading, setWasUploading] = useState(uploading);
-  if (wasUploading !== uploading) {
-    setWasUploading(uploading);
-    if (!uploading) {
-      setUploadRevision((revision) => revision + 1);
-    }
+  const uploadRevision = useUploadRevision(uploading);
+
+  // A new rows array is new content, so it counts as a change. Bumped while rendering, like the
+  // upload revision, so a pass for earlier rows is never reported as current for the new ones.
+  const [rowsRevision, setRowsRevision] = useState(0);
+  const [seenRows, setSeenRows] = useState(rows);
+  if (seenRows !== rows) {
+    setSeenRows(rows);
+    setRowsRevision((revision) => revision + 1);
   }
 
   // Identifies what a run would check. Anything that changes the outcome has to change this key.
+  // It is null (idle) without a listing, and while a chosen file's rows are needed by a column check
+  // but haven't loaded.
+  const waitingForRows = !!file && rows === undefined && checks.some((check) => check.column);
   const liveKey =
-    fileset && files
+    fileset && files && !waitingForRows
       ? JSON.stringify([
           uploadRevision,
+          rowsRevision,
+          Object.entries(mapping ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
           fileset.workspace,
           fileset.name,
           file?.path ?? null,
           file?.size ?? null,
           files.map((entry) => [entry.path, entry.size]),
-          checks.map((check) => [check.id, check.scope ?? 'fileset']),
+          checks.map((check) => [check.id, check.scope ?? 'fileset', check.column ?? null]),
         ])
       : null;
 
@@ -95,6 +118,7 @@ export const useFilesetValidation = ({
       fileset: runFileset,
       files: runFiles,
       file: runFile,
+      rows: runRows,
     } = latest.current;
     if (runKey === null || !runFileset || !runFiles) {
       setOutcome(null);
@@ -106,6 +130,11 @@ export const useFilesetValidation = ({
       fileset: runFileset,
       files: runFiles,
       file: runFile,
+      rows: runRows ?? [],
+      resolveColumn: (column) => {
+        const mapping = latest.current.mapping;
+        return mapping && Object.hasOwn(mapping, column) ? mapping[column] : undefined;
+      },
       signal: controller.signal,
       readSample: (path) => {
         let sample = samples.get(path);
