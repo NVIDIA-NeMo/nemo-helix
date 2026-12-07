@@ -4,7 +4,7 @@
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
-import { FABRIC_CONFIG_FORMAT, getAgentModelNames } from '@nemo/common/src/utils/agents';
+import { getAgentModelNames } from '@nemo/common/src/utils/agents';
 import { Cog, Commit, CopyDoc } from '@nemo/icons/icons';
 import type { OptimizationStrategy } from '@nemo/sdk/generated/agent-optimization/schema/OptimizationStrategy';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
@@ -102,7 +102,6 @@ export const AgentDetailRoute: FC = () => {
 
   const {
     agent,
-    isAgentLoading,
     isAgentPending,
     agentDeployments,
     agentEvals,
@@ -187,28 +186,7 @@ export const AgentDetailRoute: FC = () => {
   const completeRegistration = () => setUploadOpen(true);
   // An agent with no config has nothing to deploy; the same buttons upload one instead.
   const onDeploy = () => (canDeploy ? setCreateDeploymentOpen(true) : completeRegistration());
-  // Narrower than canDeploy: NAT workflows package from a source checkout.
-  const canPackage = canDeploy && agent?.config_format === FABRIC_CONFIG_FORMAT;
-  // Survives closing the deploy modal, but not a change of agent: the route is
-  // reused across agentName, so an unscoped tag would deploy one agent's image
-  // under another's name.
-  const [builtImage, setBuiltImage] = useState<{ agent: string; image: string } | undefined>();
-  const builtImageForAgent = builtImage?.agent === agentName ? builtImage?.image : undefined;
-  // Stable identity, and a no-op when nothing changed: the panel reports the tag
-  // from an effect keyed on this callback, so a new closure or a new object here
-  // re-runs it forever.
-  const rememberBuiltImage = useCallback(
-    (image: string) => {
-      setBuiltImage((current) =>
-        current?.agent === agentName && current?.image === image
-          ? current
-          : { agent: agentName ?? '', image }
-      );
-    },
-    [agentName]
-  );
-
-  // Scoped like builtImage: the route is reused across agents.
+  // Scoped to the agent: the route is reused across agents.
   const [pendingBuild, setPendingBuild] = useState<
     { agent: string; build: PendingImageBuild } | undefined
   >();
@@ -431,13 +409,6 @@ export const AgentDetailRoute: FC = () => {
               isAgentPending={isAgentPending}
               specSource={specSource}
               workspace={workspace}
-              canPackage={canPackage}
-              isAgentLoading={isAgentLoading}
-              onImageBuilt={(image) => {
-                rememberBuiltImage(image);
-                setCreateDeploymentOpen(true);
-              }}
-              onImageAvailable={rememberBuiltImage}
               pendingBuild={pendingBuildForAgent}
             />
           </RequiresAgentSource>
@@ -535,7 +506,6 @@ export const AgentDetailRoute: FC = () => {
           open
           agent={agentName}
           workspace={workspace}
-          initialImage={builtImageForAgent}
           onClose={() => setCreateDeploymentOpen(false)}
         />
       )}
