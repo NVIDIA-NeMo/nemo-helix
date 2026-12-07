@@ -125,6 +125,49 @@ describe('CreateDeploymentModal', () => {
     );
   });
 
+  it('keeps a typed image when an earlier build loads afterwards', async () => {
+    const jobsUrl = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/jobs/package`;
+    let releaseJobs = () => {};
+    const jobsHeld = new Promise<void>((resolve) => {
+      releaseJobs = resolve;
+    });
+    server.use(
+      http.get(jobsUrl, async () => {
+        await jobsHeld;
+        return HttpResponse.json({
+          data: [{ name: 'pkg-old', created_at: '2026-01-02T03:04:05Z', spec: { agent } }],
+          total: 1,
+        });
+      }),
+      http.get(`${jobsUrl}/:name/status`, () => HttpResponse.json({ status: 'completed' })),
+      http.get(`${jobsUrl}/:name/results/package_result/download`, () =>
+        HttpResponse.json({ image: PACKAGED_IMAGE, agent, published: '' })
+      )
+    );
+    const user = userEvent.setup();
+    const captured = captureCreate();
+    renderModal();
+
+    const dialog = await getDeploymentDialog();
+    await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
+    await user.click(await screen.findByRole('option', { name: 'Docker' }));
+    await user.type(
+      await within(dialog).findByRole('textbox', { name: 'Container Image' }),
+      'nvcr.io/example/typed:1'
+    );
+    releaseJobs();
+    await within(dialog).findByRole('radio', { name: /last built image/i });
+    await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    await waitFor(() =>
+      expect(captured.body).toEqual({
+        agent,
+        deployment_mode: 'docker',
+        image: 'nvcr.io/example/typed:1',
+      })
+    );
+  });
+
   it('keeps container options out of the way until asked for', async () => {
     const user = userEvent.setup();
     renderModal();
