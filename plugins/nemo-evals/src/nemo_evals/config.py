@@ -45,7 +45,16 @@ class HarborSandboxProfileConfig(BaseModel):
             "killed. Empty adds nothing to the task's policy during setup."
         ),
     )
-    egress_verification: Literal["default_action", "strict"] = "strict"
+    egress_verification: Literal["off", "default_action", "strict"] = Field(
+        default="strict",
+        description=(
+            "How a sandbox's egress policy is checked once it is created. `strict` and `default_action` read it "
+            "back from the sandbox and fail the trial on a mismatch. `off` reads nothing back and never changes "
+            "the policy: for a cluster whose sandboxes can't run the egress sidecar, where nothing enforces the "
+            "policy and a task's code reaches whatever the cluster's network lets it. Only for tasks and agents "
+            "you trust."
+        ),
+    )
     max_sandbox_lifetime_s: int = Field(
         default=8 * 3600 + 30 * 60, ge=1, description="OpenSandbox TTL backstop: longest trial plus margin."
     )
