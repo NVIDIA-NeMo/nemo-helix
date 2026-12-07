@@ -523,7 +523,7 @@ jobs:
       graceful_shutdown_timeout_seconds: 10
   # Interval in seconds for the job reconciler to run | default: 2
   reconcile_interval_seconds: 2
-  # Minimum seconds between reconciler housekeeping passes: unstarted-rerun recovery, delegation grant sweep, and pending-Job cleanup. These scan whole tables and do not need to run every tick. 0 runs them on every tick. Storage reclaim of deleted jobs is not throttled by this setting. | default: 30
+  # Minimum seconds between reconciler housekeeping scans: unstarted-rerun recovery, delegation grant sweep, and pending-Job cleanup. These scan whole tables and do not need to run every tick. A scan that spans several pages continues on every tick until it finishes. 0 runs them on every tick. Storage reclaim of deleted jobs is not throttled by this setting. | default: 30
   housekeeping_interval_seconds: 30
   # Maximum job steps the reconciler syncs at once within one tick. 1 keeps the serial behavior. Raise only after confirming the execution backends' sync() is safe to call from several threads. | default: 1
   max_concurrent_step_syncs: 1

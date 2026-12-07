@@ -74,8 +74,9 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
         default=30,
         ge=0,
         description=(
-            "Minimum seconds between reconciler housekeeping passes: unstarted-rerun recovery, delegation grant "
+            "Minimum seconds between reconciler housekeeping scans: unstarted-rerun recovery, delegation grant "
             "sweep, and pending-Job cleanup. These scan whole tables and do not need to run every tick. "
+            "A scan that spans several pages continues on every tick until it finishes. "
             "0 runs them on every tick. Storage reclaim of deleted jobs is not throttled by this setting."
         ),
     )

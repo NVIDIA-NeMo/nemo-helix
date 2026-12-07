@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import datetime
 import threading
 import time
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from nhx.core.jobs.config import JobsServiceConfig
 from nhx.core.jobs.controllers.backends import JobUpdate
 from nhx.core.jobs.controllers.delegation_cleanup import JobDelegationCleanup
 from nhx.core.jobs.controllers.reconciler import JobReconciler
+from nhx.core.jobs.entities import HelixJob
 
 from services.core.jobs.tests.controllers.client_mocks import paginated_response
 
@@ -94,6 +96,77 @@ def test_housekeeping_due_after_interval_elapses(backend_registry, mock_nemo_cli
 
     reconciler._last_housekeeping_at = time.monotonic() - 31
     assert reconciler._housekeeping_due() is True
+
+
+def test_unfinished_scans_continue_on_ticks_between_intervals(
+    backend_registry, mock_nemo_client, mock_jobs_client, housekeeping_mocks
+):
+    mock_jobs_client.list_steps.side_effect = _empty_list
+    reconciler = JobReconciler(backend_registry, mock_nemo_client, housekeeping_interval_seconds=3600)
+    reconciler.step()
+    for mock in (housekeeping_mocks.recover, housekeeping_mocks.sweep, housekeeping_mocks.cleanup_pending):
+        mock.reset_mock()
+
+    # Each scan stopped partway, as it does after reading a full page.
+    reconciler._unstarted_rerun_page = 2
+    reconciler._pending_job_page = 2
+    reconciler._delegation_cleanup._page = 2
+    reconciler.step()
+
+    assert housekeeping_mocks.recover.call_count == 1
+    assert housekeeping_mocks.sweep.call_count == 1
+    assert housekeeping_mocks.cleanup_pending.call_count == 1
+
+
+def test_only_the_unfinished_scan_continues_between_intervals(
+    backend_registry, mock_nemo_client, mock_jobs_client, housekeeping_mocks
+):
+    mock_jobs_client.list_steps.side_effect = _empty_list
+    reconciler = JobReconciler(backend_registry, mock_nemo_client, housekeeping_interval_seconds=3600)
+    reconciler.step()
+    for mock in (housekeeping_mocks.recover, housekeeping_mocks.sweep, housekeeping_mocks.cleanup_pending):
+        mock.reset_mock()
+
+    reconciler._pending_job_page = 3
+    reconciler.step()
+
+    assert housekeeping_mocks.cleanup_pending.call_count == 1
+    assert housekeeping_mocks.recover.call_count == 0
+    assert housekeeping_mocks.sweep.call_count == 0
+
+
+def test_pending_job_scan_reaches_later_pages_without_waiting_for_the_interval(
+    backend_registry, mock_nemo_client, mock_jobs_client
+):
+    # Two full pages of fresh creations sit ahead of the last page. A real interval of an hour must not
+    # make the scan take an hour per page.
+    created_at = datetime.datetime.now(datetime.timezone.utc)
+    fresh = [
+        SimpleNamespace(id=f"job-{i}", status=HelixJobStatus.CREATION_PENDING, created_at=created_at)
+        for i in range(100)
+    ]
+    pages = {1: fresh, 2: fresh, 3: fresh[:1]}
+    job_pages_requested: list[int] = []
+
+    def list_entities(entity_type, **kwargs):
+        if entity_type is HelixJob:
+            job_pages_requested.append(kwargs["page"])
+            return SimpleNamespace(data=pages[kwargs["page"]])
+        return SimpleNamespace(data=[])
+
+    entities = MagicMock()
+    entities.list.side_effect = list_entities
+    mock_jobs_client.list_steps.side_effect = _empty_list
+    reconciler = JobReconciler(
+        backend_registry, mock_nemo_client, system_entity_client=entities, housekeeping_interval_seconds=3600
+    )
+
+    with patch.object(JobReconciler, "_reclaim_queued_storage"):
+        for _ in range(5):
+            reconciler.step()
+
+    # The scan covers all three pages on consecutive ticks, then waits out the interval before starting again.
+    assert job_pages_requested == [1, 2, 3]
 
 
 def test_default_mode_syncs_steps_on_the_calling_thread(

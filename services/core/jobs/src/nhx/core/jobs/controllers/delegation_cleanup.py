@@ -20,6 +20,11 @@ class JobDelegationCleanup:
         self._delegations = SyncWorkloadDelegationStore(entities)
         self._page = 1
 
+    @property
+    def sweep_in_progress(self) -> bool:
+        """True while a multi-page sweep has pages left; the next call resumes at that page."""
+        return self._page > 1
+
     def sweep(self, *, on_progress: Callable[[], None]) -> None:
         """Delete grants for finished attempts, retrying retained records on later passes."""
         try:

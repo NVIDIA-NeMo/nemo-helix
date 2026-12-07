@@ -177,6 +177,8 @@ class JobReconciler(HeartbeatMixin, Controller):
                 self._recover_unstarted_reruns()
                 self._delegation_cleanup.sweep(on_progress=self.emit_heartbeat)
                 self._cleanup_pending_jobs()
+            else:
+                self._continue_housekeeping_scans()
             self._enforce_storage_retention()
 
     def _reconcile_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
@@ -280,8 +282,25 @@ class JobReconciler(HeartbeatMixin, Controller):
                 # individual step could be reconciled.
                 self.emit_heartbeat()
 
+    def _continue_housekeeping_scans(self) -> None:
+        """Resume any housekeeping scan that has pages left, without waiting for the next interval.
+
+        Each scan reads one page per call and keeps its cursor between calls. The interval gates the start of a
+        scan, not each page, so a Job queued behind many pages is reached in ticks and not in intervals.
+        """
+        if self._unstarted_rerun_page > 1:
+            self._recover_unstarted_reruns()
+        if self._delegation_cleanup.sweep_in_progress:
+            self._delegation_cleanup.sweep(on_progress=self.emit_heartbeat)
+        if self._pending_job_page > 1:
+            self._cleanup_pending_jobs()
+
     def _housekeeping_due(self) -> bool:
-        """Return True at most once per ``housekeeping_interval_seconds``, and record the pass when it returns True."""
+        """Return True at most once per ``housekeeping_interval_seconds``, and record the pass when it returns True.
+
+        A True result starts a new scan. A scan that spans several pages is finished by
+        ``_continue_housekeeping_scans`` on the following ticks.
+        """
         now = time.monotonic()
         if (
             self._last_housekeeping_at is not None
