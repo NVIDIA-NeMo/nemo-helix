@@ -585,6 +585,15 @@ def controller_over(
     return TasksetRunReconciler(store, jobs_for, config)
 
 
+class AnotherControllerError(RuntimeError):
+    """Another controller writes the platform's cycle record: this platform is not the measurement's alone."""
+
+
+def ownership_lost(store: TasksetRunStore) -> bool:
+    """Whether ``store``, inside ``cycle_record_restored``, has seen another writer of the cycle record."""
+    return bool(getattr(store.record_cycle, "taken", False))
+
+
 @asynccontextmanager
 async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[TasksetRunStore]:
     """Undo what ``store`` wrote to the platform's cycle record inside the block: put it back, or remove it.
@@ -622,6 +631,7 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
         if theirs or version(known) != version(last if last is not None else before):
             # Another writer owns the record: this store writes nothing more to it, and undoes nothing.
             theirs, last = True, None
+            recorded.taken = True  # ty: ignore[unresolved-attribute]
             raise NemoEntityConflictError("another controller writes the cycle record; the measurement leaves it alone")
         absent, find_controller = known is None, store.find_controller
 
@@ -637,19 +647,27 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
             last = await record_cycle(known, **cycle)
         except NemoEntityConflictError:
             theirs, last = True, None  # someone wrote between two of this store's writes
+            recorded.taken = True  # ty: ignore[unresolved-attribute]
             raise
         finally:
             store.find_controller = find_controller  # ty: ignore[invalid-assignment]
         return last
 
     store.record_cycle = recorded  # ty: ignore[invalid-assignment]
+    failed = False
     try:
         yield store
+    except BaseException:
+        failed = True
+        raise
     finally:
         store.record_cycle = record_cycle  # ty: ignore[invalid-assignment]
         try:
             current = await store.find_controller() if last is not None else None
-        except Exception as exc:  # the block's own error, if any, is the one to report
+        except Exception as exc:
+            if not failed:
+                raise  # the measurement worked and its record is still there: that must not pass for success
+            # The block's own error is the one to report.
             print(f"  !! the cycle record could not be read to undo the measurement's writes: {exc}")
             current = None
         if last is not None and current is not None and (current.id, current.db_version) == (last.id, last.db_version):
@@ -721,6 +739,10 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                 jobs.first_create = None
                 recorder.cycle = cycle = CycleLog(started=time.monotonic())
                 await reconciler.reconcile()
+                if ownership_lost(store):
+                    # The reconciler only logs the lost write and goes on. Nothing measured from here would be
+                    # this controller's alone, and the status would never turn stale under the other one.
+                    raise AnotherControllerError("another controller took over the cycle record; stopping")
                 cycle.ended, cycle.first_create = time.monotonic(), jobs.first_create
                 stored = await store.find(workspace, run.name)
                 other = await store.find(workspace, steady.name)
@@ -796,7 +818,11 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
         print(
             f"  run-controller right after the last cycle: stale={status['stale']}, after {status['stale_after_seconds']:.0f} s"
         )
+        # Bounded: a controller that started on the platform meanwhile keeps the record fresh for ever.
+        give_up = time.monotonic() + 2 * status["stale_after_seconds"] + 30
         while not status["stale"]:
+            if time.monotonic() >= give_up:
+                raise AnotherControllerError("the cycle record never turned stale: another controller is writing it")
             await asyncio.sleep(0.5)
             status = (await http.get(controller)).raise_for_status().json()
         print(f"  run-controller turned stale {time.monotonic() - last_cycle:.0f} s after the controller's last cycle")

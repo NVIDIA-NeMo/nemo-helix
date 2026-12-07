@@ -12,6 +12,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import AsyncMock
 
 import pytest
 from nemo_evals.config import RunControllerConfig
@@ -244,6 +245,40 @@ async def test_a_record_already_gone_at_the_undo_leaves_the_measurements_own_err
             raise RuntimeError("measurement failed")
 
     assert await store.find_controller() is None
+
+
+async def test_the_measurement_can_tell_another_controller_took_over(script, store, entity_store, files_client):
+    """Its reconciler only logs a lost record write, so the measurement asks: it must stop, not poll a record
+    another controller keeps fresh for ever."""
+    other = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+
+    async with script.cycle_record_restored(store) as measured:
+        await measured.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=20.0)
+        assert not script.ownership_lost(measured)
+        await other.record_cycle(None, started_at=FINISHED, finished_at=FINISHED, interval_seconds=20.0)
+        with pytest.raises(NemoEntityConflictError):
+            await measured.record_cycle(None, started_at=FINISHED, finished_at=FINISHED, interval_seconds=20.0)
+        assert script.ownership_lost(measured)
+
+
+@pytest.mark.parametrize("measurement_failed", [False, True])
+async def test_a_cleanup_that_cant_read_the_record_fails_a_measurement_that_worked(
+    script, store, monkeypatch, measurement_failed
+):
+    """The record the measurement wrote is still there and can't be read to undo it. After a measurement that
+    worked, that is the failure to report; after one that failed, its own error is."""
+    find_controller = store.find_controller
+    expected = "measurement failed" if measurement_failed else "Entity Store timed out"
+
+    with pytest.raises(RuntimeError, match=expected):
+        async with script.cycle_record_restored(store):
+            await store.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=20.0)
+            monkeypatch.setattr(store, "find_controller", AsyncMock(side_effect=RuntimeError("Entity Store timed out")))
+            if measurement_failed:
+                raise RuntimeError("measurement failed")
+
+    monkeypatch.setattr(store, "find_controller", find_controller)
+    assert await store.find_controller() is not None
 
 
 async def test_a_record_someone_else_wrote_after_the_measurements_last_write_is_left_alone(
