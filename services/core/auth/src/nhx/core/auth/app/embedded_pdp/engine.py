@@ -3,10 +3,12 @@
 
 """OPA WASM Policy Engine using wasmtime."""
 
+import hashlib
 import json
 import logging
 import threading
 from functools import cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
 from nemo_helix_plugin.authz_format import validate_static_authz_data
@@ -41,6 +43,33 @@ def _get_engine() -> Engine:
     return Engine(config)
 
 
+_module_cache_lock = threading.Lock()
+_module_cache: Dict[Path, tuple[bytes, Module]] = {}
+
+
+def _load_module(wasm_path: str) -> Module:
+    """Return the compiled policy module at ``wasm_path``, compiling it once per process.
+
+    Compiling the OPA policy module costs about 0.3 CPU-s, and wasmtime spreads each compile across
+    every core, so compiling per OPAPolicy (one per thread, and again after every reload) made
+    concurrent callers contend for the CPU. A compiled Module is immutable and can be instantiated
+    in any Store of the Engine that compiled it, so every OPAPolicy shares one.
+
+    Entries are keyed by the file's content digest, not its mtime: OPA builds stamp policy.wasm
+    with mtime 0, so rebuilding it through ``ensure_embedded_policy_wasm`` can keep both its mtime
+    and its size.
+    """
+    path = Path(wasm_path).resolve()
+    wasm = path.read_bytes()
+    digest = hashlib.sha256(wasm).digest()
+    with _module_cache_lock:
+        cached = _module_cache.get(path)
+        if cached is None or cached[0] != digest:
+            cached = (digest, Module(_get_engine(), wasm))
+            _module_cache[path] = cached
+        return cached[1]
+
+
 class OPAPolicy:
     """Wrapper for OPA WASM policy evaluation."""
 
@@ -52,7 +81,7 @@ class OPAPolicy:
         self.store = Store(engine)
         self.store.set_fuel(DATA_LOADING_FUEL)
         self.store.set_limits(memory_size=memory_limit_mb * 1024 * 1024)
-        module = Module.from_file(engine, wasm_path)
+        module = _load_module(wasm_path)
 
         # OPA requires these imports (in order they appear in the module)
         # env::opa_builtin0..4, env::opa_abort, env::memory
