@@ -97,24 +97,29 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
       </div>
     </>
   );
-  // The palette root adds no grid cells of its own: its dialogs portal out of the layout.
+  // Keyed by workspace, so each workspace gets a fresh chat runtime.
+  const withAssistant =
+    ASSISTANT_STUDIO_ENABLED && workspace ? (
+      <AssistantChatProvider key={workspace} workspace={workspace}>
+        {content}
+      </AssistantChatProvider>
+    ) : (
+      content
+    );
+  // Outside the keyed provider, so switching workspaces doesn't remount the palette and drop
+  // its session-only settings (the single-key opt-out and remaps when storage is blocked).
+  // It adds no grid cells of its own: its dialogs portal out of the layout.
   const layout = COMMAND_PALETTE_ENABLED ? (
-    <CommandPaletteRoot workspaceNav={!hideSideNav}>{content}</CommandPaletteRoot>
+    <CommandPaletteRoot workspaceNav={!hideSideNav}>{withAssistant}</CommandPaletteRoot>
   ) : (
-    content
+    withAssistant
   );
 
   return (
     <div
       className={`min-h-screen relative grid size-full text-primary grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr] ${gridAreas}`}
     >
-      {ASSISTANT_STUDIO_ENABLED && workspace ? (
-        <AssistantChatProvider key={workspace} workspace={workspace}>
-          {layout}
-        </AssistantChatProvider>
-      ) : (
-        layout
-      )}
+      {layout}
     </div>
   );
 };
