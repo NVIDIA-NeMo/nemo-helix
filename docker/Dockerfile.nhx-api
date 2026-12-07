@@ -54,6 +54,8 @@ COPY --from=nhx-workspace . .
 # installs it. This keeps the artifact aligned with the venv's actual Python
 # version instead of assuming a hard-coded site-packages path.
 COPY --from=policy-wasm-artifacts /artifacts/policy.wasm /app/services/core/auth/src/nhx/core/auth/assets/policy.wasm
+# Built plugin web UIs (plugins/*/src/*/web/dist) are not in git; uv installs them with their plugins.
+COPY --from=nhx-plugin-ui / /app/
 
 # Install the workspace members on top; the third-party packages are already in place.
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \

@@ -9,9 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.filter import FilterOperator
-from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
+from nhx.common.api.parsed_filter import ParsedFilter
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.intake.repository.trace import TraceAmbiguousError
+from nhx.intake.spans.api.attribute_filters import attribute_pair, make_attribute_filter_dep
 from nhx.intake.spans.api.dependencies import SpansServiceDep, require_workspace_access, validate_list_query_params
 from nhx.intake.spans.api.query_filters import (
     filter_comparisons,
@@ -21,7 +22,7 @@ from nhx.intake.spans.api.query_filters import (
     require_string_value,
 )
 from nhx.intake.spans.api.traces_schemas import Trace, TraceFilter, TraceMode, TraceSortField
-from nhx.intake.spans.domain import SpanStatus, TraceListFilter
+from nhx.intake.spans.domain import RawSpanAttributeFilter, SpanStatus, TraceListFilter
 from nhx.intake.spans.service import TraceNotFoundError
 
 router = APIRouter(dependencies=[Depends(require_workspace_access)])
@@ -53,7 +54,10 @@ TRACE_INDEX_FILTER_ALIASES = {
         filter_schema=TraceFilter,
         filter_description=(
             "Filter root-span-backed traces by id, session_id, root status, root span started_at, "
-            "evaluation_name, test_case_name, and agent_name."
+            "evaluation_name, test_case_name, and agent_name. "
+            "Use attributes for stored span key/value pairs: all pairs must match on one live span anywhere "
+            'in the trace, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}. '
+            "Returned rollups still cover the entire trace."
         ),
     ),
 )
@@ -70,7 +74,7 @@ async def list_traces(
             "and span-count rollups plus 300-character input/output previews; detailed returns rollups and full payloads."
         ),
     ),
-    parsed: ParsedFilter = Depends(make_filter_dep(TraceFilter)),
+    parsed: ParsedFilter = Depends(make_attribute_filter_dep(TraceFilter)),
 ) -> Page[Trace]:
     validate_list_query_params(request, additional_params={"mode"})
     filters = _trace_filter(workspace, parsed)
@@ -130,7 +134,10 @@ async def get_trace(
 def _trace_filter(workspace: str, parsed: ParsedFilter) -> TraceListFilter:
     filters = TraceListFilter(workspace=workspace)
     for comparison in filter_comparisons(parsed):
-        if comparison.field == "id":
+        if comparison.field.startswith("attributes."):
+            key, value = attribute_pair(comparison)
+            filters.raw_attribute_filters.append(RawSpanAttributeFilter(key=key, value=value))
+        elif comparison.field == "id":
             filters.trace_ids = require_string_or_list_value(comparison)
         elif comparison.field == "session_id":
             filters.session_id = require_string_value(comparison)

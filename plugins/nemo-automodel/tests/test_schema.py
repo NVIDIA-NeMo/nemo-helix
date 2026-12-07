@@ -15,6 +15,7 @@ from nemo_automodel_plugin.schema import (
     DeploymentParams,
     ExportSpec,
     ModuleSelector,
+    OptimizerSpec,
 )
 from nhx.customization_common.schema import LEARNING_RATE_DEFAULTS_KEY
 from pydantic import ValidationError
@@ -656,3 +657,16 @@ def test_a_stored_job_with_a_removed_field_still_renders(dataset: dict[str, Any]
     if export is not None:
         assert job.training.retrieval is not None and job.training.retrieval.export is not None
         assert job.training.retrieval.export.primary == "hf"
+
+
+def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> None:
+    options = {"master_weights": True, "store_param_remainders": True}
+    spec = OptimizerSpec(optimizer="FusedAdam", fused_adam=options)
+    assert spec.fused_adam is not None and spec.fused_adam.store_param_remainders is True
+    assert OptimizerSpec().fused_adam is None
+    with pytest.raises(ValidationError, match="require optimizer 'FusedAdam'"):
+        OptimizerSpec(optimizer="AdamW", fused_adam=options)
+    with pytest.raises(ValidationError, match="store_param_remainders requires master_weights"):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"store_param_remainders": True})
+    with pytest.raises(ValidationError):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"_target_": "os.system"})

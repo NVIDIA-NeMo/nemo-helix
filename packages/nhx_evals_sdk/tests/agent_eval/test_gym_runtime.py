@@ -15,6 +15,7 @@ import asyncio
 import io
 import json
 import logging
+import math
 import re
 from collections import Counter, deque
 from collections.abc import Sequence
@@ -1117,6 +1118,69 @@ def test_malformed_reward_is_recorded_unscored_not_crashing(tmp_path: Path) -> N
     assert trials[0].metadata["reward"] is None
 
 
+def test_a_masked_rollout_is_unscored_with_its_reason(tmp_path: Path) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    masked = {"mask_sample": True, "failure_kind": "session_lost", "failure_reason": "worker lost"}
+    rows = [
+        {"reward": 0.0, "reward_components": {"exact": 1.0}, **masked},
+        {"reward": 0.0, "reward_components": {"exact": 0.0}, "mask_sample": False},
+    ]
+    (bundle := tmp_path / "rollouts.jsonl").write_text(
+        "".join(json.dumps({NG_TASK_INDEX: i, NG_ROLLOUT_INDEX: 0, **row}) + "\n" for i, row in enumerate(rows))
+    )
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    assert "reward_components" not in trials[0].metadata
+    assert trials[1].metadata["reward_components"] == {"exact": 0.0}
+    assert [(trial.status, trial.metadata["reward"], trial.error) for trial in trials] == [
+        (AgentEvalTrialStatus.PARTIAL, None, TrialError(type="session_lost", message="worker lost")),
+        (AgentEvalTrialStatus.COMPLETED, 0.0, None),
+    ]
+
+
+@pytest.mark.parametrize("failure_kind", [None, "", {"invalid": "kind"}, "session_lost", "agent_run_error"])
+def test_masked_rollout_records_available_failure_diagnostics(tmp_path: Path, failure_kind) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    row = {
+        NG_TASK_INDEX: 0,
+        NG_ROLLOUT_INDEX: 0,
+        "reward": 0.0,
+        "mask_sample": True,
+        "failure_kind": failure_kind,
+        "failure_reason": "sample unusable",
+    }
+    (bundle := tmp_path / "rollouts.jsonl").write_text(json.dumps(row))
+    (trial,) = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    assert trial.metadata["reward"] is None
+    assert trial.status == AgentEvalTrialStatus.PARTIAL
+    assert trial.error is not None
+    assert trial.error.message == "sample unusable"
+    assert trial.error.type == (failure_kind if isinstance(failure_kind, str) and failure_kind else UNKNOWN_ERROR_TYPE)
+
+
+async def test_masked_reward_uses_native_unscored_metric_path(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
+    tasks, _ = _two_tasks_and_map(tmp_path)
+    tasks = tasks[:1]
+    index_map = {0: tasks[0].id}
+    rows = [{"reward": 0.0, "mask_sample": True, "failure_kind": "session_lost"}, {"reward": 1.0}]
+    (bundle := tmp_path / "rollouts.jsonl").write_text(
+        "".join(json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: i, **row}) + "\n" for i, row in enumerate(rows))
+    )
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    result = await AgentEvaluator().run(tasks=tasks, trials=trials)
+    by_trial = {score.trial_id: score for score in result.scores}
+    assert math.isnan(by_trial[trials[0].id].outputs[0].value)
+    assert by_trial[trials[1].id].outputs[0].value == 1.0
+    coverage = result.summary.model_dump()["metric_coverage"]["gym_reward"]["reward"]
+    assert coverage["failed"] == 0
+    scores = {score.name: score for score in result.summary.scores.scores}
+    assert scores["gym_reward.reward.pass@1"].mean == 1.0
+    assert scores["gym_reward.reward.pass@2"].nan_count == 1
+    aggregate = scores["gym_reward.reward"]
+    assert (aggregate.count, aggregate.nan_count, aggregate.mean) == (1, 1, 1.0)
+
+
 def test_trials_from_real_captured_bundle(tmp_path: Path) -> None:
     # End-to-end join against the real mcqa rollout bundle (--limit 2 --num-repeats 2 → 4 records).
     tasks = discover_gym_tasks(EXAMPLE)
@@ -1295,9 +1359,9 @@ async def test_reward_metric_missing_reward_is_unscored_not_zero() -> None:
         MetricInput(row=DatasetRow(data={}), candidate=CandidateOutput(metadata={"reward": 1.0}))
     )
     assert scored.outputs[0].value == 1.0
-    # A missing reward must be unscored (None -> nan, excluded from the mean), not a spurious 0.0.
+    # A missing reward must be unscored (NaN, excluded from the mean), not a spurious 0.0.
     unscored = await metric.compute_scores(MetricInput(row=DatasetRow(data={}), candidate=CandidateOutput(metadata={})))
-    assert unscored.outputs[0].value is None
+    assert math.isnan(unscored.outputs[0].value)
 
 
 def test_real_fixture_carries_the_schema_the_runner_reads() -> None:
@@ -1905,12 +1969,15 @@ def test_empty_rollouts_alongside_a_sidecar_failure_do_not_raise(tmp_path: Path)
     assert sidecar.metadata["gym_failure"] == "verifier timeout"
 
 
-def test_some_rollouts_empty_fails_only_those_trials(tmp_path: Path) -> None:
+@pytest.mark.parametrize("masked", [False, True])
+def test_some_rollouts_empty_fails_only_those_trials(tmp_path: Path, masked: bool) -> None:
     # A partially broken run still measured something; the trials that ran are worth keeping.
     tasks, index_map = _two_tasks_and_map(tmp_path)
     bundle = tmp_path / "rollouts.jsonl"
     bundle.write_text(
-        json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": _EMPTY_RESPONSE, "reward": 0.0})
+        json.dumps(
+            {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": _EMPTY_RESPONSE, "reward": 0.0, "mask_sample": masked}
+        )
         + "\n"
         + json.dumps({NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, "response": _REAL_RESPONSE, "reward": 1.0})
         + "\n",

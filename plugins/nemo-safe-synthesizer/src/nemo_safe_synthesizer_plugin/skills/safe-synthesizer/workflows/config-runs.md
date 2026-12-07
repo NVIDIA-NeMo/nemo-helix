@@ -11,12 +11,19 @@
 
 ## Basic Job Spec
 
+PII replacement is on by default and discovers its plan with an LLM, so the spec names a model provider and the model it serves.
+
 === "Python SDK"
 
     ```python
     spec = {
         "data_source": "default/my-input#input.csv",
-        "config": {},
+        "pii_model_provider": "default/my-nim",
+        "config": {
+            "replace_pii": {
+                "llm": {"model_id": "nvidia/nemotron-3-ultra-550b-a55b"},
+            },
+        },
     }
     ```
 
@@ -25,7 +32,14 @@
     ```json
     {
       "data_source": "default/my-input#input.csv",
-      "config": {}
+      "pii_model_provider": "default/my-nim",
+      "config": {
+        "replace_pii": {
+          "llm": {
+            "model_id": "nvidia/nemotron-3-ultra-550b-a55b"
+          }
+        }
+      }
     }
     ```
 
@@ -36,9 +50,13 @@
     ```python
     spec = {
         "data_source": "default/my-input#input.csv",
+        "pii_model_provider": "default/my-nim",
         "config": {
             "enable_synthesis": False,
             "enable_replace_pii": True,
+            "replace_pii": {
+                "llm": {"model_id": "nvidia/nemotron-3-ultra-550b-a55b"},
+            },
         },
     }
     ```
@@ -48,9 +66,15 @@
     ```json
     {
       "data_source": "default/my-input#input.csv",
+      "pii_model_provider": "default/my-nim",
       "config": {
         "enable_synthesis": false,
-        "enable_replace_pii": true
+        "enable_replace_pii": true,
+        "replace_pii": {
+          "llm": {
+            "model_id": "nvidia/nemotron-3-ultra-550b-a55b"
+          }
+        }
       }
     }
     ```
@@ -93,7 +117,7 @@
     }
     ```
 
-## PII Classification Provider
+## PII Model Provider
 
 === "Python SDK"
 
@@ -101,14 +125,10 @@
     spec = {
         "data_source": "default/my-input#input.csv",
         "hf_token_secret": "hf-token",
+        "pii_model_provider": "default/my-nim",
         "config": {
             "replace_pii": {
-                "globals": {
-                    "classify": {
-                        "classify_model_provider": "default/my-nim",
-                    },
-                },
-                "steps": [{}],
+                "llm": {"model_id": "nvidia/nemotron-3-ultra-550b-a55b"},
             },
         },
     }
@@ -120,14 +140,12 @@
     {
       "data_source": "default/my-input#input.csv",
       "hf_token_secret": "hf-token",
+      "pii_model_provider": "default/my-nim",
       "config": {
         "replace_pii": {
-          "globals": {
-            "classify": {
-              "classify_model_provider": "default/my-nim"
-            }
-          },
-          "steps": [{}]
+          "llm": {
+            "model_id": "nvidia/nemotron-3-ultra-550b-a55b"
+          }
         }
       }
     }

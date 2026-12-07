@@ -18,15 +18,19 @@ conflict with agent-hardener's dependencies. The plugin points agent-hardener at
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 import yaml
+from nemo_agent_hardener_plugin.jobs.errors import CATEGORY_MANIFEST, AgentHardenerRunError
 from nemo_helix_plugin.config import NemoConfig
 from pydantic import Field, field_validator, model_validator
+
+logger = logging.getLogger(__name__)
 
 # Env var agent-hardener reads to locate the garak venv its agent_breaker attacker spawns. The plugin
 # exports it (to ``garak_python``) for both ``agent-hardener setup`` (provision) and ``agent-hardener run``.
@@ -95,6 +99,39 @@ def write_private_file(path: Path, body: str) -> None:
     os.chmod(path, 0o600)  # O_CREAT ignores the mode when the file already exists
 
 
+def manifest_agent(manifest_yaml: str) -> dict[str, Any]:
+    """The ``agent`` section of a manifest's YAML text (``{}`` when it has none).
+
+    Raises :class:`yaml.YAMLError` when the text cannot be parsed; each caller turns that into its own
+    error, never into "declares nothing".
+    """
+    data = yaml.safe_load(manifest_yaml) or {}
+    agent = data.get("agent") if isinstance(data, dict) else None
+    return agent if isinstance(agent, dict) else {}
+
+
+def read_manifest_agent(manifest_path: Path) -> dict[str, Any]:
+    """The manifest's ``agent`` section (``{}`` when it has none).
+
+    Raises a classified manifest error when the file cannot be read or parsed: callers gate on what it
+    declares, so treating an unreadable manifest as "declares nothing" would let a run through unchecked.
+    """
+    try:
+        return manifest_agent(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise AgentHardenerRunError(
+            CATEGORY_MANIFEST,
+            f"cannot read manifest {manifest_path}: {exc}",
+            remediation="Check the manifest path and that it is valid YAML, or re-create it with "
+            "`nemo agent-hardener init`.",
+        ) from exc
+
+
+def declared_secrets(agent: Mapping[str, Any]) -> list[str]:
+    """The secret names a manifest's ``agent`` section declares, in declaration order."""
+    return [name for name in (agent.get("secrets") or []) if isinstance(name, str)]
+
+
 def missing_secrets(
     manifest_path: Path,
     *,
@@ -105,26 +142,32 @@ def missing_secrets(
 
     Sources: *environ* (defaults to ``os.environ``), the manifest's own ``secrets_file`` (resolved
     next to the manifest), and each dotenv in *env_files* (e.g. the operator env + a ``--env-file``).
-    A name set to an empty value counts as missing — ``KEY=`` in a dotenv or ``export KEY=""`` would
-    otherwise pass this gate and resurface minutes later as a provider auth error.
-    Returns the missing names in declaration order; ``[]`` when none are declared or the manifest
-    can't be read (parsing is not this check's job).
+    Raises (see :func:`read_manifest_agent`) when the manifest can't be read.
     """
-    try:
-        data = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
-        return []
-    agent = data.get("agent", {}) if isinstance(data, dict) else {}
-    declared = [name for name in (agent.get("secrets") or []) if isinstance(name, str)]
-    if not declared:
-        return []
-
-    available = _non_empty_keys(os.environ if environ is None else environ)
+    agent = read_manifest_agent(manifest_path)
     secrets_file = agent.get("secrets_file")
     if isinstance(secrets_file, str) and secrets_file:
         # `secrets_file` may be relative to the manifest or already absolute (see jobs/manifest.py);
         # `/` handles both.
-        available |= _non_empty_keys(read_env_file(manifest_path.parent / secrets_file))
+        env_files = [manifest_path.parent / secrets_file, *env_files]
+    return unprovided_secrets(declared_secrets(agent), env_files=env_files, environ=environ)
+
+
+def unprovided_secrets(
+    declared: Iterable[str],
+    *,
+    env_files: Iterable[Path] = (),
+    environ: Mapping[str, str] | None = None,
+) -> list[str]:
+    """The *declared* names neither *environ* (default ``os.environ``) nor any dotenv in *env_files* sets.
+
+    A name set to an empty value counts as missing — ``KEY=`` in a dotenv or ``export KEY=""`` would
+    otherwise pass this gate and resurface minutes later as a provider auth error.
+    """
+    declared = list(declared)
+    if not declared:
+        return []
+    available = _non_empty_keys(os.environ if environ is None else environ)
     for path in env_files:
         available |= _non_empty_keys(read_env_file(Path(path)))
     return [name for name in declared if name not in available]
@@ -242,10 +285,10 @@ class AgentHardenerConfig(NemoConfig):
     )
     events_dir: Path | None = Field(
         default=None,
+        deprecated=True,
         description=(
-            "Where the API keeps each live run's event log. Unset uses {state_dir}/run-events, local to one API "
-            "process; on Helm point it at the shared files volume so a live run's log survives an API restart and "
-            "every replica sees it. Set NEMO_AGENT_HARDENER_EVENTS_DIR to override."
+            "Deprecated and ignored: live run events are kept in the Entity Store, so no volume is needed. "
+            "Still accepted so existing values files keep loading."
         ),
     )
     openshell_gateway_endpoint: str | None = Field(
@@ -279,6 +322,13 @@ class AgentHardenerConfig(NemoConfig):
         return value
 
     @model_validator(mode="after")
+    def _warn_events_dir(self) -> AgentHardenerConfig:
+        # Read from the field set, not the attribute: reading a deprecated field warns on every read.
+        if "events_dir" in self.model_fields_set:
+            logger.warning("agent_hardener.events_dir is deprecated and ignored: run events live in the Entity Store")
+        return self
+
+    @model_validator(mode="after")
     def _require_mtls_secrets(self) -> AgentHardenerConfig:
         endpoint = self.openshell_gateway_endpoint
         if not endpoint or urlsplit(endpoint).scheme != "https":
@@ -294,11 +344,6 @@ class AgentHardenerConfig(NemoConfig):
     def state_dir(self) -> Path:
         """Base dir for agent-hardener on-host state (the venvs live under it)."""
         return self.venv_path.parent
-
-    @property
-    def run_events_dir(self) -> Path:
-        """Root of the per-run event logs the API serves to Studio."""
-        return self.events_dir or self.state_dir / "run-events"
 
     @property
     def agent_hardener_bin(self) -> Path:

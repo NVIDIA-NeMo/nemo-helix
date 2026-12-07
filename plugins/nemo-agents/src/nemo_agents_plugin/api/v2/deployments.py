@@ -20,12 +20,14 @@ import asyncio
 import logging
 import secrets
 from typing import Any, get_args
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from nemo_agents_plugin.agent_config import AgentConfig
 from nemo_agents_plugin.agent_config_formats import AgentConfigFormatError, resolve_agent_config_for_deployment
 from nemo_agents_plugin.api.v2._perms import DeploymentPerms
 from nemo_agents_plugin.api.v2.dependencies import get_entity_client, get_files_client
+from nemo_agents_plugin.api.v2.redeploy_lock import require_redeploy_lock
 from nemo_agents_plugin.authz import scope
 from nemo_agents_plugin.config import AgentsConfig
 from nemo_agents_plugin.entities import (
@@ -103,6 +105,7 @@ async def create_deployment(
     request: Request,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
     files_client: AsyncFilesClient = Depends(get_files_client),
+    redeploy_lock_id: UUID | None = None,
 ) -> AgentDeployment:
     """Create a new deployment for an existing agent.
 
@@ -226,6 +229,8 @@ async def create_deployment(
         use_image_entrypoint=body.use_image_entrypoint,
         plugin_deployment=deployment_name if is_container_deployment_mode(body.deployment_mode) else "",
     ).with_auth_context(current_auth_context())
+    if redeploy_lock_id is not None:
+        await require_redeploy_lock(entity_client, workspace, body.agent, redeploy_lock_id)
     try:
         saved = await entity_client.create(deployment)
     except NemoEntityConflictError as exc:
@@ -306,7 +311,10 @@ async def list_deployment_modes(workspace: str) -> DeploymentModeList:
 
 
 def deployment_modes(agents_config: AgentsConfig) -> DeploymentModeList:
-    return DeploymentModeList(data=[_mode_availability(agents_config, mode) for mode in get_args(DeploymentMode)])
+    return DeploymentModeList(
+        data=[_mode_availability(agents_config, mode) for mode in get_args(DeploymentMode)],
+        supports_redeploy_locks=True,
+    )
 
 
 def _mode_availability(agents_config: AgentsConfig, mode: DeploymentMode) -> DeploymentModeAvailability:
@@ -402,6 +410,7 @@ async def delete_deployment(
     workspace: str,
     name: str,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    redeploy_lock_id: UUID | None = None,
 ) -> None:
     """Stop and remove a deployment.
 
@@ -415,6 +424,7 @@ async def delete_deployment(
                 workspace=workspace,
                 name=name,
                 retrying=attempt > 0,
+                lock_id=redeploy_lock_id,
             )
             return
         except HTTPException:
@@ -439,6 +449,7 @@ async def _mark_deployment_deleting_once(
     workspace: str,
     name: str,
     retrying: bool,
+    lock_id: UUID | None,
 ) -> None:
     try:
         dep = await entity_client.get(AgentDeployment, name=name, workspace=workspace)
@@ -456,8 +467,17 @@ async def _mark_deployment_deleting_once(
         logger.exception("Failed to look up deployment '%s' before delete", name)
         raise HTTPException(status_code=500, detail="Failed to look up deployment.") from exc
 
+    backend = None
     if is_container_deployment_mode(dep.deployment_mode):
-        await _reopen_timed_out_backend_delete(entity_client, workspace=workspace, name=name)
+        try:
+            backend = await entity_client.get(Deployment, name=name, workspace=workspace)
+        except NemoEntityNotFoundError:
+            pass
+    # Pin both targets before checking the lease on every attempt, including conflict retries.
+    await require_redeploy_lock(entity_client, workspace, dep.agent, lock_id)
+    if backend is not None and backend.delete_timed_out():
+        backend.status = "DELETING"
+        await entity_client.update(backend)
     if dep.status == "deleting":
         return
 
@@ -467,14 +487,3 @@ async def _mark_deployment_deleting_once(
     except NemoEntityNotFoundError:
         logger.info("Deployment '%s' already deleted before status update", name)
         return
-
-
-async def _reopen_timed_out_backend_delete(entity_client: NemoEntitiesClient, *, workspace: str, name: str) -> None:
-    """Retry a backend teardown that timed out; the runner leaves it FAILED until the user deletes again."""
-    try:
-        backend_dep = await entity_client.get(Deployment, name=name, workspace=workspace)
-    except NemoEntityNotFoundError:
-        return
-    if backend_dep.delete_timed_out():
-        backend_dep.status = "DELETING"
-        await entity_client.update(backend_dep)

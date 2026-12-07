@@ -5,10 +5,14 @@
 FROM alpine:3.19 AS root-policy-wasm-builder
 RUN apk add --no-cache curl tar
 ARG OPA_VERSION=v1.8.0
+# Empty: the script's defaults (30 s per attempt, 45 s with retries). Raise for a slow link.
+ARG OPA_DOWNLOAD_MAX_TIME=""
+ARG OPA_DOWNLOAD_RETRY_MAX_TIME=""
 WORKDIR /build
 COPY script/build_policy_wasm.sh /build/script/
 COPY services/core/auth/src/nhx/core/auth/app/policies /build/services/core/auth/src/nhx/core/auth/app/policies
-RUN OPA_VERSION="${OPA_VERSION}" REPO_ROOT=/build OUTPUT_DIR=/artifacts sh /build/script/build_policy_wasm.sh
+RUN OPA_VERSION="${OPA_VERSION}" OPA_DOWNLOAD_MAX_TIME="${OPA_DOWNLOAD_MAX_TIME}" \
+    OPA_DOWNLOAD_RETRY_MAX_TIME="${OPA_DOWNLOAD_RETRY_MAX_TIME}" REPO_ROOT=/build OUTPUT_DIR=/artifacts sh /build/script/build_policy_wasm.sh
 
 FROM scratch AS root-policy-wasm-artifacts
 COPY --from=root-policy-wasm-builder /artifacts/policy.wasm /artifacts/policy.wasm

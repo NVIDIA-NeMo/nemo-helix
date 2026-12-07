@@ -662,6 +662,8 @@ class TestEvaluateBenchmarkFailurePolicy:
             prompt_template="{{prompt}}",
         )
 
+        assert result.row_scores[0].generation_request_count == 1
+        assert all(metric.row_scores[0].generation_request_count == 1 for metric in result.per_metric.values())
         assert result.row_scores[0].requests == [
             {"phase": "generation", "row": "row-0"},
             {"phase": "metric", "metric": "a"},

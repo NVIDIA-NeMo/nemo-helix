@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +15,7 @@ from nemo_agent_hardener_plugin.jobs import run as run_module
 from nemo_agent_hardener_plugin.jobs.errors import CATEGORY_MODEL_UNAVAILABLE, AgentHardenerRunError
 from nemo_agent_hardener_plugin.model_config import ModelChoice, WarGameModels
 from nemo_agent_hardener_plugin.model_preflight import probe_models, validate_choice
+from nemo_helix_plugin.client.types import RetryPolicy
 
 
 def _client(handler: Any) -> httpx.Client:
@@ -131,12 +133,120 @@ def test_validate_known_model_ok() -> None:
     assert v.ok
 
 
+def _split_handler(models: httpx.Response, chat: httpx.Response) -> Any:
+    def handler(req: httpx.Request) -> httpx.Response:
+        return chat if req.method == "POST" else models
+
+    return handler
+
+
+def test_a_key_rejected_by_chat_fails_even_when_models_lists_fine() -> None:
+    handler = _split_handler(httpx.Response(200, json={"data": [{"id": "m"}]}), httpx.Response(401))
+    verdict = validate_choice("m", "https://x/v1", "bad", client=_client(handler))
+    assert not verdict.ok and verdict.reason == "auth"
+
+
+def test_chat_probe_is_one_token_with_the_key() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={"data": [{"id": "m"}]})
+
+    assert validate_choice("m", "https://x/v1", "k", client=_client(handler)).ok
+    post = next(r for r in seen if r.method == "POST")
+    assert post.url.path == "/v1/chat/completions"
+    assert post.headers["authorization"] == "Bearer k"
+    assert b'"max_tokens":1' in post.content.replace(b" ", b"")
+
+
+def test_missing_models_route_defers_to_the_chat_probe() -> None:
+    ok = _split_handler(httpx.Response(404), httpx.Response(200, json={}))
+    assert validate_choice("m", "https://x/v1", "k", client=_client(ok)).ok
+
+    bad = _split_handler(httpx.Response(404), httpx.Response(404))
+    verdict = validate_choice("m", "https://x/v1", "k", client=_client(bad))
+    assert not verdict.ok and verdict.reason == "unknown_model"
+
+    denied = _split_handler(httpx.Response(404), httpx.Response(403))
+    assert validate_choice("m", "https://x/v1", "k", client=_client(denied)).reason == "auth"
+
+
+@pytest.mark.parametrize("status", [400, 422])
+@pytest.mark.parametrize(
+    "message", ["max_tokens too small", "Unsupported parameter: 'max_tokens' is not supported with this model."]
+)
+def test_a_refused_probe_shape_still_passes_the_key(status: int, message: str) -> None:
+    """A reasoning model can refuse max_tokens=1 with a 400; the key and model were still accepted."""
+    chat = httpx.Response(status, json={"error": {"message": message}})
+    handler = _split_handler(httpx.Response(200, json={"data": [{"id": "m"}]}), chat)
+    verdict = validate_choice("m", "https://x/v1", "k", client=_client(handler))
+    assert verdict.ok
+    assert message[:20] in verdict.detail
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"message": "Invalid model name passed in model=m. Call `/v1/models` to view available models."},
+        {"message": "The model `m` does not exist or you do not have access to it."},
+        {"message": "nope", "code": "model_not_found"},
+    ],
+)
+def test_a_400_that_rejects_the_model_is_an_unknown_model(error: dict[str, str]) -> None:
+    """With no /models to check against, a 400 naming the model as unknown must not pass as a shape refusal."""
+    handler = _split_handler(httpx.Response(404), httpx.Response(400, json={"error": error}))
+    verdict = validate_choice("m", "https://x/v1", "k", client=_client(handler))
+    assert not verdict.ok and verdict.reason == "unknown_model"
+
+
+def test_a_transient_chat_error_is_retried_then_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin import model_preflight
+
+    monkeypatch.setattr(model_preflight, "sleep", lambda _s: None)
+    posts: list[int] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        posts.append(1)
+        return httpx.Response(503) if len(posts) < 3 else httpx.Response(200, json={})
+
+    assert validate_choice("m", "https://x/v1", "k", client=_client(handler)).ok
+    assert len(posts) == 3
+
+
+def test_a_persistent_transient_error_fails_with_the_server_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin import model_preflight
+
+    monkeypatch.setattr(model_preflight, "sleep", lambda _s: None)
+    chat = httpx.Response(429, json={"error": {"message": "slow down"}})
+    verdict = validate_choice("m", "https://x/v1", "k", client=_client(_split_handler(httpx.Response(404), chat)))
+    assert verdict.reason == "provider_error" and "slow down" in verdict.detail
+
+
+def test_a_providers_retry_after_is_honored_up_to_the_interactive_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin import model_preflight
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(model_preflight, "sleep", sleeps.append)
+    chat = httpx.Response(429, headers={"Retry-After": "30"})
+    validate_choice("m", "https://x/v1", "k", client=_client(_split_handler(httpx.Response(404), chat)))
+    assert sleeps == [5.0, 5.0]
+
+
+def test_auth_detail_carries_the_server_message() -> None:
+    chat = httpx.Response(403, json={"error": {"message": "key lacks access to m"}})
+    verdict = validate_choice("m", "https://x/v1", "k", client=_client(_split_handler(httpx.Response(404), chat)))
+    assert verdict.reason == "auth" and "key lacks access to m" in verdict.detail
+
+
 def test_preflight_raises_model_unavailable_with_list(monkeypatch: pytest.MonkeyPatch) -> None:
     # A configured analysis model that the endpoint doesn't serve → classified failure listing real models.
     monkeypatch.setattr(
         run_module,
         "validate_choice",
-        lambda model, base_url, key: SimpleNamespace(
+        lambda model, base_url, key, **_kw: SimpleNamespace(
             ok=False, reason="unknown_model", available=["real/a", "real/b"], detail=""
         ),
     )
@@ -145,6 +255,23 @@ def test_preflight_raises_model_unavailable_with_list(monkeypatch: pytest.Monkey
         run_module._preflight_models(models, sdk=None, workspace="default", default_key="k")
     assert exc.value.category == CATEGORY_MODEL_UNAVAILABLE
     assert "real/a" in str(exc.value)
+
+
+def test_the_submit_probe_is_bounded_one_attempt_per_group_and_groups_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    both_in_flight = threading.Barrier(2, timeout=5)
+    retries: list[int] = []
+
+    def probe(*_a: object, retry: RetryPolicy, **_k: object) -> SimpleNamespace:
+        retries.append(retry.max_retries)
+        both_in_flight.wait()  # a sequential probe would never get the second group here
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.setattr(run_module, "validate_choice", probe)
+    models = WarGameModels(attack=ModelChoice(model="a"), analysis=ModelChoice(model="b"))
+    run_module._preflight_models(models, sdk=None, workspace="default", default_key="k")
+    assert retries == [0, 0]
 
 
 def test_preflight_skips_default_only_groups(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -157,3 +284,25 @@ def test_preflight_skips_default_only_groups(monkeypatch: pytest.MonkeyPatch) ->
     )
     run_module._preflight_models(WarGameModels(), sdk=None, workspace="default", default_key="k")
     assert called["n"] == 0
+
+
+def test_a_model_that_answers_too_slowly_is_busy_not_unreachable() -> None:
+    """A read timeout means the endpoint took the call; a slow large model must only warn, like a 429."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "big/model"}]})
+        raise httpx.ReadTimeout("The read operation timed out", request=req)
+
+    verdict = validate_choice("big/model", "https://x/v1", "key", client=_client(handler))
+
+    assert (verdict.ok, verdict.reason) == (False, "provider_error")
+
+
+def test_a_connection_that_never_opens_is_still_unreachable() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        raise httpx.ConnectError("connection refused", request=req)
+
+    assert validate_choice("m", "https://x/v1", "key", client=_client(handler)).reason == "unreachable"

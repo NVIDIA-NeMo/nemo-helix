@@ -4,15 +4,19 @@
 import { ENTITY_EMPTY_STATES } from '@nemo/common/src/components/EntityEmptyState/registry';
 import { getCompassGetInsightQueryKey } from '@nemo/sdk/generated/compass/compass-insights';
 import type { Insight } from '@nemo/sdk/generated/compass/schema';
-import { getListEvaluationsQueryKey } from '@nemo/sdk/generated/platform/evaluations';
+import {
+  getGetEvaluationQueryKey,
+  getListEvaluationsQueryKey,
+} from '@nemo/sdk/generated/platform/evaluations';
 import { getListExperimentsQueryKey } from '@nemo/sdk/generated/platform/experiments';
 import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
 import { ROUTES } from '@studio/constants/routes';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { OptimizerInsightRoute } from '@studio/routes/optimizer/OptimizerInsightRoute';
-import { getOptimizerInsightRoute } from '@studio/routes/utils';
+import { getEvaluationDetailRoute, getOptimizerInsightRoute } from '@studio/routes/utils';
 import { renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
+import { QueryClient, type QueryClientConfig } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useParams } from 'react-router';
@@ -79,9 +83,13 @@ const ExperimentDestination = () => {
   return <div>{`Opened ${experimentName}`}</div>;
 };
 
-const renderInsight = (history = getOptimizerInsightRoute(WORKSPACE, INSIGHT_ID)) =>
+const renderInsight = (
+  history = getOptimizerInsightRoute(WORKSPACE, INSIGHT_ID),
+  queryClientConfig?: QueryClientConfig
+) =>
   renderRoute(undefined, {
     history,
+    testProviderOptions: { queryClientConfig },
     routes: [
       { path: ROUTES.workspace.optimizerInsight, element: <OptimizerInsightRoute /> },
       {
@@ -189,6 +197,161 @@ describe('OptimizerInsightRoute experiments', () => {
     await user.click(screen.getByText(secondPageGroup.name));
     expect(await screen.findByText(`Opened ${secondPageGroup.name}`)).toBeInTheDocument();
   });
+
+  it.each([false, true])('resolves with optional explicit evidence: %s', async (attach) => {
+    const update = vi.fn();
+    server.use(
+      http.patch(INSIGHT_URL, async ({ request }) => {
+        const data = (await request.json()) as Partial<Insight>;
+        update(data);
+        return HttpResponse.json({
+          ...insight,
+          ...data,
+          resolved_by_evaluation_id: data.resolved_by_evaluation ? 'recorded-id' : null,
+        });
+      })
+    );
+    renderInsight();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Resolve' }));
+    const dialog = within(screen.getByRole('dialog'));
+    if (attach) {
+      await user.type(dialog.getByRole('textbox', { name: /intake evaluation name/i }), 'round-3');
+      await user.type(dialog.getByRole('textbox', { name: /resolution note/i }), 'Passed val');
+    }
+    await user.click(dialog.getByRole('button', { name: 'Resolve' }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(
+        attach
+          ? {
+              status: 'resolved',
+              resolved_by_evaluation: 'round-3',
+              resolution_note: 'Passed val',
+            }
+          : { status: 'resolved' }
+      )
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('keeps the resolution input visible if an older Compass server drops it', async () => {
+    server.use(
+      http.patch(INSIGHT_URL, () => HttpResponse.json({ ...insight, status: 'resolved' }))
+    );
+    renderInsight();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Resolve' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const note = dialog.getByRole('textbox', { name: /resolution note/i });
+    await user.type(note, 'Passed val');
+    await user.click(dialog.getByRole('button', { name: 'Resolve' }));
+    expect(
+      await screen.findByText(/server did not save the resolution evidence/i)
+    ).toBeInTheDocument();
+    expect(note).toHaveValue('Passed val');
+  });
+
+  it('edits a resolved note without reopening or rebinding its evaluation', async () => {
+    const resolved = {
+      ...insight,
+      status: 'resolved',
+      resolved_by_evaluation: 'candidate',
+      resolved_by_evaluation_id: 'recorded-id',
+      resolution_note: 'Old note',
+    };
+    const update = vi.fn();
+    server.use(
+      http.get(INSIGHT_URL, () => HttpResponse.json(resolved)),
+      http.get(
+        mockApiUrl(getGetEvaluationQueryKey, WORKSPACE, 'candidate'),
+        () => new HttpResponse(null, { status: 404 })
+      ),
+      http.patch(INSIGHT_URL, async ({ request }) => {
+        const data = (await request.json()) as Partial<Insight>;
+        update(data);
+        return HttpResponse.json({ ...resolved, ...data });
+      })
+    );
+    renderInsight();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit resolution' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const evaluation = dialog.getByRole('textbox', { name: /intake evaluation name/i });
+    const note = dialog.getByRole('textbox', { name: /resolution note/i });
+    expect(evaluation).toHaveValue('candidate');
+    expect(note).toHaveValue('Old note');
+    await user.clear(note);
+    await user.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ resolution_note: null }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it.each(['original', 'recreated', 'no visible group', 'denied'])(
+    'uses only the recorded evaluation identity and a real membership: %s',
+    async (scenario) => {
+      const group = makeGroup('membership-id', { name: 'experiment-route-name' });
+      const name = 'candidate';
+      const membershipRequests = vi.fn();
+      server.use(
+        http.get(INSIGHT_URL, () =>
+          HttpResponse.json({
+            ...insight,
+            status: 'resolved',
+            resolution_note: 'Passed val',
+            resolved_by_evaluation: name,
+            resolved_by_evaluation_id: 'recorded-id',
+          })
+        ),
+        http.get(mockApiUrl(getGetEvaluationQueryKey, WORKSPACE, name), () =>
+          scenario === 'denied'
+            ? new HttpResponse(null, { status: 403 })
+            : HttpResponse.json({
+                workspace: WORKSPACE,
+                name,
+                id: scenario === 'recreated' ? 'new-id' : 'recorded-id',
+                experiment_ids: [group.id],
+              })
+        ),
+        http.get(GROUPS_URL, ({ request }) => {
+          const isInsightList = new URL(request.url).searchParams.has('filter[insight_id]');
+          if (!isInsightList) membershipRequests();
+          return HttpResponse.json({
+            data: isInsightList || scenario === 'no visible group' ? [] : [group],
+            pagination: pagination(),
+          });
+        })
+      );
+      // Always recheck the evaluation identity. Membership can reuse a recent cache entry.
+      const client = new QueryClient();
+      client.setQueryData(getGetEvaluationQueryKey(WORKSPACE, name), {
+        workspace: WORKSPACE,
+        name,
+        id: 'recorded-id',
+        experiment_ids: [group.id],
+      });
+      client.setQueryData(
+        ['experiments-by-id', WORKSPACE, [group.id]],
+        new Map([[group.id, group]]),
+        { updatedAt: scenario === 'no visible group' ? Date.now() - 120_000 : Date.now() }
+      );
+      renderInsight(undefined, {
+        queryCache: client.getQueryCache(),
+        defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+      });
+      expect(await screen.findByText('Passed val')).toBeInTheDocument();
+      if (scenario === 'original') {
+        expect(await screen.findByRole('link', { name })).toHaveAttribute(
+          'href',
+          getEvaluationDetailRoute(WORKSPACE, group.name, name, 'recorded-id')
+        );
+        expect(membershipRequests).not.toHaveBeenCalled();
+      } else {
+        expect(await screen.findByText('candidate (evidence unavailable)')).toBeInTheDocument();
+        expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
+        if (scenario === 'no visible group') expect(membershipRequests).toHaveBeenCalledOnce();
+      }
+    }
+  );
 
   it('reports status mutation failures through the Studio toast', async () => {
     server.use(http.patch(INSIGHT_URL, () => new HttpResponse(null, { status: 500 })));

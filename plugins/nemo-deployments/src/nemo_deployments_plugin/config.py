@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class ExecutorConfigEntry(BaseModel):
     name: str = Field(description="Unique executor name used by Deployment.executor.")
-    backend: str = Field(description="Backend type key registered in BACKEND_CLASSES.")
+    backend: str = Field(description="Backend type key registered in BACKEND_LOADERS.")
     config: dict[str, Any] = Field(default_factory=dict)
 
 

@@ -28,8 +28,16 @@ from nhx.common.auth.workload_delegations import (
     kubernetes_pod_uid_delegation_name,
     reference_delegation_name,
 )
+from nhx.common.auth.workload_tokens import resolve_workload_access_token
 from nhx.common.config import AuthConfig, Configuration
-from nhx.common.config.base import AccessKeyConfig, OIDCConfig, OIDCWorkloadConfig, TokenSigningConfig
+from nhx.common.config.base import (
+    AccessKeyConfig,
+    OIDCConfig,
+    OIDCPublicClientConfig,
+    OIDCServerSessionsConfig,
+    OIDCWorkloadConfig,
+    TokenSigningConfig,
+)
 from nhx.common.entities import SYSTEM_WORKSPACE, EntityNotFoundError
 from nhx.core.auth.api.v2 import workload_token_exchange as exchange
 from pydantic import ValidationError
@@ -153,6 +161,7 @@ def _delegation_entity(**overrides: Any) -> WorkloadDelegationEntity:
         workload_audience="nemo-helix",
         workload_workspace="default",
         job_id="job-123",
+        job_uid="immutable-job-id",
         attempt_id="attempt-1",
         step_id="step-a",
         auth_context=PluginAuthContext.from_principal(
@@ -315,6 +324,26 @@ def test_jwks_returns_empty_key_set_when_workload_exchange_and_access_keys_are_d
 
     assert response.status_code == 200
     assert response.json() == {"keys": []}
+
+
+def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
+    tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
+) -> None:
+    workload_key = tmp_path / "workload.pem"
+    workload_key.write_text(_private_key_pem(rsa.generate_private_key(public_exponent=65537, key_size=2048)))
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            public_client=OIDCPublicClientConfig(client_id="public", server_side_sessions=True),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="SESSION_KEY"),
+            workload=OIDCWorkloadConfig(client_id="workload", token_private_key_file=str(workload_key)),
+        ),
+    )
+    response = _jwks_test_client(config, exchange_service).get("/jwks")
+    assert response.status_code == 200
+    assert [key["kid"] for key in response.json()["keys"]] == [config.token_signing.key_id]
 
 
 def test_jwks_returns_only_access_key_signing_key_when_workload_exchange_is_disabled(
@@ -1113,7 +1142,13 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     entity_client: _FakeEntityClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    delegation = _reference_delegation_entity()
+    creator = Principal(
+        id="creator@example.com",
+        email="creator@example.com",
+        account_id="account-creator",
+        authz_aliases=["legacy-creator"],
+    )
+    delegation = _reference_delegation_entity(auth_context=PluginAuthContext.from_principal(creator))
     entity_client.entities[delegation.name] = delegation
 
     async def decode_subject_token(
@@ -1136,6 +1171,15 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert entity_client.get_calls == [delegation.name]
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
+    assert claims["nhx_workload_job"] == delegation.job_id
+    assert claims["nhx_workload_job_uid"] == delegation.job_uid
+    assert claims["nhx_workload_workspace"] == delegation.workload_workspace
+    assert claims["nhx_subject_account_id"] == creator.account_id
+    resolved = asyncio.run(resolve_workload_access_token(exchange_config, response.json()["access_token"]))
+    assert resolved is not None
+    assert resolved.principal.on_behalf_of_account_id == creator.account_id
+    assert resolved.principal.on_behalf_of_authz_aliases == [creator.id, "legacy-creator"]
+    assert resolved.principal.account_id is None
     assert claims["act"] == {
         "sub": "system:serviceaccount:nemo-runs:job-runner",
         "groups": "system:serviceaccounts",
@@ -1176,6 +1220,8 @@ def test_kubernetes_reference_row_mints_delegated_access_token_for_deployment_ro
         "sub": "system:serviceaccount:nemo-deployments:deployment-runner",
         "groups": "system:serviceaccounts",
     }
+    assert "nhx_workload_job" not in claims
+    assert "nhx_workload_workspace" not in claims
 
 
 def test_kubernetes_reference_lookup_retries_missing_row_without_waiting(
@@ -1325,7 +1371,10 @@ def test_workload_exchange_accepts_workload_key_id_when_shared_key_id_unset(tmp_
     assert _workload(config).token_key_id == "workload-signing"
 
 
-def test_workload_exchange_requires_distinct_key_id_for_distinct_access_key_jwks_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("brokered", [False, True])
+def test_workload_exchange_requires_distinct_key_id_for_distinct_platform_jwks_file(
+    tmp_path: Path, brokered: bool
+) -> None:
     with pytest.raises(ValidationError, match="workload.token_key_id must be distinct"):
         AuthConfig(
             enabled=True,
@@ -1336,12 +1385,16 @@ def test_workload_exchange_requires_distinct_key_id_for_distinct_access_key_jwks
             oidc=OIDCConfig(
                 enabled=True,
                 audience="test-audience",
+                public_client=OIDCPublicClientConfig(client_id="public", server_side_sessions=True)
+                if brokered
+                else None,
+                server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="SESSION_KEY") if brokered else None,
                 workload=OIDCWorkloadConfig(
                     client_id="nemo-helix-workload",
                     token_private_key_file=str(tmp_path / "workload-token.pem"),
                 ),
             ),
-            access_keys=AccessKeyConfig(enabled=True),
+            access_keys=AccessKeyConfig(enabled=not brokered),
         )
 
 

@@ -20,12 +20,11 @@ from nemo_helix_plugin.client.config.config import get_context
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.refs import parse_workspace_name_ref
 from nemo_helix_plugin.models.types import ModelEntity, ModelProvider
+from nemo_helix_plugin.nooa_formats import OPENAI_FORMAT, supported_backend_format
 from nooa.unifiedllm import CompletionClient, LLMResponse, Tool, UnifiedLLM
 from pydantic import BaseModel
 
 _PLACEHOLDER_API_KEY = "not-needed"
-_OPENAI_FORMAT = "OPENAI_CHAT"
-_ANTHROPIC_FORMAT = "ANTHROPIC_MESSAGES"
 _ACCEPT_ENCODING_HEADER = "accept-encoding"
 _IDENTITY_ENCODING = "identity"
 _AUTHORIZATION_HEADER = "Authorization"
@@ -204,23 +203,6 @@ def _platform_completion_client(
     return _AuthenticatedCompletionClient(model, platform_auth=platform_auth, **config)
 
 
-def supported_backend_format(model_entity: ModelEntity) -> str:
-    """Return the wire format a Nooa client would use for ``model_entity``.
-
-    An unset backend format means OPENAI_CHAT, matching Inference Gateway
-    routing and the ModelEntity field contract. Raises ``ValueError`` for a
-    format Nooa clients cannot speak, so callers can reject such a model before
-    starting work that would need one.
-    """
-    backend_format = model_entity.backend_format or _OPENAI_FORMAT
-    if backend_format not in (_OPENAI_FORMAT, _ANTHROPIC_FORMAT):
-        raise ValueError(
-            f"Model '{model_entity.workspace}/{model_entity.name}' has unsupported backend format "
-            f"{backend_format!r}; expected {_OPENAI_FORMAT} or {_ANTHROPIC_FORMAT}"
-        )
-    return backend_format
-
-
 def _completion_client(
     models_client: AsyncModelsClient,
     model_entity: ModelEntity,
@@ -237,7 +219,7 @@ def _completion_client(
     # provider identity. The LiteLLM prefix selects the adapter for that shape.
     platform_auth = models_client._auth
     backend_format = supported_backend_format(model_entity)
-    if backend_format == _OPENAI_FORMAT:
+    if backend_format == OPENAI_FORMAT:
         litellm_model = f"openai/{served_model_name}"
         return _platform_completion_client(
             litellm_model,

@@ -16,8 +16,8 @@ from nemo_evals.jobs.agent_spec import (
     GymPlacement,
     GymRunnerTarget,
     RegisteredAgentSource,
+    agent_files,
     registered_agent_config,
-    registered_agent_files,
     registered_agent_source,
     target_agent_identity,
 )
@@ -147,4 +147,4 @@ def test_resolved_config_is_derived_never_submitted_and_required_to_run() -> Non
     )
     AgentEvalSpec.model_validate({"tasks": [_RESOLVED_TASK], "target": resolved.model_dump(mode="json")})
     assert registered_agent_config(resolved) == resolved.resolved_config
-    assert registered_agent_files(resolved) == FilesetRef(root="dev/agent-files-0123abcd4567")
+    assert agent_files(resolved) == FilesetRef(root="dev/agent-files-0123abcd4567")

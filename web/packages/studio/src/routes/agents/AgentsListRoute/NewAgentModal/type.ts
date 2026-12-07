@@ -23,7 +23,7 @@ export interface UploadAgentEntry {
 }
 
 /** Which route into a new agent the modal is showing: an agent already seen in ingested traces, a
- *  prompt to hand off, files to upload, or a repository to import. */
+ *  prompt to hand off, files to upload, or a Git repository to import. */
 export type NewAgentTab = (typeof NEW_AGENT_TABS)[number];
 
 export interface NewAgentModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {

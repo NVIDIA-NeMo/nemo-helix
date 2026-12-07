@@ -252,7 +252,9 @@ def request_digest(req: TasksetRunInput) -> str:
     Returns:
         SHA-256 of compact JSON with sorted keys, excluding idempotency_key. An omitted
         ``publication``, a Harbor target's unset ``closed_book``, and empty result-retention
-        settings are left out too, so requests from before those fields existed keep their digest.
+        settings are left out too, so requests from before those fields existed keep their digest. A
+        built-in Harbor agent's empty ``mcp_servers`` and ``skills`` and unset
+        ``files`` and ``fileset_id`` leave themselves out.
     """
     exclude = {"idempotency_key"} if req.publication is not None else {"idempotency_key", "publication"}
     body = req.model_dump(mode="json", exclude=exclude)

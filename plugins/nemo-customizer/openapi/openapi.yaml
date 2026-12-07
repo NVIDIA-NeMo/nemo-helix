@@ -3461,18 +3461,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3536,18 +3541,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3797,18 +3807,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3908,18 +3923,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4042,6 +4062,11 @@ components:
           description: Optimizer algorithm. 'auto' selects Transformer Engine FusedAdam
             for retrieval recipes and torch Adam for SFT.
           default: auto
+        fused_adam:
+          allOf:
+          - $ref: '#/components/schemas/FusedAdamOptions'
+          description: FusedAdam options, such as fp32 master weights for bf16 full-weight
+            training. Requires optimizer 'FusedAdam'.
         lr_decay_style:
           type: string
           enum:
@@ -4683,6 +4708,33 @@ components:
       enum:
       - fileset
       title: FileStorageType
+    FusedAdamOptions:
+      properties:
+        master_weights:
+          type: boolean
+          title: Master Weights
+          description: Keep fp32 master weights. Updates are applied to the fp32 copy
+            and rounded to the low-precision parameter, so small updates are not lost
+            to bf16 or fp16 rounding.
+          default: false
+        store_param_remainders:
+          type: boolean
+          title: Store Param Remainders
+          description: Store only the 16 bits of each fp32 master weight that a bf16
+            parameter lacks, instead of a full fp32 copy. Requires master_weights
+            and bf16 parameters.
+          default: false
+        adam_w_mode:
+          type: boolean
+          title: Adam W Mode
+          description: Decoupled weight decay (AdamW). False applies weight decay
+            as L2 regularization, like torch Adam.
+          default: true
+      additionalProperties: false
+      type: object
+      title: FusedAdamOptions
+      description: 'Transformer Engine FusedAdam options. Only valid with ``optimizer:
+        FusedAdam``.'
     HTTPValidationError:
       properties:
         detail:
@@ -6152,18 +6204,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -6227,18 +6284,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -6849,18 +6911,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -6924,18 +6991,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data

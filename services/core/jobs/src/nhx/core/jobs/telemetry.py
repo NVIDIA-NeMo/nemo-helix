@@ -19,6 +19,8 @@ from nemo_helix_plugin.telemetry.handler import TelemetryHandler
 
 logger = logging.getLogger(__name__)
 
+_pending_job_run_events: set[asyncio.Task[None]] = set()
+
 _STATUS_MAP = {
     "completed": TaskStatusEnum.COMPLETED,
     "error": TaskStatusEnum.ERROR,
@@ -184,6 +186,8 @@ def emit_job_run_event(telemetry: JobRunTelemetry | None) -> None:
         return
     try:
         task = asyncio.create_task(_send_job_run_event(telemetry))
+        _pending_job_run_events.add(task)
+        task.add_done_callback(_pending_job_run_events.discard)
         task.add_done_callback(_consume_task_exception)
     except RuntimeError:
         logger.debug("No running event loop for job_run telemetry", exc_info=True)

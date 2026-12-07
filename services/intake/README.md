@@ -223,6 +223,54 @@ Read it back:
 curl -i "http://127.0.0.1:8000/apis/intake/v2/workspaces/default/spans?filter[session_id]=sample-session"
 ```
 
+### Filter spans and traces by attributes
+
+Use the existing `filter` parameter to match stored span attribute key/value pairs:
+
+```bash
+curl -G 'http://127.0.0.1:8000/apis/intake/v2/workspaces/default/spans' \
+  --data-urlencode 'filter={"attributes":{"label.source":"relay","label.task":"pick-place"}}'
+curl -G 'http://127.0.0.1:8000/apis/intake/v2/workspaces/default/traces' \
+  --data-urlencode 'filter={"attributes":{"label.source":"relay","label.task":"pick-place"}}'
+```
+
+Dotted keys are literal stored attribute names. Bracket notation also works:
+`filter[attributes][label.source]=relay`. Combine attributes with existing filters,
+for example `session_id`, in the same JSON object. Values use exact, type-sensitive
+equality: JSON numbers match the numeric bag, booleans match the boolean bag, and
+strings match the string bag. Use the **top-level JSON `filter` form** for numbers,
+booleans, empty strings, or strings containing commas. The shared bracket parser
+turns an empty value into null and splits comma-containing values into lists;
+these are rejected rather than matched as literal strings. Bracket values beginning
+with `{` or `[` are parsed as JSON objects/arrays, not literal strings, so use the
+top-level JSON form for those strings as well. JSON-quoted scalar bracket values
+are not decoded. For example, use `filter={"attributes":{"k":"a,b"}}`.
+
+The generated web SDK serializes object filters as deepObject brackets: passing
+`{ attributes: { n: 5 } }` does **not** preserve the numeric type on the wire. Use
+a top-level JSON-encoded `filter` string when constructing requests that need
+typed values. The typed Python client already JSON-encodes its filter objects.
+
+Missing keys never match zero, `false`, or an empty string. Null, arrays,
+non-equality operators, OR, and NOT are not supported.
+
+All pairs must match on **one live span**. Trace filtering can match a child span;
+root-only filters such as `status` and `started_at` keep their existing meaning.
+Filtering happens before counting and pagination, in every response mode. Trace
+rollups still include **all** live spans, not just matching spans. Span groups use
+the same attribute filters and count only matching spans. The trace metrics endpoint
+(`/traces/metrics`) accepts the same attribute syntax and aggregates full matching
+traces, with its existing default seven-day window. Attribute qualification first
+selects candidate trace identities using the root filters, then restricts spans by
+those session/trace identities. Root time bounds are not copied onto child spans:
+a matching child after the root's upper time bound still qualifies its trace.
+Unbounded list queries remain unbounded, and count and page queries each perform
+qualification; use root time, session, or trace filters to narrow large-workspace reads.
+
+Keys address the stored typed attribute bags. Source aliases consumed during
+normalization and fields nested inside serialized JSON payloads are not searched;
+use existing semantic filters such as `model` for normalized fields.
+
 Seed an Experiment rollup and read it back:
 
 ```bash

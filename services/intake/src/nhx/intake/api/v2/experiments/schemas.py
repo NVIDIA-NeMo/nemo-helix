@@ -267,6 +267,13 @@ class EvaluatorAggregate(BaseModel):
     )
 
 
+class ExperimentReference(BaseModel):
+    """Lightweight reference to the Experiment an Evaluation belongs to."""
+
+    id: str = Field(description="Entity id of the Experiment.")
+    name: str = Field(description="Name of the Experiment, usable in Experiment API paths and Studio routes.")
+
+
 class EvaluationResponse(BaseModel):
     """Evaluation as served by the API, including ClickHouse-hydrated rollups."""
 
@@ -275,6 +282,14 @@ class EvaluationResponse(BaseModel):
     workspace: str
     experiment_ids: list[str] = Field(
         description="Entity ids of the Experiments this Evaluation belongs to (>=1).",
+    )
+    experiments: list[ExperimentReference] = Field(
+        default_factory=list,
+        description=(
+            "The Experiments this Evaluation belongs to, resolved to id and name, in the same order as "
+            "`experiment_ids`. An Experiment that has since been deleted is omitted, so this can be shorter "
+            "than `experiment_ids`."
+        ),
     )
     dataset_name: str
     dataset_version: str | None = None

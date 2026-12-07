@@ -10,6 +10,7 @@
   "dependencies": {
     "@nemo/common": "workspace:*",
     "@nemo/sdk": "workspace:*",
+    "@nvidia/foundations-react-core": "catalog:",
     "@tanstack/react-query": "catalog:",
     "msw": "catalog:",
     "react": "catalog:",

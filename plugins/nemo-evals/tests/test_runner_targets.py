@@ -68,6 +68,12 @@ HARBOR_REJECTED_VALUES = {
     "verifier_timeout_multiplier": 2.0,
     "environment_build_timeout_multiplier": 2.0,
     "environment": HarborEnvironmentConfig(import_path="custom.environment:Environment"),
+    # Local directories: a submitted run names a skills FileSet on its source instead.
+    "skills": [Path("local-skills")],
+}
+#: Travels on a built-in agent's source, so an import-path agent can't carry it.
+HARBOR_BUILTIN_AGENT_VALUES = {
+    "mcp_servers": [{"name": "docs", "transport": "sse", "url": "https://mcp.example.com/sse"}]
 }
 
 
@@ -142,8 +148,95 @@ def test_a_harbor_runner_without_an_import_path_submits_its_built_in_agent(tmp_p
 
 def test_every_harbor_runtime_field_has_a_submission_policy():
     assert set(HarborRuntimeConfig.model_fields) == (
-        set(HARBOR_AGENT_VALUES) | set(HARBOR_CARRIED_VALUES) | set(HARBOR_REJECTED_VALUES) | {"jobs_dir"}
+        set(HARBOR_AGENT_VALUES)
+        | set(HARBOR_CARRIED_VALUES)
+        | set(HARBOR_REJECTED_VALUES)
+        | set(HARBOR_BUILTIN_AGENT_VALUES)
+        | {"jobs_dir"}
     )
+
+
+def test_a_built_in_agents_mcp_servers_travel_on_its_source(tmp_path):
+    def runner(**agent: object) -> HarborAgentTaskRunner:
+        return HarborAgentTaskRunner(
+            config=HarborRuntimeConfig.model_validate({"jobs_dir": tmp_path, **agent, **HARBOR_BUILTIN_AGENT_VALUES})
+        )
+
+    target = runner_to_target(runner(agent_name="codex"))
+    assert isinstance(target, HarborRunnerTarget)
+    assert target.model_dump(mode="json")["source"]["mcp_servers"] == [
+        {**HARBOR_BUILTIN_AGENT_VALUES["mcp_servers"][0], "command": None, "args": []}
+    ]
+    with pytest.raises(UnsubmittableRunnerError, match="mcp_servers travel with a built-in agent"):
+        runner_to_target(runner(agent_import_path="custom_agent:Agent"))
+    # The submit-time refusal, here: every trial of an agent that takes no MCP servers would fail.
+    with pytest.raises(UnsubmittableRunnerError, match="doesn't support MCP servers"):
+        runner_to_target(runner(agent_name="oracle"))
+
+
+def test_an_agent_given_no_mcp_servers_is_not_asked_what_it_supports(monkeypatch):
+    """Reading an agent's capabilities imports its module, which a source that gives it nothing must not pay for."""
+
+    def lookup(name: str) -> None:
+        raise ImportError(f"the module of {name} was imported")
+
+    monkeypatch.setattr("nemo_evals.jobs.agent_spec.harbor_agent_capabilities", lookup)
+
+    assert HarborBuiltinAgentSource(name="terminus-2").mcp_servers == []
+
+
+def test_an_agent_whose_module_cannot_be_imported_is_refused(monkeypatch):
+    """An import error raised as it is gets past validation and comes back as a server error."""
+
+    def lookup(name: str) -> None:
+        raise ImportError("No module named 'litellm'")
+
+    monkeypatch.setattr("nemo_evals.jobs.agent_spec.harbor_agent_capabilities", lookup)
+
+    with pytest.raises(ValidationError, match="'terminus-2' can't be loaded.*No module named 'litellm'"):
+        HarborBuiltinAgentSource.model_validate({"name": "terminus-2", **HARBOR_BUILTIN_AGENT_VALUES})
+
+
+def test_a_source_without_mcp_servers_serializes_as_it_did_before_the_field():
+    """A task Job rebuilt from an older plan runs on that plan's dispatcher image, which refuses the field."""
+    source = HarborBuiltinAgentSource(name="codex", mcp_servers=[])
+
+    assert source.model_dump(mode="json") == {"name": "codex", "model": None}
+    assert HarborBuiltinAgentSource.model_validate(source.model_dump(mode="json")) == source
+
+
+@pytest.mark.parametrize(
+    ("agent", "server", "refusal"),
+    [
+        (
+            "vibe",
+            {"name": "docs", "url": "https://mcp.example.com/sse"},
+            "'vibe' can't use MCP server 'docs' over `sse`",
+        ),
+        ("vibe", {"name": "docs", "transport": "http", "url": "https://mcp.example.com/mcp"}, None),
+        ("codex", {"name": "docs", "url": "https://mcp.example.com/sse"}, None),
+        (
+            "openhands",
+            {"name": "probe", "transport": "stdio", "command": "python", "args": ["-c", 'print("hello")']},
+            "'openhands' can't take MCP server 'probe'",
+        ),
+        ("openhands", {"name": "probe", "transport": "stdio", "command": "python", "args": ["-m", "probe"]}, None),
+        (
+            "openhands-sdk",
+            {"name": "probe", "transport": "stdio", "command": "python", "args": ["-c", 'print("hello")']},
+            None,
+        ),
+    ],
+)
+def test_an_mcp_server_the_agent_fails_on_in_every_trial_is_refused(agent, server, refusal):
+    """Harbor 0.24 says both agents support MCP servers: vibe then refuses `sse`, and openhands writes a
+    quoted value into its TOML config unescaped."""
+    body = {"name": agent, "mcp_servers": [server]}
+    if refusal is None:
+        assert HarborBuiltinAgentSource.model_validate(body).mcp_servers[0].name == server["name"]
+    else:
+        with pytest.raises(ValidationError, match=refusal):
+            HarborBuiltinAgentSource.model_validate(body)
 
 
 def test_harbor_unset_trial_concurrency_stays_optional_on_the_wire():

@@ -2,21 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
-import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { OPTIMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
-import { iconColorClass } from '@studio/routes/constants';
-import { gateOptimizerRoutes, getOptimizerRoute } from '@studio/routes/utils';
+import { gateOptimizerRoutes } from '@studio/routes/utils';
 import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
-
-const OptimizerRoute =
-  OPTIMIZER_ENABLED &&
-  lazy(() =>
-    import('@studio/routes/optimizer/OptimizerRoute').then((m) => ({
-      default: m.OptimizerRoute,
-    }))
-  );
 
 const OptimizerInsightRoute =
   OPTIMIZER_ENABLED &&
@@ -27,13 +17,8 @@ const OptimizerInsightRoute =
   );
 
 export const optimizerRoutes: RouteObject[] = gateOptimizerRoutes(
-  OptimizerRoute && OptimizerInsightRoute
+  OptimizerInsightRoute
     ? [
-        {
-          path: ROUTES.workspace.optimizer,
-          element: <OptimizerRoute />,
-          errorElement: <RouteErrorPanel title="Insights" />,
-        },
         {
           path: ROUTES.workspace.optimizerInsight,
           element: <OptimizerInsightRoute />,
@@ -42,17 +27,3 @@ export const optimizerRoutes: RouteObject[] = gateOptimizerRoutes(
       ]
     : []
 );
-
-const NavIcon = ENTITY_ICONS.optimizerInsights;
-
-export const getOptimizerSideNavItems = (workspace: string) =>
-  OPTIMIZER_ENABLED
-    ? [
-        {
-          id: 'optimizer',
-          slotIcon: <NavIcon className={iconColorClass} />,
-          slotLabel: 'Insights',
-          href: getOptimizerRoute(workspace),
-        },
-      ]
-    : [];

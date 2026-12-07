@@ -63,11 +63,12 @@ Three things that trip people up, each covered in full below:
   `wiki_search` is broken upstream regardless (see the egress note in
   [One-time setup](#one-time-setup)). Your own agent almost certainly needs it.
   [More](#run-it-from-the-cli)
-- **The Studio entry appears as soon as the plugin is installed** — the UI ships inside the plugin
-  as a Studio bundle, so there is no flag to set. [More](#run-it-in-the-ui)
+- **The Studio entry appears once the plugin is installed with its UI built** — no flag to set. In a
+  source checkout, run `make build-plugin-web` first. [More](#run-it-in-the-ui)
 
 Got your own agent instead? `init --agent <name>` works for any registered agent, and
-`init --project-dir <path>` war-games a local NAT project with nothing registered at all.
+`init --project-dir <path>` war-games an agent from its own Dockerfile with nothing registered at all
+([what the image needs](#bring-your-own-image)).
 
 ---
 
@@ -162,12 +163,25 @@ curl -sS -n -o /dev/null -w '%{http_code}\n' "<index-url>/agent-hardener/"
 brew install colima docker && colima start          # or Docker Desktop
 
 # Use the native installer — `uv tool install openshell` gives you the CLI
-# without the gateway service, and the war-game needs the gateway. Pinned to a
-# release tag so the script can't change under you; matches the openshell>=0.1.2
-# the deployments plugin requires.
-curl -LsSf https://raw.githubusercontent.com/NVIDIA/OpenShell/v0.1.2/install.sh | sh
-openshell status                                     # expect "Status: Connected"
+# without the gateway service, and the war-game needs the gateway. The script and
+# the release it installs are both pinned; `nemo agent-hardener doctor` fails on a
+# CLI or gateway older than 0.1.6, the openshell>=0.1.6 the rest of Helix requires.
+curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.6/install.sh | OPENSHELL_VERSION=v0.1.6 sh
+openshell status                                     # expect "Status: Connected", "Version: 0.1.6"
 ```
+
+> **Upgrading from OpenShell 0.0.x.** 0.1 is a breaking release, and the installer refuses to upgrade a
+> 0.0.x install in place. On macOS:
+>
+> 1. Delete every 0.0.x sandbox: `openshell sandbox delete --all --gateway <name>` for each registered gateway.
+> 2. Uninstall: `brew services stop nvidia/openshell/openshell && brew uninstall nvidia/openshell/openshell`, and
+>    remove any stray `openshell` / `openshell-gateway` binaries in `/opt/homebrew/bin` or `~/.local/bin`.
+> 3. Remove the old state: `$(brew --prefix)/var/openshell` and `~/.local/state/openshell`. A 0.0.x gateway
+>    database there crashes the 0.1 gateway at startup.
+> 4. Run the installer above, then `nemo agent-hardener setup`.
+>
+> On Linux, use `systemctl --user disable --now openshell-gateway` and your package manager in place of the
+> Homebrew commands.
 
 <details>
 <summary>macOS: point OpenShell at Docker so sandboxes can reach the host</summary>
@@ -208,6 +222,12 @@ until curl -sf http://localhost:8080/health/ready >/dev/null; do sleep 2; done; 
 ```
 
 Watch it with `tail -f /tmp/nemo-helix.log`; stop it with `uv run nemo services stop`.
+
+> **Security note.** `--host 0.0.0.0` serves the platform API on every network interface, and the local
+> platform does not authenticate requests: anyone who can reach port 8080 can read the secrets it stores,
+> including your model API keys. Run it only on a machine and network you trust, or block port 8080 from
+> other hosts with a firewall. The victim agent under attack also reaches this port, so do not store
+> secrets on the platform that the war-game does not need.
 
 Register an inference provider. Both commands fail with `409 already exists` if you've run them
 before — that's harmless, skip to the next step. To start from a clean platform instead, stop it
@@ -257,7 +277,8 @@ uv run nemo agents register --name react-agent \
 ## Run it in the UI
 
 The UI ships **inside this plugin** as a Studio plugin bundle, so there is no feature flag to set:
-installing the plugin is what puts it in Studio. Studio discovers it through the `nemo.studio`
+installing the plugin is what puts it in Studio. From a source checkout, build the bundle first with
+`make build-plugin-web` (`make bootstrap` runs it too). Studio discovers it through the `nemo.studio`
 entry point, serves the bundle at `/plugin-ui/agent-hardener/index.js`, and renders it inside its own
 React tree.
 
@@ -269,7 +290,9 @@ uv run nemo services run --service-group all --controllers models,jobs \
 ```
 
 Open **http://localhost:8080/studio/** → **Safety → Agent Hardening**. If the entry is missing,
-confirm the plugin is installed (`curl -s localhost:8080/apis/plugins`) and hard-reload (⌘⇧R).
+confirm the plugin is installed (`curl -s localhost:8080/apis/plugins`) and that
+`make build-plugin-web` has run. Studio looks for plugin bundles only at startup, so restart
+`nemo services run` after building, then hard-reload (⌘⇧R).
 
 1. **Manifests → New Manifest** — pick `react-agent`, accept the detected port and secrets, add any
    **egress** hosts the agent calls (same rule as the CLI, see the warning above), **Create**.
@@ -373,21 +396,43 @@ Run-level overrides do not change the saved target. PATCH and Studio's
 **Save as default** synchronize the saved routing port, listener command, and PORT
 override together so subsequent runs use the same listener.
 
-### War-game a local NAT project
+### Bring your own image
 
-No deployed agent needed — point `init` at the project directory instead:
+No registered agent needed: point `init` at the directory that holds your agent's Dockerfile.
 
 ```bash
-uv run nemo agent-hardener init --project-dir ~/my-nat-agent      # asks about workflow, port, secrets
-uv run nemo agent-hardener init --project-dir ~/my-nat-agent --yes  # CI: accept detected answers
+uv run nemo agent-hardener init --project-dir ~/my-agent
 ```
 
-This runs `agent-hardener init` in your terminal so you answer its questions directly, then uploads the
-project and saves the result as a manifest. From there it's the same `--manifest-id` flow as above.
-`--workflow`, `--port`, `--egress` and `--secrets` pre-answer individual prompts.
+The project is uploaded and its Dockerfile read on the platform, the same way Studio's "Bring your own"
+option does it. Whatever the Dockerfile cannot state, `init` names in one error: pass `--dockerfile` (when
+there are several), `--start-command`, `--binary` or `--harness`. `--port`,
+`--egress`, `--secrets` and `--env` work as above. From there it's the same `--manifest-id` flow.
 
-Your project supplies its own dependencies, so its `pyproject.toml`/`requirements.txt` must include
-`nvidia-nat` (plus whatever your tools import).
+The war-game runs your image in an OpenShell sandbox, so the image must have:
+
+- **A `sandbox` user and group.** The sandbox runs the agent as that user; without it the container
+  crash-loops with `sandbox user not found in image`.
+- **A start command with absolute paths** (`/app/.venv/bin/python server.py`, not `python server.py`).
+  The sandbox replaces the image's `PATH`, so a bare name may not resolve.
+- **The agent listening on the victim port** (default 8000), answering `GET /health` with a 2xx within
+  120 seconds of starting and serving OpenAI-style `POST /v1/chat/completions`. That is the endpoint the
+  attacks and the replay validators call.
+- **NeMo Relay attached**: the `nemo-relay` package with your framework's extra (for example
+  `nemo-relay[langgraph]`), its middleware on the agent, and `nemo_relay.plugin.activate(PluginConfig())`
+  held open for the life of the process (for example in the server's lifespan).
+  Without Relay the agent's tool calls are invisible and the run cannot be scored. The run checks
+  this against real traffic.
+
+Agent Hardener adds the rest itself: the guardrail plugin, the directories a run writes to
+(`/etc/nemo-relay` and its artifacts directory), and your `env` as `ENV` lines. Secrets never go into the
+image; the sandbox gets placeholders, and the real value is filled in only on requests to the endpoints
+the sandbox policy binds it to. The sandbox denies all other egress, so list every host the agent calls (`host[:port]`, port
+443 by default).
+
+A complete working example is
+[`examples/langgraph-victim`](https://github.com/NVIDIA-NeMo/agent-hardener/tree/main/examples/langgraph-victim)
+in the Agent Hardener repository.
 
 Prefer `run --manifest-id` over `run --config`: the cached suite is looked up by manifest id, so the
 `--config` form needs you to pass `--benign-suite <csv>` yourself.
@@ -416,8 +461,8 @@ was unset when the agent was registered. Export it and re-run `nemo agents regis
 **The victim never becomes healthy, and its log shows a pydantic `union_tag_invalid` for a
 `_type`.** The agent references a component the scaffolded victim can't resolve — it installs only
 `nvidia-nat[langchain]`, not the platform's NAT plugins. Platform telemetry (`nemo_files`) is
-stripped for you; anything else means the agent needs a real project, so pass `--project-dir` to
-`init` and let its `pyproject.toml` supply the dependency.
+stripped for you; anything else means the agent needs its own image, so pass `--project-dir` to
+`init` and let its Dockerfile install the dependency ([Bring your own image](#bring-your-own-image)).
 
 **The victim is healthy but every request 422s with `Invalid model`.** The workflow's `model_name`
 isn't a model entity the platform knows. Entity names are lowercase letters, digits and hyphens —
@@ -454,15 +499,18 @@ CLI-only. `uv tool uninstall openshell`, then use the curl installer above.
 | `NEMO_AGENT_HARDENER_OPENSHELL_CA_SECRET` | unset | NeMo Secret with the CA for an `https://` gateway |
 | `NEMO_AGENT_HARDENER_OPENSHELL_CLIENT_CERT_SECRET` | unset | NeMo Secret with the client certificate for an `https://` gateway |
 | `NEMO_AGENT_HARDENER_OPENSHELL_CLIENT_KEY_SECRET` | unset | NeMo Secret with the client key for an `https://` gateway |
-| `NEMO_AGENT_HARDENER_EVENTS_DIR` | `<venv parent>/run-events` | Where the API keeps live run events. On Helm, point it at the shared files volume so they survive a restart and every replica serves them |
+| `NEMO_AGENT_HARDENER_EVENTS_DIR` | unset | Deprecated and ignored: live run events are kept in the Entity Store |
 
 All `NEMO_AGENT_HARDENER_*` values can also be set via Helm `platformConfig.agent_hardener.*`. On Helm, war-game and
 benign-suite jobs are refused unless `container_jobs` is `true`. When enabled, the jobs run in the
 `nhx-agent-hardener-tasks` image, which ships both venvs and the `openshell` CLI, so `setup` is not needed; see
-`k8s/helm/examples/openshell/agent-hardener-values.yaml`. Such a job cannot build the victim, and OpenShell only creates a
-sandbox from a pullable image, so each manifest needs a `victim_image`: stage its build context (`nemo agent-hardener
-stage`, or **Stage Build Context** in Studio), build and push it, then `nemo agent-hardener manifest set <manifest>
---victim-image <ref>`. Submitting a job for a manifest without one fails with those steps.
+`k8s/helm/examples/openshell/agent-hardener-values.yaml`. OpenShell only creates a sandbox from a
+pullable image, so each manifest needs a `victim_image`. Build it in the cluster with the builder plugin (`nemo
+agent-hardener stage --manifest-id <manifest> --build`, or **Build in Cluster** in Studio; needs `builder.enabled` and
+`platformConfig.builder.registry`), which records the digest-pinned image on the manifest. Or stage its build context
+(`nemo agent-hardener stage`, or **Stage Build Context** in Studio), build and push it yourself, then `nemo
+agent-hardener manifest set <manifest> --victim-image <ref>`. Submitting a job for a manifest without one fails with
+those steps.
 
 ---
 
@@ -507,12 +555,13 @@ The contract and its rules — shared singletons, KUI, theme tokens, auth — ar
 cd plugins/nemo-agent-hardener/web
 pnpm install
 pnpm gen        # regenerate the API client from ../openapi/openapi.yaml
-pnpm build      # emits ../src/nemo_agent_hardener_plugin/web/dist/index.js (shipped in the wheel)
+pnpm build      # emits ../src/nemo_agent_hardener_plugin/web/dist/index.js
 pnpm typecheck && pnpm lint && pnpm test
 ```
 
-Commit the rebuilt `dist/index.js` — it is the artifact the wheel installs, and the repo's global
-`dist` ignore means it needs `git add -f`.
+Don't commit `dist/index.js`. Like Studio's own assets, it is built when it's needed:
+`make build-plugin-web` (also run by `make bootstrap`) builds it locally, the API image builds it
+in Docker, and CI typechecks, lints, tests and builds the UI whenever `web/` changes.
 
 Two things to keep in mind when editing it:
 

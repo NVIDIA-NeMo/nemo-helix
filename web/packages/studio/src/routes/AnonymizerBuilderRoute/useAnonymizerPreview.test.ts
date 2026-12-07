@@ -87,4 +87,20 @@ describe('useAnonymizerPreview', () => {
     expect(result.current.isPreviewing).toBe(false);
     expect(streamMock).not.toHaveBeenCalled();
   });
+
+  it('aborts the in-flight run on unmount', async () => {
+    streamMock.mockImplementation(() => new Promise(() => {}));
+    const { result, unmount } = renderPreview(() => Promise.resolve(requestFor('only')));
+
+    await act(async () => {
+      void result.current.runPreview();
+    });
+    await waitFor(() => expect(streamMock).toHaveBeenCalledTimes(1));
+    const signal = streamMock.mock.calls[0]?.[3] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+
+    unmount();
+
+    expect(signal.aborted).toBe(true);
+  });
 });

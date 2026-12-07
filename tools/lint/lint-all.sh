@@ -12,7 +12,7 @@ declare -a scripts=(
   "check-uv-version-consistency:tools/lint/check-uv-version.sh"
   "check-python-version-consistency:tools/lint/check-python-version.sh"
   "check-node-version-consistency:tools/lint/check-node-version.sh"
-  "check-flox-lock-consistency:tools/lint/check-flox-locks.sh"
+  "check-mise-lock-consistency:tools/lint/check-mise-lock.sh"
   "lint-licenses:tools/lint/lint-licenses.sh"
   "lint-openapi:tools/lint/lint-openapi.sh"
   "lint-config-reference-docs:tools/lint/lint-config-reference-docs.sh"
@@ -20,8 +20,8 @@ declare -a scripts=(
   "lint-python-style:tools/lint/lint-python-style.sh"
   "lint-python-types:tools/lint/lint-python-types.sh"
   "lint-sdk-vendored:tools/lint/lint-sdk-vendored.sh"
-  "lint-web-sdk:tools/lint/lint-web-sdk.sh"
   "lint-auth-config:tools/lint/lint-auth-config.sh"
+  "lint-helm-docs:tools/lint/lint-helm-docs.sh"
   "lint-merge-conflict:tools/lint/lint-merge-conflict.sh"
   "lint-copyright-headers:tools/lint/lint-copyright-headers.sh"
   "lint-no-nhx-common-in-plugins:tools/lint/lint-no-nhx-common-in-plugins.sh"
@@ -31,7 +31,7 @@ declare -a scripts=(
 is_no_fix_lint() {
   local lint_name="$1"
   case "${lint_name}" in
-    lint-python-types|lint-merge-conflict|lint-no-nhx-common-in-plugins)
+    lint-python-types|lint-helm-docs|lint-merge-conflict|lint-no-nhx-common-in-plugins)
       return 0
       ;;
     *)

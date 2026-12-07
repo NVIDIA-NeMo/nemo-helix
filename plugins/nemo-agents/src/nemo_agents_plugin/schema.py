@@ -28,6 +28,7 @@ from nemo_agents_plugin.entities import (
     AgentEnvironmentSpec,
     AgentSession,
     DeploymentStatus,
+    Skill,
 )
 from nemo_helix_plugin.agents.types import (
     CreateComputeSpecRequest as CreateComputeSpecRequest,
@@ -43,6 +44,9 @@ from nemo_helix_plugin.agents.types import (
 )
 from nemo_helix_plugin.agents.types import (
     CreateSessionRequest as CreateSessionRequest,
+)
+from nemo_helix_plugin.agents.types import (
+    CreateSkillRequest as CreateSkillRequest,
 )
 from nemo_helix_plugin.agents.types import (
     DeploymentModeAvailability as DeploymentModeAvailability,
@@ -147,6 +151,10 @@ class ComputeSpecFilter(NemoFilter):
     """Query filter for ``GET /v2/workspaces/{workspace}/compute-specs``."""
 
 
+class SkillFilter(NemoFilter):
+    """Query filter for ``GET /v2/workspaces/{workspace}/skills``."""
+
+
 # ---------------------------------------------------------------------------
 # List response type aliases
 # ---------------------------------------------------------------------------
@@ -157,3 +165,4 @@ SessionPage = NemoListResponse[AgentSession]
 EnvironmentPage = NemoListResponse[AgentEnvironment]
 EnvironmentSpecPage = NemoListResponse[AgentEnvironmentSpec]
 ComputeSpecPage = NemoListResponse[AgentComputeSpec]
+SkillPage = NemoListResponse[Skill]

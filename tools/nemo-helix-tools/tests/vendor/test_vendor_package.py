@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import tomlkit
 from nemo_helix_tools.vendor import vendor_package
@@ -622,6 +624,29 @@ def test_find_package_dir_continues_past_non_matching_pyproject(tmp_path: Path, 
         )
         == tmp_path / "vendor/container"
     )
+
+
+def test_find_workspace_package_dir_parses_each_pyproject_once(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.uv.workspace]\nmembers = ["packages/a", "packages/b", "packages/missing"]\n',
+        encoding="utf-8",
+    )
+    for member, name in (("packages/a", "pkg-a"), ("packages/b", "Pkg_B")):
+        (tmp_path / member).mkdir(parents=True)
+        (tmp_path / member / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n', encoding="utf-8")
+    monkeypatch.setattr(vendor_package, "NHX_ROOT_PATH", tmp_path)
+    parsed: list[str] = []
+
+    def counting_loads(text: str) -> dict:
+        parsed.append(text)
+        return tomllib.loads(text)
+
+    monkeypatch.setattr(vendor_package, "tomllib", SimpleNamespace(loads=counting_loads))
+
+    assert vendor_package._find_workspace_package_dir("pkg-b") == tmp_path / "packages/b"
+    assert vendor_package._find_workspace_package_dir("PKG_A") == tmp_path / "packages/a"
+    assert vendor_package._find_workspace_package_dir("not-a-member") is None
+    assert len(parsed) == 3
 
 
 def test_annotate_generated_project_entries_marks_only_wholly_generated_tables() -> None:

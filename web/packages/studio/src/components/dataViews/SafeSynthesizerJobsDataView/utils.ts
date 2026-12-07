@@ -3,6 +3,25 @@
 
 import type { GenerateJob } from '@nemo/sdk/generated/safe-synthesizer/schema';
 
+const CANCELLABLE_STATUSES: GenerateJob['status'][] = [
+  'created',
+  'queued',
+  'pending',
+  'active',
+  'pausing',
+  'paused',
+  'resuming',
+];
+
 export const isCancellableJob = (status: GenerateJob['status']) => {
-  return status === 'created' || status === 'pending' || status === 'active';
+  return CANCELLABLE_STATUSES.includes(status);
+};
+
+export const isDeletableJob = (status: GenerateJob['status']) => {
+  return (
+    status === 'completed' ||
+    status === 'error' ||
+    status === 'cancelled' ||
+    status === 'creation_pending'
+  );
 };

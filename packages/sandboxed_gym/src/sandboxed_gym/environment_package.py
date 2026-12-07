@@ -26,6 +26,8 @@ IMAGE_ADAPTER_ALLOWLIST: dict[str, str] = {
 WHEELS_V1_SUBDIR = "wheels"
 #: Subdirectory for a custom Gym agent.
 CUSTOM_AGENT_SUBDIR = "responses_api_agents"
+#: Subdirectory for a custom Gym environment server.
+CUSTOM_ENVIRONMENT_SERVER_SUBDIR = "environment_servers"
 #: Subdirectory for a custom Gym resources server.
 CUSTOM_RESOURCES_SERVER_SUBDIR = "resources_servers"
 #: Gym model configs. A native-v1 ``config_paths`` entry may name one; other files in this tree are rejected.

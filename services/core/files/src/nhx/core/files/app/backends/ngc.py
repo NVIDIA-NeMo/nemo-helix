@@ -81,11 +81,13 @@ class NGCStorageImpl(StorageImpl):
                 # Target org/team are passed explicitly in every Guest API call.
                 client.configure(api_key=api_key, team_name="no-team")
             else:
-                # For private orgs, configure with the org and team.
+                # The SDK rejects configure(team_name=...) unless the key is a member of that
+                # team, and service keys belong to no team. Every API call passes org/team
+                # explicitly, so configure without a team.
                 client.configure(
                     api_key=api_key,
                     org_name=self.config.org,
-                    team_name=self.config.team,
+                    team_name="no-team",
                 )
             return client
 

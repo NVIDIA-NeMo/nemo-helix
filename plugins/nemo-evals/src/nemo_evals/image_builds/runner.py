@@ -31,6 +31,7 @@ from nemo_evals.image_builds.builder import (
     copy_builder_name,
     ensure_build,
     job_gone,
+    published_platform,
 )
 from nemo_evals.image_builds.models import (
     TERMINAL_BUILD_STATUSES,
@@ -41,7 +42,7 @@ from nemo_evals.image_builds.models import (
 )
 from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive, plan_images
 from nemo_evals.revisions import get_revision
-from nemo_helix_plugin.client.errors import InternalServerError, NemoClientError, NemoTransportError
+from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, NemoClientError, NemoTransportError
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from pydantic import BaseModel, ConfigDict
@@ -50,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
 DEFAULT_TIMEOUT_SECONDS = 4 * 60 * 60
+JOB_BINDING_TIMEOUT_SECONDS = 60
 
 
 class TaskImageBuildSpec(BaseModel):
@@ -73,17 +75,37 @@ async def run_task_image_build(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
+    job_uid: str | None = None,
 ) -> TaskImageBuildEntity:
     """Plan, submit and follow every image of one build, recording progress on its record."""
     head = await entities.get(TaskEntity, name=spec.task, workspace=spec.workspace)
     # Any revision with this digest will do: they hold the same contents.
     revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
-    build = await entities.get(
-        TaskImageBuildEntity,
-        name=build_entity_name(spec.revision_digest, spec.attempt),
-        workspace=spec.workspace,
-        parent=head.id,
-    )
+    deadline = clock() + JOB_BINDING_TIMEOUT_SECONDS
+    while True:
+        try:
+            build = await entities.get(
+                TaskImageBuildEntity,
+                name=build_entity_name(spec.revision_digest, spec.attempt),
+                workspace=spec.workspace,
+                parent=head.id,
+            )
+        except ConflictError as exc:
+            detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+            if (
+                job_uid is None
+                or not isinstance(detail, dict)
+                or detail.get("code") != "task_image_build_binding_pending"
+            ):
+                raise
+        else:
+            if job_uid is None or build.job_id is not None:
+                break
+        if clock() >= deadline:
+            raise TimeoutError("Task image build has no trusted Job binding")
+        await sleep(1)
+    if job_uid is not None and build.job_id != job_uid:
+        raise PermissionError("Job does not own this task image build")
     if build.status in TERMINAL_BUILD_STATUSES:
         return build
     try:
@@ -257,9 +279,7 @@ async def _submit_copy(builder: ImageBuilder, image: BuildImage) -> ContainerIma
     reference = str(normalize_reference(image.image))
     if image.platform is None:
         # An image published for one platform can only be copied for that one.
-        published = [p for p in await builder.image_platforms(reference) if p.startswith("linux/")]
-        if len(published) == 1:
-            image.platform = published[0]
+        image.platform = await published_platform(builder, reference)
     submitted = await ensure_build(
         builder,
         name=copy_builder_name(reference, image.platform),

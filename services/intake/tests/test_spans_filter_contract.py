@@ -12,9 +12,11 @@ These tests walk the whole chain that broke: filter JSON, then the API filter bu
 then the SQL builder.
 """
 
+import json
 from typing import Any
 
 import pytest
+from nemo_helix_plugin.api.filter import expand_namespace_filters
 from nhx.common.api.filter import parse_json_filter
 from nhx.common.api.parsed_filter import ParsedFilter
 from nhx.intake.repository.clickhouse.span import _span_where
@@ -24,6 +26,7 @@ from nhx.intake.spans.span_attribute_catalog import spec_for_field
 
 # A value each field accepts, so a failure means the field and never the value.
 FILTER_VALUES: dict[str, Any] = {
+    "attributes": {"label.source": "relay"},
     "kind": "LLM",
     "status": "success",
     "started_at": {"$gte": "2026-01-01T00:00:00"},
@@ -36,17 +39,10 @@ NEVER_STORED = frozenset({"dataset_id", "dataset_name", "dataset_version", "prom
 
 
 def build_where(field: str) -> tuple[str, dict[str, Any]]:
-    operation = parse_json_filter(f'{{"{field}": {_json_value(field)}}}')
+    value = FILTER_VALUES.get(field, DEFAULT_VALUE)
+    operation = expand_namespace_filters(parse_json_filter(json.dumps({field: value})), {"attributes"})
     filters = _span_filter("workspace-a", ParsedFilter(operation=operation))
     return _span_where(filters)
-
-
-def _json_value(field: str) -> str:
-    value = FILTER_VALUES.get(field, DEFAULT_VALUE)
-    if isinstance(value, dict):
-        inner = ", ".join(f'"{key}": "{item}"' for key, item in value.items())
-        return f"{{{inner}}}"
-    return f'"{value}"'
 
 
 @pytest.mark.parametrize("field", sorted(SpanFilter.model_fields))
@@ -84,7 +80,7 @@ def test_identifier_filter_schema_marks_only_old_fields_deprecated() -> None:
 
 
 def test_no_filter_field_is_published_without_a_way_to_serve_it() -> None:
-    explicit = {"session_id", "trace_id", "parent_span_id", "source", "kind", "status", "started_at"}
+    explicit = {"session_id", "trace_id", "parent_span_id", "source", "kind", "status", "started_at", "attributes"}
 
     unserviceable = set(SpanFilter.model_fields) - explicit - set(ATTRIBUTE_EQ_FILTER_FIELDS)
 

@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AppendMessage, ThreadMessageLike } from '@assistant-ui/react';
+import {
+  CANCELLED_STATUS,
+  TRUNCATED_STATUS,
+} from '@nemo/common/src/components/AssistantChat/constants';
 import { describeChatError } from '@nemo/common/src/components/AssistantChat/describeChatError';
 import {
   getFailedReply,
@@ -73,6 +77,44 @@ describe('getOpenAIMessages', () => {
 
     expect(getOpenAIMessages(messages)).toEqual([
       { role: 'user', content: [{ type: 'image_url', image_url: { url: DATA_URL } }] },
+    ]);
+  });
+
+  it('leaves out a failed reply and the message it answered, so a resend is sent once', () => {
+    const failed = getFailedReply(
+      "409 Session ID 'agent-session-1' has expired and cannot be invoked.",
+      describeChatError
+    );
+    const messages: ThreadMessageLike[] = [
+      createMessage('user', 'What is my secret word?'),
+      createMessage('assistant', 'UNKNOWN'),
+      createMessage('user', 'Reply with the single word PING.'),
+      { id: 'failed', role: 'assistant', content: failed.parts, status: failed.status },
+      createMessage('user', 'Reply with the single word PING.'),
+    ];
+
+    expect(getOpenAIMessages(messages)).toEqual([
+      { role: 'user', content: 'What is my secret word?' },
+      { role: 'assistant', content: 'UNKNOWN' },
+      { role: 'user', content: 'Reply with the single word PING.' },
+    ]);
+  });
+
+  it('keeps replies that stopped early or were cancelled', () => {
+    const messages: ThreadMessageLike[] = [
+      createMessage('user', 'Write a poem.'),
+      { ...createMessage('assistant', 'Roses are'), status: CANCELLED_STATUS },
+      createMessage('user', 'Write a longer poem.'),
+      { ...createMessage('assistant', 'Violets are'), status: TRUNCATED_STATUS },
+      createMessage('user', 'Go on.'),
+    ];
+
+    expect(getOpenAIMessages(messages)).toEqual([
+      { role: 'user', content: 'Write a poem.' },
+      { role: 'assistant', content: 'Roses are' },
+      { role: 'user', content: 'Write a longer poem.' },
+      { role: 'assistant', content: 'Violets are' },
+      { role: 'user', content: 'Go on.' },
     ]);
   });
 });

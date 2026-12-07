@@ -10,6 +10,7 @@ from typing import ClassVar, List, Optional
 
 import nhx.core.auth.api.v2.access_keys.endpoints as access_keys
 import nhx.core.auth.api.v2.authenticate as authenticate
+from nhx.common.auth.access_keys import get_platform_signing_key
 from nhx.common.config import get_service_config
 from nhx.common.service import RouterConfig, Service
 from nhx.core.auth.api.v2 import workload_token_exchange
@@ -78,6 +79,13 @@ class AuthService(Service[AuthServiceConfig]):
         if not config.enabled:
             logger.info("Auth disabled - skipping embedded policy engine initialization")
             return
+        if config.oidc.brokered_login_enabled:
+            try:
+                await get_platform_signing_key(config)
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    "Brokered OIDC sign-in requires a usable RSA key at auth.token_signing.private_key_file"
+                ) from exc
         if config.policy_decision_point_provider == "embedded":
             ensure_embedded_policy_wasm(auto_build=config.embedded_pdp_auto_build_wasm)
 
@@ -86,7 +94,6 @@ class AuthService(Service[AuthServiceConfig]):
         config = self.service_config
         # Config should usually be set, but if not, use a default of 30 seconds
         refresh_interval = config.policy_data_refresh_interval if config else 30
-        service_client = self.dependency_provider.get_service_entity_client("auth")
 
         logger.info("Starting auth policy data refresh loop")
 
@@ -98,15 +105,9 @@ class AuthService(Service[AuthServiceConfig]):
             while not self._refresh_stop.is_set():
                 try:
                     logger.debug("Refreshing auth policy data")
-                    # Bootstrap static YAML only when we do not yet have a successful full
-                    # refresh (cold start or recovery after failure). On steady-state refreshes
-                    # we skip this: the WASM already holds the last document, so entity fetches
-                    # stay authorized without briefly replacing dynamic principals with bootstrap-only
-                    # data. Same loader as ``load_policy_data`` / ``apply_embedded_policy_document``.
-                    data = await apply_embedded_policy_document(
-                        service_client,
-                        skip_static_bootstrap=self._policy_refresh_healthy,
-                    )
+                    # The DB read doesn't call the PDP, so even cold startup needs
+                    # just one build/publication, with no static bootstrap pass.
+                    data = await apply_embedded_policy_document()
                     self._policy_refresh_healthy = True
                     principals_count = len(data.get("authz", {}).get("principals", {}))
                     logger.debug("Policy data refreshed (principals: %d)", principals_count)

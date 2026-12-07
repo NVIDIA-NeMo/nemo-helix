@@ -89,8 +89,10 @@ type UseAssistantChatRuntimeOptions = Pick<
   | 'onMessageComplete'
   | 'onRunningChange'
   | 'onEmptyChange'
+  | 'onReset'
   | 'promptData'
   | 'tools'
+  | 'extraHeaders'
   | 'workspace'
   | 'enableImageAttachments'
 >;
@@ -101,6 +103,7 @@ export const useAssistantChatRuntime = ({
   baseURL,
   promptData,
   tools,
+  extraHeaders,
   disabled = false,
   initialMessages = [],
   describeError,
@@ -108,6 +111,7 @@ export const useAssistantChatRuntime = ({
   onMessageComplete,
   onRunningChange,
   onEmptyChange,
+  onReset,
   broadcast,
   stopCount,
   enableImageAttachments = true,
@@ -115,7 +119,8 @@ export const useAssistantChatRuntime = ({
   const [messages, setMessages] = useState<readonly ThreadMessageLike[]>(initialMessages);
   const [isRunning, setIsRunning] = useState(false);
   const messagesRef = useRef<readonly ThreadMessageLike[]>(initialMessages);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
   const { mutateAsync: createChatCompletion } = useChatCompletion();
 
   const setThreadMessages = useCallback((nextMessages: readonly ThreadMessageLike[]) => {
@@ -145,10 +150,10 @@ export const useAssistantChatRuntime = ({
     async (conversationMessages: readonly ThreadMessageLike[]) => {
       if (disabled) return;
 
-      abortControllerRef.current?.abort();
+      abortRef.current?.abort();
       const runController = new AbortController();
-      abortControllerRef.current = runController;
-      const isCurrentRun = () => abortControllerRef.current === runController;
+      abortRef.current = runController;
+      const isCurrentRun = () => abortRef.current === runController;
 
       const assistantMessage = createTextMessage('assistant', '', RUNNING_STATUS);
       setThreadMessages([...conversationMessages, assistantMessage]);
@@ -181,6 +186,7 @@ export const useAssistantChatRuntime = ({
           stream: true,
           stream_options: { include_usage: true },
           tools: tools?.length ? tools : undefined,
+          extraHeaders,
           signal: runController.signal,
         });
 
@@ -315,8 +321,7 @@ export const useAssistantChatRuntime = ({
         updateAssistantMessage(assistantMessage.id!, parts, responseImages, status);
         onError?.(error instanceof Error ? error : new Error(errorMessage));
       } finally {
-        if (abortControllerRef.current === runController) {
-          abortControllerRef.current = null;
+        if (isCurrentRun()) {
           setIsRunning(false);
         }
       }
@@ -326,6 +331,7 @@ export const useAssistantChatRuntime = ({
       createChatCompletion,
       describeError,
       disabled,
+      extraHeaders,
       model,
       onError,
       onMessageComplete,
@@ -384,7 +390,7 @@ export const useAssistantChatRuntime = ({
   );
 
   const handleCancel = useCallback(async () => {
-    abortControllerRef.current?.abort();
+    abortRef.current?.abort();
     setIsRunning(false);
     setThreadMessages(
       messagesRef.current.map((message) =>
@@ -396,10 +402,11 @@ export const useAssistantChatRuntime = ({
   }, [setThreadMessages]);
 
   const handleReset = useCallback(() => {
-    abortControllerRef.current?.abort();
+    abortRef.current?.abort();
     setIsRunning(false);
     setThreadMessages([]);
-  }, [setThreadMessages]);
+    onReset?.();
+  }, [onReset, setThreadMessages]);
 
   // External broadcast — when the caller bumps `broadcast.seq`, append the
   // payload text as a new user message and run a completion. The ref is seeded
@@ -428,13 +435,6 @@ export const useAssistantChatRuntime = ({
     stopSeenCountRef.current = stopCount;
     void handleCancel();
   }, [stopCount, handleCancel]);
-
-  // Abort any in-flight request on unmount (panel removed or remounted).
-  useEffect(() => {
-    return () => {
-      abortControllerRef.current?.abort();
-    };
-  }, []);
 
   // Surface running-state transitions so a parent can aggregate Stop logic
   // across multiple AssistantChat instances.

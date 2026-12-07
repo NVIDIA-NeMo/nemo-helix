@@ -4,18 +4,37 @@
 """Safe Synthesizer job config shared by API handlers and task containers."""
 
 import logging
-from typing import Any
+from typing import Any, Self
 
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_safe_synthesizer.config.job import SafeSynthesizerJobConfig as SafeSynthesizerJobConfigInternal
 from nemo_safe_synthesizer.config.job import SafeSynthesizerParameters as SafeSynthesizerParametersInternal
-from nemo_safe_synthesizer.config.replace_pii import PiiReplacerConfig
-from pydantic import Field, SerializationInfo, field_serializer, model_validator
+from nemo_safe_synthesizer.config.replace_pii import AUTO_DISCOVERY, ReplacePiiConfig
+from pydantic import (
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    SerializationInfo,
+    field_serializer,
+    model_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PRETRAINED_MODEL = "HuggingFaceTB/SmolLM3-3B"
+PII_INFERENCE_ENDPOINT_PATH_ENVVAR = "PII_INFERENCE_ENDPOINT_PATH"
+
+
+def drop_removed_pii_v2_fields(config: dict[str, Any]) -> bool:
+    """Remove the PII replacement v2 fields from a raw config, returning whether any were present."""
+    replace_pii = config.get("replace_pii")
+    if not isinstance(replace_pii, dict):
+        return False
+    removed = ReplacePiiConfig.removed_legacy_fields & replace_pii.keys()
+    for name in removed:
+        del replace_pii[name]
+    return bool(removed)
 
 
 class SafeSynthesizerParameters(SafeSynthesizerParametersInternal):
@@ -48,12 +67,24 @@ class SafeSynthesizerJobConfig(SafeSynthesizerJobConfigInternal):
         "synthesis. Accepts either '<job>' in the current workspace or '<workspace>/<job>'. "
         "The plugin resolves the prior job's 'adapter' result from Files.",
     )
+    pii_model_provider: str | None = Field(
+        default=None,
+        description="Inference Gateway model provider, as '<workspace>/<provider>', that PII replacement uses "
+        "to find PII. Required when PII replacement discovers its plan automatically; set the model it serves "
+        "in config.replace_pii.llm.model_id.",
+    )
 
     enable_synthesis: SkipJsonSchema[bool] = Field(
         default=True,
         description="Whether to run LLM training and generation phases. "
         "When False the task only performs PII replacement and returns the processed data.",
     )
+    _uses_removed_pii_v2_config: bool = PrivateAttr(default=False)
+
+    @property
+    def uses_removed_pii_v2_config(self) -> bool:
+        """Whether the spec carried the removed v2 fields, which stored jobs may and new jobs may not."""
+        return self._uses_removed_pii_v2_config
 
     @field_serializer("config")
     def _serialize_config(self, config: SafeSynthesizerParameters, info: SerializationInfo) -> dict[str, Any]:
@@ -76,29 +107,28 @@ class SafeSynthesizerJobConfig(SafeSynthesizerJobConfigInternal):
             cfg["replace_pii"] = None
         return data
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _drop_removed_pii_v2_fields(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        cfg = data.get("config") if isinstance(data, dict) else None
+        uses_removed_pii_v2_config = isinstance(cfg, dict) and drop_removed_pii_v2_fields(cfg)
+        spec = handler(data)
+        spec._uses_removed_pii_v2_config = uses_removed_pii_v2_config
+        return spec
+
     @model_validator(mode="before")
     @classmethod
-    def _apply_pii_defaults(cls, data: Any) -> Any:
+    def _reject_replacement_plan_file(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        config_data = data.get("config")
-        if not isinstance(config_data, dict):
-            return data
-        replace_pii = config_data.get("replace_pii")
-        if not isinstance(replace_pii, dict) or "steps" in replace_pii:
-            return data
-
-        def deep_update(base: dict, override: dict) -> dict:
-            for k, v in override.items():
-                if isinstance(v, dict) and isinstance(base.get(k), dict):
-                    deep_update(base[k], v)
-                else:
-                    base[k] = v
-            return base
-
-        default = PiiReplacerConfig.get_default_config().model_dump()
-        deep_update(default, replace_pii)
-        config_data["replace_pii"] = default
+        cfg = data.get("config")
+        replace_pii = cfg.get("replace_pii") if isinstance(cfg, dict) else None
+        plan = replace_pii.get("replacement_plan") if isinstance(replace_pii, dict) else None
+        if isinstance(plan, str) and plan != AUTO_DISCOVERY:
+            raise ValueError(
+                f"config.replace_pii.replacement_plan must be {AUTO_DISCOVERY!r} or an inline plan. "
+                "A job cannot read a plan file."
+            )
         return data
 
     @model_validator(mode="before")

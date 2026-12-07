@@ -42,7 +42,7 @@ class _FakeFilesClient:
 
     def create_fileset(self, *, workspace: str, body: Any) -> _Fileset:
         self.created.append({"workspace": workspace, "body": body})
-        self._existing = _Fileset(_Storage("huggingface", gliner_detector.GLINER_MODEL_ID))
+        self._existing = _Fileset(_Storage("huggingface", gliner_detector.gliner_model_id()))
         return self._existing
 
 
@@ -60,12 +60,12 @@ def test_ensure_fileset_creates_when_missing(monkeypatch: pytest.MonkeyPatch) ->
     body = fake.created[0]["body"]
     assert body.name == gliner_detector.GLINER_FILESET_NAME
     assert fake.created[0]["workspace"] == gliner_detector.GLINER_FILESET_WORKSPACE
-    assert body.storage.repo_id == gliner_detector.GLINER_MODEL_ID
-    assert body.storage.revision == gliner_detector.GLINER_MODEL_REVISION
+    assert body.storage.repo_id == gliner_detector.gliner_model_id()
+    assert body.storage.revision == gliner_detector.gliner_model_revision()
 
 
 def test_ensure_fileset_is_idempotent_when_present_and_matching(monkeypatch: pytest.MonkeyPatch) -> None:
-    existing = _Fileset(_Storage("huggingface", gliner_detector.GLINER_MODEL_ID))
+    existing = _Fileset(_Storage("huggingface", gliner_detector.gliner_model_id()))
     fake = _FakeFilesClient(existing=existing)
     _patch_files_client(monkeypatch, fake)
 
@@ -100,9 +100,9 @@ def test_is_gliner_cached_reflects_snapshot_presence(monkeypatch: pytest.MonkeyP
     snapshot = (
         tmp_path
         / "hub"
-        / repo_folder_name(repo_id=gliner_detector.GLINER_MODEL_ID, repo_type="model")
+        / repo_folder_name(repo_id=gliner_detector.gliner_model_id(), repo_type="model")
         / "snapshots"
-        / gliner_detector.GLINER_MODEL_REVISION
+        / gliner_detector.gliner_model_revision()
     )
     snapshot.mkdir(parents=True)
     # A config-only snapshot is a partial/interrupted download, not a usable model.
@@ -163,14 +163,14 @@ def test_prewarm_downloads_through_files_and_aligns_cache(monkeypatch: pytest.Mo
     # Pulled through the Files HF resolve API as the fileset ref, with the service token.
     assert captured["repo_id"] == f"{gliner_detector.GLINER_FILESET_WORKSPACE}/{gliner_detector.GLINER_FILESET_NAME}"
     assert captured["endpoint"] == "http://localhost:8080/apis/files/v2/hf"
-    assert captured["revision"] == gliner_detector.GLINER_MODEL_REVISION
+    assert captured["revision"] == gliner_detector.gliner_model_revision()
     assert captured["token"] == "service:anonymizer"
 
     # The whole repo-cache folder is COPIED (not symlinked) to the upstream repo name,
     # with the Hub metadata intact so upstream's offline snapshot_download resolves it.
-    upstream_folder = hub / repo_folder_name(repo_id=gliner_detector.GLINER_MODEL_ID, repo_type="model")
+    upstream_folder = hub / repo_folder_name(repo_id=gliner_detector.gliner_model_id(), repo_type="model")
     assert upstream_folder.is_dir() and not upstream_folder.is_symlink()
-    assert (upstream_folder / "refs" / gliner_detector.GLINER_MODEL_REVISION).read_text() == "f" * 40
+    assert (upstream_folder / "refs" / gliner_detector.gliner_model_revision()).read_text() == "f" * 40
     copied_snapshot = upstream_folder / "snapshots" / ("f" * 40)
     assert (copied_snapshot / "config.json").read_text() == "{}"
     assert (copied_snapshot / "model.safetensors").exists()
@@ -180,7 +180,7 @@ def test_prewarm_downloads_through_files_and_aligns_cache(monkeypatch: pytest.Mo
     # the align must also expose a snapshots/<SHA> entry pointing at it. Without
     # this the offline loader fails with LocalEntryNotFoundError (regression:
     # the real Files pull-through uses a hash != the pinned SHA).
-    sha_snapshot = upstream_folder / "snapshots" / gliner_detector.GLINER_MODEL_REVISION
+    sha_snapshot = upstream_folder / "snapshots" / gliner_detector.gliner_model_revision()
     assert sha_snapshot.is_symlink()
     assert (sha_snapshot / "config.json").read_text() == "{}"
     assert (sha_snapshot / "model.safetensors").exists()
@@ -298,9 +298,9 @@ def test_gliner_caches_under_keeps_read_only_cache_with_complete_weights(
     hub = read_only_dir / "hub"
     snapshot = (
         hub
-        / repo_folder_name(repo_id=gliner_detector.GLINER_MODEL_ID, repo_type="model")
+        / repo_folder_name(repo_id=gliner_detector.gliner_model_id(), repo_type="model")
         / "snapshots"
-        / gliner_detector.GLINER_MODEL_REVISION
+        / gliner_detector.gliner_model_revision()
     )
     snapshot.mkdir(parents=True)
     (snapshot / "config.json").write_text("{}")

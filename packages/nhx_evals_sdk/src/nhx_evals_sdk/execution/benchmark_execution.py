@@ -188,6 +188,7 @@ def _finalize_row_request_logs(
 ) -> None:
     """Append metric requests to each row in deterministic metric order."""
     for row_idx, row_score in enumerate(row_scores):
+        row_score.generation_request_count = len(row_score.requests)
         by_metric = row_metric_requests[row_idx]
         for metric_ref in metric_refs_in_order:
             row_score.requests.extend(by_metric.get(metric_ref, []))
@@ -681,6 +682,7 @@ async def evaluate_benchmark(
                     *row_generation_requests[row_idx],
                     *row_metric_requests[row_idx].get(pipeline.metric_ref, []),
                 ],
+                generation_request_count=row.generation_request_count,
                 runtime_sec=row.runtime_sec,
                 metric_errors=_metric_errors_for_ref(row.metric_errors, pipeline.metric_ref),
                 metric_diagnostics=_metric_diagnostics_for_ref(row.metric_diagnostics, pipeline.metric_ref),

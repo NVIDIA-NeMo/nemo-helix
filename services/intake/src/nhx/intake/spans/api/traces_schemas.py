@@ -10,6 +10,7 @@ from enum import StrEnum
 from typing import Self
 
 from nhx.common.entities.values import DatetimeFilter
+from nhx.intake.spans.api.attribute_filters import AttributeFilter
 from nhx.intake.spans.domain import (
     INTAKE_PREVIEW_PAYLOAD_CHAR_LIMIT,
     IntakeResponseMode,
@@ -29,7 +30,7 @@ class TraceSortField(StrEnum):
 TraceMode = IntakeResponseMode
 
 
-class TraceFilter(BaseModel):
+class TraceFilter(AttributeFilter):
     id: str | None = Field(default=None, description="Filter by canonical Intake trace id.")
     session_id: str | None = Field(default=None, description="Filter by session id.")
     status: SpanStatus | None = Field(default=None, description="Filter by root span status.")

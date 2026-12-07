@@ -12,6 +12,7 @@ from typing import Self
 
 from nhx.common.api.common import Page
 from nhx.common.entities.values import DatetimeFilter
+from nhx.intake.spans.api.attribute_filters import AttributeFilter
 from nhx.intake.spans.domain import (
     INTAKE_PREVIEW_PAYLOAD_CHAR_LIMIT,
     IntakeResponseMode,
@@ -48,7 +49,7 @@ SpanMode = IntakeResponseMode
 SPAN_SUMMARY_ERROR_MESSAGE_CHAR_LIMIT = 1000
 
 
-class SpanFilter(BaseModel):
+class SpanFilter(AttributeFilter):
     session_id: str | None = Field(default=None, description="Filter by span session id.")
     trace_id: str | None = Field(default=None, description="Filter by canonical trace id.")
     project: str | None = Field(default=None, description="Filter by project name.")

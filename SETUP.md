@@ -101,14 +101,22 @@ This section is the **source checkout** path: use it to work on NeMo Helix itsel
 
 The steps below cover prerequisites install, service startup, provider registration, default/fast model selection, and optional sample workspace creation. Prefer them over the manual sections further down whenever the task fits:
 
-Before running `make bootstrap`, install Flox from the [Flox installation guide](https://flox.dev/docs/install-flox/install). Flox is the recommended source-development toolchain and does not need to be activated first. Contributors using a preinstalled host toolchain instead need the versions printed by `make toolchain-versions` and a C compiler; they must use `make TOOLCHAIN=system bootstrap`.
+Install the prerequisites in the
+[developer toolchain guide](CONTRIBUTING.md#developer-toolchain) before bootstrap.
+That guide owns Mise installation, trust, shell activation, worktrees, and
+toolchain troubleshooting, including the `TOOLCHAIN=system` alternative.
 
 === "Interactive"
 
 ```bash
-make bootstrap           # installs Python deps, Studio assets, and plugins
-flox -q activate         # enter the managed development environment
-nemo setup               # interactive: configures models, then offers a sample workspace
+mise trust
+make bootstrap
+```
+
+Run the setup wizard inside the development shell:
+
+```bash
+nemo setup
 ```
 
 === "Non-interactive (CI)"
@@ -118,35 +126,16 @@ export OPENROUTER_API_KEY=sk-or-...
 nemo setup --auto --start-services --install-skills
 ```
 
-`make bootstrap` is the umbrella for three finer-grained targets — use these if you only need a subset:
-
-| Target | What it does |
-| --- | --- |
-| `make bootstrap-python` | Creates `.venv` and runs `uv sync` (Python deps + workspace packages) |
-| `make bootstrap-studio` | Installs web deps via `pnpm` and builds Studio assets for FastAPI |
-
-`make clean` removes the venv; `make clean-python` is the venv-only variant.
+`make bootstrap` provisions the toolchain and dependencies. On an interactive terminal it opens the development shell, with `nemo` on `PATH` and a `(NeMo Helix)` prompt label in Bash, Zsh, and Fish. Use `exit` to return to your original shell. CI and redirected runs skip opening the shell. To skip it explicitly, use `make BOOTSTRAP_SHELL=0 bootstrap`.
 
 ### Toolchain: uv, Node.js, pnpm
 
-Flox pins all three — uv to satisfy `pyproject.toml`'s `required-version`, Node.js to match `.nvmrc`, and pnpm to match `web/package.json`. `make` invokes tools through Flox, so the pinned versions win over whatever is already on your PATH. Nothing is written to your shell rc.
+For individual bootstrap targets, shell setup, and dependency maintenance, see
+the [developer toolchain guide](CONTRIBUTING.md#developer-toolchain).
+Run `mise run sync-python` after Python dependency changes; the environment
+also syncs when entering an activated checkout.
 
-**Run `make bootstrap` before any other `make` target.** Targets such as `make test-unit`, `make update-licenses` and `make refresh-openapi` call uv through Flox. On a machine that does not have Flox yet, they fail like this:
-
-```text
-/bin/sh: flox: command not found
-make: *** [test-unit] Error 127
-```
-
-`make bootstrap` fixes it, as does `make verify-toolchain` on its own. CI uses `TOOLCHAIN=system` only after it has provisioned the matching toolchain explicitly.
-
-That covers the `make` targets only. To run `uv` or `pnpm` directly, activate Flox first:
-
-```bash
-flox -q activate
-```
-
-Without Flox, install the versions printed by `make toolchain-versions` and a C compiler, then run `make TOOLCHAIN=system bootstrap`. Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because the deployments service defaults to the Docker executor; it is not required for dependency bootstrap, remote/CLI-only use, or configs that omit or reconfigure deployments. See [docs/get-started/local-docker-and-executors.mdx](docs/get-started/local-docker-and-executors.mdx) for when jobs and agents use subprocess instead.
+Docker is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because the deployments service defaults to the Docker executor; it is not required for dependency bootstrap, remote/CLI-only use, or configs that omit or reconfigure deployments. See [docs/get-started/local-docker-and-executors.mdx](docs/get-started/local-docker-and-executors.mdx) for when jobs and agents use subprocess instead.
 
 If `nemo setup` is too high-level for the task (e.g. debugging startup, custom service set, custom plugin install after bootstrap), use the manual sections below.
 

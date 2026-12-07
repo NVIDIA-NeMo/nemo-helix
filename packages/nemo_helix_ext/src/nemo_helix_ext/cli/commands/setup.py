@@ -986,6 +986,122 @@ def _probe_model_entity(gateway: InferenceGatewayClient, workspace: str, entity_
         return True
 
 
+def _response_message(response: object) -> dict[str, Any] | None:
+    """Return the first choice's message from one chat response, or ``None`` when unreadable.
+
+    The gateway forwards upstream provider payloads, so the shape is dynamic.
+    """
+    data = getattr(response, "data", None)
+    payload = data() if callable(data) else response
+    if not isinstance(payload, dict):
+        return None
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    message = choices[0].get("message")
+    return message if isinstance(message, dict) else None
+
+
+_TOOL_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "lookup_secret_code",
+        # The prompt cannot be answered without the tool, so a model that knows the
+        # answer has nowhere to get it from except a tool call.
+        "description": "Return this session's secret code. It is the only source of the code.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+_TOOL_PROBE_MESSAGES: list[dict[str, Any]] = [
+    {"role": "system", "content": "Always call the provided tool. Never answer from memory."},
+    {"role": "user", "content": "Call lookup_secret_code and reply with the code it returns."},
+]
+_TOOL_PROBE_CODE = "HELIX-4417"
+# A reasoning model thinks before it calls. A small cap ends the reply mid-thought
+# and reads as a model that cannot call tools.
+_TOOL_PROBE_MAX_TOKENS = 1024
+
+
+def _post_tool_probe(
+    gateway: InferenceGatewayClient,
+    workspace: str,
+    entity_id: str,
+    messages: list[dict[str, Any]],
+    *,
+    rejected: str,
+) -> object | None:
+    """Send one tool-probe request and return the response, or ``None`` after reporting the skip.
+
+    Every failure returns ``None`` rather than raising. The caller wraps both
+    candidate passes, and an exception there discards a pair whose default already
+    passed, so the fast-model fallback would never get the chance to reuse it.
+    """
+    try:
+        return gateway.openai_post(
+            trailing_uri="v1/chat/completions",
+            workspace=workspace,
+            body=JsonBody(
+                {
+                    "model": entity_id,
+                    "messages": messages,
+                    "tools": [_TOOL_PROBE_TOOL],
+                    "tool_choice": "auto",
+                    "max_tokens": _TOOL_PROBE_MAX_TOKENS,
+                }
+            ),
+        )
+    except NemoTransportError as exc:
+        detail = "timed out" if isinstance(exc.error, httpx.TimeoutException) else f"failed: {exc}"
+        logger.debug("Tool probe for '%s' %s", entity_id, detail, exc_info=True)
+        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} (tool probe {detail})")
+    except NemoHTTPError as exc:
+        # A provider that rejects the request outright cannot serve an agent.
+        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} ({rejected}: HTTP {exc.status_code})")
+    except Exception as exc:
+        logger.debug("Tool probe for '%s' failed", entity_id, exc_info=True)
+        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} (tool probe failed: {exc})")
+    return None
+
+
+def _probe_tool_calling(gateway: InferenceGatewayClient, workspace: str, entity_id: str) -> bool:
+    """Return True only when the model completes one tool round trip.
+
+    An agent default has to call a tool and then answer from its result. The model
+    is asked a tool-only question, and its own call is sent back with the result.
+    """
+    response = _post_tool_probe(gateway, workspace, entity_id, _TOOL_PROBE_MESSAGES, rejected="no tool support")
+    if response is None:
+        return False
+    message = _response_message(response)
+    calls = message.get("tool_calls") if message is not None else None
+    if not isinstance(calls, list) or not calls:
+        # Only a positive tool call qualifies a candidate. An unreadable reply counts
+        # against it: a wrong default breaks every user, a skipped one does not.
+        reason = "reply could not be read" if message is None else "answered without calling a tool"
+        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} ({reason})")
+        return False
+
+    # Tool results go back as text parts, the form an MCP tool result takes. Some
+    # serving stacks accept the tool call and then reject this message.
+    results = [
+        {
+            "role": "tool",
+            "tool_call_id": call.get("id") if isinstance(call, dict) else None,
+            "content": [{"type": "text", "text": _TOOL_PROBE_CODE}],
+        }
+        for call in calls
+    ]
+    follow_up = [*_TOOL_PROBE_MESSAGES, {"role": "assistant", "content": None, "tool_calls": calls}, *results]
+    response = _post_tool_probe(gateway, workspace, entity_id, follow_up, rejected="rejected a tool result")
+    if response is None:
+        return False
+    reply = _response_message(response)
+    if reply is None or _TOOL_PROBE_CODE not in str(reply.get("content") or ""):
+        console.print(f"  {WARN} Skipping {_display_model_name(entity_id)} (did not answer from the tool result)")
+        return False
+    return True
+
+
 def _select_usable_model_pair(clients: SetupClients, workspace: str, entity_ids: list[str]) -> ModelPair | None:
     """Choose the largest and smallest models that answer a chat request.
 
@@ -1008,12 +1124,14 @@ def _select_usable_model_pair(clients: SetupClients, workspace: str, entity_ids:
                 if attempts >= _MODEL_PROBE_MAX_ATTEMPTS or monotonic() >= deadline:
                     return None
                 attempts += 1
-                usable[entity_id] = _probe_model_entity(probe_client, workspace, entity_id)
+                usable[entity_id] = _probe_model_entity(probe_client, workspace, entity_id) and _probe_tool_calling(
+                    probe_client, workspace, entity_id
+                )
             if usable[entity_id]:
                 return entity_id
         return None
 
-    console.print("  Verifying models with a short inference request...")
+    console.print("  Verifying models with a chat request and a tool round trip...")
     try:
         default_model = first_usable(_order_candidates_by_size(candidates, largest_first=True))
         if default_model is None:

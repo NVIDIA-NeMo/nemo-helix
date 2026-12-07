@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useAgentsListDeploymentModes } from '@nemo/sdk/generated/agents/agent-deployments';
-import { enabledImageModes, useDeploymentModes } from '@studio/api/agents/useDeploymentModes';
+import { useDeploymentModes } from '@studio/api/agents/useDeploymentModes';
 import { DEPLOYMENT_MODES_URL as modesUrl } from '@studio/mocks/handlers/agentDeploymentCapabilities';
 import { server } from '@studio/mocks/node';
 import { mockEnabledModes } from '@studio/tests/util/mockAgentDeploymentCapabilities';
@@ -58,28 +58,5 @@ describe('useDeploymentModes', () => {
       enabled: ['subprocess', 'k8s'],
       withoutImage: ['subprocess'],
     });
-  });
-});
-
-describe('enabledImageModes', () => {
-  it('keeps the enabled container modes in preference order', () => {
-    expect(
-      enabledImageModes({
-        status: 'ready',
-        enabled: ['k8s', 'subprocess', 'docker'],
-        withoutImage: [],
-      })
-    ).toEqual(['docker', 'k8s']);
-  });
-
-  it('is empty when only subprocess is enabled', () => {
-    expect(
-      enabledImageModes({ status: 'ready', enabled: ['subprocess'], withoutImage: [] })
-    ).toEqual([]);
-  });
-
-  it('assumes every container mode until the modes are known', () => {
-    expect(enabledImageModes({ status: 'loading' })).toEqual(['docker', 'k8s']);
-    expect(enabledImageModes({ status: 'unknown' })).toEqual(['docker', 'k8s']);
   });
 });

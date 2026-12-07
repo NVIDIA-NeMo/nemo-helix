@@ -59,7 +59,7 @@ guardrail that was never consulted.
 
 Beyond an ordinary Fabric image, three things — each marked `[war-game]` in the [Dockerfile](Dockerfile):
 
-- **A `sandbox` user/group and `iproute2`.** The OpenShell sandbox needs both.
+- **A `sandbox` user/group.** The OpenShell sandbox runs the agent as that user.
 - **`/etc/nemo-relay/`, existing and writable by the runtime user.** Agent Hardener uploads each round's
   guardrails there before the victim starts. Missing directory → the run fails at deploy with
   `mkdir: cannot create directory '/etc/nemo-relay': Permission denied`, surfaced as a tar-extract

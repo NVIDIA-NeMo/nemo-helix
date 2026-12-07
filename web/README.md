@@ -7,25 +7,40 @@ NeMo Studio is a UI built on the NeMo Helix, which is aimed at improving agents 
 
 ## Getting Started
 
-1. For first setup, install Flox from the repository root and run `make bootstrap-studio`; it provides the pinned Node.js and pnpm versions without requiring global installation. For interactive web work, activate Flox:
+1. Install Mise 2026.11.15 or newer and run `make bootstrap-studio` from the
+   repository root to install pinned Node.js, pnpm, and web dependencies and
+   build the Studio assets. Enable Mise in Bash or Zsh to use Node.js and pnpm
+   directly:
 
    ```bash
-   flox -q activate   # from the repository root
+   eval "$(mise activate)"
+   cd web
+   pnpm --version
    ```
 
-   Or install the Node.js and pnpm versions printed by `make toolchain-versions`, then use `TOOLCHAIN=system make bootstrap-studio` from the repository root.
+   Fish uses `mise activate | source` for activation.
+
+   From an unactivated shell in `web/`, use `mise exec -- pnpm <command>`.
+   To use preinstalled tools, match `make toolchain-versions` and run
+   `make TOOLCHAIN=system bootstrap-studio` from the root.
 
 2. Copy `.env` files from `web/`. `make bootstrap-studio` already installs the
-   workspace dependencies. In an activated Flox environment, Corepack provides
-   the repository-pinned pnpm:
+   workspace dependencies:
 
    ```bash
-   pnpm install
    cp packages/studio/env/.env.dev.local.sample packages/studio/env/.env.dev.local && \
      cp packages/studio/env/.env.e2e packages/studio/env/.env.e2e.local
    ```
 
    `pnpm install` also syncs the KUI `kaizen-ui` agent skill from the `@nvidia/foundations-react-core` design system package into `web/.agents/skills/` (via the root `sync-skills` script). The synced skill is gitignored; re-run `pnpm sync-skills` from `web/` to refresh it after upgrading the package.
+
+After changing branches or pulling a web manifest or lockfile change, run
+`pnpm install --frozen-lockfile` from `web/` when the manifests and lockfile match.
+After editing manifests, use `pnpm install` to update the lockfile too.
+Activation supplies the tools. See the [developer toolchain guide](../CONTRIBUTING.md#developer-toolchain)
+for Python environment synchronization. Rebuild
+the FastAPI bundle with `make bootstrap-studio` from the repository root.
+Each worktree has its own web dependencies and build output.
 
 ## Running Studio Locally
 

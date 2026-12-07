@@ -51,16 +51,20 @@ class _Jobs:
     def __init__(self) -> None:
         self.created: dict[str, CreateHelixJobRequest] = {}
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         assert request.name is not None
         if request.name in self.created:
             raise ConflictError(httpx.Response(409, json={"detail": "job exists"}))
         self.created[request.name] = request
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         if name not in self.created:
             return None
-        return BuildJob(status="active", custom_fields=self.created[name].custom_fields)
+        return BuildJob(id=f"id-{name}", status="active", custom_fields=self.created[name].custom_fields)
+
+    async def cancel(self, job_id: str) -> None:
+        pass
 
 
 class _Authorizer:
@@ -237,6 +241,18 @@ async def test_a_prebuilt_copy_is_marked_prebuilt(clients, builds, store_task, s
     result = await prepare(task(digest), clients, sandbox_policy)
     assert result.environment is not None and result.environment.verifier is None
     assert result.images["agent"].source == "prebuilt" and result.environment.agent.source_archive_digest is None
+
+
+async def test_a_prepared_image_carries_the_platform_its_build_chose(
+    clients, builds, store_task, sandbox_policy, entity_store
+):
+    """An agent layer is built for that platform, without asking the registry again."""
+    digest = await store_task(config={"environment": {"docker_image": "docker.io/library/ubuntu:24.04"}})
+    await build(builds, digest)
+    copied = image("main", digest_ref("c"), source="prebuilt").model_copy(update={"platform": "linux/amd64"})
+    await settle(entity_store, digest, 1, "ready", images=[copied])
+    result = await prepare(task(digest), clients, sandbox_policy)
+    assert result.environment is not None and result.environment.agent.platform == "linux/amd64"
 
 
 async def test_a_failed_build_fails_the_task_without_a_new_attempt(

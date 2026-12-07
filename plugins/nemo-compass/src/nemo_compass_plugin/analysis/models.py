@@ -12,7 +12,7 @@ from nemo_helix_plugin.agents.plugin_managed_agents import PluginManagedAgentInp
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.client.response import NemoResponse
 from nemo_helix_plugin.models.types import ModelEntity
-from nemo_helix_plugin.nooa_model_client import supported_backend_format
+from nemo_helix_plugin.nooa_formats import supported_backend_format
 
 
 class ModelLookupClient(Protocol):

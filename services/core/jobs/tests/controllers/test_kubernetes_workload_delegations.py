@@ -91,6 +91,7 @@ def _expected_name(bound_reference_value: str = "pod-uid-123") -> str:
 
 
 def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_context):
+    test_step_pending_with_auth_context.job_id = "immutable-job-id"
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
     register = MagicMock()
@@ -115,6 +116,7 @@ def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_
     assert delegation.workload_id == "test-job-id"
     assert delegation.workload_generation == "test-job-attempt-id/test-step-id/pod-uid-123"
     assert delegation.job_id == "test-job-id"
+    assert delegation.job_uid == "immutable-job-id"
     assert delegation.attempt_id == "test-job-attempt-id"
     assert delegation.step_id == "test-step-id"
     assert delegation.auth_context == AuthContext.model_validate(

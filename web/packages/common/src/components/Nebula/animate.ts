@@ -25,6 +25,7 @@ export interface NebulaState {
   canvas: HTMLCanvasElement | null;
   ctx: CanvasRenderingContext2D | null;
   appearance: NebulaAppearance;
+  frameId: number | null;
 }
 
 const CONNECTION_OPACITY = 0.15;
@@ -129,7 +130,7 @@ export const animate = (nebulaState: RefObject<NebulaState>) => (): void => {
     particle.update(nebulaState.current.lastSphereSize);
     particle.draw(ctx);
   });
-  requestAnimationFrame(animate(nebulaState));
+  nebulaState.current.frameId = requestAnimationFrame(animate(nebulaState));
 };
 
 export const initialize = (
@@ -159,5 +160,18 @@ export const initialize = (
         : new AmbientParticle(canvas, appearance);
     nebulaState.current.particles.push(particle);
   }
-  requestAnimationFrame(animate(nebulaState));
+  nebulaState.current.frameId = requestAnimationFrame(animate(nebulaState));
+};
+
+/** Cancels the frame loop and resets the state so the canvas can be initialized again. */
+export const stop = (nebulaState: RefObject<NebulaState>): void => {
+  if (!nebulaState.current) return;
+  if (nebulaState.current.frameId !== null) {
+    cancelAnimationFrame(nebulaState.current.frameId);
+  }
+  nebulaState.current.frameId = null;
+  nebulaState.current.initialized = false;
+  nebulaState.current.particles = [];
+  nebulaState.current.canvas = null;
+  nebulaState.current.ctx = null;
 };

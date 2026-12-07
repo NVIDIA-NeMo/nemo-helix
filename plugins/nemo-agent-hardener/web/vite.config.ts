@@ -43,9 +43,7 @@ const rejectDeepSharedImports = (): Plugin => ({
   },
 });
 
-// Prepended to the built bundle so the emitted artifact keeps an SPDX header —
-// minification strips source comments, and CI's copyright-header check
-// (script/copyright_fixer.py) requires the header literally in the file.
+// Minification strips source comments, so the shipped bundle needs its SPDX header re-added.
 const LICENSE_BANNER =
   '// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n' +
   '// SPDX-License-Identifier: Apache-2.0';
@@ -70,10 +68,7 @@ export default defineConfig({
       external: STUDIO_SHARED_DEPS,
       output: {
         banner: LICENSE_BANNER,
-        // StudioSpec registers a single `web/dist/index.js`, and the built
-        // artifact is committed. Without this, react-diff-viewer's optional
-        // Prism languages split into ~35 hashed chunks that churn on every
-        // build — none of which this plugin ever loads.
+        // StudioSpec loads a single `web/dist/index.js`; react-diff-viewer's Prism languages would otherwise split into ~35 chunks.
         inlineDynamicImports: true,
       },
     },

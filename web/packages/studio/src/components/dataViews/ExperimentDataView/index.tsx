@@ -56,7 +56,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getAgentRunEvaluationRoute, getEvaluationDetailRoute } from '@studio/routes/utils';
 import { tooltipClassName } from '@studio/styles/common';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 
 export type { EvaluationRow };
 
@@ -341,7 +341,20 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
         size: 300,
         cell: ({ row }) => {
           const { name, description } = row.original;
-          if (!description) return <Text>{name}</Text>;
+          // A real link, so the evaluation opens with cmd/ctrl-click or from the context menu, not
+          // only by the row's click handler. The row's own handler is skipped for this click.
+          const nameLink = (
+            <Link
+              to={getEvaluationDetailRoute(workspace, experimentName, name)}
+              className={
+                description ? 'text-primary underline decoration-dotted' : 'text-primary underline'
+              }
+              onClick={(event) => event.stopPropagation()}
+            >
+              {name}
+            </Link>
+          );
+          if (!description) return nameLink;
           return (
             <Tooltip
               slotContent={
@@ -355,7 +368,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
               className={tooltipClassName}
               side="bottom"
             >
-              <Text className="cursor-default border-b border-dotted border-brand">{name}</Text>
+              {nameLink}
             </Tooltip>
           );
         },
@@ -605,7 +618,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
         ),
       }),
     ],
-    [evaluatorNames, togglePin, metadataKeys, rerun]
+    [evaluatorNames, togglePin, metadataKeys, rerun, workspace, experimentName]
   );
 
   // A recoverable sort error is handled by useSortErrorRecovery (toast + revert), and the table keeps
