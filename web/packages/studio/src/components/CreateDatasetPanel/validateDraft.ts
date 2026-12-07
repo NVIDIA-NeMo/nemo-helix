@@ -45,7 +45,12 @@ export interface ValidationContext {
   noSecrets: boolean;
   /** What the name errors call the fileset. Defaults to "Dataset". */
   noun?: string;
+  /** The picked folder uploads to the fileset root, as `draftEntries` does with `folderAtRoot`. */
+  folderAtRoot?: boolean;
 }
+
+const firstDuplicatePath = (paths: string[]): string | undefined =>
+  paths.find((path, index) => paths.indexOf(path) !== index);
 
 function getSourceError(tab: SourceTab, parsed: ParseResult): SourceError | undefined {
   switch (parsed.status) {
@@ -72,7 +77,13 @@ export function validateDraft(tab: TabId, draft: Draft, ctx: ValidationContext):
   };
 
   if (tab === 'upload') {
-    if (draftEntries(draft).length === 0) errors.files = NO_FILES_MESSAGE;
+    const entries = draftEntries(draft, { folderAtRoot: ctx.folderAtRoot });
+    const duplicatePath = firstDuplicatePath(entries.map((entry) => entry.path));
+    if (entries.length === 0) {
+      errors.files = NO_FILES_MESSAGE;
+    } else if (duplicatePath) {
+      errors.files = `${duplicatePath} is selected twice, as a file and inside the folder. Remove one of them.`;
+    }
     return errors;
   }
 
