@@ -21,10 +21,19 @@ export const ServicesDegradedBanner: FC<ServicesDegradedBannerProps> = ({
       {isSelfManaged ? (
         <>
           <Text kind="body/regular/sm">
-            Not every NeMo Helix service is running, so some counts can&apos;t be shown. Start all
-            services, then refresh this page:
+            Not every NeMo Helix service is running, so some counts can&apos;t be shown.
           </Text>
-          <CodeSnippet value={START_ALL_SERVICES_COMMAND} language="bash" kind="block" />
+          <CodeSnippet
+            value={START_ALL_SERVICES_COMMAND}
+            language="bash"
+            kind="block"
+            className="w-full text-left"
+            slotActions={
+              <Text kind="body/regular/sm" color="secondary" className="mr-auto">
+                Start all services, then refresh this page:
+              </Text>
+            }
+          />
         </>
       ) : (
         <Text kind="body/regular/sm">
