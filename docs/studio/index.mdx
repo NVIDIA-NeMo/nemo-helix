@@ -37,7 +37,7 @@ The sidebar is a flat list of pages under task-named section headings. Select a 
 | _(no heading)_       | **Dashboard**          | Workspace summary, quickstart shortcuts, and recent jobs. Shown by default; see [Dashboard](#dashboard). |
 | _(no heading)_       | **Playground**         | Opens the model chat playground. Always shown. |
 | **Agent Development** | **Agents**            | Opens the agent list. Select an agent to access the Overview, Deployments, Logs, Chat, Evaluations, Optimizations, Insights, and Details tabs. Optimizations and Insights are enabled by default and can be hidden by their feature flags. |
-| **Agent Development** | **Monitor**           | Review inference runs and token usage across agents. Disabled by default; shown when `VITE_FF_MONITOR_ENABLED` is enabled. |
+| **Agent Development** | **Monitor**           | Review inference runs and token usage across agents. Disabled by default; shown when `studio.feature_flags.monitor_enabled` is `true`. |
 | **Agent Development** | **Experiments**       | Group evaluations for comparison, drill into results, and compare runs side by side; see [NeMo Studio Experiments](/documentation/studio/experiments). |
 | **Agent Development** | **Tasksets**          | Browse the taskset library used by evaluations and create tasksets; see [Tasksets](#tasksets). Disabled by default; shown when `studio.feature_flags.tasksets_enabled` is `true` (and evaluations are enabled). |
 | **Agent Development** | **Tasks**             | Browse evaluation tasks and see which tasksets use them. Shown alongside **Tasksets**. |
@@ -174,7 +174,7 @@ Select **Resources > Datasets** to open the Datasets list. It shows only fileset
 Select **Create Dataset** in the Datasets page header, or in the empty list. The panel has one tab per source: **HuggingFace**, **NGC**, **GitHub**, **S3**, and **Upload**. Each tab keeps its own entries, so you can switch tabs without losing them.
 
 1. Pick a source tab and enter its location, credentials, and other inputs from the table below. If you paste a URL that belongs to another source, Studio offers a link to switch to that tab.
-2. Check the **Name**. Studio fills it in from the URL or the uploaded files until you edit it. A name must start with a lowercase letter, use only lowercase letters, digits, hyphens, and dots, and be unique among the workspace's filesets.
+2. Check the **Name**. Studio fills it in from the URL or the uploaded files until you edit it. A name must be 2 to 63 characters, start with a lowercase letter, use only lowercase letters, digits, hyphens, and dots, not contain two hyphens in a row or end with a hyphen, and be unique among the workspace's filesets. The field shows which rule a name breaks.
 3. Optionally enter a **Description**.
 4. Select **Create Dataset**.
 
@@ -184,7 +184,7 @@ Select **Create Dataset** in the Datasets page header, or in the empty list. The
 | **NGC** | **NGC Catalog URL** with an organization, team, and asset, such as `https://catalog.ngc.nvidia.com/orgs/nvidia/teams/<team>/resources/<asset>`. | **API key secret**: required, an NGC API key that can read the asset. **Advanced > API host** overrides `https://api.ngc.nvidia.com`. |
 | **GitHub** | **GitHub URL** of a repository, such as `https://github.com/tatsu-lab/stanford_alpaca`. | **Token secret**: optional; needed for a private repository. Use a personal access token that can read the repository's contents. **Advanced > API base URL** overrides `https://api.github.com`. |
 | **S3** | **Location** as an `s3://bucket/path` URI or an S3 console URL. | **Region**, plus required **Access key ID secret** and **Secret access key secret** for credentials that can list and read the location. **Advanced > Endpoint URL** and **Signature version** (default `s3v4`) support S3-compatible storage. |
-| **Upload** | Files from your computer. Drag and drop them, or use **Choose files** or **Choose folder**. | None. A folder upload keeps each file's path relative to the folder. |
+| **Upload** | Files from your computer. Drag and drop them, or use **Choose files** or **Choose folder**. | None. A folder upload keeps the folder as the files' top-level directory: picking `my-data` stores `my-data/train.jsonl`, not `train.jsonl`. |
 
 Credential fields don't take the credential itself. They list the workspace's secrets, and the dataset stores a reference to the secret you select. Create the secret first, from **Workspace > Settings > Manage Secrets** or with `nemo secrets create <name>`; see [manage-secrets](/documentation/get-started/core-concepts/manage-secrets). A required credential left empty blocks **Create Dataset** with an inline error.
 

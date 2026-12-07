@@ -46,10 +46,10 @@ An agent whose configuration is self-contained, with no skills, prompts, or scri
 
 1. On the **Register with code upload** tab, select **Choose files instead**.
 2. Select the YAML config file. It can have any filename, such as `support-agent.yaml`, as long as it sets `config_format: nemo-agents-spec-v1`.
-3. Enter a **Name**. If Studio shows a **Model** picker, check the model the agent will use; see [Default Model](/documentation/agents/register-agents#default-model).
+3. Check the **Name**. Studio fills it in from the config's `name` field when the config sets one; otherwise enter it. If Studio shows a **Model** picker, check the model the agent will use; see [Default Model](/documentation/agents/register-agents#default-model).
 4. Select **Register**.
 
-When you upload a folder or several files, Studio uses `agent.yaml` as the config when one is present. Otherwise it uses the top-level YAML file that sets `config_format: nemo-agents-spec-v1`. Files upload under their own names. If none of the selected YAML files is an agent config, Studio says so before you can register. For the config format and how the other files are staged, see [Register Agents](/documentation/agents/register-agents).
+When you upload a folder or several files, Studio uses `agent.yaml` as the config when one is present. If `agent.yaml` is invalid, Studio shows its error rather than falling back to another file. Without `agent.yaml`, Studio uses the one top-level YAML file that sets `config_format: nemo-agents-spec-v1`. Files upload under their own names. Studio blocks registration if none of the top-level YAML files is an agent config, or if more than one is. For the config format and how the other files are staged, see [Register Agents](/documentation/agents/register-agents).
 
 ### Register from a private GitHub repository
 
