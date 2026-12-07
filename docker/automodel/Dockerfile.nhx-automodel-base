@@ -7,12 +7,12 @@
 # PyTorch NGC base + Automodel + CUDA extension wheels for nhx-automodel images.
 # Publish target: nhx-automodel-base (slim image; builder is build-only).
 
-# Pin to a commit on the Automodel release branch (its release tag or a later fix), not main.
-# Re-pin AUTOMODEL_BRANCH and AUTOMODEL_COMMIT together when cutting to a new r0.x.y, and keep
-# TRANSFORMERS_VERSION in docker/Dockerfile.nhx-customizer-tasks matching that release's
-# transformers pin. 48c88e16 is the v0.7.0 tag; the branch tip only bumps the version to 0.7.1.
-ARG AUTOMODEL_BRANCH=r0.7.0
-ARG AUTOMODEL_COMMIT=48c88e16798246e8c7f1b9ea3974bfc488bd0849
+# Pinned to a commit on Automodel main, plus the unified diffs in docker/automodel/patches/ that are
+# applied in the automodel-clone stage. Re-pin AUTOMODEL_BRANCH and AUTOMODEL_COMMIT together, and
+# keep TRANSFORMERS_VERSION in docker/Dockerfile.nhx-customizer-tasks matching the transformers pin
+# in that commit's pyproject.toml. Drop a patch once the pin includes it upstream.
+ARG AUTOMODEL_BRANCH=main
+ARG AUTOMODEL_COMMIT=de943aadbfa5fed92218c975f4159efa9266dff3
 ARG PYTORCH_BASE=nvcr.io/nvidia/pytorch:26.09-py3
 
 FROM causal-conv1d-wheel-image AS causal-conv1d-wheel-src
@@ -22,10 +22,13 @@ FROM magi-attention-wheel-image AS magi-attention-wheel-src
 FROM alpine/git AS automodel-clone
 ARG AUTOMODEL_BRANCH
 ARG AUTOMODEL_COMMIT
+COPY docker/automodel/patches/ /tmp/automodel-patches/
+# `git apply` fails the build if a patch no longer applies, so a re-pin cannot silently drop one.
 RUN git clone --branch ${AUTOMODEL_BRANCH} https://github.com/NVIDIA-NeMo/Automodel.git /opt/Automodel && \
     cd /opt/Automodel && \
     git checkout ${AUTOMODEL_COMMIT} && \
-    rm -rf /opt/Automodel/.git
+    for patch in /tmp/automodel-patches/*.patch; do git apply --verbose "$patch"; done && \
+    rm -rf /opt/Automodel/.git /tmp/automodel-patches
 
 FROM ${PYTORCH_BASE} AS nhx-automodel-base-builder
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && \

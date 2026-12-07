@@ -8,10 +8,10 @@ Automodel and NeMo-RL both call this at ``lora_merged`` export. It merges shard 
 ``peft`` and ``transformers`` are imported inside the functions so the compiler and plugins can import this
 package without them.
 
-Automodel's adapter checkpoint keeps only ``lora_`` tensors. A job that also trains other weights, such as an
-unfrozen embedding, saves them beside the adapter as ``trained_weights.safetensors``, and the merge writes them
-over the merged checkpoint's tensors. Unsloth's adapter also holds them (``modules_to_save``), and
-``split_trained_modules`` moves them out the same way.
+A job that also trains other weights, such as an unfrozen embedding, saves them in the adapter itself
+(``modules_to_save``). The shard merge takes LoRA tensors only, so ``merge_lora_adapter`` splits those weights out of
+a staged copy of the adapter into ``trained_weights.safetensors`` (``split_trained_modules``) and writes them over the
+merged checkpoint's tensors. The saved adapter is left as it is.
 """
 
 import json
@@ -20,6 +20,8 @@ import os
 import shutil
 import tempfile
 from collections import defaultdict
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 from nhx.customization_common.training.lora_shard_merge import (
@@ -36,71 +38,14 @@ from nhx.customization_common.training.lora_shard_merge import (
 logger = logging.getLogger(__name__)
 
 TRAINED_WEIGHTS_FILE = "trained_weights.safetensors"
-_WRAPPER_PREFIXES = ("_checkpoint_wrapped_module.", "_orig_mod.")
-
-
-def _trained_non_lora_params(model_parts):
-    """``(name, parameter)`` for every trainable parameter that is not a LoRA tensor, wrapper prefixes removed."""
-    for part in model_parts:
-        for name, param in part.named_parameters():
-            if param.requires_grad and "lora_" not in name:
-                for prefix in _WRAPPER_PREFIXES:
-                    name = name.replace(prefix, "")
-                yield name, param
-
-
-def trained_non_lora_weights(model_parts) -> dict:
-    """Every trainable parameter that is not a LoRA tensor, whole on every rank (the gather is collective)."""
-    weights = {}
-    for name, param in _trained_non_lora_params(model_parts):
-        full = param.full_tensor() if hasattr(param, "full_tensor") else param
-        weights[name] = full.detach().cpu().contiguous()
-    return weights
-
-
-def restore_trained_non_lora_weights(model_parts, adapter_path: Path) -> None:
-    """Load ``trained_weights.safetensors`` back into the trainable non-LoRA parameters, for a resumed run.
-
-    Automodel's adapter checkpoint restores only the LoRA tensors. A saved weight no parameter takes raises.
-    """
-    source = Path(adapter_path) / TRAINED_WEIGHTS_FILE
-    if not source.is_file():
-        return
-    import torch  # ty: ignore[unresolved-import]
-    from safetensors import safe_open
-
-    with safe_open(source, framework="pt") as handle:
-        saved = {name: handle.get_tensor(name) for name in handle.keys()}  # noqa: SIM118
-    with torch.no_grad():
-        for name, param in _trained_non_lora_params(model_parts):
-            tensor = saved.pop(name, None)
-            if tensor is None:
-                continue
-            tensor = tensor.to(param.device, param.dtype)
-            if hasattr(param, "device_mesh"):  # a sharded parameter takes its own slice
-                from torch.distributed.tensor import distribute_tensor  # ty: ignore[unresolved-import]
-
-                tensor = distribute_tensor(tensor, param.device_mesh, param.placements)
-            param.copy_(tensor)
-    if saved:
-        raise ValueError(f"saved trained weights match no trainable parameter: {sorted(saved)}")
-    logger.info("Restored trained non-LoRA weights from %s", source)
-
-
-def save_trained_weights(weights: dict, adapter_path: Path) -> None:
-    from safetensors.torch import save_file
-
-    destination = Path(adapter_path) / TRAINED_WEIGHTS_FILE
-    partial = destination.with_name(destination.name + ".partial")
-    save_file(weights, str(partial), metadata={"format": "pt"})
-    os.replace(partial, destination)
 
 
 def split_trained_modules(adapter_path: Path) -> None:
     """Move the non-LoRA tensors of a saved PEFT adapter (its ``modules_to_save``) into ``trained_weights.safetensors``.
 
     The adapter is then LoRA tensors only, which the shard merge accepts. Names lose PEFT's ``base_model.model.``
-    prefix, so they are the merged checkpoint's tensor names.
+    prefix, so they are the merged checkpoint's tensor names. The rest of ``adapter_config.json``, including
+    ``ensure_weight_tying``, stays.
     """
     from safetensors import safe_open
     from safetensors.torch import save_file
@@ -137,12 +82,68 @@ def _stored_names(trained: dict, stored: set[str], checkpoint: Path, has_vision_
     return resolved
 
 
+def _has_modules_to_save_tensors(adapter_path: Path) -> bool:
+    """Whether the adapter's weights file holds tensors other than LoRA's."""
+    weights = Path(adapter_path) / ADAPTER_WEIGHTS
+    if not weights.is_file():
+        return False
+    return any("lora_" not in name for name in read_safetensors_header(weights))
+
+
+@contextmanager
+def _adapter_without_modules_to_save(adapter_path: Path) -> Generator[Path]:
+    """The adapter to merge: *adapter_path* itself when it holds LoRA tensors only, else a staged copy with the
+    other tensors split out, so the saved adapter keeps its ``modules_to_save`` for PEFT to load."""
+    adapter_path = Path(adapter_path)
+    if not _has_modules_to_save_tensors(adapter_path):
+        yield adapter_path
+        return
+    parent = _merge_parent()
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="adapter-split-", dir=parent) as scratch:
+        staged = Path(scratch)
+        for entry in (adapter_path / ADAPTER_WEIGHTS, adapter_path / ADAPTER_CONFIG):
+            shutil.copy2(entry, staged / entry.name)
+        split_trained_modules(staged)
+        yield staged
+
+
+def _ties_weights(adapter_path: Path) -> bool:
+    """Whether the adapter was saved from a model that ties its input and output embeddings
+    (``ensure_weight_tying`` in ``adapter_config.json``)."""
+    try:
+        config = json.loads((Path(adapter_path) / ADAPTER_CONFIG).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return config.get("ensure_weight_tying") is True
+
+
+def _drop_tied_duplicates(trained: dict, stored: set[str]) -> dict:
+    """*trained* without the tensors the checkpoint lacks that equal a trained tensor it has.
+
+    A tied model's adapter stores the shared weight under both names, but the checkpoint stores it once.
+    Writing the copy back would add a second tensor and untie the model.
+    """
+    import torch  # ty: ignore[unresolved-import]
+
+    kept = {}
+    for name, tensor in trained.items():
+        if name not in stored and any(
+            other in stored and other_tensor.shape == tensor.shape and torch.equal(other_tensor, tensor)
+            for other, other_tensor in trained.items()
+        ):
+            continue
+        kept[name] = tensor
+    return kept
+
+
 def apply_trained_weights(
     adapter_path: Path, merged_path: Path, allow_new: bool = False, has_vision_tower: bool = False
 ) -> None:
     """Write the adapter's trained weights over the same-named tensors of the merged checkpoint, if it has any.
 
     A name or shape the merged checkpoint does not have raises, so a trained weight is never dropped silently.
+    The one exception is the second copy of a tied weight (see ``_drop_tied_duplicates``).
     ``allow_new`` adds a tensor the checkpoint lacks, such as an untied ``lm_head.weight`` on a model that
     ships only its embedding, to the last shard and the index.
     """
@@ -163,6 +164,8 @@ def apply_trained_weights(
     )
     if not stored.issuperset(trained):
         trained = _stored_names(trained, stored, merged_path, has_vision_tower)
+    if not allow_new and _ties_weights(adapter_path):
+        trained = _drop_tied_duplicates(trained, stored)
     by_shard: dict[str, dict] = defaultdict(dict)
     last_shard = sorted(set(weight_map.values()))[-1] if weight_map else "model.safetensors"
     for name, tensor in trained.items():
@@ -247,35 +250,36 @@ def merge_lora_adapter(
     ``merge_lora_adapter_with_peft`` (same arguments) when the adapter cannot be merged that way.
     Weights the job trained besides the adapter (``trained_weights.safetensors``) are then written over the result;
     ``allow_new_weights`` lets them add tensors the base lacks (see ``apply_trained_weights``)."""
-    try:
-        plan = plan_shard_merge(adapter_path, Path(base_model_path), has_vision_tower)
-    except ShardMergeUnsupported as reason:
-        logger.warning(
-            "Merging shard by shard is not possible (%s). Loading the whole model through PEFT instead, "
-            "which needs memory for all of its weights.",
-            reason,
-        )
-    else:
-        logger.info(
-            "Merging %d adapter modules into %s one shard at a time (%d shards)",
-            plan.modules,
+    with _adapter_without_modules_to_save(adapter_path) as adapter:
+        try:
+            plan = plan_shard_merge(adapter, Path(base_model_path), has_vision_tower)
+        except ShardMergeUnsupported as reason:
+            logger.warning(
+                "Merging shard by shard is not possible (%s). Loading the whole model through PEFT instead, "
+                "which needs memory for all of its weights.",
+                reason,
+            )
+        else:
+            logger.info(
+                "Merging %d adapter modules into %s one shard at a time (%d shards)",
+                plan.modules,
+                base_model_path,
+                len(plan.shards),
+            )
+            merge_into_shards(plan, output_path)
+            logger.info("Successfully merged LoRA adapter to %s", output_path)
+            apply_trained_weights(adapter, output_path, allow_new_weights, has_vision_tower)
+            return
+        merge_lora_adapter_with_peft(
+            adapter,
             base_model_path,
-            len(plan.shards),
+            output_path,
+            trust_remote_code,
+            has_vision_tower=has_vision_tower,
+            builtin_model_class=builtin_model_class,
+            device_map=device_map,
         )
-        merge_into_shards(plan, output_path)
-        logger.info("Successfully merged LoRA adapter to %s", output_path)
-        apply_trained_weights(adapter_path, output_path, allow_new_weights, has_vision_tower)
-        return
-    merge_lora_adapter_with_peft(
-        adapter_path,
-        base_model_path,
-        output_path,
-        trust_remote_code,
-        has_vision_tower=has_vision_tower,
-        builtin_model_class=builtin_model_class,
-        device_map=device_map,
-    )
-    apply_trained_weights(adapter_path, output_path, allow_new_weights, has_vision_tower)
+        apply_trained_weights(adapter, output_path, allow_new_weights, has_vision_tower)
 
 
 def merge_lora_adapter_with_peft(

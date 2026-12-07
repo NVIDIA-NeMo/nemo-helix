@@ -30,11 +30,6 @@ from nhx.automodel.tasks.tqdm_logging import install_line_tqdm
 from nhx.automodel.tasks.training.progress import JobsServiceProgressReporter
 from nhx.customization_common.service.context import NHXJobContext
 from nhx.customization_common.training.callbacks import DatasetQualifier, TrainingProgressCallback
-from nhx.customization_common.training.lora import (
-    restore_trained_non_lora_weights,
-    save_trained_weights,
-    trained_non_lora_weights,
-)
 from nhx.customization_common.training.pause import PausePoller, check_resumed_from_pause, write_pause_marker
 from nhx.customization_common.training.reporting import (
     DEFAULT_MIN_REPORT_INTERVAL_SECONDS,
@@ -319,7 +314,6 @@ class AutomodelRecipeWrapper:
         If training stopped for a pause, global rank 0 records that for the runner,
         which then skips publication and exits 75.
         """
-        self._restore_trained_non_lora_weights()
         poller = self._start_pause_poller()
         try:
             self.callback.report_training_start(self.max_steps, self.num_epochs)
@@ -468,27 +462,6 @@ class AutomodelRecipeWrapper:
             except Exception as e:
                 logger.warning(f"Failed to report validation progress: {e}")
 
-    def _restore_trained_non_lora_weights(self) -> None:
-        """On a resume, put back the weights the restored adapter checkpoint leaves out (see the save below)."""
-        if getattr(self._recipe, "peft_config", None) is None or self._recipe.step_scheduler.step == 0:
-            return
-        # Imported here: the training image has nemo_automodel, and only a LoRA resume needs this.
-        from nemo_automodel.components.checkpoint.utils import find_latest_checkpoint
-
-        latest = find_latest_checkpoint(self._checkpoint_dir()) if self._checkpoint_dir() else None
-        if latest is not None:
-            restore_trained_non_lora_weights(getattr(self._recipe, "model_parts", []), Path(latest) / "model")
-
-    def _save_trained_non_lora_weights(self, checkpoint_dir: Any, epoch: int, step: int) -> None:
-        """Keep the weights a LoRA job trains besides the adapter (an unfrozen embedding), which Automodel's
-        adapter checkpoint leaves out, so the merge can write them into the merged model."""
-        if getattr(self._recipe, "peft_config", None) is None or not checkpoint_dir:
-            return
-        weights = trained_non_lora_weights(getattr(self._recipe, "model_parts", []))
-        adapter_dir = Path(checkpoint_dir) / f"epoch_{epoch}_step_{step}" / "model"
-        if weights and _is_global_rank_zero() and adapter_dir.is_dir():
-            save_trained_weights(weights, adapter_dir)
-
     def _save_checkpoint(
         self,
         epoch: int,
@@ -506,7 +479,6 @@ class AutomodelRecipeWrapper:
         with self._without_consolidation_for_a_pause():
             self._original_save_checkpoint(epoch, step, train_loss, val_loss, best_metric_key)
         checkpoint_dir = self._checkpoint_dir()
-        self._save_trained_non_lora_weights(checkpoint_dir, epoch, step)
         if self.callback:
             try:
                 self.callback.report_checkpoint_saved(
