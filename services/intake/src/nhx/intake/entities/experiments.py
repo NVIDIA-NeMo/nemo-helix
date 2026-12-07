@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 from nhx.common.entities.client import EntityBase
 from pydantic import AnyUrl, BaseModel, Field, field_validator, model_validator
@@ -32,6 +32,10 @@ def _stringify_metadata(value: Any) -> Any:
     if not isinstance(value, dict):
         return value
     return {key: val if isinstance(val, str) else json.dumps(val) for key, val in value.items()}
+
+
+ExperimentType = Literal["model", "agent"]
+"""What an Experiment's Evaluations are of: a model or an agent. A hint for display and filtering, not a constraint."""
 
 
 class ParetoConfig(BaseModel):
@@ -95,6 +99,14 @@ class ExperimentGroup(EntityBase):
         description="Reference to an external insight that seeded this group, if any.",
     )
     summary: str | None = Field(default=None, description="Human- or agent-authored summary of the group's findings.")
+    type: ExperimentType | None = Field(
+        default=None,
+        description=(
+            "Whether this Experiment groups evaluations of models or of agents. A hint for display and "
+            "filtering only; it does not stop an Experiment from holding the other kind. Null for "
+            "Experiments created before the field existed (schema-on-read, no migration)."
+        ),
+    )
     metadata: dict[str, str] | None = Field(default=None, description="Free-form producer metadata for the group.")
 
     @field_validator("metadata", mode="before")

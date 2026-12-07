@@ -63,6 +63,57 @@ describe('ExperimentEditModal', () => {
     });
   });
 
+  describe('the experiment type', () => {
+    const saveAndCapture = async (typed: ExperimentResponse, act?: () => Promise<void>) => {
+      let body: Record<string, unknown> | undefined;
+      server.use(
+        http.get(mockApiUrl(getListEvaluationsQueryKey, ':workspace'), () =>
+          HttpResponse.json({
+            data: [],
+            pagination: {
+              page: 1,
+              page_size: 100,
+              current_page_size: 0,
+              total_pages: 0,
+              total_results: 0,
+            },
+          })
+        ),
+        http.put(
+          mockApiUrl(getGetExperimentQueryKey, ':workspace', ':name'),
+          async ({ request }) => {
+            body = (await request.json()) as Record<string, unknown>;
+            return HttpResponse.json(typed);
+          }
+        )
+      );
+      render(<ExperimentEditModal open onClose={vi.fn()} workspace={WORKSPACE} group={typed} />);
+      await act?.();
+      await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(body).toBeDefined());
+      return body;
+    };
+
+    it('is resent on save, which would otherwise clear it', async () => {
+      // The update replaces the whole experiment, and an omitted type is "keep", but an unspecified
+      // one is sent as null, so a form that forgot to read the type back would erase it.
+      const body = await saveAndCapture({ ...group, type: 'model' });
+      expect(body?.type).toBe('model');
+    });
+
+    it('is cleared by choosing "Not specified"', async () => {
+      const body = await saveAndCapture({ ...group, type: 'agent' }, async () => {
+        await userEvent.click(await screen.findByRole('radio', { name: 'Not specified' }));
+      });
+      expect(body).toHaveProperty('type', null);
+    });
+
+    it('stays unspecified for an experiment that never had one', async () => {
+      const body = await saveAndCapture(group);
+      expect(body).toHaveProperty('type', null);
+    });
+  });
+
   describe('the chart choice a viewer stored', () => {
     const TREND_KEY = `nemo-studio:experiment-trend:${group.id}`;
 

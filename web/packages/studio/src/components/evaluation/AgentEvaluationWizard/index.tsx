@@ -348,6 +348,8 @@ const makeDefaultValues = (
   configFile: '',
   parallelism: DEFAULT_PARALLELISM,
   ...EXPERIMENT_SETTINGS_DEFAULTS,
+  // This form creates experiments of agent evaluations, and says so rather than asking.
+  type: 'agent',
 });
 
 /** A file the user picked, plus why it was rejected when it was. */
@@ -1243,7 +1245,9 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
                   lesser way to create an experiment. */}
               <ExperimentSettingsFields
                 control={control}
+                hideType
                 names={{
+                  type: 'type',
                   description: 'description',
                   defaultSort: 'defaultSort',
                   isFavorite: 'isFavorite',

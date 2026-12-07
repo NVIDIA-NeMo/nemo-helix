@@ -8,6 +8,7 @@ import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
 import { Anchor, Card, Text } from '@nvidia/foundations-react-core';
 import { MetricTrend } from '@studio/components/charts/MetricTrend';
 import { ExperimentDeleteButton } from '@studio/components/ExperimentDeleteButton';
+import { ExperimentTypeBadge } from '@studio/components/ExperimentTypeBadge';
 import {
   DELTA_COMPARISON_LABEL,
   formatTrendDelta,
@@ -75,6 +76,7 @@ export const ExperimentCard: FC<ExperimentCardProps> = ({ group, workspace }) =>
               <Text kind="title/sm">{group.name}</Text>
             </Link>
           </Anchor>
+          <ExperimentTypeBadge type={group.type} />
         </div>
         {group.description && (
           <Text kind="body/regular/sm" className="text-secondary">

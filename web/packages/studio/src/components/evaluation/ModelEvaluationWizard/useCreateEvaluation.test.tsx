@@ -6,7 +6,10 @@ import {
   type DatasetBindings,
   EVALUATION_FORM_DEFAULTS,
 } from '@studio/components/evaluation/EvalWizard/types';
-import { useCreateEvaluation } from '@studio/components/evaluation/ModelEvaluationWizard/useCreateEvaluation';
+import {
+  evaluationDatasetName,
+  useCreateEvaluation,
+} from '@studio/components/evaluation/ModelEvaluationWizard/useCreateEvaluation';
 import { server } from '@studio/mocks/node';
 import { renderRoute } from '@studio/tests/util/render';
 import { screen } from '@testing-library/react';
@@ -230,5 +233,160 @@ describe('model evaluation target', () => {
       url: expect.stringContaining('/workspaces/other-ws/model/test-model/-/v1'),
       name: 'test-model&adapters/adapter-ws/my-lora',
     });
+  });
+});
+
+describe('model evaluation experiment publishing', () => {
+  const EXPERIMENT = { id: 'experiment-id', name: 'model-sweep', workspace: DEFAULT_WORKSPACE };
+
+  interface Captured {
+    evaluation?: { name: string; experiment_ids: string[]; dataset_name: string };
+    job?: { spec: { publication?: { intake?: Record<string, unknown> } } };
+    deleted: string[];
+  }
+
+  /** Stubs the experiment lookup, evaluation create/delete, and the job; returns what they saw. */
+  function stubBackend({ jobStatus = 201 }: { jobStatus?: number } = {}): Captured {
+    const captured: Captured = { deleted: [] };
+    server.use(
+      http.get('*/apis/intake/v2/workspaces/:workspace/experiments/:name', () =>
+        HttpResponse.json(EXPERIMENT)
+      ),
+      http.post('*/apis/intake/v2/workspaces/:workspace/evaluations', async ({ request }) => {
+        captured.evaluation = (await request.json()) as Captured['evaluation'];
+        return HttpResponse.json({ id: 'evaluation-id', ...captured.evaluation }, { status: 201 });
+      }),
+      http.delete('*/apis/intake/v2/workspaces/:workspace/evaluations/:name', ({ params }) => {
+        captured.deleted.push(String(params.name));
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('*/apis/evals/v2/workspaces/:workspace/evaluate/jobs', async ({ request }) => {
+        captured.job = (await request.json()) as Captured['job'];
+        return jobStatus === 201
+          ? HttpResponse.json({ name: 'eval-job', workspace: DEFAULT_WORKSPACE }, { status: 201 })
+          : HttpResponse.json({ detail: 'job rejected' }, { status: jobStatus });
+      })
+    );
+    return captured;
+  }
+
+  function SubmitWithExperiment({ experiment }: { experiment: string }) {
+    const { createEvaluation } = useCreateEvaluation();
+    return (
+      <button
+        onClick={() =>
+          createEvaluation(
+            {
+              ...EVALUATION_FORM_DEFAULTS,
+              configSource: 'saved-config',
+              model: `${DEFAULT_WORKSPACE}/test-model`,
+              dataset: `${DEFAULT_WORKSPACE}/qa-data#questions.jsonl`,
+              experiment,
+            },
+            bindings
+          )
+        }
+      >
+        Run Evaluation
+      </button>
+    );
+  }
+
+  const renderSubmit = (experiment: string) =>
+    renderRoute(undefined, {
+      history: `/studio/workspaces/${DEFAULT_WORKSPACE}/evaluation/new`,
+      routes: [
+        {
+          path: '/studio/workspaces/:workspace/evaluation/new',
+          element: <SubmitWithExperiment experiment={experiment} />,
+        },
+        // Where a successful submit navigates.
+        { path: '*', element: <div /> },
+      ],
+    });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('creates the run in the chosen experiment and publishes the job under it, with no agent name', async () => {
+    const captured = stubBackend();
+    renderSubmit('model-sweep');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+
+    await vi.waitFor(() => expect(captured.job).toBeDefined());
+    expect(captured.evaluation?.experiment_ids).toEqual(['experiment-id']);
+    // The dataset's fileset names the evaluation's dataset, without the file inside it.
+    expect(captured.evaluation?.dataset_name).toBe('qa-data');
+    // Publishes under exactly the evaluation that was just created. A model target names no agent,
+    // and the job derives its identity from the model, so none is sent.
+    expect(captured.job?.spec.publication).toEqual({
+      intake: { evaluation_id: captured.evaluation?.name },
+    });
+    expect(captured.deleted).toEqual([]);
+  });
+
+  it('publishes nowhere when no experiment is chosen', async () => {
+    const captured = stubBackend();
+    let evaluationCreated = false;
+    server.use(
+      http.post('*/apis/intake/v2/workspaces/:workspace/evaluations', () => {
+        evaluationCreated = true;
+        return HttpResponse.json({}, { status: 201 });
+      })
+    );
+    renderSubmit('');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+
+    await vi.waitFor(() => expect(captured.job).toBeDefined());
+    expect(captured.job?.spec.publication).toBeUndefined();
+    expect(evaluationCreated).toBe(false);
+  });
+
+  it('removes the evaluation it made when the job is rejected', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const captured = stubBackend({ jobStatus: 422 });
+    renderSubmit('model-sweep');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+
+    expect(await screen.findByText('job rejected')).toBeVisible();
+    // No run exists, so the evaluation made for it must not stay behind in the experiment.
+    expect(captured.deleted).toEqual([captured.evaluation?.name]);
+  });
+
+  it('does not start the job when the experiment no longer exists', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const captured = stubBackend();
+    server.use(
+      http.get('*/apis/intake/v2/workspaces/:workspace/experiments/:name', () =>
+        HttpResponse.json({ detail: 'not found' }, { status: 404 })
+      )
+    );
+    renderSubmit('model-sweep');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+
+    expect(
+      await screen.findByText(/Could not add the run to experiment "model-sweep"/)
+    ).toBeVisible();
+    expect(captured.job).toBeUndefined();
+  });
+});
+
+describe('evaluationDatasetName', () => {
+  it.each([
+    [`${DEFAULT_WORKSPACE}/qa-data#questions.jsonl`, 'qa-data'],
+    ['qa-data#questions.jsonl', 'qa-data'],
+    ['other-workspace/qa-data#questions.jsonl', 'other-workspace/qa-data'],
+  ])('names %s as %s', (dataset, expected) => {
+    expect(evaluationDatasetName(dataset, DEFAULT_WORKSPACE, 'config')).toBe(expected);
+  });
+
+  it('falls back to the configuration name without a dataset', () => {
+    expect(evaluationDatasetName(null, DEFAULT_WORKSPACE, 'config')).toBe('config');
+    expect(evaluationDatasetName('', DEFAULT_WORKSPACE, 'config')).toBe('config');
   });
 });

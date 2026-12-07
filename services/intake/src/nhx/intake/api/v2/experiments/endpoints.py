@@ -128,6 +128,7 @@ async def create_experiment(
         description=body.description,
         insight_id=body.insight_id,
         summary=body.summary,
+        type=body.type,
         metadata=body.metadata,
         default_sort=body.default_sort,
         pareto=body.pareto,
@@ -152,7 +153,7 @@ async def create_experiment(
     openapi_extra=generate_openapi_extra_params(
         filter_schema=ExperimentFilter,
         filter_description=(
-            "Filter experiments by name, insight_id, is_favorite, show_evaluations_over_time, "
+            "Filter experiments by name, insight_id, type, is_favorite, show_evaluations_over_time, "
             "baseline_evaluation_name, is_deleted, or a metadata key/value "
             "(filter[metadata.<key>]=<value>). "
             "Pass is_deleted=true to return only soft-deleted experiments; omit to see only live ones."
@@ -256,6 +257,8 @@ async def update_experiment(
         existing.insight_id = body.insight_id
     if "summary" in body.model_fields_set:
         existing.summary = body.summary
+    if "type" in body.model_fields_set:
+        existing.type = body.type
     if "metadata" in body.model_fields_set:
         existing.metadata = body.metadata
     if "default_sort" in body.model_fields_set:

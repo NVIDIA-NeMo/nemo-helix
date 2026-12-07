@@ -3,11 +3,14 @@
 
 import { getErrorMessage, isConflictError } from '@nemo/common/src/api/common/utils';
 import { useModelEntity } from '@nemo/common/src/api/models/useModelEntity';
+import { parseFilesetLocation } from '@nemo/common/src/components/DatasetFileSelect/parseFilesetLocation';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { logger } from '@nemo/common/src/utils/logger';
 import { toInferenceModelName } from '@nemo/common/src/utils/models';
 import { useEvalsCreateEvaluateJob } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import type { EvaluateJobRequest, MetricInline } from '@nemo/sdk/generated/evals/schema';
+import { deleteEvaluation } from '@nemo/sdk/generated/platform/evaluations';
+import { getExperiment } from '@nemo/sdk/generated/platform/experiments';
 import { getGatewayProxyGetQueryKey } from '@nemo/sdk/generated/platform/inference-gateway';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { createEvalConfigFileset } from '@studio/api/evaluation/eval-config-fileset';
@@ -17,7 +20,10 @@ import {
   type EvaluationFormValues,
   NEW_CONFIG,
 } from '@studio/components/evaluation/EvalWizard/types';
-import { evalConfigFilename } from '@studio/components/evaluation/experimentEvalConfig';
+import {
+  createRunEvaluation,
+  evalConfigFilename,
+} from '@studio/components/evaluation/experimentEvalConfig';
 import {
   buildEvalJobName,
   MODEL_EVAL_CONFIG_DESCRIPTION,
@@ -29,6 +35,21 @@ import { getEvaluationResultDetailsRoute } from '@studio/routes/utils';
 import { parseEvaluationModelValue } from '@studio/util/evaluations';
 import { toWorkspaceModelRef } from '@studio/util/models';
 import { useNavigate } from 'react-router';
+
+/** The dataset's name for the Intake Evaluation: its fileset, qualified by workspace only when that
+ *  is not the current one, the same label the agent evaluation form records. A dataset that is not
+ *  a fileset reference falls back to the configuration's own name, which is stable per config. */
+export const evaluationDatasetName = (
+  dataset: string | null,
+  workspace: string,
+  fallback: string
+): string => {
+  const location = dataset ? parseFilesetLocation(dataset, workspace) : null;
+  if (!location) return fallback;
+  return location.workspace === workspace
+    ? location.name
+    : `${location.workspace}/${location.name}`;
+};
 
 /**
  * @param selectedModel The current `model` form value, watched by the caller. An
@@ -97,6 +118,31 @@ export function useCreateEvaluation(selectedModel: string = '') {
     };
   };
 
+  /** Creates the Intake Evaluation this run publishes under, in the experiment the user chose, and
+   *  returns its name. Failures are re-raised as plain errors naming the experiment: this runs
+   *  inside the submit's `try`, where any 409 is read as "that configuration name is taken", and an
+   *  Evaluation conflict is not that. */
+  const createRunEvaluationIn = async (
+    experimentName: string,
+    fileset: string,
+    dataset: string | null
+  ): Promise<string> => {
+    try {
+      const experiment = await getExperiment(workspace, experimentName);
+      return await createRunEvaluation(workspace, {
+        experimentIds: [experiment.id],
+        nameStem: experiment.name,
+        filesetName: fileset,
+        datasetName: evaluationDatasetName(dataset, workspace, fileset),
+      });
+    } catch (error) {
+      throw new Error(
+        `Could not add the run to experiment "${experimentName}": ${getErrorMessage(error as Error, 'request failed')}`,
+        { cause: error }
+      );
+    }
+  };
+
   const createEvaluation = async (
     values: EvaluationFormValues,
     bindings: DatasetBindings,
@@ -115,6 +161,8 @@ export function useCreateEvaluation(selectedModel: string = '') {
     const target = buildTarget(values.model);
     if (!target) return;
 
+    // Set once the run's Evaluation exists, so a failure after that point can remove it.
+    let evaluationName: string | undefined;
     try {
       if (!reusing) {
         // Persist first: a config that cannot be stored is not worth running, and
@@ -132,6 +180,11 @@ export function useCreateEvaluation(selectedModel: string = '') {
           ],
           MODEL_EVAL_CONFIG_DESCRIPTION
         );
+      }
+
+      // The experiment is optional: with none chosen the run publishes nowhere, as it always has.
+      if (values.experiment) {
+        evaluationName = await createRunEvaluationIn(values.experiment, fileset, values.dataset);
       }
 
       const request: EvaluateJobRequest = {
@@ -158,6 +211,8 @@ export function useCreateEvaluation(selectedModel: string = '') {
           target,
           prompt_template: spec.prompt_template,
           ...(spec.field_mapping ? { field_mapping: spec.field_mapping } : {}),
+          // A model target needs no agent name: it publishes under its model name alone.
+          ...(evaluationName ? { publication: { intake: { evaluation_id: evaluationName } } } : {}),
         },
       };
 
@@ -168,6 +223,15 @@ export function useCreateEvaluation(selectedModel: string = '') {
         replace: true,
       });
     } catch (error) {
+      // The run never started, so an Evaluation made for it would sit in the experiment forever.
+      if (evaluationName) {
+        await deleteEvaluation(workspace, evaluationName).catch((cleanupError: unknown) =>
+          logger.warn(
+            `ModelEvaluationWizard: could not remove evaluation "${evaluationName}"`,
+            cleanupError
+          )
+        );
+      }
       if (!reusing && isConflictError(error)) {
         onNameConflict?.(fileset);
         return;

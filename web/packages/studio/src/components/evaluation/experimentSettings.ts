@@ -13,11 +13,19 @@ import { z } from 'zod';
  * up on all three instead of only wherever it was added.
  */
 export interface ExperimentSettingsValues {
+  /** What the experiment's evaluations are of. Empty means not specified: the API stores that as
+   *  no type, which is how every experiment created before the field existed reads back. */
+  type: ExperimentTypeValue;
   description: string;
   defaultSort: string;
   isFavorite: boolean;
   showEvaluationsOverTime: boolean;
 }
+
+/** The experiment types the API accepts, plus the empty string for "not specified". */
+export const EXPERIMENT_TYPE_VALUES = ['model', 'agent', ''] as const;
+
+export type ExperimentTypeValue = (typeof EXPERIMENT_TYPE_VALUES)[number];
 
 /** Zod fields for the settings, spread into whatever schema the host form builds. Names match
  *  `ExperimentSettingsValues`, so a host that spreads this can pass `EXPERIMENT_SETTINGS_NAMES`
@@ -26,6 +34,7 @@ export interface ExperimentSettingsValues {
  *  Every field defaults, so a form that reuses the schema without rendering these fields — the
  *  compact "create a group and add to it" form, say — still validates on the name alone. */
 export const experimentSettingsSchemaShape = {
+  type: z.enum(EXPERIMENT_TYPE_VALUES).default(''),
   description: z.string().default(''),
   defaultSort: z.string().default(DEFAULT_SORT),
   isFavorite: z.boolean().default(false),
@@ -33,6 +42,7 @@ export const experimentSettingsSchemaShape = {
 };
 
 export const EXPERIMENT_SETTINGS_DEFAULTS: ExperimentSettingsValues = {
+  type: '',
   description: '',
   defaultSort: DEFAULT_SORT,
   isFavorite: false,
@@ -41,11 +51,13 @@ export const EXPERIMENT_SETTINGS_DEFAULTS: ExperimentSettingsValues = {
 
 /** Read the settings back off an existing experiment, for an edit form's initial values. */
 export const experimentSettingsFrom = (group: {
+  type?: ExperimentTypeValue | null;
   description?: string | null;
   default_sort?: string | null;
   is_favorite?: boolean | null;
   show_evaluations_over_time?: boolean | null;
 }): ExperimentSettingsValues => ({
+  type: group.type ?? '',
   description: group.description ?? '',
   defaultSort: group.default_sort || DEFAULT_SORT,
   isFavorite: group.is_favorite ?? false,
@@ -53,13 +65,16 @@ export const experimentSettingsFrom = (group: {
 });
 
 /** The settings as the create/update endpoints take them. An empty description is omitted
- *  rather than sent as `''`, which the API stores verbatim. */
+ *  rather than sent as `''`, which the API stores verbatim. An unspecified type is sent as an
+ *  explicit `null`, not omitted: the endpoint replaces the whole experiment, and omitting `type`
+ *  there preserves the stored value, so an edit that chose "not specified" could never clear it. */
 export const experimentSettingsPayload = (
   values: ExperimentSettingsValues
 ): Pick<
   ExperimentRequest,
-  'description' | 'default_sort' | 'is_favorite' | 'show_evaluations_over_time'
+  'type' | 'description' | 'default_sort' | 'is_favorite' | 'show_evaluations_over_time'
 > => ({
+  type: values.type || null,
   description: values.description || undefined,
   default_sort: values.defaultSort,
   is_favorite: values.isFavorite,
@@ -70,6 +85,7 @@ export const experimentSettingsPayload = (
  *  evaluation form prefixes them so they cannot collide with the evaluation's own — so the
  *  paths are passed in rather than assumed. */
 export interface ExperimentSettingsFieldNames<T extends FieldValues> {
+  type: FieldPath<T>;
   description: FieldPath<T>;
   defaultSort: FieldPath<T>;
   isFavorite: FieldPath<T>;
@@ -78,6 +94,7 @@ export interface ExperimentSettingsFieldNames<T extends FieldValues> {
 
 /** The identity mapping, for a host whose fields are named exactly like the canonical settings. */
 export const EXPERIMENT_SETTINGS_NAMES = {
+  type: 'type',
   description: 'description',
   defaultSort: 'defaultSort',
   isFavorite: 'isFavorite',

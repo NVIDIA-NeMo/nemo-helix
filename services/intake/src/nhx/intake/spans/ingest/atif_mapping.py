@@ -321,7 +321,7 @@ def _trajectory_to_span(
         external_span_id=external_span_id,
         external_parent_span_id=external_parent_span_id or "",
         kind=SpanKind.AGENT,
-        name=trajectory.agent.name,
+        name=_agent_span_label(trajectory.agent.name, trajectory.agent.model_name),
         status=SpanStatus.ERROR if trajectory_error is not None else SpanStatus.SUCCESS,
         start_time=trajectory_started_at,
         end_time=_clamped_end(trajectory_started_at, _trajectory_ended_at(trajectory)),
@@ -384,7 +384,11 @@ def _step_to_span(
         external_span_id=external_span_id,
         external_parent_span_id=external_parent_span_id,
         kind=_step_kind(step),
-        name=(default_agent_name if isinstance(step, AtifStepAgent) else f"{step.source}-{step.step_id}"),
+        name=(
+            _agent_span_label(default_agent_name, model_name or default_model_name)
+            if isinstance(step, AtifStepAgent)
+            else f"{step.source}-{step.step_id}"
+        ),
         status=SpanStatus.SUCCESS,
         start_time=step_started_at,
         end_time=_clamped_end(step_started_at, step_ended_at),
@@ -625,6 +629,17 @@ def _evaluator_result_to_span(
             event_ts=ingested_at,
         )
     ]
+
+
+def _agent_span_label(agent_name: str, model_name: str | None) -> str:
+    """Span name for a trajectory root or agent step.
+
+    A publisher that evaluates a bare model has no agent, so it sends a blank ``agent.name`` and
+    identifies the model alone. A blank span name is unreadable in trace views, so fall back to the
+    model; the blank ``agent_name`` attribute itself is left alone, since the rollups already read a
+    blank as "no agent".
+    """
+    return agent_name or model_name or "model"
 
 
 def _span_attributes(
