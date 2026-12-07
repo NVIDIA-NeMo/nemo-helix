@@ -231,8 +231,7 @@ class _RetrieveEvalJobBase(NemoJob):
             RetrievalPrecisionMetric(k=cutoffs),
             RetrievalMAPMetric(k=cutoffs),
         ]
-        started_at = datetime.now(UTC)
-        result, baseline_result = _run_pipelines(dataset, spec, metrics)
+        started_at, result, baseline_result = _run_pipelines(dataset, spec, metrics)
         result_files = EvaluateJob._write_result_files(
             result,
             ctx.storage.persistent,
@@ -274,8 +273,8 @@ def _run_pipelines(
     dataset: BeirDataset,
     spec: RetrieveEvalSpec,
     metrics: Sequence[Metric],
-) -> tuple[BenchmarkEvaluationResult, BenchmarkEvaluationResult | None]:
-    """Score target and optional baseline against the same BEIR split.
+) -> tuple[datetime, BenchmarkEvaluationResult, BenchmarkEvaluationResult | None]:
+    """Score target and optional baseline against the same BEIR split, returning when scoring started.
 
     Both pipelines share the downloaded fileset. When a baseline is present they
     hit distinct NIM endpoints, so they run concurrently instead of doubling
@@ -285,6 +284,7 @@ def _run_pipelines(
     from nhx_evals_sdk.execution.metric_execution import run_sync as run_coro_sync
 
     evaluator = job_evaluator(_secret_refs(spec))
+    started_at = datetime.now(UTC)
 
     async def _score() -> tuple[BenchmarkEvaluationResult, BenchmarkEvaluationResult | None]:
         target_coro = evaluator.run(metrics=metrics, dataset=dataset, target=spec.target)
@@ -296,7 +296,8 @@ def _run_pipelines(
         )
         return target_result, baseline_eval
 
-    return run_coro_sync(_score)
+    result, baseline_result = run_coro_sync(_score)
+    return started_at, result, baseline_result
 
 
 class RetrieveEvalJob(_RetrieveEvalJobBase):

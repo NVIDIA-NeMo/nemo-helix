@@ -35,7 +35,7 @@ INLINE_KIND = "inline"
 # concrete built-in metric. Reconstruction is pure data validation — no code is
 # executed — so inline bundles are safe to hydrate.
 @cache
-def _metric_adapter() -> TypeAdapter[Any]:
+def metric_adapter() -> TypeAdapter[Any]:
     from nhx_evals_sdk.metrics.types import MetricsUnion
 
     return TypeAdapter(MetricsUnion)
@@ -100,13 +100,13 @@ class InlineMetricBundlePackager(MetricBundlePackager):
                 "inline metric bundling supports only built-in metric types; "
                 "pass CloudpickleMetricBundlePackager() to bundle a custom metric."
             )
-        data: dict[str, Any] = _metric_adapter().dump_python(metric, mode="json")
+        data: dict[str, Any] = metric_adapter().dump_python(metric, mode="json")
         return InlineMetricPayload(metric=data)
 
     def load(self, payload: MetricBundlePayload) -> Metric:
         """Hydrate a metric from an inline payload by validating its configuration."""
         inline_payload = InlineMetricPayload.model_validate(payload.model_dump(mode="python"))
-        hydrated_metric = _metric_adapter().validate_python(inline_payload.metric)
+        hydrated_metric = metric_adapter().validate_python(inline_payload.metric)
         if not isinstance(hydrated_metric, Metric):
             raise MetricBundlingError("unbundled object does not satisfy the Metric protocol")
         return hydrated_metric

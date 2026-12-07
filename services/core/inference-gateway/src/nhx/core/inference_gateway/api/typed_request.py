@@ -52,6 +52,12 @@ _REQUEST_ADAPTER_LOADERS: dict[str, Callable[[], TypeAdapter]] = {
 }
 
 
+def warm_request_adapters() -> None:
+    """Build every request adapter so the first proxied request doesn't pay for it."""
+    for load_adapter in _REQUEST_ADAPTER_LOADERS.values():
+        load_adapter()
+
+
 def parse_typed_request(path: str, body: dict[str, Any]) -> TypedRequest | None:
     """Validate a request body against the TypedDict schema for the given path.
 

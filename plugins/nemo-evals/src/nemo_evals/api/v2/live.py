@@ -20,7 +20,6 @@ pattern exists to avoid:
 from __future__ import annotations
 
 import asyncio
-import importlib
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractContextManager, ExitStack, asynccontextmanager, nullcontext
@@ -475,6 +474,11 @@ def _inline_rows(dataset: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [dict(row) for row in dataset]
 
 
+def _import_local_evaluator() -> None:
+    import nhx_evals_sdk.execution.backends.local.backend
+    import nhx_evals_sdk.execution.evaluator  # noqa: F401
+
+
 async def _run(
     metrics: list[Metric],
     *,
@@ -487,7 +491,7 @@ async def _run(
     The backend is constructed per request so its secret resolver carries that caller's
     credentials, and is never shared between callers.
     """
-    await anyio.to_thread.run_sync(importlib.import_module, "nhx_evals_sdk.execution.backends.local.backend")
+    await anyio.to_thread.run_sync(_import_local_evaluator)
     from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
     from nhx_evals_sdk.execution.evaluator import Evaluator
 

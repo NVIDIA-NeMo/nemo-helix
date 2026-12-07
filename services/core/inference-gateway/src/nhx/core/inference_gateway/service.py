@@ -16,6 +16,14 @@ from nhx.common.service import RouterConfig, Service
 logger = logging.getLogger(__name__)
 
 
+def _warm_typed_adapters() -> None:
+    from nhx.core.inference_gateway.api.typed_request import warm_request_adapters
+    from nhx.core.inference_gateway.api.typed_response import warm_response_adapters
+
+    warm_request_adapters()
+    warm_response_adapters()
+
+
 class InferenceGatewayService(Service):
     """Inference Gateway service for NeMo Helix."""
 
@@ -103,6 +111,8 @@ class InferenceGatewayService(Service):
             await load_middleware_plugins(model_cache, virtual_model_cache, plugin_client_factory=plugin_client_factory)
         )
         self._middleware_registry = middleware_registry
+        if middleware_registry.plugins:
+            self._background_tasks.add(asyncio.create_task(asyncio.to_thread(_warm_typed_adapters)))
 
         if debug_model_providers := inference_gateway_config.debug_model_providers:
             await refresh_model_cache(

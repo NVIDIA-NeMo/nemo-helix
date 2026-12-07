@@ -81,6 +81,12 @@ _STREAM_ADAPTER_LOADERS: dict[BackendFormat, Callable[[], TypeAdapter]] = {
 }
 
 
+def warm_response_adapters() -> None:
+    """Build every response and stream adapter so the first proxied response doesn't pay for it."""
+    for load_adapter in (*_RESPONSE_ADAPTER_LOADERS.values(), *_STREAM_ADAPTER_LOADERS.values()):
+        load_adapter()
+
+
 def parse_typed_response(backend_format: BackendFormat, result: dict[str, Any]) -> TypedResponse | None:
     """Parse a non-streaming backend response into the matching typed model.
 

@@ -86,6 +86,8 @@ def async_client_from_sync_client(client: NemoClient) -> Generator[AsyncNemoClie
     Result persistence and Intake publication are async side effects, so they need an async client
     carrying the same platform identity.
     """
+    from nhx_evals_sdk.execution.metric_execution import run_sync
+
     http_client = AsyncClient(timeout=client._client.timeout, event_hooks=_sync_event_hooks_as_async(client))
     async_client = AsyncNemoClient(
         base_url=client.base_url,
@@ -103,8 +105,6 @@ def async_client_from_sync_client(client: NemoClient) -> Generator[AsyncNemoClie
         owns_http_client=True,
         client_runtime=client.nemo_client_runtime,
     )
-    from nhx_evals_sdk.execution.metric_execution import run_sync
-
     try:
         yield async_client
     finally:

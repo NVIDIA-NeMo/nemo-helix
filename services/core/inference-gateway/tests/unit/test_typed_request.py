@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import Mock
 
+import pytest
 from nemo_helix_plugin.inference_middleware import InferenceRequest
 from nhx.core.inference_gateway.api.typed_request import build_inference_request, parse_typed_request
 
@@ -157,3 +159,14 @@ def test_build_inference_request_preserves_body_and_headers():
     assert req.body is body
     assert req.headers is headers
     assert req.path == "v1/chat/completions"
+
+
+def test_warm_request_adapters_builds_every_adapter(monkeypatch: pytest.MonkeyPatch):
+    from nhx.core.inference_gateway.api import typed_request
+
+    loaders = {path: Mock() for path in typed_request._REQUEST_ADAPTER_LOADERS}
+    monkeypatch.setattr(typed_request, "_REQUEST_ADAPTER_LOADERS", loaders)
+
+    typed_request.warm_request_adapters()
+
+    assert all(load_adapter.call_count == 1 for load_adapter in loaders.values())

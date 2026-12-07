@@ -13,7 +13,6 @@ through the platform. This module is the one place that logic lives.
 from __future__ import annotations
 
 import asyncio
-import importlib
 import os
 import re
 from collections.abc import Callable, Generator, Sequence
@@ -33,6 +32,7 @@ from nemo_evals.shared.metric_bundles.bundles import (
     metric_bundle_packager_for_payload,
     unbundle_metric,
 )
+from nemo_evals.shared.metric_bundles.inline import metric_adapter
 from nemo_evals.source_authorization import SourceReadAuthorizer, authorize_source_read, remember_allowed
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
@@ -324,7 +324,7 @@ async def resolve_metrics_to_inline(
         authorize=authorize,
     )
     # The first import of the runtime metric classes takes about half a second; keep it off the event loop.
-    await anyio.to_thread.run_sync(importlib.import_module, "nhx_evals_sdk.metrics.types")
+    await anyio.to_thread.run_sync(metric_adapter)
     runtime_metrics = [unbundle_metric(bundle) for bundle in resolved_bundles]
     final_bundles = resolved_bundles
     unresolved = unresolved_model_refs(runtime_metrics)
