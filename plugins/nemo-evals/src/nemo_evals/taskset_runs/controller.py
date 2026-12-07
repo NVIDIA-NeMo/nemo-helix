@@ -538,9 +538,6 @@ class TasksetRunReconciler:
         self._stuck_cursor: tuple[str, str] | None = None
         self._retry_last: tuple[str, int] | None = None  # (run id, task index) of the last retried create
         self._cycle_record: TasksetRunControllerEntity | None = None  # as last written; None: read it first
-        # Open runs whose stored snapshot is behind: (workspace, run name) -> (workspace ID, since which cycle's
-        # start). Kept here, not derived from the record, so the time survives cycles that record nothing. None
-        # until the first cycle of this process has read what the last one recorded.
         # Open runs whose stored snapshot is behind: (workspace, run name) -> since which cycle's start. Kept
         # here, not derived from the record, so the time survives cycles that record nothing. None until the
         # first cycle of this process has read what the last one recorded (``_track_behind``).
