@@ -4,5 +4,4 @@
 export const DEFAULT_PAGE_SIZE = 50;
 export const DEFAULT_LARGE_PAGE_SIZE = 1000;
 export const QUERY_PREFIX_ENTITY_STORE = 'entity-store';
-export const QUERY_PREFIX_DEPLOYMENT_MANAGEMENT = 'deployment-management';
 export const QUERY_PREFIX_PLATFORM = 'platform';
