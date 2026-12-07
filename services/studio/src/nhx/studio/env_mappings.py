@@ -60,6 +60,7 @@ ENV_MAPPINGS: list[EnvMapping] = [
         config_path="studio.platform_base_url",
     ),
     EnvMapping(key="VITE_APP_ENV", config_path="studio.app_env", default="production"),
+    EnvMapping(key="VITE_PLATFORM_RUNTIME", config_path="platform.runtime", default="docker"),
     EnvMapping(key="VITE_AUTH_AUTHORITY", config_path="auth.oidc.issuer"),
     EnvMapping(key="VITE_AUTH_CLIENT_ID", field_path="oidc_client.client_id"),
     EnvMapping(
