@@ -77,6 +77,7 @@ from nemo_helix_plugin.client.errors import ConflictError
 from nemo_helix_plugin.client_provider import get_async_nemo_client, get_forwarding_headers
 from nemo_helix_plugin.entities import EntityClientProtocol
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
+from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultResponse, HelixJobStatus
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest, HelixJobResponse
@@ -87,6 +88,8 @@ RUN_CONTROLLER = "evals-taskset-runs"
 ADMIN = "service:platform"
 RUN_PAGE = 100
 """Runs on the page every poll here asks for; a seed larger than a page would never be listed whole."""
+CYCLE_RECORD_FIELDS = ("cycle_started_at", "cycle_finished_at", "interval_seconds", "behind", "more_behind_since")
+"""What a controller writes to the platform's cycle record, and so what putting one back restores."""
 #: Runs whose members the removed read path listed at once (``MAX_CONCURRENT_PROGRESS_READS``).
 BEFORE_CONCURRENT_RUNS = 10
 SEED_CONCURRENCY = 32
@@ -584,26 +587,47 @@ def controller_over(
 
 
 @asynccontextmanager
-async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[None]:
-    """Put the platform's cycle record back as it was found once the block is over, or remove it if there was none.
+async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[TasksetRunStore]:
+    """Undo what ``store`` wrote to the platform's cycle record inside the block: put it back, or remove it.
+
+    Yields ``store``: only writes made through that very object are seen, so the measurement's controller must
+    be built over it.
 
     Left in place, a record written by a controller that read one workspace would say the platform's controller
-    had just finished a cycle over every open run.
+    had just finished a cycle over every open run. Only this store's own writes are undone. When it wrote
+    nothing, or someone else has written the record since its last write (a controller started on the platform
+    meanwhile), the record is theirs and is left as it is: the undo is a versioned write of the very version
+    this store last wrote, and it gives way to any write that gets there first.
     """
     before = await store.find_controller()
+    record_cycle = store.record_cycle
+    last: TasksetRunControllerEntity | None = None
+
+    async def recorded(known: TasksetRunControllerEntity | None, **cycle: Any) -> TasksetRunControllerEntity:
+        nonlocal last
+        last = await record_cycle(known, **cycle)
+        return last
+
+    store.record_cycle = recorded  # ty: ignore[invalid-assignment]
     try:
-        yield
+        yield store
     finally:
-        if before is not None:
-            await store.record_cycle(
-                None,
-                started_at=before.cycle_started_at,
-                finished_at=before.cycle_finished_at,
-                interval_seconds=before.interval_seconds,
-            )
-        elif await store.find_controller() is not None:
-            entities = cast(Any, store.entity_client)
-            await entities.delete(TasksetRunControllerEntity, CONTROLLER_RECORD, workspace=SYSTEM_WORKSPACE)
+        store.record_cycle = record_cycle  # ty: ignore[invalid-assignment]
+        current = await store.find_controller() if last is not None else None
+        if last is not None and current is not None and (current.id, current.db_version) == (last.id, last.db_version):
+            try:
+                if before is not None:
+                    found = {name: getattr(before, name) for name in CYCLE_RECORD_FIELDS}
+                    await cast(Any, store.entity_client).update(current.model_copy(update=found))
+                else:
+                    await cast(Any, store.entity_client).delete(
+                        TasksetRunControllerEntity,
+                        CONTROLLER_RECORD,
+                        workspace=SYSTEM_WORKSPACE,
+                        expected_db_version=current.db_version,
+                    )
+            except NemoEntityConflictError:
+                pass  # someone wrote it between the read and the undo: theirs now
 
 
 def _span(seconds: Sequence[float]) -> str:
@@ -621,9 +645,8 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
     async with (
         service_client(base_url) as client,
         httpx.AsyncClient(timeout=30) as http,
-        cycle_record_restored(run_store(client)),
+        cycle_record_restored(run_store(client)) as store,  # the controller below records its cycles through it
     ):
-        store = run_store(client)
         steady = await store.entity_client.create(new_run(workspace))  # older: its 5 tasks start first
         run = await store.entity_client.create(new_run(workspace))
         plans = harbor_plans(helpers, [run], tasks) | harbor_plans(helpers, [steady], 5)

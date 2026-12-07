@@ -926,7 +926,7 @@ async def test_the_controller_status_is_stale_when_no_cycle_was_ever_recorded(re
     """A platform the controller never ran on: there is nothing to say progress is current."""
     response = await read_client.get(CONTROLLER_PATH)
     assert response.status_code == 200
-    assert response.json() == {"as_of": "2026-10-14T12:30:00Z", "stale": True}
+    assert response.json() == {"as_of": "2026-10-14T12:30:00Z", "stale": True, "stale_runs": []}
 
 
 @pytest.mark.parametrize(
@@ -951,7 +951,71 @@ async def test_the_controller_status_turns_stale_three_intervals_after_its_last_
         "interval_seconds": 20.0,
         "stale_after_seconds": 60.0,
         "stale": stale,
+        "stale_runs": [],
     }
+
+
+async def test_the_controller_status_names_this_workspaces_stale_runs_and_no_other(
+    read_client, run_store, controller_clock
+):
+    """The record names runs of every workspace. The route returns those of the workspace in its path that have
+    been behind for longer than three intervals, and says nothing of anyone else's."""
+    long_ago, just_now = FINISHED_AT - timedelta(seconds=61), FINISHED_AT - timedelta(seconds=20)
+    old, new, theirs = ("default", "run-old"), ("default", "run-new"), ("other", "run-theirs")
+    first = await run_store.record_cycle(
+        None, started_at=long_ago, finished_at=long_ago, interval_seconds=20.0, behind=[old, theirs]
+    )
+    await run_store.record_cycle(
+        first, started_at=just_now, finished_at=FINISHED_AT, interval_seconds=20.0, behind=[old, new, theirs]
+    )
+
+    response = await read_client.get(CONTROLLER_PATH)
+
+    body = response.json()
+    assert (body["stale"], body["stale_runs"]) == (False, ["run-old"])  # run-new has been behind for 20 s
+    assert "run-theirs" not in response.text and "other" not in response.text
+    theirs_view = (await read_client.get(CONTROLLER_PATH.replace("/default/", "/other/"))).json()
+    assert theirs_view["stale_runs"] == ["run-theirs"]
+    assert (await read_client.get(CONTROLLER_PATH.replace("/default/", "/empty/"))).json()["stale_runs"] == []
+
+
+def test_a_run_left_behind_by_one_long_cycle_alone_is_not_named_stale():
+    """Cycles that create many task Jobs outlast the interval. A run behind since the start of such a cycle has
+    missed one write, however long ago that cycle began: the next cycle retries it. It is named once a cycle
+    before the recorded one had left it behind too."""
+    began = FINISHED_AT - timedelta(seconds=70)
+    record = TasksetRunControllerEntity(
+        name="evals-taskset-runs",
+        workspace="system",
+        cycle_started_at=began,
+        cycle_finished_at=FINISHED_AT - timedelta(seconds=35),
+        interval_seconds=20.0,
+        behind={"default": {"run-once": began, "run-twice": began - timedelta(seconds=35)}},
+    )
+
+    current = to_controller_status(record, workspace="default", now=FINISHED_AT)
+
+    assert (current.stale, current.stale_runs) == (False, ["run-twice"])
+
+
+async def test_the_controller_status_is_stale_when_more_runs_are_behind_than_the_record_names(
+    read_client, run_store, controller_clock, monkeypatch
+):
+    """Past its bound the record can't say which runs: then any open run's progress may be behind."""
+    monkeypatch.setattr("nemo_evals.taskset_runs.store.MAX_BEHIND_LISTED", 1)
+    long_ago = FINISHED_AT - timedelta(seconds=61)
+    behind = [("default", "run-a"), ("default", "run-b")]
+    first = await run_store.record_cycle(
+        None, started_at=long_ago, finished_at=long_ago, interval_seconds=20.0, behind=behind
+    )
+    await run_store.record_cycle(
+        first, started_at=FINISHED_AT, finished_at=FINISHED_AT, interval_seconds=20.0, behind=behind
+    )
+
+    for workspace in ("default", "other"):
+        body = (await read_client.get(CONTROLLER_PATH.replace("/default/", f"/{workspace}/"))).json()
+        assert body["stale"] is True, workspace
+    assert (await read_client.get(CONTROLLER_PATH)).json()["stale_runs"] == ["run-a"]
 
 
 async def test_the_controller_status_uses_the_controllers_own_interval(read_client, run_store, controller_clock):
@@ -994,12 +1058,17 @@ def test_a_cycle_record_read_back_without_a_timezone_is_judged_as_utc():
         cycle_started_at=FINISHED_AT.replace(tzinfo=None),
         cycle_finished_at=FINISHED_AT.replace(tzinfo=None),
         interval_seconds=20.0,
+        behind={"default": {"run-a": (FINISHED_AT - timedelta(seconds=20)).replace(tzinfo=None)}},
+        more_behind_since=(FINISHED_AT - timedelta(seconds=20)).replace(tzinfo=None),
     )
-    current = to_controller_status(record, now=FINISHED_AT + timedelta(seconds=30))
+    current = to_controller_status(record, workspace="default", now=FINISHED_AT + timedelta(seconds=30))
     assert current.stale is False
     # Returned beside an aware as_of that clients compare them with, so they carry the offset too.
     assert current.cycle_finished_at == FINISHED_AT and current.cycle_started_at == FINISHED_AT
-    assert to_controller_status(record, now=FINISHED_AT + timedelta(seconds=90)).stale is True
+    assert to_controller_status(record, workspace="default", now=FINISHED_AT + timedelta(seconds=90)).stale is True
+    assert current.stale_runs == []  # behind for 50 s then
+    later = to_controller_status(record, workspace="default", now=FINISHED_AT + timedelta(seconds=41))
+    assert (later.stale, later.stale_runs) == (True, ["run-a"])  # 61 s: the named run, and the unnamed ones
 
 
 async def test_the_handler_refuses_the_wildcard_workspace_before_reading_the_record(
@@ -1019,8 +1088,9 @@ async def test_the_handler_refuses_the_wildcard_workspace_before_reading_the_rec
 
 def test_the_wildcard_workspace_gives_nobody_the_controller_status(tmp_path, service, run_store):
     """The platform admits any authenticated GET on workspace "-" and leaves the filtering to the handler. This
-    handler reads one record as the evals service, so there is nothing to filter: it must refuse instead, or a
-    caller who may list runs in no workspace would read the status through "-".
+    handler reads one record as the evals service and returns the path workspace's runs from it; "-" names no
+    workspace whose runs could be returned, so it must refuse instead, or a caller who may list runs in no
+    workspace would read the status through "-".
 
     The user is the case the handler has to refuse: the policy lets them through. The service principal is
     refused by the policy itself, as on every principal-only route; it is here so the pair stays refused if

@@ -371,20 +371,22 @@ async def get_taskset_run_controller(
     workspace: str,
     store: TasksetRunStore = Depends(get_service_run_store),
 ) -> TasksetRunControllerStatus:
-    """Say whether the run controller is finishing cycles, so a client can tell when run progress may be stale.
+    """Say whether the run controller is keeping run progress current, so a client can tell when it may be stale.
 
     A run's ``progress`` is rewritten only when one of its counts changes, so it can't show a controller that
-    stopped. Poll this beside the run list: while ``stale`` is false, the controller finished a cycle at
-    ``cycle_finished_at`` that listed every open run's tasks and stored the snapshots that had changed. It
-    speaks for the controller, not for any one run. One record read; it lists no run and no task.
+    stopped, or one that can no longer store that run's snapshot. Poll this beside the run list: an open run's
+    progress may be behind its tasks when ``stale`` is true or the run is in ``stale_runs``. One record read;
+    it lists no run and no task.
 
     Args:
-        workspace: A workspace whose runs the caller may list; the answer is the same for every workspace. The
-            all-workspaces wildcard is refused: no permission is checked for it, and there is nothing to filter.
+        workspace: A workspace whose runs the caller may list. The cycle fields and ``stale`` are the same for
+            every workspace; ``stale_runs`` names this workspace's runs only. The all-workspaces wildcard is
+            refused: no permission is checked for it, and it names no workspace whose runs could be returned.
         store: Run store acting as the evals service, which owns the controller's record.
 
     Returns:
-        The controller's last finished cycle and whether it is recent enough, excluding null optionals.
+        The controller's last finished cycle, whether it is recent enough, and this workspace's runs whose
+        progress it could not keep current, excluding null optionals.
 
     Raises:
         HTTPException: Permission denied or the wildcard workspace (403), or an unexpected storage failure
@@ -393,7 +395,7 @@ async def get_taskset_run_controller(
     if workspace == ALL_WORKSPACES:
         raise HTTPException(status_code=403, detail="Forbidden")
     try:
-        return to_controller_status(await store.find_controller(), now=utc_now())
+        return to_controller_status(await store.find_controller(), workspace=workspace, now=utc_now())
     except Exception:
         logger.exception("Failed to read the taskset run controller's status for %s", sanitize_for_log(workspace))
         raise HTTPException(status_code=500, detail="Internal server error") from None

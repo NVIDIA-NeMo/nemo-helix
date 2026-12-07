@@ -301,20 +301,29 @@ for a page of them with `evaluator.taskset_runs.list(progress=True)`.
   run whose first snapshot the controller has not stored yet (it stores one in the
   first cycle that reads the run's plan with all of its tasks created, which includes
   a run that was already going when snapshots were introduced), a run that ended
-  before snapshots were stored, or one that ended before any of its tasks was
-  created. Absent means unavailable, not zero progress.
+  before snapshots were stored, one that ended before any of its tasks was created,
+  or one whose final counts could not be taken when it ended: it ends without
+  `progress`, never with counts from before it ended. Absent means unavailable, not
+  zero progress.
 - **Whether it is current.** `progress.changed_at` is when the counts last changed.
   Counts that stay the same, or an old `changed_at`, mean no task changed; they don't
-  show whether the controller is running. `evaluator.taskset_runs.controller()`
-  (`GET .../agent-evaluate/run-controller`) does, for the controller as a whole.
-  While its `stale` is false, the controller finished a cycle at `cycle_finished_at`
-  that listed every open run's tasks and stored the snapshots that had changed.
-  `stale` turns true when no cycle has finished for three intervals: the controller
-  is stopped, cannot list its runs, or is in a cycle longer than that. It does not
-  vouch for any one run: a snapshot a cycle could not store is retried by each later
-  cycle, so one run's counts can stay behind until one of them stores it, and a task
-  Job the controller could not read keeps its last status. A run that has ended
-  needs no such check: its progress no longer changes.
+  show whether they are current. `evaluator.taskset_runs.controller()`
+  (`GET .../agent-evaluate/run-controller`) does. An open run's progress may be
+  behind its tasks when its `stale` is true or the run is in its `stale_runs`:
+  - `stale` turns true when no cycle has finished for three intervals: the
+    controller is stopped, cannot list its runs, or is in a cycle longer than that.
+    It also turns true when more runs than the status can name have gone that long
+    without a snapshot they needed. While it is false, the controller finished a
+    cycle at `cycle_finished_at` that listed every open run's tasks and stored the
+    snapshots that had changed.
+  - `stale_runs` names the runs in your workspace whose snapshot the controller has
+    failed to store for longer than three intervals, as of `cycle_finished_at`. It
+    retries in every cycle, and a run leaves the list with the next finished cycle
+    that stored its snapshot or found the run ended. One failed write, or one that
+    loses to a cancel request, is retried by the next cycle and not listed.
+
+  One limit remains: a task Job the controller could not read keeps its last status.
+  A run that has ended needs no such check: its progress no longer changes.
 
 Execution and result finalization are separate: a terminal `phase` does not imply
 that the merged result is ready. `results.result` is available once `result_state`

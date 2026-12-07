@@ -67,7 +67,7 @@ def get_run(*, workspace: str | None = None, run_id: str) -> TasksetRunStatus:
 @get(_RUN_CONTROLLER)
 @abstractmethod
 def get_run_controller(*, workspace: str | None = None) -> TasksetRunControllerStatus:
-    """Whether the run controller is finishing cycles; it speaks for the controller, not for any one run."""
+    """Whether the run controller is keeping run progress current, and which runs here it could not."""
 
 
 @post(_RUNS + "/{run_id}/cancel")

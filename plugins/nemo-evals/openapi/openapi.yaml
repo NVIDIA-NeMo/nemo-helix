@@ -781,21 +781,23 @@ paths:
       tags:
       - Evals Plugin Taskset Run Routes
       summary: Get Taskset Run Controller Status
-      description: "Say whether the run controller is finishing cycles, so a client\
-        \ can tell when run progress may be stale.\n\nA run's ``progress`` is rewritten\
+      description: "Say whether the run controller is keeping run progress current,\
+        \ so a client can tell when it may be stale.\n\nA run's ``progress`` is rewritten\
         \ only when one of its counts changes, so it can't show a controller that\n\
-        stopped. Poll this beside the run list: while ``stale`` is false, the controller\
-        \ finished a cycle at\n``cycle_finished_at`` that listed every open run's\
-        \ tasks and stored the snapshots that had changed. It\nspeaks for the controller,\
-        \ not for any one run. One record read; it lists no run and no task.\n\nArgs:\n\
-        \    workspace: A workspace whose runs the caller may list; the answer is\
-        \ the same for every workspace. The\n        all-workspaces wildcard is refused:\
-        \ no permission is checked for it, and there is nothing to filter.\n    store:\
-        \ Run store acting as the evals service, which owns the controller's record.\n\
-        \nReturns:\n    The controller's last finished cycle and whether it is recent\
-        \ enough, excluding null optionals.\n\nRaises:\n    HTTPException: Permission\
-        \ denied or the wildcard workspace (403), or an unexpected storage failure\n\
-        \        (sanitized 500)."
+        stopped, or one that can no longer store that run's snapshot. Poll this beside\
+        \ the run list: an open run's\nprogress may be behind its tasks when ``stale``\
+        \ is true or the run is in ``stale_runs``. One record read;\nit lists no run\
+        \ and no task.\n\nArgs:\n    workspace: A workspace whose runs the caller\
+        \ may list. The cycle fields and ``stale`` are the same for\n        every\
+        \ workspace; ``stale_runs`` names this workspace's runs only. The all-workspaces\
+        \ wildcard is\n        refused: no permission is checked for it, and it names\
+        \ no workspace whose runs could be returned.\n    store: Run store acting\
+        \ as the evals service, which owns the controller's record.\n\nReturns:\n\
+        \    The controller's last finished cycle, whether it is recent enough, and\
+        \ this workspace's runs whose\n    progress it could not keep current, excluding\
+        \ null optionals.\n\nRaises:\n    HTTPException: Permission denied or the\
+        \ wildcard workspace (403), or an unexpected storage failure\n        (sanitized\
+        \ 500)."
       operationId: get_taskset_run_controller_apis_evals_v2_workspaces__workspace__agent_evaluate_run_controller_get
       parameters:
       - name: workspace
@@ -9868,8 +9870,8 @@ components:
           type: number
         stale_after_seconds:
           title: Stale After Seconds
-          description: 'How long after cycle_finished_at open runs'' progress counts
-            as possibly stale: 3 intervals.'
+          description: 'How long without a finished cycle, or without an update a
+            run''s progress needed, before progress counts as possibly stale: 3 intervals.'
           type: number
         as_of:
           type: string
@@ -9879,40 +9881,61 @@ components:
         stale:
           type: boolean
           title: Stale
-          description: 'True when no cycle finished within stale_after_seconds of
-            as_of, or none was ever recorded: the controller is stopped, starting,
-            unable to list its runs, or in a cycle longer than that, so open runs''
-            progress may be behind their tasks. False: the controller finished a cycle
-            within that time.'
+          description: 'True when any open run''s progress may be behind its tasks:
+            no cycle finished within stale_after_seconds of as_of, or none was ever
+            recorded (the controller is stopped, starting, unable to list its runs,
+            or in a cycle longer than that); or more runs than it can name have gone
+            without a progress update they needed for that long. False: the controller
+            finished a cycle within that time, and the runs it could not keep current
+            are the ones in stale_runs.'
+        stale_runs:
+          items:
+            type: string
+          type: array
+          title: Stale Runs
+          description: 'Runs in this workspace, by run_id, that were open in the cycle
+            that finished at cycle_finished_at and whose stored progress the controller
+            has failed to bring up to date for longer than stale_after_seconds: a
+            snapshot it could not count or store in that cycle and the ones before
+            it, counted from the start of the first of them. Their counts may be behind
+            their tasks. A run leaves the list with the next finished cycle that stored
+            its snapshot or found it ended. Empty when there are none. A run with
+            no stored progress is never listed: its progress is unavailable, not stale.'
       additionalProperties: false
       type: object
       required:
       - as_of
       - stale
       title: TasksetRunControllerStatus
-      description: 'Whether the run controller is finishing cycles, to tell possibly
-        stale run progress from current progress.
+      description: 'Whether the run controller is keeping run progress current, to
+        tell possibly stale progress from current.
 
 
         A run''s ``progress`` changes only when one of its counts does, so unchanged
         counts, or an old
 
-        ``progress.changed_at``, say nothing about the controller. This does, for
-        the controller as a whole: while
+        ``progress.changed_at``, say nothing about the controller. This does. While
+        ``stale`` is false, the
 
-        ``stale`` is false, it finished a cycle at ``cycle_finished_at`` that listed
-        every open run''s tasks and stored
+        controller finished a cycle at ``cycle_finished_at`` that listed every open
+        run''s tasks and stored the
 
-        the snapshots that had changed. It does not vouch for any one run. A snapshot
-        a cycle could not count or
+        snapshots that had changed. A snapshot a cycle could not count or store is
+        retried by each later cycle;
 
-        store is retried by each later cycle, so one run''s counts can stay behind
-        until one of them stores it; and a
+        a run in this workspace whose stored progress has gone without an update that
+        way for longer than
 
-        task Job the controller could not read keeps the status it last read. A run
-        that has ended needs none of
+        ``stale_after_seconds`` is named in ``stale_runs``. So an open run''s stored
+        progress may be behind its
 
-        this: its progress no longer changes.'
+        tasks when ``stale`` is true or the run is in ``stale_runs``. One limit remains:
+        a task Job the controller
+
+        could not read keeps the status it last read. A run that has ended needs none
+        of this: its progress no
+
+        longer changes.'
     TasksetRunDryRunResponse:
       properties:
         taskset:
@@ -10200,13 +10223,14 @@ components:
             later, or the length of the previous cycle when that ran longer, plus
             that cycle''s own length. A Job read, task write or snapshot write that
             fails is made again in the next cycle. Its changed_at says when the counts
-            last changed, not whether the controller is running: GET .../agent-evaluate/run-controller
+            last changed, not whether they are current: GET .../agent-evaluate/run-controller
             says that. None means no snapshot, not zero progress: an open run whose
             first snapshot the controller has not stored yet (it stores one in the
             first cycle that reads the run''s plan with all of its tasks created),
-            one that ended before snapshots were stored, or one that ended before
-            any of its tasks was created. Also None in other run lists and in submit
-            and cancel responses.'
+            one that ended before snapshots were stored, one that ended before any
+            of its tasks was created, or one whose final counts could not be taken
+            when it ended (it ends without progress, never with counts from before
+            it ended). Also None in other run lists and in submit and cancel responses.'
       additionalProperties: false
       type: object
       required:
@@ -10342,13 +10366,14 @@ components:
             later, or the length of the previous cycle when that ran longer, plus
             that cycle''s own length. A Job read, task write or snapshot write that
             fails is made again in the next cycle. Its changed_at says when the counts
-            last changed, not whether the controller is running: GET .../agent-evaluate/run-controller
+            last changed, not whether they are current: GET .../agent-evaluate/run-controller
             says that. None means no snapshot, not zero progress: an open run whose
             first snapshot the controller has not stored yet (it stores one in the
             first cycle that reads the run''s plan with all of its tasks created),
-            one that ended before snapshots were stored, or one that ended before
-            any of its tasks was created. Also None in other run lists and in submit
-            and cancel responses.'
+            one that ended before snapshots were stored, one that ended before any
+            of its tasks was created, or one whose final counts could not be taken
+            when it ended (it ends without progress, never with counts from before
+            it ended). Also None in other run lists and in submit and cancel responses.'
         warnings:
           items:
             type: string

@@ -1185,11 +1185,12 @@ def _progress_line(progress: TasksetRunProgress | None, *, ended: bool = False, 
     """The ``progress`` cell: tasks queued, being created, running (by Job status), then settled by phase.
 
     A run without a stored snapshot has no counts to show. That is "no tasks yet" only while the run is open and
-    has none: a run that ended before snapshots were stored, or before its tasks were created, never gets one.
+    has none: a run that ended before snapshots were stored, before its tasks were created, or when its final
+    counts could not be taken has none, and never gets one.
     """
     if progress is None:
         if ended:
-            return "unavailable: no progress snapshot was stored for this run"
+            return "unavailable: this run has no final progress snapshot"
         if has_tasks:
             return "unavailable: the run controller has not stored it yet"
         return "no tasks yet; the run controller creates them on its next pass"

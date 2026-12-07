@@ -1380,7 +1380,7 @@ def test_status_of_an_ended_run_without_a_snapshot_says_none_was_stored():
     """A run that ended before snapshots were stored never gets one; its task rows still show what happened."""
     result = invoke_on(results_platform(run=RUN | {"phase": "completed", "result_state": "ready"}), "status")
     assert result.exit_code == 0, result.output
-    assert "progress  unavailable: no progress snapshot was stored for this run" in result.output
+    assert "progress  unavailable: this run has no final progress snapshot" in result.output
     assert "no tasks yet" not in result.output
 
 
@@ -1520,8 +1520,8 @@ def test_progress_line_counts_queued_creating_running_and_settled(progress, line
         (False, False, "no tasks yet; the run controller creates them on its next pass"),
         (False, True, "unavailable: the run controller has not stored it yet"),
         # A run that ended before snapshots were stored, or before its tasks were created (an unreadable plan).
-        (True, True, "unavailable: no progress snapshot was stored for this run"),
-        (True, False, "unavailable: no progress snapshot was stored for this run"),
+        (True, True, "unavailable: this run has no final progress snapshot"),
+        (True, False, "unavailable: this run has no final progress snapshot"),
     ],
 )
 def test_progress_line_without_a_snapshot_never_says_an_ended_or_populated_run_has_no_tasks(ended, has_tasks, line):

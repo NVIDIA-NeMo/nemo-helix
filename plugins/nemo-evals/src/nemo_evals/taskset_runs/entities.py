@@ -208,9 +208,10 @@ class TasksetRunEntity(EntityBase):
         description=(
             "The controller's snapshot of the run's members, rewritten in a cycle that changed it: once the run "
             "is settled, or after the cycle's task Job creates when the run takes part in them. Also written "
-            "with the run's first slot and with its terminal phase. None until a cycle that read the run's plan "
-            "has created its members, on a run that ended before any was created, and on runs that ended before "
-            "snapshots were stored."
+            "with the run's first slot and, as its final counts, with its terminal phase; when the final counts "
+            "can't be taken, that write removes it instead. None until a cycle that read the run's plan has "
+            "created its members, on a run that ended before any was created, on runs that ended before "
+            "snapshots were stored, and on a run whose final counts could not be taken when it ended."
         ),
     )
 
@@ -235,9 +236,9 @@ class TasksetRunControllerEntity(EntityBase):
 
     A run's progress snapshot is rewritten only when a count changes, so it can't show whether the controller is
     still watching the run. This record can: the controller finished a cycle at ``cycle_finished_at`` that
-    listed every open run's members and stored the snapshots that had changed. It speaks for the controller as
-    a whole, not for any one run: a snapshot the cycle could not store is retried by the next one. One write a
-    cycle, whatever the number of runs.
+    listed every open run's members and stored the snapshots that had changed, except for the runs it names in
+    ``behind``. A run whose snapshot write keeps failing can't be marked on the run, since that is the write
+    that fails, so it is named here. One write a cycle, whatever the number of runs.
     """
 
     __entity_type__: ClassVar[str] = "taskset_run_controller"
@@ -248,6 +249,22 @@ class TasksetRunControllerEntity(EntityBase):
     )
     interval_seconds: float = Field(
         gt=0, description="The controller's own time between cycle starts; the API's configuration may differ."
+    )
+    behind: dict[str, dict[str, datetime]] = Field(
+        default_factory=dict,
+        description=(
+            "Open runs whose stored progress snapshot that cycle could not bring up to date, by workspace then run "
+            "name, each with the start of the first of the consecutive recorded cycles that left it behind. The "
+            "longest behind first, up to a fixed number; empty when the cycle left none behind. A run with no "
+            "stored snapshot is never here: it reads as unavailable, not stale."
+        ),
+    )
+    more_behind_since: datetime | None = Field(
+        default=None,
+        description=(
+            "Set when more runs are behind than ``behind`` names: since when the unnamed ones may have been. "
+            "None when every run that is behind is named."
+        ),
     )
 
 

@@ -15,6 +15,7 @@ from types import ModuleType
 
 import pytest
 from nemo_evals.config import RunControllerConfig
+from nemo_evals.taskset_runs.store import TasksetRunStore
 
 STARTED = datetime(2026, 10, 14, 12, 0, tzinfo=timezone.utc)
 FINISHED = STARTED + timedelta(seconds=7)
@@ -44,6 +45,26 @@ async def test_only_a_controller_told_to_writes_the_platforms_cycle_record(scrip
     assert (await store.find_controller() is not None) is records_cycles
 
 
+@pytest.mark.parametrize("found", [False, True])
+async def test_the_cycle_record_the_measurements_own_controller_writes_is_undone(script, store, found):
+    """As the freshness measurement is wired: the controller is built over the store the block hands out, so
+    the cycles it records are the ones undone."""
+    if found:
+        await store.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=7.5)
+
+    async with script.cycle_record_restored(store) as measured:
+        jobs = script.SlowJobs("default", 0.0)
+        reconciler = script.controller_over(measured, "default", {}, jobs, RunControllerConfig(), records_cycles=True)
+        await reconciler.reconcile()
+        written = await store.find_controller()
+        assert written is not None and written.cycle_finished_at != FINISHED
+
+    record = await store.find_controller()
+    assert (record is not None) is found
+    if record is not None:
+        assert (record.cycle_finished_at, record.interval_seconds) == (FINISHED, 7.5)
+
+
 async def test_a_cycle_record_written_meanwhile_is_removed_when_there_was_none(script, store):
     async with script.cycle_record_restored(store):
         await store.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=20.0)
@@ -64,6 +85,39 @@ async def test_the_cycle_record_found_is_put_back_even_when_the_measurement_fail
     record = await store.find_controller()
     assert record is not None
     assert (record.cycle_started_at, record.cycle_finished_at, record.interval_seconds) == (STARTED, FINISHED, 7.5)
+
+
+async def test_a_record_someone_else_wrote_is_left_alone_when_the_measurement_wrote_none(
+    script, store, entity_store, files_client
+):
+    """A controller started on the platform while the measurement ran, and the measurement recorded no cycle:
+    there is nothing of its own to undo, whether or not a record was there when it began."""
+    other = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+
+    async with script.cycle_record_restored(store):
+        await other.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=20.0)
+    created = await store.find_controller()
+    assert created is not None and created.cycle_finished_at == FINISHED
+
+    later = FINISHED + timedelta(seconds=80)
+    async with script.cycle_record_restored(store):
+        await other.record_cycle(None, started_at=later, finished_at=later, interval_seconds=20.0)
+    newer = await store.find_controller()
+    assert newer is not None and newer.cycle_finished_at == later
+
+
+async def test_a_record_someone_else_wrote_after_the_measurements_last_write_is_left_alone(
+    script, store, entity_store, files_client
+):
+    other = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    later = FINISHED + timedelta(seconds=80)
+
+    async with script.cycle_record_restored(store):
+        await store.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=20.0)
+        await other.record_cycle(None, started_at=later, finished_at=later, interval_seconds=20.0)
+
+    record = await store.find_controller()
+    assert record is not None and record.cycle_finished_at == later
 
 
 async def test_more_runs_than_one_page_holds_are_refused_before_the_platform_is_touched(script, monkeypatch, capsys):

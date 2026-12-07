@@ -12,6 +12,7 @@ from hashlib import sha256
 from unittest.mock import Mock
 
 import httpx
+import nemo_evals.taskset_runs.store as store_module
 import pytest
 from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.taskset_runs.entities import (
@@ -1220,6 +1221,27 @@ async def test_set_state_writes_the_final_snapshot_with_the_terminal_phase(store
     assert (stored.phase, stored.result_state, stored.progress) == (TasksetRunPhase.COMPLETED, ResultState.READY, final)
 
 
+async def test_set_state_can_end_a_run_and_remove_its_snapshot_in_one_write(store, entity_store, acceptance) -> None:
+    """For a run whose final counts could not be taken: it must not end showing counts from before it ended."""
+    created = await entity_store.create(make_run(acceptance, phase=TasksetRunPhase.RUNNING))
+    run = await store.write_progress(created, _progress(registered=2))
+
+    ended = await store.set_state(
+        run, phase=TasksetRunPhase.FAILED, result_state=ResultState.NONE, error="no task succeeded", clear_progress=True
+    )
+
+    assert ended.db_version == run.db_version + 1
+    stored = await store.find(run.workspace, run.name)
+    assert (stored.phase, stored.error, stored.progress) == (TasksetRunPhase.FAILED, "no task succeeded", None)
+
+
+async def test_removing_a_snapshot_that_was_never_stored_adds_nothing_to_the_write(
+    store, entity_store, acceptance
+) -> None:
+    run = await entity_store.create(make_run(acceptance, phase=TasksetRunPhase.RUNNING))
+    assert await store.set_state(run, clear_progress=True) is run
+
+
 async def test_set_state_with_only_an_unchanged_snapshot_writes_nothing(store, entity_store, acceptance) -> None:
     run = await store.write_progress(await entity_store.create(make_run(acceptance)), _progress(registered=1))
     assert await store.set_state(run, progress=_progress(registered=1)) is run
@@ -1275,6 +1297,56 @@ async def test_the_controllers_cycle_record_is_created_once_then_updated(store, 
     assert (stored.cycle_started_at, stored.cycle_finished_at) == (started, finished)
     assert stored.interval_seconds == 7.5
     assert len([e for e in entity_store.entities.values() if isinstance(e, TasksetRunControllerEntity)]) == 1
+
+
+async def test_the_cycle_record_keeps_since_when_each_run_has_been_behind(store) -> None:
+    """A run stays named from the cycle that first left it behind, across a controller restart, until a cycle
+    brings it up to date."""
+    second_cycle, third_cycle = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=40)
+    a, b = ("default", "run-a"), ("other", "run-b")
+
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0, behind=[a])
+    assert first.behind == {"default": {"run-a": CYCLE_AT}} and first.more_behind_since is None
+
+    second = await store.record_cycle(
+        first, started_at=second_cycle, finished_at=second_cycle, interval_seconds=20.0, behind=[a, b, b]
+    )
+    assert second.behind == {"default": {"run-a": CYCLE_AT}, "other": {"run-b": second_cycle}}
+
+    restarted = await store.record_cycle(  # a new process reads the record first: run b keeps its time
+        None, started_at=third_cycle, finished_at=third_cycle, interval_seconds=20.0, behind=[b]
+    )
+    assert restarted.behind == {"other": {"run-b": second_cycle}}
+
+    clean = await store.record_cycle(restarted, started_at=third_cycle, finished_at=third_cycle, interval_seconds=20.0)
+    assert clean.behind == {} and clean.more_behind_since is None
+    stored = await store.find_controller()
+    assert stored is not None and stored.behind == {}
+
+
+async def test_the_cycle_record_names_a_bounded_number_of_runs_and_says_since_when_the_rest(store, monkeypatch) -> None:
+    """A wide failure must not grow the record without bound. The longest behind are named; for the rest the
+    record keeps the earliest time any of them began, and a run first named later may have been one of them."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 2)
+    second_cycle, third_cycle = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=40)
+    a, b, c, d, e = (("default", name) for name in ("run-a", "run-b", "run-c", "run-d", "run-e"))
+
+    first = await store.record_cycle(
+        None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0, behind=[a, b]
+    )
+    assert first.more_behind_since is None
+
+    second = await store.record_cycle(
+        first, started_at=second_cycle, finished_at=second_cycle, interval_seconds=20.0, behind=[d, c, b, a]
+    )
+    assert second.behind == {"default": {"run-a": CYCLE_AT, "run-b": CYCLE_AT}}
+    assert second.more_behind_since == second_cycle
+
+    third = await store.record_cycle(
+        second, started_at=third_cycle, finished_at=third_cycle, interval_seconds=20.0, behind=[c, e]
+    )
+    assert third.behind == {"default": {"run-c": second_cycle, "run-e": second_cycle}}
+    assert third.more_behind_since is None
 
 
 async def test_a_new_controller_process_updates_the_record_it_finds(store) -> None:

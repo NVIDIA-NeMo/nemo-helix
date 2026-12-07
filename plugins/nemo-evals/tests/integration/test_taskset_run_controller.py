@@ -318,6 +318,20 @@ async def _check_progress_snapshot(store: TasksetRunStore, workspace: str) -> No
     assert stored is not None and (stored.phase, stored.progress) == (TasksetRunPhase.CANCELLED, ended.progress)
     assert await store.write_progress(stored, snapshot) is stored  # an ended run is never rewritten
 
+    # A run whose final counts could not be taken ends without its snapshot: the real store must drop the
+    # field in that write, not keep the stored value for a null.
+    other = await store.write_progress(await store.entity_client.create(_run(workspace)), snapshot)
+    uncounted = await store.set_state(
+        other,
+        phase=TasksetRunPhase.FAILED,
+        result_state=ResultState.NONE,
+        error="no task succeeded",
+        clear_progress=True,
+    )
+    assert uncounted.db_version == other.db_version + 1
+    reread = await store.find(workspace, other.name)
+    assert reread is not None and (reread.phase, reread.progress) == (TasksetRunPhase.FAILED, None)
+
 
 async def _check_cycle_record(base_url: str, workspace: str, headers: dict[str, str]) -> None:
     """The run controller's cycle record: written as the evals service in the system workspace, read by a caller
@@ -333,6 +347,20 @@ async def _check_cycle_record(base_url: str, workspace: str, headers: dict[str, 
         found = await store.find_controller()
         assert found is not None and found.db_version == again.db_version
 
+        # A run the cycles keep leaving behind stays named from the first of them, through the real store's
+        # JSON: the time comes back equal, so it is carried on, and the map empties when the run is current.
+        behind = [(workspace, "run-behind"), ("another-workspace", "run-elsewhere")]
+        since = finished - timedelta(seconds=61)
+        named = await store.record_cycle(
+            found, started_at=since, finished_at=since, interval_seconds=20.0, behind=behind
+        )
+        named = await store.record_cycle(
+            named, started_at=finished, finished_at=finished, interval_seconds=20.0, behind=behind
+        )
+        reread = await store.find_controller()
+        assert reread is not None and reread.more_behind_since is None
+        assert reread.behind == {workspace: {"run-behind": since}, "another-workspace": {"run-elsewhere": since}}
+
     path = f"/apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller"
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30) as http:
         answer = await http.get(path)
@@ -346,8 +374,15 @@ async def _check_cycle_record(base_url: str, workspace: str, headers: dict[str, 
             "stale_after_seconds",
             "as_of",
             "stale",
+            "stale_runs",
         }
         assert datetime.fromisoformat(body["cycle_finished_at"]) == found.cycle_finished_at
+        # This workspace's run, behind for over three intervals; the other workspace's is not this caller's to see.
+        assert body["stale_runs"] == ["run-behind"] and "run-elsewhere" not in answer.text
+
+    async with _controller_client(base_url) as service:  # leave the record without the names this check made up
+        store = _store(service)
+        await store.record_cycle(None, started_at=finished, finished_at=finished, interval_seconds=20.0)
 
 
 @requires_auth_off_platform

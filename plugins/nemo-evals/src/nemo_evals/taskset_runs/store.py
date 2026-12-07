@@ -3,8 +3,9 @@
 
 """Atomic run acceptance and reads over Entity Store and Files."""
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Protocol, Self, cast
 
 from nemo_evals._fileset_receipt import FilesetReceipt
@@ -149,6 +150,36 @@ class RunRequestConflict(RuntimeError):
 
 CONTROLLER_RECORD = "evals-taskset-runs"
 """Name of the run controller's one cycle record (``TasksetRunControllerEntity``), in the system workspace."""
+MAX_BEHIND_LISTED = 200
+"""Runs the cycle record names as behind. Past it the record only says since when the rest may have been, so its
+size stays bounded however many runs a wide failure leaves behind."""
+
+
+def _behind_since(
+    known: TasksetRunControllerEntity | None, behind: Collection[tuple[str, str]], started_at: datetime
+) -> tuple[dict[str, dict[str, datetime]], datetime | None]:
+    """Since when each run in ``behind`` (workspace, run name) has been behind, and since when the unnamed ones.
+
+    A run the last record named keeps its time; a new one gets this cycle's start, or the last record's time
+    for its unnamed runs when it had any, since the run may have been one of them. The longest behind are named,
+    up to ``MAX_BEHIND_LISTED``. Runs no longer in ``behind`` drop out: the map is rebuilt every recorded cycle.
+    """
+    previous = known.behind if known is not None else {}
+    unnamed = known.more_behind_since if known is not None else None
+    since = sorted(
+        (_utc(previous.get(workspace, {}).get(name) or unnamed or started_at), workspace, name)
+        for workspace, name in set(behind)
+    )
+    named: dict[str, dict[str, datetime]] = {}
+    for when, workspace, name in since[:MAX_BEHIND_LISTED]:
+        named.setdefault(workspace, {})[name] = when
+    return named, since[MAX_BEHIND_LISTED][0] if len(since) > MAX_BEHIND_LISTED else None
+
+
+def _utc(value: datetime) -> datetime:
+    """The Entity Store may hand a timestamp back without a timezone; it is UTC."""
+    return value if value.utcoffset() is not None else value.replace(tzinfo=timezone.utc)
+
 
 CANCEL_WRITE_ATTEMPTS = 3
 """Reads and versioned writes ``request_cancel`` tries before giving up to a concurrent writer."""
@@ -514,12 +545,15 @@ class TasksetRunStore:
         result_state: ResultState | None = None,
         error: str | None = None,
         progress: TasksetRunProgress | None = None,
+        clear_progress: bool = False,
     ) -> TasksetRunEntity:
         """Write the run's phase, result state, error and progress snapshot; a versioned update of only those fields.
 
         ``progress`` rides in the same write, so a terminal phase and the run's final snapshot commit together:
-        no pass runs after a terminal phase to write it later. A terminal phase is never changed, and a phase
-        change must pass ``assert_run_transition``.
+        no pass runs after a terminal phase to write it later. ``clear_progress`` removes the stored snapshot in
+        that same write instead, for a run that ends when its final counts could not be taken: no later pass
+        would correct counts from before it ended, so it ends with none. A terminal phase is never changed, and
+        a phase change must pass ``assert_run_transition``.
         Raises ``NemoEntityConflictError`` when another writer updated the run first; the controller
         re-reads it on its next pass.
         """
@@ -533,7 +567,11 @@ class TasksetRunStore:
             update["result_state"] = result_state
         if error is not None:
             update["error"] = error
-        if progress is not None and progress != run.progress:
+        if clear_progress:
+            assert progress is None, "a snapshot and its removal can't ride in one write"
+            if run.progress is not None:
+                update["progress"] = None
+        elif progress is not None and progress != run.progress:
             update["progress"] = progress
         if not update:
             return run
@@ -572,17 +610,21 @@ class TasksetRunStore:
         started_at: datetime,
         finished_at: datetime,
         interval_seconds: float,
+        behind: Collection[tuple[str, str]] = (),
     ) -> TasksetRunControllerEntity:
         """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
 
         ``known`` is the record as this controller last wrote it; with None it is read first, and created when
-        the platform has none. Returns the record at its new version, to pass back next cycle.
+        the platform has none. ``behind`` is every open run, as (workspace, run name), whose stored snapshot
+        the cycle could not bring up to date; the record keeps since when for each (``_behind_since``), so a
+        restarted controller carries it on. Returns the record at its new version, to pass back next cycle.
 
         Raises:
             NemoEntityConflictError: Another controller wrote the record first (two overlap during a restart);
                 pass None next cycle to read it again.
         """
         known = known or await self.find_controller()
+        named, more_behind_since = _behind_since(known, behind, started_at)
         if known is None:
             record = TasksetRunControllerEntity(
                 name=CONTROLLER_RECORD,
@@ -590,12 +632,16 @@ class TasksetRunStore:
                 cycle_started_at=started_at,
                 cycle_finished_at=finished_at,
                 interval_seconds=interval_seconds,
+                behind=named,
+                more_behind_since=more_behind_since,
             )
             return await cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client).create(record)
         fields = {
             "cycle_started_at": started_at,
             "cycle_finished_at": finished_at,
             "interval_seconds": interval_seconds,
+            "behind": named,
+            "more_behind_since": more_behind_since,
         }
         client = cast(EntityUpdateClientProtocol[TasksetRunControllerEntity], self.entity_client)
         return await client.update(known.model_copy(update=fields))

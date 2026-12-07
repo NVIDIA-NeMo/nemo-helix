@@ -16,6 +16,7 @@ import nemo_evals.taskset_runs.controller as controller_module
 import pytest
 from nemo_evals.agent_layers.models import AgentLayerEntity, AgentLayerRequest, image_digest
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
+from nemo_evals.api.taskset_run_schemas import to_controller_status
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
 from nemo_evals.image_builds.models import BuildImage, BuildStatus
@@ -2963,7 +2964,15 @@ async def test_a_queued_run_starts_without_restamping_its_snapshot(make_harness,
     assert (await stored_progress(harness, waiting)).changed_at == T0 + CYCLE  # registered: a count changed
 
 
-async def test_a_run_the_grant_phase_cant_touch_is_published_before_the_first_create(make_harness, harbor_plan, jobs):
+async def while_a_call_is_out() -> None:
+    """A create is a network call: whatever else the cycle has under way runs while it is out."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def test_a_run_the_grant_phase_cant_touch_is_published_while_the_first_create_is_out(
+    make_harness, harbor_plan, jobs
+):
     """Run a only has a Job status to record and run c only waits for a slot: neither waits for run b's create."""
     harness = make_harness(max_cluster_concurrent_jobs=3)
     a = await harness.submit(harbor_plan, name="run-a")
@@ -2974,6 +2983,7 @@ async def test_a_run_the_grant_phase_cant_touch_is_published_before_the_first_cr
     seen: dict[str, TasksetRunEntity] = {}
 
     async def at_the_first_create() -> None:
+        await while_a_call_is_out()
         for run in (a, b, c):
             seen[run.name] = await harness.run(run)
 
@@ -2987,6 +2997,81 @@ async def test_a_run_the_grant_phase_cant_touch_is_published_before_the_first_cr
     assert (await stored_progress(harness, b)).members == {MemberPhase.REGISTERED: 1}
     for run in (a, c):
         assert (await harness.run(run)).progress == seen[run.name].progress  # not written again
+
+
+async def test_a_slow_snapshot_write_never_delays_another_runs_slots(
+    make_harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Run a's snapshot write takes ten seconds and times out. Run b, in another workspace, has five seconds left
+    to start. Its slots are handed out while that write is still out, so it starts instead of expiring."""
+    harness = make_harness()
+    slow = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(slow, 0), "active")  # run a's counts changed and it takes no part in the grants
+    waiting = await harness.submit(
+        harbor_plan,
+        name="run-b",
+        workspace="other",
+        creator="user:bob",
+        execution_deadline_at=harness.clock.now + timedelta(seconds=5),
+    )
+    creating = asyncio.Event()
+    jobs.script("create", creating.set)
+    real = store.write_progress
+
+    async def times_out(run, progress):
+        if run.name != slow.name:
+            return await real(run, progress)
+        await creating.wait()  # still out when the first create is sent
+        harness.clock.now += timedelta(seconds=10)
+        raise httpx.ReadTimeout("the snapshot write timed out")
+
+    monkeypatch.setattr(store, "write_progress", times_out)
+
+    report = await asyncio.wait_for(harness.cycle(), timeout=2)  # a cycle that waited for the write never ends
+
+    assert report.grants == ["run-b", "run-b"] and report.created == 2
+    assert report.progress_behind == 1  # run a's snapshot: retried next cycle
+    assert (await stored_progress(harness, waiting)).members == {MemberPhase.REGISTERED: 2}
+    await harness.cycle()
+    assert (await harness.run(waiting)).phase is TasksetRunPhase.RUNNING
+
+
+async def test_a_cycle_that_dies_while_handing_out_slots_leaves_no_snapshot_write_running(
+    make_harness, store, harbor_plan, jobs, monkeypatch
+):
+    """The early snapshots run beside the grants. When the grants end the cycle abruptly, nothing of that cycle
+    may still be writing when the next one starts."""
+
+    class Died(BaseException):
+        pass
+
+    harness = make_harness()
+    changed = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(changed, 0), "active")  # run a's snapshot is due and it takes no part in the grants
+    await harness.submit(harbor_plan, name="run-b", workspace="other", creator="user:bob")
+    released = asyncio.Event()
+    written: list[str] = []
+
+    async def held(run, progress):
+        await released.wait()
+        written.append(run.name)
+        return run
+
+    async def dies() -> None:
+        await while_a_call_is_out()  # the early snapshot write is out by now
+        raise Died
+
+    monkeypatch.setattr(store, "write_progress", held)
+    jobs.script("create", dies)
+
+    with pytest.raises(Died):
+        await harness.cycle()
+    released.set()
+    await while_a_call_is_out()
+
+    assert written == []
 
 
 async def test_no_run_gets_two_snapshot_writes_in_a_cycle(harness, store, harbor_plan, jobs, monkeypatch):
@@ -3016,7 +3101,7 @@ async def test_no_run_gets_two_snapshot_writes_in_a_cycle(harness, store, harbor
         await stored_progress(harness, run)
 
 
-async def test_a_shutdown_during_the_early_snapshots_starts_no_create(
+async def test_a_shutdown_before_the_slots_are_handed_out_starts_no_create_and_no_snapshot_write(
     entity_store, store, jobs, harbor_plan, monkeypatch
 ):
     harness = Harness(entity_store, store, jobs, config())
@@ -3027,19 +3112,18 @@ async def test_a_shutdown_during_the_early_snapshots_starts_no_create(
     created = len(jobs.creates)
     stopping = False
     harness.reconciler._stop_requested = lambda: stopping
-    real = store.write_progress
+    plan_grants = harness.reconciler._plan_grants
 
-    async def write_then_stop(run, progress):
+    def planned_then_stopped(*args):
         nonlocal stopping
-        written = await real(run, progress)
-        stopping = True  # SIGTERM arrives during the snapshots written before the grant phase
-        return written
+        stopping = True  # SIGTERM arrives once the runs have settled, before any slot is handed out
+        return plan_grants(*args)
 
-    monkeypatch.setattr(store, "write_progress", write_then_stop)
+    monkeypatch.setattr(harness.reconciler, "_plan_grants", planned_then_stopped)
     report = await harness.cycle()
 
     assert report.grant_skipped == "shutting down" and report.grants == [] and len(jobs.creates) == created
-    assert report.progress_writes == 1
+    assert report.progress_writes == 0
     assert (await harness.run(queued)).progress is None
 
 
@@ -3294,8 +3378,7 @@ async def test_a_failed_snapshot_write_is_counted_behind_and_the_cycle_still_rec
     harness, store, harbor_plan, jobs, monkeypatch
 ):
     """A failed snapshot write leaves the run showing last cycle's counts until the next cycle stores them. The
-    cycle counts it for its log line and still records that it finished: the record speaks for the controller,
-    not for any one run."""
+    cycle counts it for its log line and still records that it finished, naming the run as behind."""
     run = await harness.submit(harbor_plan, name="run-a")
     await harness.cycle()
     jobs.finish(task(run, 0), "active")
@@ -3307,6 +3390,7 @@ async def test_a_failed_snapshot_write_is_counted_behind_and_the_cycle_still_rec
     assert (report.progress_writes, report.progress_behind) == (0, 1)
     record = await store.find_controller()
     assert record is not None and record.cycle_finished_at == T0 + CYCLE
+    assert record.behind == {"default": {"run-a": T0 + CYCLE}}
 
     monkeypatch.setattr(store, "write_progress", real)
     report = await harness.cycle()
@@ -3386,18 +3470,24 @@ async def test_a_snapshot_that_cant_be_counted_costs_only_its_own_run(
     assert record is not None and record.cycle_finished_at == T0 + cycles * CYCLE
 
 
-async def test_a_run_whose_final_snapshot_cant_be_counted_still_ends(harness, harbor_plan, jobs, monkeypatch):
-    """The snapshot is for display; the run's outcome must not wait on it. The run ends with the snapshot it had."""
+async def test_a_run_whose_final_snapshot_cant_be_counted_ends_without_one(
+    harness, harbor_plan, jobs, monkeypatch, run_writes
+):
+    """The snapshot is for display; the run's outcome must not wait on it. But no cycle comes after the end, so
+    the counts stored while its tasks were registered would say so for good: the write that ends the run
+    removes them, and the run reads as having no progress to show."""
     run = await harness.submit(harbor_plan, name="run-a")
     await harness.cycle()
-    before = (await harness.run(run)).progress
+    assert snapshot_of(await harness.run(run)).members == {MemberPhase.REGISTERED: 2}
     jobs.finish_all("error")
     monkeypatch.setattr(controller_module, "progress_snapshot", Mock(side_effect=OverflowError("can't be added")))
+    written = len(run_writes)
 
     await harness.cycle()
 
     ended = await harness.run(run)
-    assert ended.phase is TasksetRunPhase.FAILED and ended.progress == before
+    assert ended.phase is TasksetRunPhase.FAILED and ended.progress is None
+    assert len(run_writes) == written + 1  # one write ended the run and removed the snapshot
 
 
 async def test_a_run_whose_plan_cant_be_read_still_ends_when_its_final_snapshot_cant_be_counted(
@@ -3406,7 +3496,7 @@ async def test_a_run_whose_plan_cant_be_read_still_ends_when_its_final_snapshot_
     """The plan-free ending makes its own terminal write: it too must not wait on the count."""
     run = await harness.submit(harbor_plan, name="run-a")
     await harness.cycle()
-    before = (await harness.run(run)).progress
+    assert (await harness.run(run)).progress is not None
     jobs.finish_all("error")
     harness.plan_errors[run.name] = PlanDigestMismatchError("ref", "a", "b")
     monkeypatch.setattr(controller_module, "progress_snapshot", Mock(side_effect=OverflowError("can't be added")))
@@ -3414,7 +3504,7 @@ async def test_a_run_whose_plan_cant_be_read_still_ends_when_its_final_snapshot_
     await harness.cycle()
 
     ended = await harness.run(run)
-    assert ended.phase is TasksetRunPhase.FAILED and ended.progress == before
+    assert ended.phase is TasksetRunPhase.FAILED and ended.progress is None
     assert ended.error is not None and ended.error.startswith("plan_unreadable")
 
 
@@ -3496,6 +3586,8 @@ async def test_a_queued_run_whose_first_snapshot_write_failed_is_reported_behind
     assert await harness.phases(queued) == ["image_ready", "image_ready"]
     assert (await harness.run(queued)).progress is None
     assert report.progress_behind == 1
+    record = await store.find_controller()
+    assert record is not None and record.behind == {}  # it shows nothing yet: unavailable, not stale
 
 
 async def test_a_run_waiting_for_its_plan_to_get_a_first_snapshot_is_reported_behind(harness, harbor_plan):
@@ -3509,6 +3601,62 @@ async def test_a_run_waiting_for_its_plan_to_get_a_first_snapshot_is_reported_be
     report = await harness.cycle()
 
     assert (await harness.run(run)).progress is None and report.progress_behind == 1
+
+
+async def test_a_snapshot_that_keeps_failing_is_named_stale_while_the_controller_keeps_finishing_cycles(
+    make_harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Run a's snapshot write fails in six cycles running, 90 seconds. The controller is alive, so ``stale``
+    stays false; but run a's counts stopped moving, and it is named once that has lasted three intervals, in
+    its own workspace only. The first write that succeeds takes it off the list."""
+    harness = make_harness()
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.submit(harbor_plan, name="run-b", workspace="other", creator="user:bob")
+    await harness.cycle()
+    before = (await harness.run(run)).progress
+    jobs.finish(task(run, 0), "active")  # run a's counts change; run b's don't
+    real = store.write_progress
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    failing_since = harness.clock.now
+
+    statuses = []
+    for _ in range(6):
+        await harness.cycle()
+        record = await store.find_controller()
+        statuses.append(to_controller_status(record, workspace="default", now=harness.clock.now))
+
+    assert (await harness.run(run)).progress == before  # the counts never moved
+    assert record is not None and record.behind == {"default": {"run-a": failing_since}}
+    assert [status.stale for status in statuses] == [False] * 6  # every cycle finished and was recorded
+    assert [status.stale_runs for status in statuses] == [[], [], [], [], ["run-a"], ["run-a"]]  # 75 s, 90 s
+    elsewhere = to_controller_status(record, workspace="other", now=harness.clock.now)
+    assert (elsewhere.stale, elsewhere.stale_runs) == (False, [])
+
+    monkeypatch.setattr(store, "write_progress", real)
+    await harness.cycle()
+    record = await store.find_controller()
+    assert record is not None and record.behind == {}
+    assert to_controller_status(record, workspace="default", now=harness.clock.now).stale_runs == []
+    assert (await stored_progress(harness, run)).task_jobs[HelixJobStatus.ACTIVE] == 1
+
+
+async def test_a_snapshot_write_that_fails_once_is_never_named_stale(harness, store, harbor_plan, jobs, monkeypatch):
+    """One failed write is inside the documented bound: the next cycle stores the snapshot."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
+    real = store.write_progress
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    await harness.cycle()
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"default": {"run-a": T0 + CYCLE}}
+    assert to_controller_status(record, workspace="default", now=harness.clock.now).stale_runs == []
+
+    monkeypatch.setattr(store, "write_progress", real)
+    await harness.cycle()
+
+    record = await store.find_controller()
+    assert record is not None and record.behind == {}
 
 
 async def test_the_cycle_record_starts_before_the_open_runs_are_listed(harness, harbor_plan, monkeypatch):
