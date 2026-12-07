@@ -39,7 +39,7 @@ from nhx.core.jobs.controllers.backends.openshell.backend import (
     _ensure_openshell,
     _sandbox_name,
 )
-from nhx.core.jobs.controllers.backends.registry import BackendKey, backend_registry
+from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey
 from openshell import SandboxRef, SandboxStatusRef, TlsConfig
 from openshell._proto import openshell_pb2 as pb
 
@@ -156,9 +156,9 @@ class TestClient:
 
 class TestRegistry:
     def test_registry_contains_openshell(self) -> None:
-        assert BackendKey("cpu", "openshell") in backend_registry
-        assert backend_registry[BackendKey("cpu", "openshell")] is OpenShellJobBackend
-        assert backend_registry[BackendKey("gpu", "openshell")] is OpenShellJobBackend
+        assert BackendKey("cpu", "openshell") in BACKEND_LOADERS
+        assert BACKEND_LOADERS[BackendKey("cpu", "openshell")]() is OpenShellJobBackend
+        assert BACKEND_LOADERS[BackendKey("gpu", "openshell")]() is OpenShellJobBackend
 
     def test_profile_roundtrips(self) -> None:
         profile = OpenShellJobExecutionProfile(

@@ -1,9 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Self, Sequence
 
@@ -61,50 +60,76 @@ class BackendKey:
     """The backend reference (e.g., "docker", "kubernetes", "volcano_job")"""
 
 
-# Type alias for the backend registry mapping provider references to backend classes
-BackendRegistryT = Mapping[BackendKey, type[JobBackend]]
+def _cpu_docker_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.docker import CPUDockerJobBackend
 
-_BACKENDS = "nhx.core.jobs.controllers.backends"
-
-
-class _LazyBackendClasses(Mapping[BackendKey, type[JobBackend]]):
-    """Backend classes by key, imported on lookup: the kubernetes backends load the kubernetes client."""
-
-    def __init__(self, paths: dict[BackendKey, str]) -> None:
-        self._paths = paths
-
-    def __getitem__(self, key: BackendKey) -> type[JobBackend]:
-        module_path, class_name = self._paths[key].split(":")
-        return getattr(importlib.import_module(module_path), class_name)
-
-    def __contains__(self, key: object) -> bool:
-        return key in self._paths
-
-    def __iter__(self) -> Iterator[BackendKey]:
-        return iter(self._paths)
-
-    def __len__(self) -> int:
-        return len(self._paths)
+    return CPUDockerJobBackend
 
 
-# Global registry of available job backends mapped by provider name
-backend_registry: BackendRegistryT = _LazyBackendClasses(
-    {
-        BackendKey("cpu", "docker"): f"{_BACKENDS}.docker:CPUDockerJobBackend",
-        BackendKey("gpu", "docker"): f"{_BACKENDS}.docker:GPUDockerJobBackend",
-        BackendKey("cpu", "openshell"): f"{_BACKENDS}.openshell.backend:OpenShellJobBackend",
-        BackendKey("gpu", "openshell"): f"{_BACKENDS}.openshell.backend:OpenShellJobBackend",
-        BackendKey("cpu", "kubernetes_job"): f"{_BACKENDS}.kubernetes.kubernetes_job:CPUKubernetesJobBackend",
-        BackendKey("gpu", "kubernetes_job"): f"{_BACKENDS}.kubernetes.kubernetes_job:GPUKubernetesJobBackend",
-        BackendKey(
-            "gpu_distributed", "kubernetes_job"
-        ): f"{_BACKENDS}.kubernetes.kubernetes_job:GPUKubernetesJobBackend",
-        BackendKey("gpu_distributed", "volcano_job"): f"{_BACKENDS}.kubernetes.volcano_job:VolcanoJobBackend",
-        BackendKey("subprocess", "subprocess"): f"{_BACKENDS}.subprocess:SubprocessJobBackend",
-        BackendKey("cpu", "e2e"): f"{_BACKENDS}.test:TestE2ECPUJobBackend",
-        BackendKey("gpu", "e2e"): f"{_BACKENDS}.test:TestE2EGPUJobBackend",
-    }
-)
+def _gpu_docker_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.docker import GPUDockerJobBackend
+
+    return GPUDockerJobBackend
+
+
+def _openshell_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.openshell.backend import OpenShellJobBackend
+
+    return OpenShellJobBackend
+
+
+def _cpu_kubernetes_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import CPUKubernetesJobBackend
+
+    return CPUKubernetesJobBackend
+
+
+def _gpu_kubernetes_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import GPUKubernetesJobBackend
+
+    return GPUKubernetesJobBackend
+
+
+def _volcano_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.kubernetes.volcano_job import VolcanoJobBackend
+
+    return VolcanoJobBackend
+
+
+def _subprocess_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.subprocess import SubprocessJobBackend
+
+    return SubprocessJobBackend
+
+
+def _e2e_cpu_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.test import TestE2ECPUJobBackend
+
+    return TestE2ECPUJobBackend
+
+
+def _e2e_gpu_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.test import TestE2EGPUJobBackend
+
+    return TestE2EGPUJobBackend
+
+
+BackendLoadersT = Mapping[BackendKey, Callable[[], type[JobBackend]]]
+
+# Imported on use: the kubernetes and openshell backends pull in the kubernetes client and grpc.
+BACKEND_LOADERS: BackendLoadersT = {
+    BackendKey("cpu", "docker"): _cpu_docker_backend,
+    BackendKey("gpu", "docker"): _gpu_docker_backend,
+    BackendKey("cpu", "openshell"): _openshell_backend,
+    BackendKey("gpu", "openshell"): _openshell_backend,
+    BackendKey("cpu", "kubernetes_job"): _cpu_kubernetes_backend,
+    BackendKey("gpu", "kubernetes_job"): _gpu_kubernetes_backend,
+    BackendKey("gpu_distributed", "kubernetes_job"): _gpu_kubernetes_backend,
+    BackendKey("gpu_distributed", "volcano_job"): _volcano_backend,
+    BackendKey("subprocess", "subprocess"): _subprocess_backend,
+    BackendKey("cpu", "e2e"): _e2e_cpu_backend,
+    BackendKey("gpu", "e2e"): _e2e_gpu_backend,
+}
 
 
 class BackendRegistry:
@@ -131,7 +156,7 @@ class BackendRegistry:
         cls,
         nemo_client: NemoClient,
         profiles: Sequence[ExecutionProfileT],
-        backends: BackendRegistryT = backend_registry,
+        backends: BackendLoadersT = BACKEND_LOADERS,
     ) -> Self:
         """Create a BackendRegistry from a list of execution profiles.
 
@@ -141,7 +166,7 @@ class BackendRegistry:
 
         Args:
             profiles: List of execution profiles defining backend configurations
-            backends: Registry of available backend classes (defaults to global backend_registry)
+            backends: Loaders for the available backend classes (defaults to BACKEND_LOADERS)
 
         Returns:
             A configured BackendRegistry instance with all backends initialized
@@ -162,7 +187,7 @@ class BackendRegistry:
                 raise KeyError(
                     f"No backend registered for provider '{executor.provider}' and backend '{executor.backend}'"
                 )
-            backend = backends[backend_key]
+            backend = backends[backend_key]()
 
             if executor.backend == "docker":
                 # Process-lifetime cache is intentional: executor registration is

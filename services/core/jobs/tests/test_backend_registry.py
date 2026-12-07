@@ -3,14 +3,9 @@
 
 import pytest
 from nhx.core.jobs.controllers.backends.base import JobBackend
-from nhx.core.jobs.controllers.backends.registry import BackendKey, backend_registry
+from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey
 
 
-@pytest.mark.parametrize("key", list(backend_registry), ids=lambda key: f"{key.provider}-{key.backend}")
-def test_backend_registry_path_resolves_to_job_backend(key: BackendKey) -> None:
-    assert issubclass(backend_registry[key], JobBackend)
-
-
-def test_backend_registry_membership_matches_registered_keys() -> None:
-    assert BackendKey("cpu", "missing") not in backend_registry
-    assert BackendKey("cpu", "docker") in backend_registry
+@pytest.mark.parametrize("key", list(BACKEND_LOADERS), ids=lambda key: f"{key.provider}-{key.backend}")
+def test_backend_loader_returns_job_backend(key: BackendKey) -> None:
+    assert issubclass(BACKEND_LOADERS[key](), JobBackend)
