@@ -3,6 +3,7 @@
 
 """Unit tests for platform runner startup display helpers."""
 
+import gc
 import logging
 import threading
 
@@ -134,3 +135,19 @@ def test_run_platform_marks_loaded_services_local_before_starting_controllers(mo
 
     assert captured["services"] == "entities,jobs"
     assert captured["keep_alive_timeout_seconds"] == "12"
+
+
+def test_run_platform_reenables_gc_when_startup_fails(monkeypatch):
+    seen: list[bool] = []
+
+    def fail(*_args, **_kwargs):
+        seen.append(gc.isenabled())
+        raise ValueError("bad config")
+
+    monkeypatch.setattr(runner, "resolve_run_configuration", fail)
+
+    with pytest.raises(ValueError):
+        runner.run_platform()
+
+    assert seen == [False]
+    assert gc.isenabled()

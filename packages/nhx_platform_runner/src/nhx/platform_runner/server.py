@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import inspect
 import logging
 import os
@@ -426,6 +427,8 @@ def run_server(
     preflight_embedded_auth_policy_wasm(get_auth_config())
     app = create_app(services or [])
     setup_fastapi_instrumentations(app)
+    gc.freeze()
+    gc.enable()
     docker_host = docker_listener_host(host)
     if socket_path or docker_host:
         _run_server_on_bound_sockets(

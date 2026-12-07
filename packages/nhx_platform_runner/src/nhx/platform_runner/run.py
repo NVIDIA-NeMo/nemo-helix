@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import threading
@@ -93,6 +94,21 @@ def run_platform(
     on_shutdown: Callable[[], object] | None = None,
 ) -> None:
     """Start the platform API and selected controllers in-process."""
+    # Startup creates millions of long-lived objects; collecting them while they load costs ~0.5 s.
+    # run_server freezes them and re-enables the collector once the app is built.
+    gc.disable()
+    try:
+        _run_platform(config, reload_app_factory=reload_app_factory, on_shutdown=on_shutdown)
+    finally:
+        gc.enable()
+
+
+def _run_platform(
+    config: HelixAppConfig | None,
+    *,
+    reload_app_factory: str | None,
+    on_shutdown: Callable[[], object] | None,
+) -> None:
     t_total = time.perf_counter()
 
     t0 = time.perf_counter()
@@ -151,6 +167,7 @@ def run_platform(
     try:
         reload_enabled = os.environ.get("UVICORN_RELOAD", "").lower() in {"true", "1", "yes"}
         if reload_enabled:
+            gc.enable()
             run_server_with_reload(
                 reload_app_factory or "nhx.platform_runner.server:create_default_app",
                 host=resolved.host,

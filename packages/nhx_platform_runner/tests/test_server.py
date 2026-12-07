@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import gc
 import inspect
 import logging
 import os
@@ -802,3 +803,26 @@ def test_run_server_owns_docker_and_loopback_listener_together(monkeypatch):
     assert serve.call_args.kwargs["docker_host"] == "172.17.0.1"
     assert serve.call_args.kwargs["port"] == 8080
     single_listener.assert_not_called()
+
+
+def test_run_server_freezes_startup_objects_and_reenables_gc():
+    state: list[tuple[bool, int]] = []
+    gc.disable()
+    try:
+        with (
+            patch("nhx.platform_runner.server.preflight_embedded_auth_policy_wasm"),
+            patch("nhx.platform_runner.server.create_app", return_value=FastAPI()),
+            patch("nhx.platform_runner.server.setup_fastapi_instrumentations"),
+            patch(
+                "nhx.platform_runner.server.uvicorn_run",
+                side_effect=lambda *a, **k: state.append((gc.isenabled(), gc.get_freeze_count())),
+            ),
+        ):
+            server.run_server(services=[], host="127.0.0.1", port=9999)
+    finally:
+        gc.unfreeze()
+        gc.enable()
+
+    [(enabled, frozen)] = state
+    assert enabled
+    assert frozen > 0
