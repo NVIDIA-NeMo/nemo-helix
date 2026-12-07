@@ -537,6 +537,15 @@ async def test_the_backends_resolvers_are_used_unless_the_runner_names_its_own(
     )
 
 
+async def test_a_public_task_with_nothing_trusted_gets_no_network_at_all(tmp_path: Path, backend: FakeBackend) -> None:
+    """Not even the nameservers, which a policy built from the empty allowlist would still open."""
+    backend.capabilities = PER_SANDBOX
+
+    await _environment(tmp_path, trusted_allowed_hosts=[]).start(force_build=False)
+
+    assert backend.specs[0].egress == EgressPolicy()
+
+
 @pytest.mark.parametrize(
     ("capabilities", "trusted", "note"),
     [
@@ -734,6 +743,10 @@ async def test_a_cancel_during_the_status_check_still_deletes_the_sandbox(tmp_pa
         await stopping
 
     assert [ref.id for ref in backend.deleted] == ["sb-1"]
+    (record_path,) = (tmp_path / TRIAL).glob(RECORD_GLOB)
+    record = json.loads(record_path.read_text())
+    assert record["stopped_at"] is not None, "the cancel came after the trial let the sandbox go"
+    assert record["deleted_at"] is not None
 
 
 async def test_a_record_that_cant_be_written_doesnt_stop_the_delete(tmp_path: Path, backend: FakeBackend) -> None:
@@ -884,6 +897,22 @@ async def test_a_sandbox_id_with_a_slash_gets_one_record_that_keeps_the_id(
     (record_path,) = (tmp_path / TRIAL).glob(RECORD_GLOB)
     assert json.loads(record_path.read_text())["sandbox_id"] == "tenant/sb-42"
     assert not list((tmp_path / TRIAL).glob(f"{RECORD_PREFIX}*/**"))
+
+
+@pytest.mark.parametrize("sandbox_id", ["a" * 253, "é" * 200], ids=["longest-kubernetes-name", "non-ascii"])
+async def test_a_long_sandbox_id_still_gets_its_records(tmp_path: Path, backend: FakeBackend, sandbox_id: str) -> None:
+    """A filename over 255 bytes, with ``.tmp`` added while it's written, would fail and leave no record."""
+    backend.next_id = sandbox_id
+    environment = _environment(tmp_path)
+    await environment.start(force_build=False)
+    backend.phase = SandboxPhase.ERROR
+
+    await environment.stop(delete=True)
+
+    (record_path,) = (tmp_path / TRIAL).glob(RECORD_GLOB)
+    assert json.loads(record_path.read_text())["sandbox_id"] == sandbox_id
+    (termination_path,) = (tmp_path / TRIAL).glob(TERMINATION_GLOB)
+    assert json.loads(termination_path.read_text())["sandbox_id"] == sandbox_id
 
 
 async def test_a_sandbox_the_status_check_reports_lost_keeps_the_backends_reason(

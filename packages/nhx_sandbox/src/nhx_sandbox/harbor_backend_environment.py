@@ -42,9 +42,12 @@ Network
     gets nothing, a ``public`` task gets the trusted allowlist, and an ``allowlist`` task may only
     narrow it. On a backend that applies the same rules to every sandbox, a ``public`` task runs
     under the platform's rules, and the other modes are refused because nothing could enforce them.
-    Either way, a ``public`` task that won't get the runner's trusted allowlist, because the runner
-    trusted nothing or the backend ignores the list, gets a warning and a note in its record, so a
-    trial that fails for want of network can be told apart from a model failure.
+    A ``public`` task that won't get the runner's trusted allowlist gets a warning and a note in its
+    record, so a trial that fails for want of network can be told apart from a model failure: on a
+    backend that sets egress per sandbox, when the runner trusted nothing and the task gets no
+    network at all; on one that applies its platform's rules, when the runner did trust hosts and the
+    backend can't apply them. A runner that trusts nothing on such a backend asked for nothing, so its
+    tasks run under the platform's rules without a note; the record's spec still says so.
 
     The nameservers an egress policy keeps reachable come from the runner's ``resolver_addresses``,
     then the backend's ``sandbox_resolvers``, and only then this machine's ``/etc/resolv.conf``,
@@ -85,7 +88,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import ipaddress
 import json
 import logging
@@ -126,6 +128,7 @@ from nhx_sandbox.core.termination import (
     TerminationCause,
     TerminationDiagnosis,
     check_termination,
+    sandbox_record_filename,
     write_termination,
 )
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
@@ -178,17 +181,6 @@ async def _shared_backend(name: str, options: Mapping[str, Any]) -> SandboxBacke
         if key not in _SHARED_BACKENDS:
             _SHARED_BACKENDS[key] = await create_backend(name, options)
         return _SHARED_BACKENDS[key]
-
-
-def _record_filename(sandbox_id: str) -> str:
-    """The record's filename for ``sandbox_id``, which is opaque and may hold characters such as ``/``.
-
-    Unsafe characters are replaced so the name stays readable, and a hash of the full ID is added so
-    two IDs that differ only in those characters still get files of their own.
-    """
-    safe = "".join(char if char.isalnum() or char in "-._" else "_" for char in sandbox_id)
-    digest = hashlib.sha256(sandbox_id.encode()).hexdigest()[:12]
-    return f"{RECORD_PREFIX}-{safe}-{digest}.json"
 
 
 def _is_address(target: str) -> bool:
@@ -469,6 +461,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
             self._note_egress(
                 "the task's network mode is public, but the runner trusted no hosts, so all egress is denied"
             )
+            # Not built from the empty allowlist, which would still open the nameservers, so the note holds.
+            return EgressPolicy()
         # In a thread, because every trial shares one event loop and a slow DNS lookup would stall them all.
         return await asyncio.to_thread(self.egress_policy, backend.capabilities.sandbox_resolvers)
 
@@ -680,7 +674,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """Write the record by renaming a finished file into place, so a failed write keeps the old one. Never raises."""
         if self._record is None:
             return
-        path = self.trial_paths.trial_dir / _record_filename(self._record["sandbox_id"])
+        path = self.trial_paths.trial_dir / sandbox_record_filename(RECORD_PREFIX, self._record["sandbox_id"])
         temporary = path.with_name(f"{path.name}.tmp")
         try:
             self.trial_paths.trial_dir.mkdir(parents=True, exist_ok=True)
@@ -710,12 +704,13 @@ class SandboxBackendEnvironment(BaseEnvironment):
             return
 
         first_stop, self._stopping = not self._stopping, True
+        if first_stop and self._record is not None:
+            # Set before the status check, so a cancel during it still records when the trial let the sandbox go.
+            self._record["stopped_at"] = datetime.now(UTC).isoformat()
+            self._write_record()
         try:
             if first_stop:
                 await self._record_termination(backend, ref)
-                if self._record is not None:
-                    self._record["stopped_at"] = datetime.now(UTC).isoformat()
-                    self._write_record()
         finally:
             if delete:
                 await backend.delete(ref)
