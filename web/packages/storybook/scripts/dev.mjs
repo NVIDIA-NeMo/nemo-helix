@@ -3,6 +3,7 @@
 
 import { spawn } from 'node:child_process';
 import net from 'node:net';
+import process from 'node:process';
 
 const isFree = (port) =>
   new Promise((resolve) => {
