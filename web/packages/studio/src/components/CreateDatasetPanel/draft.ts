@@ -79,10 +79,22 @@ export const createInitialState = (): PanelState => ({
   takenNames: [],
 });
 
-/** The files an Upload draft would send: loose files, then the folder's. */
-export const draftEntries = (draft: Draft): FilesetEntry[] => [
+/**
+ * The files an Upload draft would send: loose files, then the folder's. With `folderAtRoot`, the
+ * picked folder's own name is dropped from its paths, so a model checkpoint's config.json lands at
+ * the fileset root, where checkpoint inference looks for it.
+ */
+export const draftEntries = (
+  draft: Draft,
+  { folderAtRoot = false }: { folderAtRoot?: boolean } = {}
+): FilesetEntry[] => [
   ...draft.looseFiles,
-  ...draft.folderFiles,
+  ...(folderAtRoot
+    ? draft.folderFiles.map((entry) => ({
+        ...entry,
+        path: entry.path.slice(entry.path.indexOf('/') + 1),
+      }))
+    : draft.folderFiles),
 ];
 
 /** Re-infers an untouched name from the staged files. Emptying the selection keeps the name (spec 3.3). */
