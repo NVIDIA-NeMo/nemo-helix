@@ -410,6 +410,9 @@ def test_a_profile_checks_its_sandboxes_unless_it_turns_that_off():
     assert HarborSandboxProfileConfig(egress_verification="off").egress_verification == "off"
     with pytest.raises(ValidationError):
         HarborSandboxProfileConfig.model_validate({"egress_verification": "none"})
+    # YAML 1.1 reads a bare off as false: the error says to quote it, where the Literal's own would not.
+    with pytest.raises(ValidationError, match='write "off" in quotes'):
+        HarborSandboxProfileConfig.model_validate({"egress_verification": False})
 
 
 @pytest.mark.parametrize("agent", ["claude-code", "codex"])

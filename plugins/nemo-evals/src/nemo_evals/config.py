@@ -52,7 +52,7 @@ class HarborSandboxProfileConfig(BaseModel):
             "back from the sandbox and fail the trial on a mismatch. `off` reads nothing back and never changes "
             "the policy: for a cluster whose sandboxes can't run the egress sidecar, where nothing enforces the "
             "policy and a task's code reaches whatever the cluster's network lets it. Only for tasks and agents "
-            "you trust."
+            'you trust. Write it quoted, `"off"`: YAML reads a bare `off` as the boolean false.'
         ),
     )
     max_sandbox_lifetime_s: int = Field(
@@ -110,6 +110,16 @@ class HarborSandboxProfileConfig(BaseModel):
             "aren't pinned to a type: list only types that every GPU node they can land on has."
         ),
     )
+
+    @field_validator("egress_verification", mode="before")
+    @classmethod
+    def _bare_off_is_a_yaml_boolean(cls, value: object) -> object:
+        # Helm values and the platform config are YAML 1.1, where a bare off, no or false is the boolean false.
+        if value is False:
+            raise ValueError(
+                'egress_verification came out of YAML as the boolean false: write "off" in quotes to turn the check off'
+            )
+        return value
 
 
 class HarborTaskJobsConfig(BaseModel):
