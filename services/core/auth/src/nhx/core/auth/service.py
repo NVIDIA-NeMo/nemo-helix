@@ -97,8 +97,8 @@ class AuthService(Service[AuthServiceConfig]):
             while not self._refresh_stop.is_set():
                 try:
                     logger.debug("Refreshing auth policy data")
-                    # Share the authoritative read and atomic publication path with
-                    # per-request refreshes; never replace a full document with bootstrap data.
+                    # The DB read doesn't call the PDP, so even cold startup needs
+                    # just one build/publication, with no static bootstrap pass.
                     data = await apply_embedded_policy_document()
                     self._policy_refresh_healthy = True
                     principals_count = len(data.get("authz", {}).get("principals", {}))

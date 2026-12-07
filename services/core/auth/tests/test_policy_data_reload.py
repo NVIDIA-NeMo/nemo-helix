@@ -194,7 +194,18 @@ async def test_refresh_failure_does_not_publish_or_authorize_stale_grants(policy
 
 
 @pytest.mark.asyncio
-async def test_complete_bindings_are_validated_before_publication(policy_store):
+async def test_invalid_ordinary_grant_does_not_block_other_bindings(policy_store, caplog):
+    await add_binding(policy_store, granted_at="invalid")
+    await add_binding(policy_store, name="another", principal="other@example.com")
+    assert await policy_data.load_policy_data()
+    assert not evaluate("allow", read_input())["allowed"]
+    assert evaluate("allow", read_input("other@example.com"))["allowed"]
+    assert "default/viewer" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_data", [{"principal": "service:auth"}, {}])
+async def test_invalid_potential_restriction_prevents_publication(policy_store, invalid_data):
     await add_binding(policy_store)
     # An explicit dynamic restriction on the auth service must not be lost through
     # workspace/iam.list filtering of the policy source itself.
@@ -202,10 +213,11 @@ async def test_complete_bindings_are_validated_before_publication(policy_store):
     await policy_data.apply_embedded_policy_document()
     assert not evaluate("allow", read_input("service:auth", "PUT"))["allowed"]
     async with policy_store() as session:
-        await session.execute(update(DBEntity).where(DBEntity.id == "viewer").values(data={"principal": "broken"}))
+        await session.execute(update(DBEntity).where(DBEntity.id == "restricted-auth").values(data=invalid_data))
         await session.commit()
     assert not await policy_data.load_policy_data()
-    assert evaluate("allow", read_input())["allowed"]  # No partial/static-only publication.
+    assert evaluate("allow", read_input())["allowed"]
+    assert not evaluate("allow", read_input("service:auth", "PUT"))["allowed"]  # No ServiceSystem fallback.
 
 
 @pytest.mark.asyncio
@@ -216,7 +228,7 @@ async def test_background_and_required_refresh_are_ordered(policy_store, monkeyp
     original_reader = policy_data._read_role_bindings
     first_read = asyncio.Event()
     release = asyncio.Event()
-    required_started = asyncio.Event()
+    arrivals = [asyncio.Event() for _ in range(6)]
     reads = 0
 
     async def controlled_reader():
@@ -228,22 +240,22 @@ async def test_background_and_required_refresh_are_ordered(policy_store, monkeyp
             await release.wait()
         return bindings
 
-    async def required_refresh():
-        required_started.set()
+    async def required_refresh(arrived):
+        arrived.set()
         return await policy_data.load_policy_data()
 
     monkeypatch.setattr(policy_data, "_read_role_bindings", controlled_reader)
     background = asyncio.create_task(policy_data.apply_embedded_policy_document())
-    required = None
+    required = []
     try:
         await asyncio.wait_for(first_read.wait(), 5)
         async with policy_store() as session:
             await session.execute(delete(DBEntity).where(DBEntity.id == "viewer"))
             await session.commit()
-        required = asyncio.create_task(required_refresh())
-        await asyncio.wait_for(required_started.wait(), 5)
+        required = [asyncio.create_task(required_refresh(arrived)) for arrived in arrivals]
+        await asyncio.wait_for(asyncio.gather(*(arrived.wait() for arrived in arrivals)), 5)
         assert reads == 1  # Required refresh cannot read/publish ahead of the old read.
-        assert not required.done()
+        assert not any(task.done() for task in required)
         if cancel_background:
             background.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -251,15 +263,15 @@ async def test_background_and_required_refresh_are_ordered(policy_store, monkeyp
         else:
             release.set()
             await background
-        assert await asyncio.wait_for(required, 5)
+        assert all(await asyncio.wait_for(asyncio.gather(*required), 5))
         assert reads == 2
         assert not evaluate("allow", read_input())["allowed"]
     finally:
         release.set()
-        for task in (background, required):
-            if task is not None and not task.done():
+        for task in (background, *required):
+            if not task.done():
                 task.cancel()
-        await asyncio.gather(*(task for task in (background, required) if task is not None), return_exceptions=True)
+        await asyncio.gather(background, *required, return_exceptions=True)
 
 
 @pytest.mark.asyncio

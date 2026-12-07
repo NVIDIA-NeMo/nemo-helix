@@ -1382,5 +1382,5 @@ async def test_policy_reload_only_publishes_complete_document(static_authz_data,
     monkeypatch.setattr(pdp_data, "build_authorization_data", build)
     monkeypatch.setattr(pdp_data, "set_policy_data", record)
 
-    assert await pdp_data.load_policy_data(MagicMock())
+    assert await pdp_data.load_policy_data()
     assert applied == [True]
