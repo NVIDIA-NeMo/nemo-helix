@@ -100,6 +100,8 @@ class LocalProcessBackend:
         multi_container=False,
         egress_per_sandbox=True,
         concurrent_exec=True,
+        # Env goes straight to the local process and is never written down.
+        confidential_exec_env=True,
     )
 
     def __init__(self, base_dir: Path | None = None) -> None:

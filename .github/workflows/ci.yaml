@@ -1009,8 +1009,9 @@ jobs:
         run: uv run --frozen --group opensandbox-ext pytest packages/nhx_sandbox/tests/opensandbox_ext -v
       # The workspace venv carries a single Harbor release, but NemoOpenSandboxEnvironment must run on
       # every runner harbor_opensandbox accepts: those whose requirements pin the OpenSandbox SDK.
+      # SandboxBackendEnvironment supports the same runners, so its tests run here too.
       # Build each runner's venv from its own requirements, as the image does, and run the tests there.
-      - name: Run harbor_opensandbox environment tests on each supported Harbor runner
+      - name: Run Harbor environment tests on each supported Harbor runner
         working-directory: packages/nhx_sandbox
         run: |
           set -eu
@@ -1028,7 +1029,7 @@ jobs:
             PYTHONPATH="$GITHUB_WORKSPACE" "$venv/bin/python" -m pytest -p no:cacheprovider -v \
               -p tests.shared_patch_guard --shared-patch-guard=strict -o shared_patch_first_party=nhx_sandbox \
               tests/test_harbor_opensandbox_environment.py tests/test_harbor_opensandbox_driver.py \
-              tests/test_harbor_opensandbox_compose_services.py
+              tests/test_harbor_opensandbox_compose_services.py tests/test_harbor_backend_environment.py
             echo "::endgroup::"
           done
 
