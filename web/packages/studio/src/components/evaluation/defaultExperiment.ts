@@ -15,14 +15,18 @@ export const defaultExperimentName = (agent: string): string =>
 export const isDefaultExperiment = (experiment: Pick<ExperimentResponse, 'metadata'>): boolean =>
   !!experiment.metadata?.[DEFAULT_EXPERIMENT_AGENT_KEY];
 
-export const ensureDefaultExperiment = async (
+const ownsDefault = (experiment: ExperimentResponse, agent: string): boolean =>
+  experiment.metadata?.[DEFAULT_EXPERIMENT_AGENT_KEY] === bareName(agent);
+
+const findOrCreateDefault = async (
   workspace: string,
   agent: string,
+  name: string,
   signal?: AbortSignal
-): Promise<ExperimentResponse> => {
-  const name = defaultExperimentName(agent);
+): Promise<ExperimentResponse | undefined> => {
   try {
-    return await getExperiment(workspace, name, signal);
+    const existing = await getExperiment(workspace, name, signal);
+    return ownsDefault(existing, agent) ? existing : undefined;
   } catch (err) {
     if (!isNotFoundError(err)) throw err;
   }
@@ -37,7 +41,21 @@ export const ensureDefaultExperiment = async (
       signal
     );
   } catch (err) {
-    if (isConflictError(err)) return getExperiment(workspace, name, signal);
-    throw err;
+    if (!isConflictError(err)) throw err;
+    const winner = await getExperiment(workspace, name, signal);
+    return ownsDefault(winner, agent) ? winner : undefined;
   }
+};
+
+export const ensureDefaultExperiment = async (
+  workspace: string,
+  agent: string,
+  signal?: AbortSignal
+): Promise<ExperimentResponse> => {
+  const base = defaultExperimentName(agent);
+  for (const name of [base, toValidEntityName(`${base}-default`, 'agent-experiment-default')]) {
+    const experiment = await findOrCreateDefault(workspace, agent, name, signal);
+    if (experiment) return experiment;
+  }
+  throw new Error(`Could not resolve a default experiment for ${bareName(agent)}`);
 };
