@@ -163,7 +163,9 @@ class Docker(E2EBackend):
                 self.image,
                 docker_client_kw={"timeout": DOCKER_CLIENT_TIMEOUT_SECONDS},
             )
-            self.container.with_kwargs(init=True)
+            # The image runs as UID 1000, which can't write the root-owned temp data dir mounted at /data
+            # or use the host Docker socket, so run as root as the image did before it went non-root.
+            self.container.with_kwargs(init=True, user="0:0")
             self.container.with_name(_api_container_name())
             self.container.with_network(self.network)
             self.container.with_network_aliases(NHX_API_NETWORK_ALIAS)

@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Test that a global runAsUser / runAsGroup wins over the component defaults
+# (UID/GID 1000 for the API and controller, 101 for Envoy, 1000 for the seed job and key generation hook)
+
+podSecurityContext:
+  runAsUser: 2000
+  runAsGroup: 2000
