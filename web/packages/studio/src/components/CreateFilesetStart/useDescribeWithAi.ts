@@ -96,11 +96,12 @@ const formatRawOutput = (args: string): string => {
 export const useDescribeWithAi = (
   workspace: string,
   onValidConfig: (jobRequest: DataDesignerJobRequest | null) => void,
-  modelGroups: ModelWorkspaceGroup[]
+  modelGroups: ModelWorkspaceGroup[],
+  initialPrompt = ''
 ): DescribeWithAiState => {
   const form = useForm<DescribeWithAiFormValues>({
     resolver: zodResolver(describeWithAiFormSchema),
-    defaultValues: { model: '', provider: '', prompt: '' },
+    defaultValues: { model: '', provider: '', prompt: initialPrompt },
   });
   const [validation, setValidation] = useState<GeneratedConfigValidation | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);

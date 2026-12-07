@@ -9,6 +9,7 @@ interface StartCardProps {
   readonly name: string;
   readonly description: string;
   readonly icon?: StartTemplate['icon'];
+  readonly iconColor?: string;
   readonly onClick: () => void;
   readonly disabled?: boolean;
   /** Replaces the description and swaps the icon for a spinner while this card is being set up. */
@@ -20,6 +21,7 @@ export const StartCard: FC<StartCardProps> = ({
   name,
   description,
   icon: Icon,
+  iconColor,
   onClick,
   disabled = false,
   pendingLabel,
@@ -36,7 +38,7 @@ export const StartCard: FC<StartCardProps> = ({
       </span>
     ) : Icon ? (
       <span className="flex h-6 shrink-0 items-center">
-        <Icon size="16" aria-hidden />
+        <Icon size="16" color={iconColor} aria-hidden />
       </span>
     ) : null}
     <span className="flex min-w-0 flex-col gap-1">

@@ -64,11 +64,15 @@ export const DescribeWithAiHero: FC<DescribeWithAiHeroProps> = ({
 
         <Flex align="center" justify="between" gap="4" wrap="wrap">
           <TagGroup aria-label="Example prompts" role="group" color="gray" kind="outline">
-            {examples.map((example) => (
-              <Tag key={example} onClick={() => setPrompt(example)}>
-                {example}
-              </Tag>
-            ))}
+            {examples.map((example) => {
+              const { label, prompt: text } =
+                typeof example === 'string' ? { label: example, prompt: example } : example;
+              return (
+                <Tag key={label} onClick={() => setPrompt(text)}>
+                  {label}
+                </Tag>
+              );
+            })}
           </TagGroup>
           <Button color="brand" disabled={disabled || !trimmed} onClick={submit}>
             Continue

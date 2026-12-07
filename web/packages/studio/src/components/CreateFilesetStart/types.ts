@@ -61,6 +61,8 @@ export interface DescribeWithAiPanelProps {
    * into the build route, null when it can't (so a failed retry clears an earlier success).
    */
   onValidConfig: (jobRequest: DataDesignerJobRequest | null) => void;
+  /** Fills the description box, for a prompt already typed on the page that led here. */
+  initialPrompt?: string;
 }
 
 export interface GeneratedConfigResultProps {

@@ -21,6 +21,8 @@ export interface CreateTemplate {
   readonly group?: string;
   /** Icon from `@nemo/icons/icons`, as the main app's templates use. */
   readonly icon?: StartTemplate['icon'];
+  /** Colour for the icon, e.g. a section's accent token. Defaults to the text colour. */
+  readonly iconColor?: string;
 }
 
 /** One copyable step in the "Use the NeMo CLI" snippets. */
@@ -29,13 +31,16 @@ export interface TerminalSnippet {
   readonly code: string;
 }
 
+/** A prompt chip: a bare string is both label and prompt; an object shows `label` but fills `prompt`. */
+export type PromptExample = string | { readonly label: string; readonly prompt: string };
+
 export interface DescribeWithAiHeroProps {
   readonly disabled?: boolean;
   /** One line under the heading, saying what the prompt is for. */
   readonly description?: string;
   readonly placeholder: string;
   /** Prompts that fill the box when clicked. */
-  readonly examples?: readonly string[];
+  readonly examples?: readonly PromptExample[];
   readonly onSubmit: (prompt: string) => void;
 }
 

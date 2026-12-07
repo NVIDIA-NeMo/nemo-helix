@@ -51,6 +51,7 @@ export const TemplateList: FC<TemplateListProps> = ({
               name={template.name}
               description={template.description}
               icon={template.icon}
+              iconColor={template.iconColor}
               disabled={disabled}
               pendingLabel={pendingTemplate?.id === template.id ? pendingTemplate.label : undefined}
               onClick={() => onSelectTemplate(template.id)}

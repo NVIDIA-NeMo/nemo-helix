@@ -10,6 +10,8 @@ export const LINK_DOCS_STUDIO_EVALUATION = `${DOCS_BASE_URL}evaluate-models`;
 export const LINK_DOCS_STUDIO_EXPERIMENTS = `${DOCS_BASE_URL}studio/experiments`;
 export const LINK_DOCS_DEPLOYMENTS = `${DOCS_BASE_URL}reference/cli-reference#nemo-inference-deployments`;
 
+export const LINK_DOCS_DATA_DESIGNER = `${DOCS_BASE_URL}design-synthetic-data`;
+export const LINK_DOCS_DATA_DESIGNER_TUTORIALS = `${DOCS_BASE_URL}design-synthetic-data/tutorials`;
 export const LINK_DOCS_SAFE_SYNTHESIZER = `${DOCS_BASE_URL}synthesize-safe-data`;
 
 // Safe Synthesizer library documentation links, matching its HTML report

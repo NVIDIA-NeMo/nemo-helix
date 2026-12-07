@@ -26,10 +26,14 @@ const MODEL_HELP = 'Needs tool-calling support. This model will be used in LLM c
  * in plain language, and see whether the draft is loadable. The generated config never reaches
  * the builder unvalidated — the parent gates Continue on `onValidConfig` returning a request.
  */
-export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, onValidConfig }) => {
+export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({
+  workspace,
+  onValidConfig,
+  initialPrompt,
+}) => {
   const modelSearch = useModelSearch({ workspace });
   const { form, validation, requestError, rawOutput, pendingAction, generate, requestFix } =
-    useDescribeWithAi(workspace, onValidConfig, modelSearch.groups);
+    useDescribeWithAi(workspace, onValidConfig, modelSearch.groups, initialPrompt);
   const isBusy = pendingAction !== null;
 
   const { field: modelField, fieldState: modelState } = useController({
