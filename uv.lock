@@ -2185,7 +2185,7 @@ http = [
 
 [[package]]
 name = "garak-api"
-version = "0.17.1"
+version = "0.18.0"
 source = { editable = "packages/garak_api" }
 dependencies = [
     { name = "aiohttp" },
