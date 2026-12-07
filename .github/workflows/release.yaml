@@ -534,6 +534,7 @@ jobs:
                 source_sha: process.env.SOURCE_SHA,
                 source_team: "nemo-helix-dev",
                 container_version: process.env.SOURCE_SHA,
+                verify_container_package_version: /^\d+\.\d+\.\d+$/.test(process.env.RELEASE_VERSION),
                 source_run_url: process.env.SOURCE_RUN_URL,
                 wheel_ids: JSON.parse(process.env.WHEEL_IDS),
                 // Differs from `version` for a pre-release: tagged `1.0.0-rc0`, shipped

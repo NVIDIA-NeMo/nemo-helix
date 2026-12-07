@@ -884,17 +884,26 @@ class TestRenderFabricDockerfile:
         assert "pi-relay-src" not in result
         assert "crates/cli/assets/pi-extension" not in result
 
-    def test_unresolved_contract_version_is_rejected(
-        self,
-        fabric_agent_config: Path,
-        monkeypatch: pytest.MonkeyPatch,
+    @pytest.mark.parametrize(("installed", "pin"), [("0.0.0", "0.12.2"), ("1.2.3", "1.2.3")])
+    def test_release_image_contract_pin(
+        self, fabric_agent_config: Path, monkeypatch: pytest.MonkeyPatch, installed: str, pin: str
     ) -> None:
-        import nemo_agents_plugin.container.template as template
+        monkeypatch.setenv("NEMO_AGENTS_RELEASE_TAG", "0.12.2")
+        monkeypatch.setattr("nemo_agents_plugin.container.template.version", lambda name: installed)
 
-        monkeypatch.setattr(template, "get_contract_version", lambda: "0.0.0")
+        result = render_fabric_dockerfile(fabric_agent_config)
+
+        assert f'"nemo-helix[nemo-agents-plugin-deepagents]=={pin}"' in result
+
+    @pytest.mark.parametrize("release_tag", ["", "dev", "0.0.0", "rc-20261026010203", "abc1234"])
+    def test_unresolved_contract_version_is_rejected(
+        self, fabric_agent_config: Path, monkeypatch: pytest.MonkeyPatch, release_tag: str
+    ) -> None:
+        monkeypatch.setenv("NEMO_AGENTS_RELEASE_TAG", release_tag)
+        monkeypatch.setattr("nemo_agents_plugin.container.template.version", lambda name: "0.0.0")
 
         with pytest.raises(ValueError, match="Unable to resolve the installed nemo-helix contract version"):
-            template.render_fabric_dockerfile(fabric_agent_config)
+            render_fabric_dockerfile(fabric_agent_config)
 
     def test_custom_template_uses_fabric_context(self, tmp_path: Path, fabric_agent_config: Path) -> None:
         from nemo_agents_plugin.container.template import render_fabric_dockerfile

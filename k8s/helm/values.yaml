@@ -697,6 +697,7 @@ baseHelixConfig: |
           volume_permissions_image: {{ .Values.core.storage.volumePermissionsImage | quote }}
         pod_security_context: {{ .Values.podSecurityContext | toYaml | nindent 10 }}
         env:
+          NEMO_AGENTS_RELEASE_TAG: {{ .Chart.AppVersion | quote }}
           NEMO_EVALS_ALLOW_INSECURE_CLOUDPICKLE_METRICS: {{ .Values.evals.allowInsecureCloudpickleMetrics | toString | quote }}
         {{- if include "nemo-helix.jobStepNetworkPoliciesEnabled" . }}
         step_network_policies_enabled: true
@@ -710,6 +711,7 @@ baseHelixConfig: |
           volume_permissions_image: {{ .Values.core.storage.volumePermissionsImage | quote }}
         pod_security_context: {{ .Values.podSecurityContext | toYaml | nindent 10 }}
         env:
+          NEMO_AGENTS_RELEASE_TAG: {{ .Chart.AppVersion | quote }}
           NEMO_EVALS_ALLOW_INSECURE_CLOUDPICKLE_METRICS: {{ .Values.evals.allowInsecureCloudpickleMetrics | toString | quote }}
         {{- if include "nemo-helix.multinodeNetworkingEnabled" . }}
         # Enable multi-node networking (triggers Kyverno policies for cloud-specific configuration)

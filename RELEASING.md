@@ -113,11 +113,23 @@ America/Los_Angeles.
    registration work to the configured internal release repository. Stable
    registration includes `source_team: nemo-helix-dev` and
    `container_version: <source-sha>` so containers are copied from the selected
-   SHA tag to the requested public release version.
+   SHA tag to the requested public release version. Creating a Git tag does not
+   rebuild or modify that image. For a `release/X.Y` branch build, dispatch uses
+   the stable tag in that series pointing at the source SHA, if there is exactly
+   one; otherwise an untagged SHA gets the next patch by the RC rule above.
+   Multiple matching tags are ambiguous and stop dispatch. CI passes the result
+   to Bake as `NHX_PACKAGE_VERSION`, so the image's installed `nemo-helix` wheel
+   carries that version even outside Helm. Stable registration checks the staged
+   API and CPU task images before promotion; a mismatch requires building the
+   intended source with the correct package version, not merely retagging it.
 5. Packages the Helm chart with the planned chart version. An RC chart uses
    the same base version and timestamp as its wheels and containers:
    `X.Y.Z-rc-YYYYMMDDHHMMSS`. A stable chart uses the stable release version
-   unless `helm-version` is set for a stable Helm-only release.
+   unless `helm-version` is set for a stable Helm-only release. The chart passes
+   its **app version** (the image tag, not the chart version) to Fabric packaging
+   as `NEMO_AGENTS_RELEASE_TAG`. When a promoted image reports `nemo-helix` as
+   `0.0.0`, Fabric uses a stable `X.Y.Z` tag to pin the matching PyPI wheel.
+   This does not change the image's installed metadata or map RC tags to PyPI.
 6. Waits for every selected final artifact to become available at its configured
    publication destination before continuing. The polling job times out after
    four hours and sends a Slack alert after two hours if it is still waiting.
