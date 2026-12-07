@@ -754,10 +754,16 @@ class JobReconciler(HeartbeatMixin, Controller):
         return response
 
     def get_steps_for_reconciliation(self, statuses: list[str]) -> list[HelixJobStepWithContext]:
+        """Return the deduplicated list of steps to reconcile.
+
+        Offset pagination sorted by ``updated_at`` and the separate terminal task-cleanup query can
+        return the same ``step.id`` more than once in a single tick when a step updates mid-scan.
+        Keep first-seen ordering with the newest snapshot so concurrent workers never sync the same
+        step simultaneously.
         """
-        Return the list of steps to reconcile.
-        """
-        steps = self._list_steps_with_status(statuses, on_progress=self.emit_heartbeat)
+        steps_by_id: dict[str, HelixJobStepWithContext] = {}
+        for step in self._list_steps_with_status(statuses, on_progress=self.emit_heartbeat):
+            steps_by_id[step.id] = step
         cleanup_query = cast(
             ListStepsQueryParams,
             {
@@ -768,11 +774,11 @@ class JobReconciler(HeartbeatMixin, Controller):
         )
         try:
             for step in self._jobs.list_steps(name="-", workspace="-", query_params=cleanup_query).items():
-                steps.append(step)
+                steps_by_id[step.id] = step
         except NemoClientError:
             logger.exception("Could not fetch terminal steps pending task cleanup")
             self._step_reconciliation_errors.add(1, attributes={"error_type": "task_cleanup_fetch"})
-        return steps
+        return list(steps_by_id.values())
 
     def _list_steps_with_status(
         self, statuses: list[str], on_progress: Callable[[], None] | None = None

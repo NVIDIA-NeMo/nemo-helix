@@ -8,9 +8,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from kubernetes import client
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.config import JobsServiceConfig
 from nhx.core.jobs.controllers.backends import JobUpdate
+from nhx.core.jobs.controllers.backends.kubernetes import common as k8s_common
 from nhx.core.jobs.controllers.delegation_cleanup import JobDelegationCleanup
 from nhx.core.jobs.controllers.reconciler import JobReconciler
 from nhx.core.jobs.entities import HelixJob
@@ -243,7 +245,76 @@ def test_concurrent_mode_isolates_a_failing_step(
     assert reconciler.is_healthy
 
 
-def test_jobs_service_config_defaults_keep_serial_reconciliation_with_housekeeping_throttle():
+def test_get_steps_for_reconciliation_deduplicates_by_step_id_keeping_latest_snapshot(
+    mock_nemo_client, mock_jobs_client, housekeeping_mocks, test_step_active
+):
+    stale_dup = test_step_active.model_copy(update={"id": "step-dup", "name": "dup", "status": HelixJobStatus.PENDING})
+    other = test_step_active.model_copy(update={"id": "step-other", "name": "other", "status": HelixJobStatus.ACTIVE})
+    fresh_dup = test_step_active.model_copy(update={"id": "step-dup", "name": "dup", "status": HelixJobStatus.ACTIVE})
+    terminal_dup = test_step_active.model_copy(
+        update={
+            "id": "step-other",
+            "name": "other",
+            "status": HelixJobStatus.CANCELLED,
+            "status_details": {"task_cleanup_pending": True},
+        }
+    )
+
+    synced_steps: list[tuple[str, HelixJobStatus]] = []
+    lock = threading.Lock()
+
+    def sync(step):
+        with lock:
+            synced_steps.append((step.id, step.status))
+        return JobUpdate(status=HelixJobStatus.COMPLETED)
+
+    registry = _backend_registry_running(sync)
+    mock_jobs_client.list_steps.side_effect = [
+        paginated_response([stale_dup, other, fresh_dup]),
+        paginated_response([terminal_dup]),
+        paginated_response([]),
+    ]
+    reconciler = JobReconciler(registry, mock_nemo_client, max_concurrent_step_syncs=4)
+
+    reconciler.step()
+
+    # step-dup was returned twice in the active listing; only its newer ACTIVE snapshot is synced once.
+    # step-other transitioned to CANCELLED in the cleanup listing, so its newer terminal snapshot wins
+    # and skips backend.sync() in favor of terminal status projection.
+    assert synced_steps == [("step-dup", HelixJobStatus.ACTIVE)]
+    assert mock_jobs_client.update_job_step_status.call_count == 2
+
+
+def test_kubernetes_connection_pool_floor_raises_small_default_without_shrinking_larger_pool(monkeypatch):
+    original_default = client.Configuration.get_default_copy()
+    monkeypatch.setattr(k8s_common, "_load_kubernetes_config_once", False)
+    monkeypatch.setattr(
+        k8s_common,
+        "_min_kubernetes_connection_pool_maxsize",
+        k8s_common._DEFAULT_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE,
+    )
+    monkeypatch.setattr(k8s_common, "load_incluster_config", lambda: None)
+    try:
+        small_cfg = client.Configuration()
+        small_cfg.connection_pool_maxsize = 5
+        client.Configuration.set_default(small_cfg)
+
+        k8s_common.set_min_kubernetes_connection_pool_size(24)
+        k8s_common.load_kubernetes_config()
+        assert client.Configuration.get_default_copy().connection_pool_maxsize == 24
+
+        large_cfg = client.Configuration()
+        large_cfg.connection_pool_maxsize = 64
+        client.Configuration.set_default(large_cfg)
+
+        k8s_common.load_kubernetes_config()
+        assert client.Configuration.get_default_copy().connection_pool_maxsize == 64
+    finally:
+        client.Configuration.set_default(original_default)
+
+
+def test_jobs_service_config_defaults_keep_serial_reconciliation_with_internal_concurrency_knob():
     fields = JobsServiceConfig.model_fields
     assert fields["housekeeping_interval_seconds"].default == 30
     assert fields["max_concurrent_step_syncs"].default == 1
+    assert fields["max_concurrent_step_syncs"].json_schema_extra == {"exclude_from_docs": True}

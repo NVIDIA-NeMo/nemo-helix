@@ -133,7 +133,25 @@ class PodStatus(BaseModel):
     phase: str
 
 
+_DEFAULT_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 16
+_min_kubernetes_connection_pool_maxsize = _DEFAULT_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE
 _load_kubernetes_config_once = False
+
+
+def set_min_kubernetes_connection_pool_size(min_maxsize: int) -> None:
+    """Ensure the default Kubernetes client Configuration keeps at least ``min_maxsize`` pooled connections."""
+    global _min_kubernetes_connection_pool_maxsize
+    _min_kubernetes_connection_pool_maxsize = max(_min_kubernetes_connection_pool_maxsize, min_maxsize)
+    if _load_kubernetes_config_once:
+        _apply_min_kubernetes_connection_pool_size()
+
+
+def _apply_min_kubernetes_connection_pool_size() -> None:
+    cfg = client.Configuration.get_default_copy()
+    current = cfg.connection_pool_maxsize or 0
+    if current < _min_kubernetes_connection_pool_maxsize:
+        cfg.connection_pool_maxsize = _min_kubernetes_connection_pool_maxsize
+        client.Configuration.set_default(cfg)
 
 
 def load_kubernetes_config():
@@ -142,6 +160,7 @@ def load_kubernetes_config():
     """
     global _load_kubernetes_config_once
     if _load_kubernetes_config_once:
+        _apply_min_kubernetes_connection_pool_size()
         return
 
     try:
@@ -151,6 +170,7 @@ def load_kubernetes_config():
         # Fall back to kubeconfig file
         load_kube_config()
 
+    _apply_min_kubernetes_connection_pool_size()
     _load_kubernetes_config_once = True
 
 

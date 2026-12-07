@@ -5,7 +5,13 @@
 
 from typing import Self
 
-from nhx.common.config import Runtime, create_service_config_class, get_platform_config, get_service_config
+from nhx.common.config import (
+    Runtime,
+    create_service_config_class,
+    get_platform_config,
+    get_service_config,
+    internal_field,
+)
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.controllers.backends.config import (
     DefaultExecutionProfileConfig,
@@ -80,12 +86,12 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
             "0 runs them on every tick. Storage reclaim of deleted jobs is not throttled by this setting."
         ),
     )
-    max_concurrent_step_syncs: int = Field(
+    max_concurrent_step_syncs: int = internal_field(
         default=1,
         ge=1,
         description=(
-            "Maximum job steps the reconciler syncs at once within one tick. 1 keeps the serial behavior. "
-            "Raise only after confirming the execution backends' sync() is safe to call from several threads."
+            "Internal tuning knob (NHX_JOBS_MAX_CONCURRENT_STEP_SYNCS): maximum job steps the reconciler syncs "
+            "concurrently within one tick. 1 keeps serial step reconciliation."
         ),
     )
     schedule_interval_seconds: int = Field(default=5, description="Interval in seconds for the job scheduler to run")
