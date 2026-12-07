@@ -10,6 +10,7 @@ from time import perf_counter
 from weakref import WeakKeyDictionary
 
 import aiosqlite
+from nhx.core.entities.app.metrics import create_operation_duration_histogram
 from nhx.core.entities.config import EntitiesConfig
 from opentelemetry.metrics import get_meter
 from opentelemetry.trace import Span
@@ -153,12 +154,7 @@ def _observe_database_operations(engine: AsyncEngine) -> None:
             return QuerySummary.ENTITY_GROUPED_COUNT
         return None
 
-    duration = get_meter(__name__).create_histogram(
-        "db.client.operation.duration",
-        unit="s",
-        description="Duration of database client operations",
-        explicit_bucket_boundaries_advisory=(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10),
-    )
+    duration = create_operation_duration_histogram(get_meter(__name__))
     dialect = engine.dialect.name
     attributes = {"db.system.name": dialect if dialect in ("postgresql", "sqlite") else "other_sql"}
     started_at: WeakKeyDictionary[ExecutionContext, float] = WeakKeyDictionary()
