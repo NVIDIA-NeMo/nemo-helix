@@ -3157,6 +3157,84 @@ async def test_a_run_left_behind_is_still_reported_when_its_members_cant_be_list
         assert (await harness.cycle()).progress_behind == 1
 
 
+async def test_counting_other_runs_snapshots_never_keeps_a_planned_grant_waiting(
+    make_harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Two runs are due slots. The first create is a call, and while it is out the other pass counts the
+    snapshots of three unrelated runs, four seconds each. The second run has five seconds left to start: its
+    slot must not wait for all that counting, which is not I/O and would otherwise hold the loop to the end."""
+    harness = make_harness()
+    unrelated = [await harness.submit(sized(harbor_plan, 1), name=f"run-a{n}") for n in range(3)]
+    await harness.cycle()
+    for run in unrelated:
+        jobs.finish(task(run, 0), "active")
+    first = await harness.submit(sized(harbor_plan, 1), name="run-b", workspace="other", creator="user:bob")
+    second = await harness.submit(
+        sized(harbor_plan, 1),
+        name="run-c",
+        workspace="third",
+        creator="user:carol",
+        execution_deadline_at=harness.clock.now + timedelta(seconds=5),
+    )
+    count = controller_module.progress_snapshot
+
+    def slow_count(members, **kwargs):
+        harness.clock.now += timedelta(seconds=4)
+        return count(members, **kwargs)
+
+    async def the_create_is_out() -> None:
+        monkeypatch.setattr(controller_module, "progress_snapshot", slow_count)
+        await asyncio.sleep(0)  # the loop runs whatever else is ready: the other pass
+
+    jobs.script("create", the_create_is_out)
+    report = await harness.cycle()
+    monkeypatch.setattr(controller_module, "progress_snapshot", count)
+
+    assert report.grants == ["run-b", "run-c"] and report.created == 2
+    assert await harness.phases(first) == ["registered"] and await harness.phases(second) == ["registered"]
+    await harness.cycle()
+    assert (await harness.run(second)).phase is TasksetRunPhase.RUNNING
+
+
+async def test_a_restarted_controller_reports_a_run_it_cant_list_as_unverified(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    """Run a's snapshot write failed, then the controller restarted, and the new process can't list run a's
+    members. It never settled the run, so it can't say whether its stored progress is current: the report
+    counts it as unverified, from what the cycle already has, without reading anything more."""
+    harness = Harness(entity_store, store, jobs, config())
+    run = await harness.submit(harbor_plan, name="run-a")
+    other = await harness.submit(harbor_plan, name="run-b")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
+    write = store.write_progress
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    assert (await harness.cycle()).progress_behind == 1
+
+    restarted = Harness(entity_store, store, jobs, config())
+    restarted.plans, restarted.clock.now = harness.plans, harness.clock.now
+    monkeypatch.setattr(store, "write_progress", write)
+    list_members = store.list_all_members
+
+    async def fails_for_a(listed):
+        if listed.name == run.name:
+            raise RuntimeError("the member list failed")
+        return await list_members(listed)
+
+    monkeypatch.setattr(store, "list_all_members", fails_for_a)
+    reads = AsyncMock(wraps=entity_store.get)
+    monkeypatch.setattr(entity_store, "get", reads)
+    for _ in range(2):
+        report = await restarted.cycle()
+        assert (report.progress_behind, report.progress_unverified) == (0, 1)
+    reads.assert_not_awaited()
+
+    monkeypatch.setattr(store, "list_all_members", list_members)
+    report = await restarted.cycle()
+    assert (report.progress_writes, report.progress_unverified) == (1, 0)
+    assert (await stored_progress(restarted, other)).members == {MemberPhase.REGISTERED: 2}
+
+
 async def test_a_run_waiting_for_its_bundle_counts_its_members_once_a_cycle(harness, harbor_plan, jobs, monkeypatch):
     """Every task has settled and the bundle Job is still running: the run stays open, cycle after cycle. Its
     final counts are needed by the write that ends it, not by a pass that only waits."""
