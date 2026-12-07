@@ -217,7 +217,7 @@
         {
           "package": {
             "name": "golang.org/x/net",
-            "version": "0.60.0",
+            "version": "0.62.0",
             "ecosystem": "Go"
           },
           "licenses": [
@@ -227,7 +227,7 @@
         {
           "package": {
             "name": "golang.org/x/sys",
-            "version": "0.48.0",
+            "version": "0.49.0",
             "ecosystem": "Go"
           },
           "licenses": [
@@ -237,7 +237,7 @@
         {
           "package": {
             "name": "golang.org/x/text",
-            "version": "0.42.0",
+            "version": "0.43.0",
             "ecosystem": "Go"
           },
           "licenses": [
