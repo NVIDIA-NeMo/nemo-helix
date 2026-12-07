@@ -68,6 +68,43 @@ def test_provider_gateway_rejects_unauthenticated_requests(auth_idp_case, auth_i
     assert response.status_code in {401, 403}
 
 
+def test_studio_plugin_discovery_works_before_sign_in(auth_idp_case, auth_idp_runtime) -> None:
+    require_capability(auth_idp_case, "gateway_authn")
+
+    response = httpx.get(
+        f"{auth_idp_runtime.gateway_base_url.rstrip('/')}/apis/plugins",
+        timeout=GATEWAY_REQUEST_TIMEOUT_SECONDS,
+        **runtime_tls_config(auth_idp_runtime),
+    )
+    assert response.status_code == 200, response.text
+    assert isinstance(response.json(), list)
+
+
+@pytest.mark.parametrize("path", ["/apis/plugins", "/apis/entities/v2/workspaces"])
+def test_gateway_accepts_cors_preflight_without_credentials(auth_idp_case, auth_idp_runtime, path: str) -> None:
+    require_capability(auth_idp_case, "gateway_authn")
+
+    origin = "https://studio.example.test"
+    gateway = auth_idp_runtime.gateway_base_url.rstrip("/")
+    headers = {
+        "Origin": origin,
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "authorization, x-source",
+    }
+    with httpx.Client(timeout=GATEWAY_REQUEST_TIMEOUT_SECONDS, **runtime_tls_config(auth_idp_runtime)) as client:
+        response = client.options(gateway + path, headers=headers)
+        assert response.status_code in {200, 204}, response.text
+        assert response.headers["access-control-allow-origin"] == origin
+        if "confidential_oidc" in auth_idp_case.capabilities:
+            assert "access-control-allow-credentials" not in response.headers
+        assert "GET" in {method.strip() for method in response.headers["access-control-allow-methods"].split(",")}
+        assert {"authorization", "x-source"} <= {
+            header.strip().lower() for header in response.headers["access-control-allow-headers"].split(",")
+        }
+        assert client.options(f"{gateway}/apis/auth/ext-authz", headers=headers).status_code == 404
+        assert client.get(f"{gateway}/apis/entities/v2/workspaces").status_code in {401, 403}
+
+
 def test_provider_gateway_accepts_e2e_setup_token(auth_idp_case, auth_idp_runtime, auth_idp_workspace):
     require_capability(auth_idp_case, "gateway_authn")
     require_capability(auth_idp_case, "workspace_rbac")

@@ -8,7 +8,7 @@ export const DEFAULT_FETCH_ALL_MAX_PAGES = 1000;
 
 export interface PaginatedResponse<T> {
   data?: T[];
-  pagination?: { total_pages?: number };
+  pagination?: { total_pages?: number } | null;
 }
 
 export interface FetchAllPagesOptions {

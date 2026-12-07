@@ -146,12 +146,18 @@ def _failure_message(record: Mapping[str, Any]) -> str | None:
     return "\n".join(parts) or None
 
 
+def _possible_masked_failure(record: Mapping[str, Any]) -> str | None:
+    if record.get("mask_sample") is True:
+        return _first_text(record, ("failure_kind", *_FAILURE_TYPE_KEYS)) or UNKNOWN_ERROR_TYPE
+    return None
+
+
 def rollout_failure(record: Mapping[str, Any]) -> str | None:
     """The failure a rollout record reports, as its trial will: Gym's failure class, or that the agent never ran."""
     failure = record.get(NG_FAILURE_CLASS)
     if failure is not None:
         return str(failure)
-    return AGENT_NEVER_RAN_ERROR_TYPE if _agent_never_ran(record) else None
+    return AGENT_NEVER_RAN_ERROR_TYPE if _agent_never_ran(record) else _possible_masked_failure(record)
 
 
 def _agent_never_ran(record: Mapping[str, Any]) -> bool:
@@ -866,6 +872,8 @@ def trials_from_rollouts(
             unattributed_successes += 1
             continue
         raw_rollout_index = record.get(NG_ROLLOUT_INDEX)
+        # A masked reward is not a measurement; retain existing failure classifications.
+        masked_failure = _possible_masked_failure(record)
         reward = _coerce_reward(record.get(reward_key))
         # An agent that never ran did not earn its reward — reporting 0.0 as a completed trial would
         # let a broken environment read as a poorly-performing one.
@@ -874,19 +882,19 @@ def trials_from_rollouts(
             empty_output_count += 1
             empty_output_task_ids.add(task_id)
             status = AgentEvalTrialStatus.FAILED
-        elif reward is not None:
+        elif reward is not None and masked_failure is None:
             status = AgentEvalTrialStatus.COMPLETED
         else:
             status = AgentEvalTrialStatus.PARTIAL
         metadata: dict[str, Any] = {
-            "reward": None if never_ran else reward,
+            "reward": None if never_ran or masked_failure is not None else reward,
             "gym_run_id": run_id,
             NG_TASK_INDEX: record.get(NG_TASK_INDEX),
             NG_ROLLOUT_INDEX: raw_rollout_index,
         }
         # Per-objective scores from a multi-reward resources-server. Like the reward, they don't count for
-        # an agent that never ran.
-        components = {} if never_ran else _reward_components(record)
+        # a masked sample or an agent that never ran.
+        components = {} if never_ran or masked_failure is not None else _reward_components(record)
         if components:
             metadata[GYM_REWARD_COMPONENTS_KEY] = components
         error: TrialError | None = None
@@ -897,6 +905,8 @@ def trials_from_rollouts(
                 f"the reported score of {reward!r} is not a measurement of this agent"
             )
             error = TrialError(type=AGENT_NEVER_RAN_ERROR_TYPE, message=metadata["gym_failure"])
+        elif masked_failure is not None:
+            error = TrialError(type=masked_failure, message=_failure_message(record))
         trial_id = _rollout_trial_id(
             task_id, raw_rollout_index, synth_seq, missing_label="noidx", attempt=record.get(NG_ATTEMPT_INDEX)
         )

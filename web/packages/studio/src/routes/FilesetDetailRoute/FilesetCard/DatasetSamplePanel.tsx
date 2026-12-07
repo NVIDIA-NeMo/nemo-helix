@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { SampleRecordFormat } from '@nemo/common/src/utils/parseSampleRecords';
 import {
   DEFAULT_MAX_FILE_SAMPLE_ROWS,
   type FileSampleMethod,
@@ -23,13 +24,22 @@ const isSupportedDataFile = (path: string): boolean => {
   return [...SUPPORTED_EXTENSIONS].some((ext) => lower.endsWith(ext));
 };
 
+interface SamplePreviewFormat {
+  displayMode: FileSamplingDisplayMode;
+  recordFormat?: SampleRecordFormat;
+}
+
 /**
- * JSON-per-line files preview cleanly as a dynamic-column table; everything
- * else falls back to the raw code editor so any text file is still readable.
+ * Every supported data file previews as a table: JSONL as-is, Parquet because its rows arrive
+ * as JSONL, and CSV / JSON parsed into records first. Anything else falls back to the code
+ * editor so any text file is still readable.
  */
-const supportsTablePreview = (path: string): boolean => {
+const getSamplePreviewFormat = (path: string): SamplePreviewFormat => {
   const lower = path.toLowerCase();
-  return lower.endsWith('.jsonl') || lower.endsWith('.json');
+  if (lower.endsWith('.csv')) return { displayMode: 'table', recordFormat: 'csv' };
+  if (lower.endsWith('.json')) return { displayMode: 'table', recordFormat: 'json' };
+  if (lower.endsWith('.jsonl') || lower.endsWith('.parquet')) return { displayMode: 'table' };
+  return { displayMode: 'code' };
 };
 
 export interface DatasetSamplePanelProps {
@@ -40,9 +50,9 @@ export interface DatasetSamplePanelProps {
 
 /**
  * "Data sample" panel for the Dataset Card. Lets the user pick any file in the
- * fileset and preview a head / tail / random sample of its rows. JSONL/JSON
- * files render as a table; other files fall back to the code editor. Renders
- * nothing when the fileset has no files at all.
+ * fileset and preview a head / tail / random sample of its rows. CSV, JSON,
+ * JSONL and Parquet files render as a table; other files fall back to the code
+ * editor. Renders nothing when the fileset has no files at all.
  */
 export const DatasetSamplePanel: FC<DatasetSamplePanelProps> = ({
   workspace,
@@ -79,9 +89,7 @@ export const DatasetSamplePanel: FC<DatasetSamplePanelProps> = ({
     return null;
   }
 
-  const displayMode: FileSamplingDisplayMode = supportsTablePreview(activeFilePath)
-    ? 'table'
-    : 'code';
+  const { displayMode, recordFormat } = getSamplePreviewFormat(activeFilePath);
 
   return (
     <Stack
@@ -120,6 +128,7 @@ export const DatasetSamplePanel: FC<DatasetSamplePanelProps> = ({
         sampleMethod={sampleMethod}
         onSampledContentChange={NOOP_ON_SAMPLED_CONTENT_CHANGE}
         displayMode={displayMode}
+        recordFormat={recordFormat}
       />
     </Stack>
   );

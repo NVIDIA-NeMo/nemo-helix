@@ -30,7 +30,7 @@ harnesses:
     kind: deepagents
     model:
       provider: nvidia
-      model: nvidia/nvidia/nemotron-3.5-lightning-30b-a3b
+      model: nvidia/nvidia/nemotron-3.5-lightning
     settings:
       deepagents: {}
 
@@ -68,7 +68,6 @@ user. The image must therefore:
 | Requirement | Why |
 |---|---|
 | a `sandbox` user and group | OpenShell runs the container as `sandbox`, not root |
-| `iproute2` installed | the sandbox's egress enforcement needs it inside the image |
 | `/etc/nemo-relay/` writable by the runtime user | each round's guardrails are uploaded there as `plugins.toml` |
 | absolute paths in ENTRYPOINT/CMD | OpenShell replaces `PATH`; a bare `python` never resolves |
 | exec-form ENTRYPOINT (`["…", "…"]`) | shell-form is not machine-readable — BYO derivation will ask for `--start-command` |
@@ -89,8 +88,7 @@ Dockerfile plus whatever it COPYs. Derivation rules:
   `--egress`.
 - Two Dockerfiles → you must pick with `--dockerfile`. Vendored ones (under `.venv/`,
   `node_modules/`) are ignored. No Dockerfile → refused; Agent Hardener does not write one.
-- What a project can never state about itself — `--harness` and `--relay-confirmed` — is always
-  asked of you.
+- What a project can never state about itself — `--harness` — is always asked of you.
 
 ## Worked examples
 

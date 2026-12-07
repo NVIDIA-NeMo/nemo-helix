@@ -158,6 +158,16 @@ def test_legacy_proxy_preserves_creator_group_authorization(
     assert sent["x-nhx-subject-aliases"] == "user:alice,alice@example.test"
 
 
+def test_git_find_files_needs_the_permission_to_create_a_fileset(static_authz_data: dict[str, Any]) -> None:
+    rule = static_authz_data["authz"]["endpoints"]["/apis/files/v2/workspaces/{workspace}/git-repositories/find-files"][
+        "post"
+    ]
+    fileset_create_rule = static_authz_data["authz"]["endpoints"]["/apis/files/v2/workspaces/{workspace}/filesets"][
+        "post"
+    ]
+    assert rule == fileset_create_rule
+
+
 @pytest.fixture
 def minimal_authz_data():
     """Minimal authorization data for testing."""
@@ -1347,14 +1357,18 @@ def test_policy_snapshot_rejects_shorthand_before_publication() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preloaded", [False, True])
-async def test_policy_reload_only_applies_bootstrap_on_cold_start(static_authz_data, monkeypatch, preloaded):
-    """A warm reload must never swap loaded role bindings for bootstrap-only data mid-flight."""
+async def test_policy_reload_only_publishes_complete_document(static_authz_data, monkeypatch, preloaded):
+    """Neither cold nor warm reload publishes incomplete static bootstrap data."""
     import nhx.core.auth.app.embedded_pdp.data as pdp_data
 
     full = {**static_authz_data, "authz": {**static_authz_data["authz"], "principals": {"admin@example.com": {}}}}
 
-    async def build(client):
-        return static_authz_data if client is None else full
+    async def read():
+        return []
+
+    async def build(*, role_bindings):
+        assert role_bindings == []
+        return full
 
     applied: list[bool] = []
 
@@ -1364,8 +1378,9 @@ async def test_policy_reload_only_applies_bootstrap_on_cold_start(static_authz_d
 
     if preloaded:
         set_policy_data(full)
+    monkeypatch.setattr(pdp_data, "_read_role_bindings", read)
     monkeypatch.setattr(pdp_data, "build_authorization_data", build)
     monkeypatch.setattr(pdp_data, "set_policy_data", record)
 
-    assert await pdp_data.load_policy_data(MagicMock())
-    assert applied == ([True] if preloaded else [False, True])
+    assert await pdp_data.load_policy_data()
+    assert applied == [True]

@@ -90,6 +90,7 @@ from nhx_sandbox.harbor_opensandbox_services import (
     keep_alive_entrypoint,
     parse_compose_services,
 )
+from nhx_sandbox.harbor_sessions import sandbox_role
 from nhx_sandbox.opensandbox_policy import (
     EgressVerificationError,
     EgressVerificationMode,
@@ -111,6 +112,8 @@ __all__ = [
     "MANAGED_BY_METADATA_KEY",
     "MANAGED_BY_METADATA_VALUE",
     "NemoOpenSandboxEnvironment",
+    # Re-exported for existing imports; it now lives in `harbor_sessions`.
+    "sandbox_role",
 ]
 
 # Logger for messages that have no environment instance to log through, such as ``preflight``.
@@ -174,18 +177,6 @@ def _is_address(target: str) -> bool:
     except ValueError:
         return False
     return True
-
-
-def sandbox_role(session_id: str, trial_name: str) -> str:
-    """Return ``agent`` or ``verifier`` for a sandbox, from the session ID Harbor gave it.
-
-    Harbor doesn't pass the role to the environment, and names the agent's session differently by
-    release: exactly the trial name on 0.13.2, exactly ``<trial>__env`` on 0.20. A separate
-    verifier's session is ``<trial>__verifier__<key>`` on both, shortened to end in a hash when too
-    long. The trial name can itself contain ``__verifier__``, so only an exact match identifies the
-    agent.
-    """
-    return "agent" if session_id in (trial_name, f"{trial_name}__env") else "verifier"
 
 
 def _local_write_mode(path: Path) -> int:

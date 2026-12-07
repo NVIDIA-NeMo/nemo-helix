@@ -9,9 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.filter import FilterOperator
-from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
+from nhx.common.api.parsed_filter import ParsedFilter
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.intake.repository.span import SpanAmbiguousError
+from nhx.intake.spans.api.attribute_filters import attribute_pair, make_attribute_filter_dep
 from nhx.intake.spans.api.dependencies import SpansServiceDep, require_workspace_access, validate_list_query_params
 from nhx.intake.spans.api.query_filters import (
     filter_comparisons,
@@ -31,7 +32,7 @@ from nhx.intake.spans.api.spans_schemas import (
     SpanSortField,
     SpanStatus,
 )
-from nhx.intake.spans.domain import SpanAttributeFilter, SpanListFilter
+from nhx.intake.spans.domain import RawSpanAttributeFilter, SpanAttributeFilter, SpanListFilter
 from nhx.intake.spans.service import SpanNotFoundError
 
 router = APIRouter(dependencies=[Depends(require_workspace_access)])
@@ -69,7 +70,9 @@ ATTRIBUTE_EQ_FILTER_FIELDS = frozenset(ATTRIBUTE_EQ_FILTER_FIELD_MAP)
         filter_description=(
             "Filter spans by session_id, trace_id, parent_span_id, project, evaluation_name, test_case_name, "
             "source, kind, status, model, tool_name, provider, agent_id, agent_name, and started_at. "
-            "Every field takes one exact value, except started_at, which takes gte and lte."
+            "Every field takes one exact value, except started_at, which takes gte and lte. "
+            "Use attributes for AND-combined stored span key/value pairs, e.g. "
+            '{"attributes":{"label.source":"relay","label.task":"pick-place"}}.'
         ),
     ),
 )
@@ -86,7 +89,7 @@ async def list_spans(
             "truncated to 300 characters; detailed returns full payloads and raw attributes."
         ),
     ),
-    parsed: ParsedFilter = Depends(make_filter_dep(SpanFilter)),
+    parsed: ParsedFilter = Depends(make_attribute_filter_dep(SpanFilter)),
 ) -> Page[Span]:
     validate_list_query_params(request, additional_params={"mode"})
     filters = _span_filter(workspace, parsed)
@@ -151,7 +154,7 @@ async def list_span_groups(
             "when it was last active."
         ),
     ),
-    parsed: ParsedFilter = Depends(make_filter_dep(SpanFilter)),
+    parsed: ParsedFilter = Depends(make_attribute_filter_dep(SpanFilter)),
 ) -> SpanGroupsPage:
     validate_list_query_params(request, additional_params={"by"})
     grouped_by = _parse_group_by(by)
@@ -232,7 +235,10 @@ def _parse_group_by(value: str) -> list[SpanGroupBy]:
 def _span_filter(workspace: str, parsed: ParsedFilter) -> SpanListFilter:
     filters = SpanListFilter(workspace=workspace)
     for comparison in filter_comparisons(parsed):
-        if comparison.field == "session_id":
+        if comparison.field.startswith("attributes."):
+            key, value = attribute_pair(comparison)
+            filters.raw_attribute_filters.append(RawSpanAttributeFilter(key=key, value=value))
+        elif comparison.field == "session_id":
             filters.session_id = require_string_value(comparison)
         elif comparison.field == "trace_id":
             filters.trace_id = require_string_value(comparison)

@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+min_version = "2026.11.15"
+
+[tools]
+uv = "0.13.4"
+node = "22.23.4"
+pnpm = "10.34.5"
+go = "1.26.10"
+actionlint = "1.7.12"
+shellcheck = "0.11.0"
+helm = "4.2.3"
+helm-docs = "1.14.2"
+kubeconform = "0.6.7"
+opa = "1.8.0"
+osv-scanner = "2.3.3"
+yq = "4.53.3"
+
+[env]
+UV_PYTHON = "3.13"
+
+[settings]
+auto_install = false
+# Keep pinned tools ahead of host PATH entries, including in nested commands.
+activate_aggressive = true
+lockfile_platforms = ["macos-arm64", "linux-x64", "linux-arm64"]
+python.uv_venv_auto = "source"
+
+# Source these hooks in the interactive shell. A task or child process would
+# lose PATH, VIRTUAL_ENV, prompt changes and hook-env's exit restoration state.
+# Preparation handles both enter and cd because Mise can skip the parent's
+# enter hook when returning from a nested worktree. Helpers guard by checkout.
+
+[[hooks.enter]]
+shell = "fish"
+script = 'source "$MISE_PROJECT_ROOT/tools/dev/mise-hook.fish" enter fish'
+
+[[hooks.enter]]
+shell = "bash"
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" enter bash'
+
+[[hooks.enter]]
+shell = "zsh"
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" enter zsh'
+
+[[hooks.cd]]
+shell = "bash"
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" cd bash'
+
+[[hooks.cd]]
+shell = "zsh"
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" cd zsh'
+
+[[hooks.cd]]
+shell = "fish"
+script = 'source "$MISE_PROJECT_ROOT/tools/dev/mise-hook.fish" cd fish'
+
+[[hooks.leave]]
+shell = "bash"
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" leave bash'
+
+[[hooks.leave]]
+shell = "zsh"
+script = '. "$MISE_PROJECT_ROOT/tools/dev/mise-hook.sh" leave zsh'
+
+[[hooks.leave]]
+shell = "fish"
+script = 'source "$MISE_PROJECT_ROOT/tools/dev/mise-hook.fish" leave fish'

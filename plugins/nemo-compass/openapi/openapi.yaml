@@ -779,6 +779,27 @@ components:
       description: Machine-written run state for periodic analysis of one agent.
     CreateInsightRequest:
       properties:
+        resolved_by_evaluation:
+          type:
+          - string
+          - 'null'
+          title: Resolved By Evaluation
+          description: Workspace-local Intake evaluation name. Explicitly set it to
+            record the current evaluation's identity.
+        resolution_note:
+          type:
+          - string
+          - 'null'
+          title: Resolution Note
+          description: Optional explanation of the resolution.
+        compass_id:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          title: Compass Id
+          description: Original standalone Compass insight ID, scoped to this workspace
+            and agent; immutable after creation.
         title:
           type: string
           title: Title
@@ -868,6 +889,19 @@ components:
       title: HTTPValidationError
     Insight:
       properties:
+        resolved_by_evaluation:
+          type:
+          - string
+          - 'null'
+          title: Resolved By Evaluation
+          description: Workspace-local Intake evaluation name. Explicitly set it to
+            record the current evaluation's identity.
+        resolution_note:
+          type:
+          - string
+          - 'null'
+          title: Resolution Note
+          description: Optional explanation of the resolution.
         name:
           type: string
           title: Name
@@ -882,6 +916,21 @@ components:
           title: Project
           description: The name of the project associated with this entity.
           type: string
+        resolved_by_evaluation_id:
+          type:
+          - string
+          - 'null'
+          title: Resolved By Evaluation Id
+          description: Store-assigned ID of the resolving evaluation at the time it
+            was attached.
+        compass_id:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          title: Compass Id
+          description: Original standalone Compass insight ID, scoped to this workspace
+            and agent; not the platform ID.
         title:
           type: string
           title: Title
@@ -1001,6 +1050,19 @@ components:
         under test.
     InsightListItem:
       properties:
+        resolved_by_evaluation:
+          type:
+          - string
+          - 'null'
+          title: Resolved By Evaluation
+          description: Workspace-local Intake evaluation name. Explicitly set it to
+            record the current evaluation's identity.
+        resolution_note:
+          type:
+          - string
+          - 'null'
+          title: Resolution Note
+          description: Optional explanation of the resolution.
         name:
           type: string
           title: Name
@@ -1015,6 +1077,21 @@ components:
           title: Project
           description: The name of the project associated with this entity.
           type: string
+        resolved_by_evaluation_id:
+          type:
+          - string
+          - 'null'
+          title: Resolved By Evaluation Id
+          description: Store-assigned ID of the resolving evaluation at the time it
+            was attached.
+        compass_id:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          title: Compass Id
+          description: Original standalone Compass insight ID, scoped to this workspace
+            and agent; not the platform ID.
         title:
           type: string
           title: Title
@@ -1317,6 +1394,19 @@ components:
       description: Body for ``PATCH /analysis-run-statuses/{agent}``.
     UpdateInsightRequest:
       properties:
+        resolved_by_evaluation:
+          type:
+          - string
+          - 'null'
+          title: Resolved By Evaluation
+          description: Workspace-local Intake evaluation name. Explicitly set it to
+            record the current evaluation's identity.
+        resolution_note:
+          type:
+          - string
+          - 'null'
+          title: Resolution Note
+          description: Optional explanation of the resolution.
         title:
           title: Title
           type: string
@@ -1361,7 +1451,14 @@ components:
           type: array
       type: object
       title: UpdateInsightRequest
-      description: Body for ``PATCH /insights/{insight_id}``. Omitted fields are unchanged.
+      description: 'Partial Insight update. While resolved, omit resolution fields
+        to preserve them or send null to clear.
+
+
+        Changing status to open or deleted clears the evidence. Non-null evidence
+        requires resolved status.
+
+        A null server-assigned evaluation ID is ignored on input.'
     ValidationError:
       properties:
         loc:

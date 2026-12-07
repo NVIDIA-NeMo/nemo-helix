@@ -232,7 +232,7 @@ Lead with the *capability that matters most for this agent*, then name the model
 | Many tools, parallel or chained calls | `qwen/qwen3-235b-a22b` |
 | Many tools, cost or speed is a constraint | `qwen/qwen3-30b-a3b` |
 | Code-focused: reading repos, writing patches | `qwen/qwen3-coder-30b-a3b-instruct` |
-| Reasoning over long documents or many chunks | `nvidia/llama-3.1-nemotron-ultra-253b` |
+| Reasoning over long documents or many chunks (no tool support) | `nvidia/llama-3.1-nemotron-ultra-253b` |
 | General-purpose, balanced default (platform-curated) | `nvidia/llama-3.3-nemotron-super-49b-v1` |
 | General-purpose, widely-deployed alternative | `meta/llama-3.3-70b-instruct` |
 | Fast and cheap, simple tool loops | `microsoft/phi-4-mini-instruct` |

@@ -836,6 +836,7 @@ def _build_optimizer(
         "weight_decay": customizer_config.optimizer.weight_decay,
         "betas": [customizer_config.optimizer.beta1, customizer_config.optimizer.beta2],
         "eps": customizer_config.optimizer.eps,  # Adam epsilon for numerical stability
+        **(customizer_config.optimizer.fused_adam.model_dump() if customizer_config.optimizer.fused_adam else {}),
     }
 
     cfg["lr_scheduler"] = {

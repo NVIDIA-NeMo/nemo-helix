@@ -26,10 +26,11 @@ export interface FilesetCardProps {
 }
 
 /**
- * Purpose-agnostic card for a fileset detail page: renders the root README as
- * markdown alongside a metadata panel. Used for every fileset purpose — the
- * panel's README-frontmatter "Details" section simply collapses when those
- * fields (license, tags, base model, …) aren't present.
+ * Card for a fileset detail page. Datasets stack the metadata panel, the data
+ * sample and the root README (when present) at full width, so every source
+ * lays out the same. Other purposes render the README alongside the metadata
+ * panel. The panel's README-frontmatter "Details" section simply collapses
+ * when those fields (license, tags, base model, …) aren't present.
  */
 export const FilesetCard: FC<FilesetCardProps> = ({
   workspace,
@@ -71,20 +72,37 @@ export const FilesetCard: FC<FilesetCardProps> = ({
 
   const isDataset = fileset.purpose === FilesetPurpose.dataset;
   const hasReadme = Boolean(readmePath);
-  const metaPanels = (
-    <Stack gap="density-xl" className="h-full overflow-auto">
-      <FilesetMetadataPanel
-        fileset={fileset}
-        readmeMetadata={parsed?.metadata}
-        modelEntities={isModel ? modelEntities : undefined}
-      />
-      {isDataset && (
-        <DatasetSamplePanel workspace={workspace} filesetName={filesetName} files={files} />
-      )}
-    </Stack>
+  const metadataPanel = (
+    <FilesetMetadataPanel
+      fileset={fileset}
+      readmeMetadata={parsed?.metadata}
+      modelEntities={isModel ? modelEntities : undefined}
+    />
   );
+  const readmeBody = (
+    <ReadmeBody
+      isFilesError={isFilesError}
+      readmePath={readmePath}
+      isContentLoading={isContentLoading}
+      isContentError={isContentError}
+      content={parsed?.content}
+    />
+  );
+
+  // Datasets use one full-width stack whatever their source, so the sample
+  // sits in the same place with or without a README: details, sample, README.
+  if (isDataset) {
+    return (
+      <Stack gap="density-xl" className="w-full pt-density-xl" data-testid="fileset-card">
+        {metadataPanel}
+        <DatasetSamplePanel workspace={workspace} filesetName={filesetName} files={files} />
+        {hasReadme && <div data-testid="fileset-card-readme">{readmeBody}</div>}
+      </Stack>
+    );
+  }
+
   if (!hasReadme) {
-    return <div data-testid="fileset-card">{metaPanels}</div>;
+    return <div data-testid="fileset-card">{metadataPanel}</div>;
   }
 
   return (
@@ -92,16 +110,8 @@ export const FilesetCard: FC<FilesetCardProps> = ({
       className="grid w-full grid-cols-1 gap-density-xl pt-density-xl lg:grid-cols-3"
       data-testid="fileset-card"
     >
-      <div className="lg:col-span-2">
-        <ReadmeBody
-          isFilesError={isFilesError}
-          readmePath={readmePath}
-          isContentLoading={isContentLoading}
-          isContentError={isContentError}
-          content={parsed?.content}
-        />
-      </div>
-      <div className="lg:col-span-1">{metaPanels}</div>
+      <div className="lg:col-span-2">{readmeBody}</div>
+      <div className="lg:col-span-1">{metadataPanel}</div>
     </div>
   );
 };

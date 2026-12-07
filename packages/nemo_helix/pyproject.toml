@@ -300,6 +300,7 @@ nemo-agents-plugin = [
   "nemo-fabric-adapters-remote-agent>=0.7.0,<0.8.0",
   "nemo-fabric-adapters-hermes>=0.7.0,<0.8.0; python_version < '3.14'",
   "mcp>=1.28.1,<2",
+  "dulwich>=1.2.20",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -526,7 +527,7 @@ nemo-safe-synthesizer-plugin = [
   "gunicorn>=23.0.0",
   "httpx>=0.27.2",
   "nemo-helix-plugin",
-  "nemo-safe-synthesizer==0.1.17",
+  "nemo-safe-synthesizer>=0.2.1",
   "pydantic[email]>=2.9.2",
   "pydantic-settings>=2.2.1",
   "python-multipart~=0.0.9",

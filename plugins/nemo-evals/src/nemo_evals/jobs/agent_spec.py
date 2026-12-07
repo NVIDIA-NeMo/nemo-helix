@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal, Self, TypeAlias
 
@@ -28,13 +29,16 @@ from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefin
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.filesets import FilesetRef, is_fileset_glob_pattern
 from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, validate_gateway_env
+from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities
 from nemo_evals.jobs.publication_spec import PublicationSpec
 from nemo_evals.metric_refs import MetricRefOrInline
-from nemo_helix_plugin.agents.types import EnvironmentSpecInline
+from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSource
 from nemo_helix_plugin.models.refs import split_adapter_ref
+from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
+from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
 from nhx_evals_sdk.agent_eval.runtimes.provenance import require_no_plaintext_credentials
 from nhx_evals_sdk.agent_eval.tasks import SemanticView
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
@@ -270,6 +274,59 @@ HarborAgentModel: TypeAlias = Annotated[
 ]
 
 
+class HarborSkillRef(BaseModel):
+    """One agent skill a run gives a built-in Harbor agent, by the name of a registered Skill.
+
+    A run names Skills only. Where a skill's files live is the Skill's to say, so a new kind of source
+    changes no run request.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    skill: str = Field(
+        pattern=ENTITY_REF_PATTERN,
+        description="A registered Skill, as `workspace/name` or `name` in the submission workspace. Rewritten to "
+        "the qualified form at submit. The skill keeps the Skill's name.",
+    )
+    source: FilesetSkillSource | None = Field(
+        default=None,
+        description="Set at submit, never by the submitter: where the Skill's files lived when the run was submitted.",
+    )
+    digest: str | None = Field(
+        default=None,
+        description="Set at submit, never by the submitter: SHA-256 of the skill's files as copied for the run.",
+    )
+
+    @property
+    def name(self) -> str:
+        """The skill's name: the folder Harbor puts it in for the agent."""
+        return self.skill.rpartition("/")[2]
+
+
+#: What Harbor's ``openhands`` agent can't write into its TOML config: it quotes each value without escaping it.
+_TOML_UNSAFE = re.compile(r'["\\\x00-\x1f\x7f]')
+
+
+def _require_mcp_servers_the_agent_can_take(agent: str, servers: Sequence[HarborMcpServer]) -> None:
+    """Refuse the MCP servers a Harbor 0.24 agent says it supports and then fails on in every trial.
+
+    Raises:
+        ValueError: ``vibe`` is given an ``sse`` server, or ``openhands`` a value its config can't hold.
+    """
+    for server in servers:
+        if agent == "vibe" and server.transport == "sse":
+            raise ValueError(
+                f"Harbor agent 'vibe' can't use MCP server {server.name!r} over `sse`, the default transport; "
+                "set `transport` to `streamable-http` or `stdio`"
+            )
+        values = [server.name, server.url or "", server.command or "", *server.args]
+        if agent == "openhands" and any(_TOML_UNSAFE.search(value) for value in values):
+            raise ValueError(
+                f"Harbor agent 'openhands' can't take MCP server {server.name!r}: its `name`, `url`, `command` "
+                "and `args` can't hold a double quote, a backslash or a control character"
+            )
+
+
 class HarborBuiltinAgentSource(BaseModel):
     """One of Harbor's built-in agents, selected by name."""
 
@@ -281,6 +338,61 @@ class HarborBuiltinAgentSource(BaseModel):
         description='Optional model for the agent: `{"name": ...}` passes a model slug as-is, `{"ref": ...}` '
         "calls a model the Inference Gateway serves.",
     )
+    mcp_servers: list[HarborMcpServer] = Field(
+        default_factory=list,
+        # This field and the ones after it are left out when unset, so a run without them serializes as it
+        # did before they existed: a task Job rebuilt from an older plan still validates on that plan's
+        # dispatcher image.
+        exclude_if=lambda servers: not servers,
+        description="MCP servers the agent gets in every trial of this run, on top of the ones a task declares; a "
+        "server named like a task's replaces it. Harbor gives these servers no environment variables or headers, so "
+        "they carry no secrets: an MCP server that needs one belongs to a registered agent. A task that restricts "
+        "network access must itself allow a server's host. The agent must support MCP servers.",
+    )
+    skills: list[HarborSkillRef] = Field(
+        default_factory=list,
+        exclude_if=lambda skills: not skills,
+        description="Agent skills the agent gets in every trial of this run, each a registered Skill. Their files "
+        "are copied at submit, so a later change to a Skill or to the files it points to doesn't change the run. "
+        "Skill names must be unique. The agent must support skills.",
+    )
+    files: FilesetRef | None = Field(
+        default=None,
+        exclude_if=lambda files: files is None,
+        description="Set at submit, never by the submitter: the job-owned copy of the `skills` the run stages.",
+    )
+    fileset_id: str | None = Field(
+        default=None, exclude_if=lambda fileset_id: fileset_id is None, description="ID of the copy's allocation."
+    )
+
+    @model_validator(mode="after")
+    def _agent_takes_what_it_is_given(self) -> Self:
+        require_unique_mcp_server_names(self.mcp_servers)
+        repeated = sorted(name for name, count in Counter(skill.name for skill in self.skills).items() if count > 1)
+        if repeated:
+            raise ValueError(f"skill names must be unique; repeated: {', '.join(repeated)}")
+        # Harbor skips a folder whose name starts with a dot when it looks for skills.
+        hidden = sorted(skill.name for skill in self.skills if skill.name.startswith("."))
+        if hidden:
+            raise ValueError(f"a skill's name can't start with a dot: {', '.join(hidden)}")
+        # Reading an agent's capabilities imports its module, so only a source that needs them pays for it.
+        if not self.mcp_servers and not self.skills:
+            return self
+        try:
+            capabilities = harbor_agent_capabilities(self.name)
+        except ImportError as error:
+            # Raised as it is, this would be a server error rather than a refused run.
+            raise ValueError(
+                f"Harbor agent {self.name!r} can't be loaded to check what it supports: {error}"
+            ) from error
+        if capabilities is None:  # not a built-in agent: the run refuses the name itself
+            return self
+        if self.mcp_servers and not capabilities.mcp_servers:
+            raise ValueError(f"Harbor agent {self.name!r} doesn't support MCP servers; remove `mcp_servers`")
+        if self.skills and not capabilities.skills:
+            raise ValueError(f"Harbor agent {self.name!r} doesn't support skills; remove `skills`")
+        _require_mcp_servers_the_agent_can_take(self.name, self.mcp_servers)
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -341,7 +453,8 @@ class HarborRunnerTarget(_EvalTarget):
     source: HarborAgentSource = Field(
         default_factory=lambda: HarborBuiltinAgentSource(name="oracle"),
         description="The agent Harbor runs in each task container: a built-in agent by `name` (with an optional "
-        "`model`, by name or as a gateway model ref), your own by `import_path`, or a registered platform `agent` "
+        "`model`, by name or as a gateway model ref, and optional `mcp_servers` and `skills` for this run), your own "
+        "by `import_path`, or a registered platform `agent` "
         "(with an optional `environment`). A registered agent is resolved at submit into the SDK's installed Fabric "
         "agent with the agent's translated config in `agent_kwargs.fabric_config`, so it runs as registered — "
         "identity, skills, MCP servers, and telemetry included — and stays, qualified, as the run's provenance.",
@@ -478,6 +591,11 @@ class HarborRunnerTarget(_EvalTarget):
     def agent_name(self) -> str | None:
         """The built-in Harbor agent the source names, if it names one."""
         return self.source.name if isinstance(self.source, HarborBuiltinAgentSource) else None
+
+    @property
+    def mcp_servers(self) -> list[HarborMcpServer]:
+        """The MCP servers the run gives a built-in agent."""
+        return self.source.mcp_servers if isinstance(self.source, HarborBuiltinAgentSource) else []
 
     @property
     def agent_import_path(self) -> str | None:
@@ -785,17 +903,28 @@ def registered_agent_config_needs_files(config: Mapping[str, Any]) -> bool:
     return bool(skills.get("paths") or discovery.get("local_paths"))
 
 
-def registered_agent_files(target: FabricRunnerTarget | HarborRunnerTarget | GymRunnerTarget) -> FilesetRef | None:
-    """The FileSet a registered agent's files are staged from: the snapshot resolution took, if it took one."""
-    source = registered_agent_source(target)
+def agent_files_source(target: Target | None) -> RegisteredAgentSource | HarborBuiltinAgentSource | None:
+    """The source whose files a run stages from a copy taken at submit, if the target has one.
+
+    A registered agent's Ethos files (the skills, prompts and local adapters its config refers to), or the
+    skills a run gives a built-in Harbor agent.
+    """
+    if isinstance(target, HarborRunnerTarget) and isinstance(target.source, HarborBuiltinAgentSource):
+        return target.source
+    return registered_agent_source(target)
+
+
+def agent_files(target: Target | None) -> FilesetRef | None:
+    """The FileSet the agent's files are staged from: the copy submit took, if it took one."""
+    source = agent_files_source(target)
     return source.files if source is not None else None
 
 
-def registered_agent_files_receipt(
+def agent_files_receipt(
     target: Target | None,
 ) -> FilesetReceipt | None:
     """Return a recorded snapshot allocation after the caller has upgraded any legacy reference."""
-    source = registered_agent_source(target)
+    source = agent_files_source(target)
     if source is None or source.files is None:
         return None
     if source.fileset_id is None:
@@ -1117,9 +1246,16 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
         target = self.target
         if isinstance(target, (FabricRunnerTarget, GymRunnerTarget)) and target.resolved_config is not None:
             raise ValueError("`resolved_config` is set by registered-agent resolution, not the submitter")
+        files_source = agent_files_source(target)
+        if files_source is not None and (files_source.files is not None or files_source.fileset_id is not None):
+            raise ValueError("`source.files` is set at submit, not by the submitter")
+        if isinstance(files_source, HarborBuiltinAgentSource):
+            for skill in files_source.skills:
+                if skill.digest is not None:
+                    raise ValueError("a skill's `digest` is set at submit, not by the submitter")
+                if skill.source is not None:
+                    raise ValueError("a skill's `source` is set at submit, not by the submitter")
         source = registered_agent_source(target)
-        if source is not None and (source.files is not None or source.fileset_id is not None):
-            raise ValueError("`source.files` is set by registered-agent resolution, not the submitter")
         if isinstance(target, HarborRunnerTarget) and source is not None and "fabric_config" in target.agent_kwargs:
             raise ValueError(
                 "`agent_kwargs.fabric_config` is derived from the registered `agent`; pass one or the other"
@@ -1151,6 +1287,17 @@ class AgentEvalSpec(_AgentEvalSpecCommon):
         return self
 
     @model_validator(mode="after")
+    def _reject_uncopied_harbor_agent_skills(self) -> Self:
+        # Without the copy there is nothing to stage, and the agent would run without the skills it was given.
+        source = self.target.source if isinstance(self.target, HarborRunnerTarget) else None
+        if isinstance(source, HarborBuiltinAgentSource) and source.skills and source.files is None:
+            raise ValueError(
+                f"AgentEvalSpec harbor target gives agent {source.name!r} skills but carries no copy of them; it "
+                "must be resolved before run"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _validate_resolved_tasks(self) -> Self:
         validate_task_collection(self.tasks)
         validate_single_kind(self.tasks)
@@ -1167,3 +1314,70 @@ class AgentEvalSpec(_AgentEvalSpecCommon):
         data = self.model_dump(mode="json")
         data["tasks"] = [data["tasks"][index]]
         return AgentEvalSpec.model_validate(data)
+
+
+class FrozenTasksRef(BaseModel):
+    """The file a job keeps its resolved tasks and trials in, and the SHA-256 of its exact bytes."""
+
+    # The file is `tasks.json` in a fileset of the job's workspace, stored the way a taskset run stores its plan
+    # (`nemo_evals.taskset_runs.plan_storage`). It holds `{"tasks": [...], "trials": [...] | null}` as canonical
+    # JSON, the bytes the step config's `tasks_digest` covers, so the worker refuses a file that changed after
+    # submission. Unknown fields are ignored, so a later release can add to it without this one failing to render
+    # the jobs it stores.
+    model_config = ConfigDict(extra="ignore")
+
+    ref: str = Field(min_length=1, description="The file, as `<workspace>/<fileset>#tasks.json`.")
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$", description="SHA-256 of the file's exact bytes, in hex.")
+
+
+class AgentEvalOutputSpec(_AgentEvalSpecCommon):
+    """An agent evaluation as its job stores and returns it.
+
+    It holds the resolved tasks, or, for a job that keeps them in a file, their count and that file.
+    """
+
+    # Replies describe an accepted job, not a request: an offline job whose trials are in its tasks file shows
+    # neither `target` nor `trials`, so the request-side ``oneOf`` doesn't apply. Unknown top-level fields are
+    # ignored, so a stored spec from a later release that adds one still renders, and a client parsing replies
+    # keeps working. The nested models (targets, tasks) still refuse unknown fields.
+    model_config = ConfigDict(json_schema_extra=None, extra="ignore")
+
+    tasks: Annotated[list[ResolvedTask], Field(min_length=1)] | None = Field(
+        default=None,
+        # Omitted, not null, for a job that keeps its tasks in a file: the schema allows only a list.
+        exclude_if=lambda value: value is None,
+        description="Resolved task snapshots in execution order. Only archive materialization remains on the worker.",
+    )
+    task_count: int | None = Field(
+        default=None,
+        ge=1,
+        # Shown only in place of `tasks`, so replies for jobs that keep their tasks inline are unchanged for
+        # clients that don't know the field.
+        exclude_if=lambda value: value is None,
+        description="Number of tasks the job runs, set when `tasks` is omitted because the job keeps its tasks "
+        "outside its record.",
+    )
+    frozen_tasks: FrozenTasksRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
+        "record. Helix deletes it once the job succeeds.",
+    )
+
+    @model_validator(mode="after")
+    def _require_exactly_one_trial_source(self) -> Self:
+        # Submission checks this on the canonical spec. A reply describes a job that was accepted, and an offline
+        # job whose trials are in its tasks file shows neither `target` nor `trials`.
+        return self
+
+    @model_validator(mode="after")
+    def _require_tasks_or_their_count(self) -> Self:
+        if (self.tasks is None) == (self.task_count is None):
+            raise ValueError("an agent-eval job spec carries exactly one of `tasks` or `task_count`")
+        return self
+
+    @classmethod
+    def keeping_tasks_in(cls, spec: AgentEvalSpec, frozen_tasks: FrozenTasksRef) -> AgentEvalOutputSpec:
+        """What a job stores and returns when it keeps ``spec``'s tasks and trials in the file ``frozen_tasks``."""
+        settings = {name: getattr(spec, name) for name in _AgentEvalSpecCommon.model_fields if name != "trials"}
+        return cls(**settings, task_count=len(spec.tasks), frozen_tasks=frozen_tasks)

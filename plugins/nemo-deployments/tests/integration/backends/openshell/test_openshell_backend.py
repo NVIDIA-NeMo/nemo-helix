@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
 import pytest
-from nemo_deployments_plugin.backends.registry import BACKEND_CLASSES
+from nemo_deployments_plugin.backends.registry import BACKEND_LOADERS
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
 from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig
 
@@ -39,7 +39,7 @@ def _gateway_reachable(endpoint: str) -> bool:
 
 
 pytestmark = [
-    pytest.mark.skipif("openshell" not in BACKEND_CLASSES, reason="OpenShell backend not registered"),
+    pytest.mark.skipif("openshell" not in BACKEND_LOADERS, reason="OpenShell backend not registered"),
     pytest.mark.skipif(not _gateway_reachable(GATEWAY), reason=f"OpenShell gateway not reachable at {GATEWAY}"),
 ]
 

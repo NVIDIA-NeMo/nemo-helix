@@ -13,7 +13,7 @@ from typing import Any, Generic, TypeVar, cast
 
 from nemo_helix_plugin.job_usage import JobTokenUsage, JobUsageReporter
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
-from nhx_evals_sdk.inference import requests_log_var
+from nhx_evals_sdk.inference import REQUEST_ERROR_KEY, requests_log_var
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.results import EvaluationResult
 
@@ -101,7 +101,9 @@ class _UsageAccumulator:
 
 def _add_request_logs(accumulator: _UsageAccumulator, request_logs: Sequence[Mapping[str, object]]) -> None:
     for request_log in request_logs:
-        accumulator.add(*_request_usage(request_log))
+        # A failed call is logged for the request it made, and has no response to count.
+        if REQUEST_ERROR_KEY not in request_log:
+            accumulator.add(*_request_usage(request_log))
 
 
 def report_row_evaluation_usage(

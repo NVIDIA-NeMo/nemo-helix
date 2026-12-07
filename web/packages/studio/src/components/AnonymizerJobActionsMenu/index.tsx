@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import {
   type QuickActionItem,
   QuickActionsMenuRoot,
 } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
-import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
+import { CJobCancellableStatuses, CJobDeletableStatuses } from '@nemo/common/src/constants/query';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
 import {
   getAnonymizerListRunJobsQueryKey,
@@ -83,6 +84,7 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   };
 
   const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
+  const isDeletable = job.status != null && CJobDeletableStatuses.includes(job.status);
 
   const actions: QuickActionItem[] = [
     ...(includeViewDetails
@@ -97,28 +99,25 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
           },
         ]
       : []),
-    ...(isCancellable
-      ? [
-          {
-            label: 'Cancel',
-            onSelect: () => setShowCancelModal(true),
-          },
-        ]
-      : []),
   ];
 
   return (
     <>
-      <QuickActionsMenuRoot
-        actions={actions}
-        deleteAction={{ onSelect: () => setShowDeleteModal(true) }}
-      />
+      {(actions.length > 0 || isCancellable || isDeletable) && (
+        <QuickActionsMenuRoot
+          actions={actions}
+          cancelAction={isCancellable ? { onSelect: () => setShowCancelModal(true) } : undefined}
+          deleteAction={isDeletable ? { onSelect: () => setShowDeleteModal(true) } : undefined}
+        />
+      )}
       {showCancelModal && (
-        <CancelJobModal
+        <CancelConfirmationModal
           open
-          jobName={job.name ?? ''}
+          entity="Anonymizer job"
+          id={job.name ?? ''}
+          description={CANCEL_JOB_DESCRIPTION}
+          onCancel={handleCancel}
           onClose={() => setShowCancelModal(false)}
-          onConfirm={handleCancel}
         />
       )}
       {showDeleteModal && (

@@ -61,22 +61,6 @@ const findPluginLinkWithIcon = async (name: string) => {
 describe('WorkspaceSideNav', () => {
   beforeEach(() => window.localStorage.clear());
 
-  it('links to the traces view by default', () => {
-    renderSideNav();
-
-    expect(screen.getByRole('link', { name: 'Traces' })).toHaveAttribute(
-      'href',
-      '/workspaces/test-workspace/intake/traces'
-    );
-    expect(screen.queryByRole('link', { name: /annotations?/i })).not.toBeInTheDocument();
-  });
-
-  it('omits Optimizer navigation when Optimizer is disabled', () => {
-    renderSideNav();
-
-    expect(screen.queryByRole('link', { name: 'Insights' })).not.toBeInTheDocument();
-  });
-
   it('lays the nav out as flat, task-named sections in order', () => {
     renderSideNav();
 
@@ -89,7 +73,7 @@ describe('WorkspaceSideNav', () => {
 
     const sections: [string | null, string[]][] = [
       [null, ['Dashboard', 'Playground']],
-      ['Agent Development', ['Agents', 'Monitor', 'Experiments', 'Tasksets', 'Tasks', 'Traces']],
+      ['Agent Development', ['Agents', 'Monitor', 'Experiments', 'Tasksets', 'Tasks']],
       [
         'Models',
         ['Model Catalog', 'Model Evaluations', 'Fine-tuning', 'Deployments', 'Virtual Models'],

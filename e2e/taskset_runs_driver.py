@@ -14,25 +14,34 @@ fails at the boundary, and ``ty`` checks every field a checker reads.
 This module must not import ``e2e.conftest``: the unit tests load it without the e2e harness.
 """
 
+import base64
 import json
 import os
 import re
 import subprocess
+import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
-from nemo_evals.api.schemas import AgentEvalResult
+from nemo_evals.api.schemas import AgentEvalResult, Taskset
 from nemo_evals.api.taskset_run_schemas import TasksetRunStatus
+from nemo_evals.image_builds.models import ImageBuild
+from nemo_evals.runs_cli import read_builds
 from nemo_evals.sdk.resources import Evaluator
 from nemo_evals.sdk.taskset_run_resources import NamedTask, TasksetRunResults
+from nemo_evals.taskset_runs.identifiers import bundle_job_name
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.client.errors import NotFoundError
+from nemo_helix_plugin.client.oidc import NHXOIDCConfig
 from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY
 from nemo_helix_plugin.jobs.client import JobsClient
 from nhx.testing import NemoRun
@@ -66,6 +75,19 @@ _TASKSET = re.compile(r"^Published taskset (\S+)", re.MULTILINE)
 _UNRESOLVED_POLL_SECONDS = 30.0
 _UNRESOLVED_POLL_INTERVAL = 5.0
 _CLEANUP_RESERVE = 60.0  # of CLEANUP, kept for the cancels however slow the diagnostics are
+#: The Jobs controller's pod labels (``nhx.core.jobs.app.constants``), and who a Job runs as under workload token
+#: exchange: the chart's Job ServiceAccount, acting for the submitter through the projected token.
+_JOB_WORKSPACE_LABEL = "nhx.nvidia.com/job_workspace_id"
+# A storage-cleanup pod only deletes a finished Job's folder: it calls no API and acts for no one.
+_NOT_STORAGE_CLEANUP = "nhx.nvidia.com/job_type!=storage-cleanup"
+_JOB_ID_LABEL = "nhx.nvidia.com/job_id"
+WORKLOAD_SERVICE_ACCOUNT = "nemo-helix-jobs"
+#: How the Jobs controller passes the submitter to a Job when workload token exchange is off.
+NHX_PRINCIPAL = "NHX_PRINCIPAL"
+#: Who creates Jobs for a submitter: the evals API (image builds) and the run controller (task Jobs).
+EVALS_SERVICE_PRINCIPAL = "service:evals"
+#: The last ``SomethingError: message`` in a Job's log; stops at a JSON string's escapes and quotes.
+_EXCEPTION = re.compile(r"[\w.]+(?:Error|Exception): [^\n\"\\]*")
 #: Failed ``runs status`` polls in a row that ``wait`` rides out, such as a gateway 502 or a dropped port-forward.
 _STATUS_FAILURES = 3
 
@@ -83,6 +105,20 @@ class CliFailed(AssertionError):
 
 def _kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=timeout, check=False)
+
+
+#: How far the cluster's clock may run behind the test's when ``build_failure`` compares Job creation times.
+_CLOCK_SKEW = timedelta(seconds=5)
+
+
+def _task_name(ref: str) -> str:
+    """``<workspace>/<name>#<digest>``'s name."""
+    return ref.partition("#")[0].partition("/")[2]
+
+
+def _aware(moment: datetime) -> datetime:
+    """A timestamp as UTC; the Jobs API's are UTC, with or without the offset."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def _value(value: object) -> str:
@@ -142,6 +178,42 @@ class BuildView:
     status: str
     error: str | None
     images: tuple[str, ...]
+    created_at: datetime | None = None
+
+
+def _build_view(build: ImageBuild) -> BuildView:
+    return BuildView(
+        id=build.id,
+        job=build.job,
+        status=_value(build.status),
+        error=build.error,
+        images=tuple(sorted(image.image_ref or "" for image in build.images)),
+        created_at=build.created_at,
+    )
+
+
+def _retrieve_taskset(evaluator: Evaluator, taskset_ref: str) -> Taskset:
+    head, _, digest = taskset_ref.partition("#")
+    workspace, _, name = head.partition("/")
+    return evaluator.tasksets.retrieve(name, revision=digest, workspace=workspace)
+
+
+@dataclass(frozen=True)
+class JobPod:
+    """A Job's pod, as kubectl lists it: who it runs as."""
+
+    namespace: str
+    name: str
+    job: str  # the Jobs controller's job_id label
+    phase: str
+    service_account: str
+    workload_token: bool  # the container gets NHX_WORKLOAD_IDENTITY_TOKEN_FILE
+    # Without the workload token the Jobs controller passes the Job's creator as NHX_PRINCIPAL: its ID, and the
+    # subject it acts for when a service created the Job for someone. None when no container has NHX_PRINCIPAL.
+    principal_id: str | None = None
+    on_behalf_of: str | None = None
+    # Whether any container has NHX_PRINCIPAL at all, even empty: under exchange, none may.
+    has_principal: bool = False
 
 
 #: Each task's newest image build, by task name.
@@ -203,6 +275,59 @@ def parse_submit(stdout: str | bytes | None, stderr: str | bytes | None) -> dict
     if taskset := _TASKSET.search(out):
         parsed["taskset_ref"] = taskset.group(1)
     return parsed
+
+
+def parse_job_pods(body: Mapping[str, Any]) -> list[JobPod]:
+    """``kubectl get pods -o json`` of Job pods, as ``JobPod`` views."""
+    pods = []
+    for item in body.get("items", []):
+        spec = item.get("spec") or {}
+        variables = [var for container in spec.get("containers", []) for var in container.get("env") or []]
+        env = {var.get("name") for var in variables}
+        principal = next((_principal(var.get("value")) for var in variables if var.get("name") == NHX_PRINCIPAL), {})
+        pods.append(
+            JobPod(
+                namespace=item["metadata"].get("namespace", ""),
+                name=item["metadata"]["name"],
+                job=(item["metadata"].get("labels") or {}).get(_JOB_ID_LABEL, ""),
+                phase=(item.get("status") or {}).get("phase", ""),
+                service_account=spec.get("serviceAccountName", ""),
+                workload_token=WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR in env,
+                principal_id=principal.get("id") if principal else None,
+                on_behalf_of=principal.get("on_behalf_of") if principal else None,
+                has_principal=NHX_PRINCIPAL in env,
+            )
+        )
+    return pods
+
+
+def _principal(value: str | None) -> dict[str, Any]:
+    """``NHX_PRINCIPAL``'s JSON; a value the pod spec doesn't carry inline counts as a principal of unknown identity."""
+    try:
+        parsed = json.loads(value or "")
+    except json.JSONDecodeError:
+        parsed = None
+    return parsed if isinstance(parsed, dict) else {"id": "<unreadable>"}
+
+
+def token_subject(token: str) -> str:
+    """The subject (``sub``) an access token was issued for: the principal ID the platform gives its bearer. Read
+    without verifying: the platform checked it."""
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (IndexError, ValueError) as exc:
+        raise ValueError("not a JWT") from exc
+    subject = claims.get("sub") if isinstance(claims, dict) else None
+    if not isinstance(subject, str) or not subject:
+        raise ValueError("the token has no subject")
+    return subject
+
+
+def last_exception(log: str) -> str | None:
+    """The last ``SomethingError: message`` in a Job's log, or None."""
+    found = _EXCEPTION.findall(log.replace("\\n", "\n"))  # a JSON log escapes the traceback's newlines
+    return found[-1].strip() if found else None
 
 
 def evidence_dir(repo_root: Path) -> Path:
@@ -302,6 +427,10 @@ class RunDriver:
         self.run_ids: dict[str, str] = {}  # key -> run ID, once submit printed one
         self.unresolved: list[str] = []  # keys submitted without a known run ID yet
         self.settled: set[str] = set()  # run IDs seen in a terminal phase
+        # Every Job pod seen so far, by name: the Jobs controller deletes a succeeded step's Job, and its pods with it,
+        # so `wait` samples them while the run is in flight.
+        self.seen_pods: dict[str, JobPod] = {}
+        self._pods_lock = threading.Lock()
 
     # --- Calls -----------------------------------------------------------------------------------------------
 
@@ -348,12 +477,15 @@ class RunDriver:
         self.unresolved.append(key)
         self.evidence.record(step, workspace=self.workspace, key=key, phase="submitting")
         started = self._clock()
+        since = datetime.now(UTC)  # image builds this submit started; a reused workspace keeps older ones
         try:
             out = self.cli("evals", "runs", "submit", *args, "--idempotency-key", key, cap=cap)
         except subprocess.TimeoutExpired as exc:  # the run may already be accepted
             parsed = parse_submit(exc.stdout, exc.stderr)
             self._resolve(key, parsed.get("run_id"))
             self.evidence.record(step, phase="timed_out", **parsed)
+            if failure := self.build_failure(step, since, self.taskset_builds(parsed.get("taskset_ref"))):
+                raise AssertionError(failure) from exc
             raise
         parsed = parse_submit(out.stdout, out.stderr)
         self._resolve(key, parsed.get("run_id"))
@@ -363,6 +495,10 @@ class RunDriver:
             durations_s={"submit": round(self._clock() - started)},
             **parsed,
         )
+        if out.returncode != 0 and (
+            failure := self.build_failure(step, since, self.taskset_builds(parsed.get("taskset_ref")))
+        ):
+            raise AssertionError(failure)
         assert out.returncode == 0 and parsed.get("run_id"), (
             f"[submit] `runs submit` exited {out.returncode} without a run ID: {out.stderr.strip()}"
         )
@@ -467,30 +603,162 @@ class RunDriver:
         return jobs, attempts
 
     def snapshot(self, taskset_ref: str) -> Snapshot:
-        """Each task's newest image build, read through the public SDK in the taskset's workspace.
+        """Each task's image build that ``runs submit`` follows: its newest for the default platform, read with the
+        CLI's own ``read_builds``, so a build for another platform of the same revision never stands in for it.
 
         ``build-images --status`` can't do this: it prints counts and skips ready builds.
         """
         evaluator = Evaluator.from_client(self.sdk())
-        head, _, digest = taskset_ref.partition("#")
-        workspace, _, name = head.partition("/")
-        taskset = evaluator.tasksets.retrieve(name, revision=digest, workspace=workspace)
-        snapshot: Snapshot = {}
-        for member in taskset.tasks:
-            task_head, _, revision = member.root.partition("#")
-            task_workspace, _, task = task_head.partition("/")
-            builds = Evaluator.from_client(self.sdk()).tasks.list_image_builds(
-                task, revision=revision, page_size=1, workspace=task_workspace
+        taskset = _retrieve_taskset(evaluator, taskset_ref)
+        return {
+            _task_name(ref): _build_view(build)
+            for ref, build in read_builds(evaluator, [member.root for member in taskset.tasks]).items()
+            if build is not None
+        }
+
+    def build_attempts(self, taskset_ref: str) -> dict[str, list[BuildView]]:
+        """Each task's default-platform image builds, newest first: the build ``runs submit`` follows, as
+        ``read_builds`` picks it, and its earlier attempts. Attempt numbers are shared by every platform of a task
+        revision, so only these records, not Job names, tell which attempts are the default platform's."""
+        evaluator = Evaluator.from_client(self.sdk())
+        attempts: dict[str, list[BuildView]] = {}
+        for member in _retrieve_taskset(evaluator, taskset_ref).tasks:
+            head, _, digest = member.root.partition("#")
+            workspace, _, name = head.partition("/")
+            page = evaluator.tasks.list_image_builds(name, revision=digest, workspace=workspace)
+            attempts[name] = [_build_view(build) for build in page.data if build.platform is None]
+        return attempts
+
+    def job_pods(self, cap: float = 30) -> list[JobPod]:
+        """The pods of this workspace's Jobs, without storage cleanup, that exist now or were seen by an earlier call;
+        none without a kube context. A pod seen again replaces its earlier view."""
+        if self._kube_context is None:
+            return []
+        selector = f"{_JOB_WORKSPACE_LABEL}={self.workspace},{_NOT_STORAGE_CLEANUP}"
+        args = ["--context", self._kube_context, "get", "pods", "-A", "-l", selector]
+        out = self._kubectl([*args, "-o", "json"], self.sec_left(cap))
+        assert out.returncode == 0, f"[identity] kubectl get pods failed: {out.stderr.strip()}"
+        listed = parse_job_pods(json.loads(out.stdout))
+        with self._pods_lock:
+            self.seen_pods.update({pod.name: pod for pod in listed})
+            return list(self.seen_pods.values())
+
+    def _sample_job_pods(self) -> None:
+        """Record the Job pods that exist now, for ``job_pods`` to report after their Jobs are gone. Never raises."""
+        try:
+            self.job_pods(cap=10)
+        except (AssertionError, subprocess.TimeoutExpired, ValueError, OSError):
+            pass  # a missed sample only narrows the evidence; the check reports a Job with no pod seen
+
+    @contextmanager
+    def sampling_job_pods(self, interval: float = 2.0) -> Generator[None]:
+        """Sample the workspace's Job pods every ``interval`` seconds while the block runs, and once more at its end.
+
+        ``runs submit`` waits out the image builds, and the Jobs controller deletes a succeeded step's Job and its
+        pods; sampling from before the submit is what sees them.
+        """
+        if self._kube_context is None:
+            yield
+            return
+        stop = threading.Event()
+
+        def sample() -> None:
+            while not stop.is_set():
+                self._sample_job_pods()
+                stop.wait(interval)
+
+        thread = threading.Thread(target=sample, name="job-pod-sampler", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=15)
+            self._sample_job_pods()
+
+    def taskset_builds(self, taskset_ref: str | None) -> set[str]:
+        """The image-build Jobs a failed call can blame: every default-platform attempt of each task whose newest
+        build isn't ready. Once a task's build is ready, its earlier failed attempts didn't fail the call. Empty
+        without a ref, or on error."""
+        if not taskset_ref:
+            return set()
+        try:
+            attempts = self.build_attempts(taskset_ref)
+        except Exception:  # noqa: BLE001 - only narrows a diagnostic
+            return set()
+        return {
+            build.job
+            for builds in attempts.values()
+            if builds and builds[0].status != "ready"
+            for build in builds
+            if build.job
+        }
+
+    def bundle_jobs(self, run_id: str, bundle: BundleJob | None) -> set[str]:
+        """The run's bundle Jobs: each attempt up to ``bundle``'s that launched. The controller moves on from a name
+        whose create left it unreadable, or saved without its first step (still ``created`` once the run ends): no
+        pod ever runs for either."""
+        if bundle is None:
+            return set()
+        names = (bundle_job_name(run_id, attempt) for attempt in range(1, bundle.attempt))
+        return {name for name in names if self.job_status(name) not in (None, "created")} | {bundle.job}
+
+    def build_failure(self, step: str, since: datetime, builds: Collection[str]) -> str | None:
+        """Why one of ``builds``, the image-build Jobs the failed call started, failed at or after ``since``, when
+        one did: ``[image-build] <job>: <error>``.
+
+        Only the call's own builds count: another submission's failed build, another platform's, or an older one in a
+        reused workspace (``NHX_E2E_WORKSPACE``), must not stand in for an unrelated failure; with no builds known,
+        the call's own error stands. Each failure records the pods matched to its own Job.
+
+        A failed image-build Job leaves its build "building" until ``JOB_GRACE`` ends, so ``runs submit`` and
+        ``build-images --wait`` fail late, by timeout or exit code, without the cause. This reads it from the
+        Jobs API and, with a kube context, the Job pod's log, and records it with who the pods ran as. Never raises:
+        it only adds a cause to a failure already under way.
+        """
+        if not builds:
+            return None
+        try:
+            page = JobsClient.from_client(self.sdk()).list_jobs(
+                workspace=self.workspace,
+                query_params={"filter": {"name": {"$like": "task-image-build-%"}}, "page_size": 100},
             )
-            for build in builds.data:  # newest first; page_size=1 keeps only the newest
-                snapshot[task] = BuildView(
-                    id=build.id,
-                    job=build.job,
-                    status=_value(build.status),
-                    error=build.error,
-                    images=tuple(sorted(image.image_ref or "" for image in build.images)),
+            after = since - _CLOCK_SKEW
+            failed = [
+                job
+                for job in page.page().items
+                if _value(job.status) == "error"
+                and _aware(job.created_at) >= after
+                and (job.name in builds or job.id in builds)
+            ]
+            if not failed:
+                return None
+            pods = self.job_pods()
+            failures = []
+            for job in failed:
+                error = None
+                matched = [p for p in pods if p.job in {job.id, job.name}]
+                for pod in matched:
+                    log = self._kubectl(
+                        ["--context", str(self._kube_context), "logs", "-n", pod.namespace, pod.name,
+                         "--all-containers"],
+                        self.sec_left(30),
+                    )  # fmt: skip
+                    error = last_exception(log.stdout) or error
+                failures.append(
+                    {
+                        "job": job.name,
+                        "status": "error",
+                        "error": error or str(job.error_details),
+                        "pods": [p.name for p in matched],
+                    }
                 )
-        return snapshot
+            self.evidence.record(step, image_build_failures=failures, job_pods=pods)
+        except Exception as exc:  # noqa: BLE001 - a diagnostic must not replace the failure it explains
+            self.evidence.record(step, image_build_failures_error=f"{type(exc).__name__}: {exc}")
+            return None
+        first = failures[0]
+        return f"[image-build] {first['job']}: {first['error']}"
 
     # --- Cleanup ---------------------------------------------------------------------------------------------
 
@@ -737,6 +1005,89 @@ def check_snapshot_unchanged(before: Snapshot, after: Snapshot) -> None:
         assert {k: getattr(now, k) for k in same} == {k: getattr(build, k) for k in same}, (
             f"[reuse] {name} was rebuilt: {build} -> {now}"
         )
+
+
+def check_workload_discovery(config: NHXOIDCConfig, *, exchange: bool) -> None:
+    """Auth is on, and discovery advertises workload token exchange exactly when the row expects it.
+
+    With exchange Jobs act as their ServiceAccount; without it, as the submitter.
+    """
+    if not exchange:
+        assert config.auth_enabled and not config.workload_token_exchange_enabled, (
+            f"[identity] expected auth on and workload token exchange off: auth_enabled={config.auth_enabled}, "
+            f"workload_token_exchange_enabled={config.workload_token_exchange_enabled}"
+        )
+        return
+    assert config.auth_enabled and config.workload_token_exchange_enabled, (
+        f"[identity] workload token exchange is off: auth_enabled={config.auth_enabled}, "
+        f"workload_token_exchange_enabled={config.workload_token_exchange_enabled}"
+    )
+    assert config.workload_token_endpoint and config.workload_client_id, (
+        f"[identity] discovery has no workload token endpoint or client: {config.workload_token_endpoint!r}, "
+        f"{config.workload_client_id!r}"
+    )
+
+
+def check_workload_identity(
+    pods: Sequence[JobPod], *, exchange: bool, jobs: Collection[str], submitter: str | None = None
+) -> None:
+    """Every expected Job had a pod, and each of their pods ran as the row expects.
+
+    ``jobs`` names the Jobs the run created for the submitter (image builds and tasks); only their pods count. The
+    builder's own step Jobs run under their own ServiceAccounts and aren't checked.
+
+    With exchange: as the Job ServiceAccount with the workload token, and with no NHX_PRINCIPAL. Without it: with no
+    workload token, and NHX_PRINCIPAL either the submitter itself (a Job it created) or ``service:evals`` on behalf
+    of the submitter (a Job the evals API or run controller created for it). ``submitter`` is the token's subject.
+    """
+    assert jobs, "[identity] no Jobs to check"
+    checked = [pod for pod in pods if pod.job in jobs]
+    unseen = sorted(set(jobs) - {pod.job for pod in checked})
+    assert not unseen, f"[identity] no pod seen for Jobs {unseen}"
+    if not exchange:
+        assert submitter, "[identity] without workload token exchange the check needs the submitter"
+        wrong = [
+            f"{pod.name} (Job {pod.job}, workload token {'mounted' if pod.workload_token else 'absent'}, "
+            f"principal {pod.principal_id!r}, on behalf of {pod.on_behalf_of!r})"
+            for pod in checked
+            if pod.workload_token or not acts_for(pod, submitter)
+        ]
+        assert not wrong, f"[identity] workload token exchange is off; Jobs must act for {submitter}: {wrong}"
+        return
+    for pod in checked:
+        assert pod.service_account == WORKLOAD_SERVICE_ACCOUNT and pod.workload_token and not pod.has_principal, (
+            f"[identity] {pod.name} ran as ServiceAccount {pod.service_account!r}, "
+            f"workload token {'mounted' if pod.workload_token else 'missing'}, "
+            f"NHX_PRINCIPAL {'set to ' + repr(pod.principal_id) if pod.has_principal else 'absent'}"
+        )
+
+
+def build_jobs(
+    attempts: Mapping[str, Sequence[BuildView]], since: datetime | None = None, upto: Snapshot | None = None
+) -> set[str]:
+    """The image-build Jobs of every attempt, or with ``since`` of the attempts created at or after it: the ones a
+    submit started, not cache hits. With ``upto``, the build snapshot taken once the submit returned, each task's
+    attempts end at its snapshotted build: a later rebuild by someone else in a shared workspace isn't the submit's.
+    """
+    after = since - _CLOCK_SKEW if since is not None else None
+    jobs = set()
+    for task, builds in attempts.items():  # newest first
+        ids = [build.id for build in builds]
+        if upto is not None and task in upto and upto[task].id in ids:
+            builds = builds[ids.index(upto[task].id) :]
+        jobs |= {
+            build.job
+            for build in builds
+            if build.job and (after is None or (build.created_at is not None and _aware(build.created_at) >= after))
+        }
+    return jobs
+
+
+def acts_for(pod: JobPod, submitter: str) -> bool:
+    """Whether the pod's NHX_PRINCIPAL is ``submitter`` itself, or the evals service on its behalf."""
+    if pod.on_behalf_of:
+        return pod.principal_id == EVALS_SERVICE_PRINCIPAL and pod.on_behalf_of == submitter
+    return pod.principal_id == submitter
 
 
 # --- Cancel paths (nightly only) --------------------------------------------------------------------------------

@@ -30,7 +30,7 @@ from nemo_evals.image_builds.runner import TaskImageBuildSpec, read_task_archive
 from nemo_evals.image_builds.service import BuildJob, ImageBuildService
 from nemo_evals.jobs.task_image_build import is_job_for, task_image_build_job_request
 from nemo_evals.revisions import apply_tag, get_revision, publish_revision
-from nemo_helix_plugin.client.errors import PermissionDeniedError
+from nemo_helix_plugin.client.errors import ConflictError, PermissionDeniedError
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 
 Outcome = Literal["ready", "failed"]
@@ -67,11 +67,14 @@ def _submitted(name: str, revision: int) -> SubmitBuildResponse:
 
 
 class _Jobs:
-    async def create(self, request: CreateHelixJobRequest) -> None:
-        pass
+    async def create(self, request: CreateHelixJobRequest) -> str:
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         return None
+
+    async def cancel(self, job_id: str) -> None:
+        pass
 
 
 class _Builder:
@@ -185,6 +188,104 @@ async def _run(entity_store, spec: TaskImageBuildSpec, builder: _Builder, **kwar
     return await run_task_image_build(
         spec, entities=entity_store, files=Mock(), builder=builder, sleep=_no_sleep, **kwargs
     )
+
+
+@pytest.mark.parametrize("binding", ["ready", "delayed", "missing", "replacement"])
+async def test_worker_requires_its_trusted_job_binding(entity_store, store_task, binding: str) -> None:
+    spec = await _start(entity_store, store_task, config={})
+    build = await _stored_build(entity_store, spec)
+    job_uid = build.job_id
+    assert job_uid
+    if binding in {"delayed", "missing"}:
+        build.job_id = None
+        await entity_store.update(build)
+    builder = _Builder({})
+    elapsed = 0
+
+    async def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+        if binding == "delayed":
+            current = await _stored_build(entity_store, spec)
+            current.job_id = job_uid
+            await entity_store.update(current)
+
+    async def run() -> TaskImageBuildEntity:
+        return await run_task_image_build(
+            spec,
+            entities=entity_store,
+            files=Mock(),
+            builder=builder,
+            job_uid="replacement-id" if binding == "replacement" else job_uid,
+            sleep=sleep,
+            clock=lambda: elapsed,
+        )
+
+    if binding in {"missing", "replacement"}:
+        with pytest.raises(TimeoutError if binding == "missing" else PermissionError):
+            await run()
+        assert builder.submits == []
+        assert (await _stored_build(entity_store, spec)).status == "pending"
+    else:
+        await run()
+        assert elapsed == (1 if binding == "delayed" else 0)
+
+
+@pytest.mark.parametrize("response", ["pending-then-bound", "pending-timeout", "unrelated-conflict", "forbidden"])
+async def test_worker_retries_only_binding_pending_reads(entity_store, store_task, archive, response):
+    spec = await _start(entity_store, store_task, config={})
+    stored = await _stored_build(entity_store, spec)
+    assert stored.job_id is not None
+    elapsed = 0
+    reads = 0
+    builder = _Builder({"sort-task/environment": "ready"})
+
+    async def read(entity_type, *args, **kwargs):
+        nonlocal reads
+        if entity_type is TaskImageBuildEntity:
+            reads += 1
+            if response == "forbidden":
+                raise PermissionDeniedError(httpx.Response(403))
+            if response != "pending-then-bound" or reads == 1:
+                code = "other_conflict" if response == "unrelated-conflict" else "task_image_build_binding_pending"
+                raise ConflictError(httpx.Response(409, json={"detail": {"code": code}}))
+        return await entity_store.get(entity_type, *args, **kwargs)
+
+    async def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    entities = Mock(wraps=entity_store)
+    entities.get = read
+
+    async def run():
+        return await run_task_image_build(
+            spec,
+            entities=entities,
+            files=Mock(),
+            builder=builder,
+            job_uid=stored.job_id,
+            sleep=sleep,
+            clock=lambda: elapsed,
+            poll_interval=0,
+        )
+
+    if response == "pending-then-bound":
+        result = await run()
+        assert result.status == "ready"
+        assert reads == 2 and elapsed == 1
+    else:
+        expected = {
+            "pending-timeout": TimeoutError,
+            "unrelated-conflict": ConflictError,
+            "forbidden": PermissionDeniedError,
+        }
+        with pytest.raises(expected[response]):
+            await run()
+        assert builder.submits == []
+        assert (await _stored_build(entity_store, spec)).status == "pending"
+        if response != "pending-timeout":
+            assert reads == 1 and elapsed == 0
 
 
 async def test_main_and_verifier_built_makes_the_build_ready(entity_store, store_task, archive) -> None:
@@ -317,12 +418,17 @@ class _RecordingJobs(_Jobs):
     def __init__(self) -> None:
         self.created: list[CreateHelixJobRequest] = []
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         self.created.append(request)
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         return next(
-            (BuildJob(status="active", custom_fields=job.custom_fields) for job in self.created if job.name == name),
+            (
+                BuildJob(id=f"id-{name}", status="active", custom_fields=job.custom_fields)
+                for job in self.created
+                if job.name == name
+            ),
             None,
         )
 

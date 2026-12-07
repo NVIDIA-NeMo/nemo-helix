@@ -201,37 +201,48 @@ class AccountCredentialStore:
         self,
         record: AccountCredentialRecord,
         *,
+        new_credential_type: AccountCredentialType,
         new_handle: str,
         expires_at: datetime | None,
+        valid_until: datetime,
         public_metadata: dict[str, Any],
-        encrypted_payload: str,
     ) -> AccountCredentialRecord | None:
-        """Replace an active credential with a newly issued handle in one transaction."""
+        """Replace an active credential atomically, carrying over its encrypted payload."""
         row = DBAccountCredential(
             id=generate_entity_id("account_credential"),
             owner_account_id=record.owner_account_id,
             subject_account_id=record.subject_account_id,
             account_identity_id=record.account_identity_id,
-            credential_type=record.credential_type,
+            credential_type=new_credential_type,
             lookup_hash=credential_lookup_hash(new_handle),
             issued_at=_utcnow(),
             expires_at=_naive_utc(expires_at) if expires_at is not None else None,
             public_metadata=public_metadata,
-            encrypted_payload=encrypted_payload,
+            encrypted_payload=record.encrypted_payload,
         )
+        deadline = _naive_utc(valid_until)
+        if record.expires_at is not None:
+            deadline = min(deadline, _naive_utc(record.expires_at))
         try:
             async with self.session_maker() as session:
+                if deadline <= _utcnow():
+                    return None
                 result = await session.execute(
                     delete(DBAccountCredential).where(
                         DBAccountCredential.id == record.id,
                         DBAccountCredential.db_version == record.db_version,
                         DBAccountCredential.status.in_(("ACTIVE", "ROTATING")),
+                        or_(DBAccountCredential.expires_at.is_(None), DBAccountCredential.expires_at > _utcnow()),
                     )
                 )
                 if _rowcount(result) != 1:
                     await session.rollback()
                     return None
                 session.add(row)
+                await session.flush()
+                if deadline <= _utcnow():
+                    await session.rollback()
+                    return None
                 await session.commit()
         except IntegrityError as exc:
             raise AccountCredentialConflictError(
@@ -242,13 +253,23 @@ class AccountCredentialStore:
     async def revoke(
         self, credential_type: AccountCredentialType, handle: str, *, revoked_by: str | None = None
     ) -> bool:
-        record = await self.get(credential_type, handle)
-        if record is None or record.status == "REVOKED":
-            return False
-        await self.update(
-            replace(record, status="REVOKED", revoked_at=datetime.now(timezone.utc), revoked_by=revoked_by)
-        )
-        return True
+        async with self.session_maker() as session:
+            result = await session.execute(
+                update(DBAccountCredential)
+                .where(
+                    DBAccountCredential.credential_type == credential_type,
+                    DBAccountCredential.lookup_hash == credential_lookup_hash(handle),
+                    DBAccountCredential.status != "REVOKED",
+                )
+                .values(
+                    status="REVOKED",
+                    revoked_at=_utcnow(),
+                    revoked_by=revoked_by,
+                    db_version=DBAccountCredential.db_version + 1,
+                )
+            )
+            await session.commit()
+        return _rowcount(result) == 1
 
     async def delete(self, credential_type: AccountCredentialType, handle: str) -> bool:
         async with self.session_maker() as session:

@@ -15,17 +15,9 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ -n "${PNPM_VERSION:-}" ]]; then
-  if ! command -v corepack >/dev/null 2>&1; then
-    echo "corepack is not on PATH." >&2
-    exit 1
-  fi
-  pnpm() {
-    corepack "pnpm@${PNPM_VERSION}" "$@"
-  }
-elif ! command -v pnpm >/dev/null 2>&1; then
+if ! command -v pnpm >/dev/null 2>&1; then
   echo "pnpm is not on PATH." >&2
-  echo "Install it, or rerun without TOOLCHAIN=system to use Flox." >&2
+  echo "Install it, or run make bootstrap-studio with Mise." >&2
   exit 1
 fi
 

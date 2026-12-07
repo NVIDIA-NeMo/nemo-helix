@@ -61,6 +61,7 @@ def _build_training_block(spec: dict[str, Any]) -> SFTTraining | DistillationTra
         "adam_beta2": optimizer.get("adam_beta2", 0.999),
         "adam_eps": optimizer.get("adam_eps", 1e-8),
         "optimizer": optimizer.get("optimizer", "auto"),
+        "fused_adam": optimizer.get("fused_adam"),
         "lr_decay_style": optimizer.get("lr_decay_style", "cosine"),
         "epochs": schedule.get("epochs", 1),
         "max_steps": schedule.get("max_steps"),

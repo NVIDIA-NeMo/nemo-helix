@@ -28,7 +28,7 @@ from nhx.common.auth.middleware import (
 )
 from nhx.common.auth.models import Principal
 from nhx.common.auth.token_claims import ActorClaims, TokenClaims
-from nhx.common.auth.token_resolver import ResolvedBearerToken
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig, Configuration, HelixConfig
 from nhx.common.config.base import (
     OIDCConfig,
@@ -601,7 +601,7 @@ class TestBearerTokenAuth:
             scopes=[],
             raw_claims={"nhx_token_type": "access_key"},
         )
-        resolved = ResolvedBearerToken(claims=valid_claims, token_kind="access_key")
+        resolved = ResolvedBearerToken(claims=valid_claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
 
         with patch("nhx.common.auth.access_keys.is_access_key_token_candidate", return_value=True):
             with patch.object(
@@ -905,7 +905,7 @@ class TestBearerTokenAuth:
             scopes=["models:read"],
             raw_claims={},
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
 
         with patch(
             "nhx.common.auth.middleware.resolve_bearer_token",
@@ -929,7 +929,7 @@ class TestBearerTokenAuth:
             scopes=["models:read"],
             raw_claims={},
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
 
         with (
             patch(
@@ -1051,7 +1051,7 @@ class TestBearerTokenAuth:
             scopes=["models:read"],
             raw_claims={},
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
 
         with (
             patch(
@@ -1113,7 +1113,7 @@ class TestBearerTokenAuth:
                 groups=["system:serviceaccounts"],
             ),
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
 
         with patch(
             "nhx.common.auth.middleware.resolve_bearer_token",
@@ -1197,7 +1197,7 @@ class TestBearerTokenAuth:
                 groups=["system:serviceaccounts"],
             ),
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
 
         with patch(
             "nhx.common.auth.middleware.resolve_bearer_token",
@@ -1460,7 +1460,7 @@ class TestPrincipalHeadersAuth:
                 scopes=["openid", "email", "groups"],
                 raw_claims={"iss": "https://sso.example.test/application/o/nemo-workload/"},
             ),
-            token_kind="workload_subject_token",
+            token_kind=ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN,
         )
 
         with (
@@ -1510,7 +1510,7 @@ class TestPrincipalHeadersAuth:
                 scopes=[],
                 raw_claims={"iss": "https://nemo.example.test/apis/auth"},
             ),
-            token_kind="workload_access_token",
+            token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN,
         )
 
         with patch(
@@ -1708,7 +1708,7 @@ class TestCompatibilityAuth:
         client = TestClient(app, raise_server_exceptions=False)
         resolved = ResolvedBearerToken(
             claims=TokenClaims(subject="service:models", email=None, groups=[], scopes=[], raw_claims={}),
-            token_kind="workload_access_token",
+            token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN,
         )
 
         with (

@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.adapter_resolution import (
     EMBEDDED_RUN_CONFIG_NAME,
     embed_run_config_in_adapter,
@@ -115,3 +119,98 @@ def test_is_adapter_reuse_requested_for_pretrained_model_job(tmp_path):
         }
     )
     assert is_adapter_reuse_requested(job_config) is True
+
+
+@pytest.mark.parametrize("with_provider", [True, False])
+def test_generation_from_prior_adapter_routes_pii_inference_to_the_provider(tmp_path, monkeypatch, with_provider):
+    pytest.importorskip("nemo_safe_synthesizer.config.job")
+    from nemo_safe_synthesizer_plugin.job_config import SafeSynthesizerJobConfig
+    from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer import adapter_resolution
+
+    calls = []
+
+    class FakeSafeSynthesizer:
+        def __init__(self, config, workdir, inference=None):
+            self.results = SimpleNamespace()
+            if inference is not None:
+                calls.append(("inference", inference))
+
+        def load_from_save_path(self):
+            calls.append(("load_from_save_path",))
+            return self
+
+        def generate(self):
+            calls.append(("generate",))
+            return self
+
+        def evaluate(self):
+            calls.append(("evaluate",))
+            return self
+
+        def save_results(self):
+            return None
+
+    library_builder = ModuleType("nemo_safe_synthesizer.sdk.library_builder")
+    setattr(library_builder, "SafeSynthesizer", FakeSafeSynthesizer)
+    monkeypatch.setitem(sys.modules, "nemo_safe_synthesizer.sdk.library_builder", library_builder)
+    from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.pii_inference import (
+        PII_INFERENCE_TIMEOUT_SECONDS,
+        PiiInference,
+    )
+
+    parent_workdir = SimpleNamespace(adapter_path=tmp_path / "adapter")
+    monkeypatch.setattr(adapter_resolution, "resolve_prior_training_workdir", lambda location: parent_workdir)
+    saved_config = tmp_path / EMBEDDED_RUN_CONFIG_NAME
+    saved_config.write_text(json.dumps({"replace_pii": {"globals": {}, "steps": []}}), encoding="utf-8")
+    monkeypatch.setattr(
+        adapter_resolution,
+        "create_generation_workdir",
+        lambda parent, save_path: MagicMock(source_config=saved_config),
+    )
+    monkeypatch.setattr(adapter_resolution, "_apply_generation_overrides", lambda ss, job_config, pii_inference: None)
+    job_config = SafeSynthesizerJobConfig.model_validate({"data_source": "default/data#input.csv", "config": {}})
+    pii_inference = PiiInference(endpoint_url="http://127.0.0.1:4321/v1", model_id="nvidia/pii-model")
+
+    adapter_resolution.run_generation_from_prior_adapter(
+        job_config,
+        None,
+        tmp_path,
+        adapter_location=str(tmp_path / "adapter"),
+        pii_inference=pii_inference if with_provider else None,
+    )
+
+    expected_inference = [
+        (
+            "inference",
+            InferenceEnvironment(
+                endpoint="http://127.0.0.1:4321/v1",
+                model_id="nvidia/pii-model",
+                timeout_seconds=PII_INFERENCE_TIMEOUT_SECONDS,
+            ),
+        )
+    ]
+    assert [call for call in calls if call[0] == "inference"] == (expected_inference if with_provider else [])
+    assert calls[-2:] == [("generate",), ("evaluate",)]
+    assert json.loads(saved_config.read_text(encoding="utf-8")) == {"replace_pii": {}}
+
+
+@pytest.mark.parametrize(
+    ("saved_replace_pii", "with_provider", "expected_replay"),
+    [(None, False, False), (None, True, True), ({}, False, True)],
+)
+def test_generation_overrides_skip_pii_replay_that_would_start_a_local_llm(
+    saved_replace_pii, with_provider, expected_replay
+):
+    pytest.importorskip("nemo_safe_synthesizer.config.job")
+    from nemo_safe_synthesizer_plugin.job_config import SafeSynthesizerJobConfig, SafeSynthesizerParameters
+    from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer import adapter_resolution
+    from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.pii_inference import PiiInference
+
+    job_config = SafeSynthesizerJobConfig.model_validate({"data_source": "default/data#input.csv", "config": {}})
+    ss = MagicMock(_nss_config=SafeSynthesizerParameters.model_validate({"replace_pii": saved_replace_pii}))
+    pii_inference = PiiInference(endpoint_url="http://127.0.0.1:4321/v1", model_id="nvidia/pii-model")
+
+    adapter_resolution._apply_generation_overrides(ss, job_config, pii_inference if with_provider else None)
+
+    assert ss._nss_config.evaluation.pii_replay_enabled is expected_replay
+    assert job_config.config.evaluation.pii_replay_enabled is True

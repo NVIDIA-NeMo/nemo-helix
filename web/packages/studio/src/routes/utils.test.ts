@@ -16,7 +16,6 @@ import {
   getFilesetRoute,
   getIntakeSessionRoute,
   getIntakeSessionTraceRoute,
-  getIntakeTracesRoute,
   getWorkspaceBaseModelsRoute,
   getWorkspaceInferenceProvidersRoute,
   getBaseModelDetailRoute,
@@ -249,23 +248,6 @@ describe('getDatasetDetailRoute', () => {
     expect(getDatasetDetailRoute('my-workspace', 'set', { folder: 'nested' })).toBe(
       '/workspaces/my-workspace/datasets/set/files?filesetFolder=nested'
     );
-  });
-});
-
-describe('getIntakeTracesRoute', () => {
-  it('links to the unfiltered traces list by default', () => {
-    expect(getIntakeTracesRoute('default')).toBe('/workspaces/default/intake/traces');
-  });
-
-  it('encodes an agent filter the traces table reads back', () => {
-    const url = new URL(
-      getIntakeTracesRoute('ws-a', { agentName: 'email-security-triage' }),
-      'http://x'
-    );
-    expect(url.pathname).toBe('/workspaces/ws-a/intake/traces');
-    expect(JSON.parse(decodeURIComponent(url.searchParams.get('filters') ?? ''))).toEqual([
-      { id: 'agent_name', value: 'email-security-triage' },
-    ]);
   });
 });
 

@@ -103,6 +103,12 @@ export default [
           message:
             'Delete and Remove menu items go in the `deleteAction` prop of QuickActionsMenuRoot from "@nemo/common", which renders them last, in red, below a divider. For DataView rows, render QuickActionsMenuRoot from the rowActionsColumn `cell` (see AgentHardenerRunsDataView) and confirm with DeleteConfirmationModal.',
         },
+        {
+          selector:
+            "JSXOpeningElement[name.name=/Modal$/]:not([name.name='DeleteConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.expression.value=/^(Delete|Remove)\\b/], [value.expression.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
+          message:
+            'Confirm a delete or remove with DeleteConfirmationModal from "@nemo/common", passing `entity`, `ids`, a one-sentence `description` and `onNotify`. It generates the heading, button and toasts.',
+        },
         // Inline `style` is allowed here: Studio's Tailwind doesn't scan plugins, so `style`
         // bound to Studio's theme properties (src/theme.ts) is the theme-aware option.
       ],

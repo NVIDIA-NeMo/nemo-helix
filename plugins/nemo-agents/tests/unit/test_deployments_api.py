@@ -865,6 +865,10 @@ class TestCreateDeployment:
 
 
 class TestDeleteDeployment:
+    @pytest.fixture(autouse=True)
+    def no_redeploy(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(deployments_router_module, "require_redeploy_lock", AsyncMock())
+
     def test_delete_marks_deployment_deleting(self) -> None:
         mock_entity_client = AsyncMock()
         mock_entity_client.get = AsyncMock(return_value=_make_deployment(status="starting"))

@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from nhx.common.api.utils import QueryParamSchemaFastAPI
 from nhx.common.auth import AuthorizationMiddleware
+from nhx.common.auth.browser_session_origin import web_session_origins
 from nhx.common.config import get_auth_config, get_platform_config
 from nhx.common.http_clients import close_shared_http_clients
 from nhx.common.observability import initialize_obs, setup_fastapi_instrumentations, setup_global_instrumentations
@@ -49,14 +50,38 @@ from nhx.platform_runner.registry import (
     get_available_services,
     get_openapi_service_names,
 )
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn import Config as UvicornConfig
 from uvicorn import Server as UvicornServer
 from uvicorn import run as uvicorn_run
 
 logger = logging.getLogger(__name__)
+
+
+class _BrowserSessionCORSMiddleware:
+    def __init__(self, app: ASGIApp, *, trusted_origins: frozenset[str]) -> None:
+        self._trusted_origins = trusted_origins
+        self._trusted = CORSMiddleware(
+            app,
+            allow_origins=sorted(trusted_origins),
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["*"],
+        )
+        self._untrusted = CORSMiddleware(
+            app, allow_origin_regex=".*", allow_methods=["*"], allow_headers=["*"], expose_headers=["*"]
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and Headers(scope=scope).get("origin") in self._trusted_origins:
+            await self._trusted(scope, receive, send)
+        else:
+            await self._untrusted(scope, receive, send)
 
 
 class _StartupReadinessState:
@@ -281,14 +306,20 @@ def create_app(
         http_client=http_client,
         access_key_lifecycle_http_client=access_key_lifecycle_http_client,
     )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["*"],
-    )
+    if auth_config.oidc.brokered_login_enabled:
+        app.add_middleware(
+            _BrowserSessionCORSMiddleware,
+            trusted_origins=web_session_origins(auth_config, platform_config.effective_advertised_base_url),
+        )
+    else:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["*"],
+        )
 
     app.state.service_configs = {}
     app.include_router(create_platform_health_router(services, readiness_checks=readiness_checks))

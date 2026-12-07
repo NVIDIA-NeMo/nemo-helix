@@ -17,7 +17,6 @@
     "format:fix": "prettier --write .",
     "check": "pnpm run -r check",
     "gen": "pnpm --filter @nemo/sdk gen:all-force",
-    "gen:check": "pnpm tsx packages/scripts/src/check-generated-files.ts",
     "deps:studio": "pnpm tsx packages/scripts/src/deps-check.ts packages/studio",
     "deps:common": "pnpm tsx packages/scripts/src/deps-check.ts packages/common",
     "deps:scripts": "pnpm tsx packages/scripts/src/deps-check.ts packages/scripts",

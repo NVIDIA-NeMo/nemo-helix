@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FileContentPreview } from '@nemo/common/src/components/FileContentPreview';
+import { isImageExtension } from '@nemo/common/src/utils/binaryFile';
 import { useFilesListFilesetFiles } from '@nemo/sdk/generated/platform/files';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
@@ -9,7 +10,6 @@ import { FilesetFilePreviewHeader } from '@studio/components/FilesetFilePreviewP
 import { FilesetImagePreview } from '@studio/components/FilesetFilePreviewPanel/FilesetImagePreview';
 import { useIsBinaryFile } from '@studio/components/filesets/hooks/useIsBinaryFile';
 import type { FileSystemFile } from '@studio/components/FilesTable/utils';
-import { isImageExtension } from '@studio/util/binaryFile';
 import { useMemo, type FC } from 'react';
 
 export interface FilesetFilePreviewContentProps {

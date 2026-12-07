@@ -4,7 +4,7 @@
 
 set -uo pipefail
 # Regenerate the TypeScript web SDK (web/packages/sdk) from the current OpenAPI spec.
-# Skips locally when pnpm is absent (mirrors lint-web-sdk.sh); hard-fails under CI.
+# Skips locally when pnpm is absent; hard-fails under CI.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${CI_PROJECT_DIR:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
 cd "${PROJECT_ROOT}/web" || exit 1

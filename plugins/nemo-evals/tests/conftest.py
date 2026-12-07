@@ -647,7 +647,9 @@ def store_task(entity_store, monkeypatch) -> StoreTask:
     monkeypatch.setattr("nemo_evals.api.service.task_service.verify_definition", verify)
     service = TaskService(entity_store, _StoreTaskMetrics(), files_client=Mock(), authorize_metric_read=AsyncMock())
 
-    async def store(name: str = "sort-task", *, config: dict | None = None, harbor: bool = True) -> str:
+    async def store(
+        name: str = "sort-task", *, config: dict | None = None, harbor: bool = True, workspace: str = "default"
+    ) -> str:
         spec = (
             HarborTaskDefinition(
                 kind="harbor",
@@ -664,8 +666,8 @@ def store_task(entity_store, monkeypatch) -> StoreTask:
                 metrics=[MetricRef("default/m")],
             )
         )
-        await service.create_task(name, TaskInput(spec=spec), workspace="default")
-        head = await entity_store.get(TaskEntity, name=name, workspace="default")
+        await service.create_task(name, TaskInput(spec=spec), workspace=workspace)
+        head = await entity_store.get(TaskEntity, name=name, workspace=workspace)
         return (await get_revision(entity_store, TaskRevisionEntity, head)).content_hash
 
     return store

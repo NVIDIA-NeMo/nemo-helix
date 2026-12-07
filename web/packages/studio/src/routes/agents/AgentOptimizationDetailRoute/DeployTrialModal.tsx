@@ -12,10 +12,10 @@ import { getAgentsListAgentsQueryKey, useAgentsGetAgent } from '@nemo/sdk/genera
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import { Banner, CodeSnippet, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
+import type { DeploymentPlan } from '@studio/api/agents/deploymentTarget';
 import { useCreateAgentFromTrial } from '@studio/api/agents/useCreateAgentFromTrial';
 import {
   DEPLOY_ON_CREATE_FORM_DEFAULTS,
-  type DeployOnCreatePlan,
   deployOnCreateFormSchema,
   useDeployOnCreate,
 } from '@studio/api/agents/useDeployOnCreate';
@@ -78,7 +78,7 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
   );
   const [replaceArmedFor, setReplaceArmedFor] = useState<string | null>(null);
   // Set on submit, so the choice made for this agent is the one that runs once it exists.
-  const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
+  const deployAfterCreate = useRef<DeploymentPlan | null>(null);
   const deployOnCreate = useDeployOnCreate(workspace, { enabled: open });
 
   const {
@@ -137,7 +137,10 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
     mode: 'onTouched',
   });
   const watchedName = useWatch({ control, name: 'name' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
+  const [deploymentMode, imageSource, image, registry] = useWatch({
+    control,
+    name: ['deploymentMode', 'imageSource', 'image', 'registry'],
+  });
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === watchedName?.trim();
 
   const sourceName = sourceRef?.name;
@@ -213,7 +216,12 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
     (applied?.ok === false ? applied.error : undefined) ??
     (createError ? getErrorMessage(createError, 'Failed to create agent') : undefined);
   const isLoading = isLoadingAgent || isLoadingStudyConfig;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.blocksSubmit({
+    deploymentMode,
+    imageSource,
+    image,
+    registry,
+  });
 
   return (
     <FormModal
@@ -296,11 +304,7 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
           optimize config, which the agent ran with during the study.
         </Text>
       )}
-      <DeployOnCreateFields
-        deployOnCreate={deployOnCreate}
-        deployControllerProps={{ control, name: 'deploy' }}
-        modeControllerProps={{ control, name: 'deploymentMode' }}
-      />
+      <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />
     </FormModal>
   );
 };

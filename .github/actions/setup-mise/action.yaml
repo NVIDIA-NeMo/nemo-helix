@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Set up locked Mise tools
+description: Install the subset of the repository's locked tools required by the job.
+inputs:
+  tools:
+    description: Space-separated tool names from mise.toml.
+    required: true
+  source-root:
+    description: Path to the checked-out repository.
+    default: "."
+    required: false
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d # v4.2.0
+      with:
+        version: 2026.11.15
+        working_directory: ${{ inputs.source-root }}
+        install_args: --locked ${{ inputs.tools }}
+        add_shims_to_path: "false"

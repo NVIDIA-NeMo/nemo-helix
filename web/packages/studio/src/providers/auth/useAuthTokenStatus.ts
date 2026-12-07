@@ -3,38 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getOidcBearerTokenStatus } from '@nemo/sdk/src/utils/oidcBearerToken';
+import { useIdTokenStatus } from '@studio/providers/auth/IdTokenStatusContext';
 import { useWebSession } from '@studio/providers/auth/useWebSession';
 import { useMemo } from 'react';
 import { useAuth } from 'react-oidc-context';
-
-/** Millisecond timestamps exceed this; oidc-client-ts uses seconds since epoch. */
-const EXPIRY_SECONDS_VS_MS_THRESHOLD = 10_000_000_000;
-
-/**
- * Converts `User.expires_at` to milliseconds since epoch.
- * oidc-client-ts documents seconds; some tests/mocks use ms — handle both.
- */
-export function normalizeOidcExpiresAtToMs(expiresAt: number | undefined): number | undefined {
-  if (expiresAt == null) {
-    return undefined;
-  }
-  return expiresAt < EXPIRY_SECONDS_VS_MS_THRESHOLD ? expiresAt * 1000 : expiresAt;
-}
 
 export type AuthTokenStatus = {
   /** Auth provider reports a signed-in user. */
   isAuthenticated: boolean;
   isLoading: boolean;
   /**
-   * Access token is past expiry (client clock). Meaningful when `isAuthenticated`;
-   * `false` if expiry is unknown.
+   * The selected bearer is past its known expiry according to the browser clock.
    */
   isExpired: boolean;
-  /** Signed in with a user record and access token not past known expiry. */
+  /** The selected bearer is active or the server-side session is authenticated. */
   isTokenActive: boolean;
   /** OAuth scopes granted on the current session (from `user.scope`, space-delimited). */
   activeScopes: string[];
-  /** Access token expiry instant when known. */
+  /** Expiry of the selected bearer, when known. */
   expiresAt: Date | undefined;
 };
 
@@ -45,6 +32,7 @@ export type AuthTokenStatus = {
 export const useAuthTokenStatus = (): AuthTokenStatus => {
   const auth = useAuth();
   const webSession = useWebSession();
+  const idTokenStatus = useIdTokenStatus();
 
   return useMemo(() => {
     if (webSession.isLoading || webSession.isError) {
@@ -70,10 +58,12 @@ export const useAuthTokenStatus = (): AuthTokenStatus => {
     }
 
     const user = auth.user;
-    const isAuthenticated = auth.isAuthenticated && user != null;
-    const expiresAtMs = normalizeOidcExpiresAtToMs(user?.expires_at);
-    const isExpired = isAuthenticated && expiresAtMs != null ? Date.now() >= expiresAtMs : false;
-    const isTokenActive = isAuthenticated && (expiresAtMs == null || Date.now() < expiresAtMs);
+    const isAuthenticated = idTokenStatus?.isActive ?? (auth.isAuthenticated && user != null);
+    const accessTokenStatus = getOidcBearerTokenStatus(user);
+    const expiresAtMs = idTokenStatus ? idTokenStatus.expiresAtMs : accessTokenStatus.expiresAtMs;
+    const isExpired = idTokenStatus?.isExpired ?? (isAuthenticated && accessTokenStatus.isExpired);
+    const isTokenActive =
+      idTokenStatus?.isActive ?? (isAuthenticated && Boolean(accessTokenStatus.token));
 
     const scopeString = user?.scope?.trim() ?? '';
     const activeScopes = scopeString
@@ -92,6 +82,7 @@ export const useAuthTokenStatus = (): AuthTokenStatus => {
     auth.isAuthenticated,
     auth.isLoading,
     auth.user,
+    idTokenStatus,
     webSession.isAuthenticated,
     webSession.isError,
     webSession.isLoading,

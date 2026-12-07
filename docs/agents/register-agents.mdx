@@ -82,10 +82,26 @@ agents.register(name="calculator-agent", config=config, config_format=config["co
 
 Open **Agents**, select **Register Agent**, and choose one of:
 
-- **Register with code upload**: drop the folder that contains `agent.yaml`.
-- **Register from GitHub**: enter `github.com/owner/repo`, optionally with `@branch` and
-  `#sub/directory`. Studio reads the files from GitHub on demand. Select an access-token secret
-  for a private repository.
+- **Register with code upload**: drop the folder that contains the agent config, or select the
+  config file alone with **Choose files instead**. The config can have any name: Studio uses
+  `agent.yaml` when present, and otherwise the top-level YAML file that sets
+  `config_format: nemo-agents-spec-v1`. Files upload under their own names.
+- **Register from Git**: enter a repository, optionally with `@branch` and `#sub/directory`.
+  - **GitHub**: enter `github.com/owner/repo` and select an **Access token secret** for a private
+    repository. GitHub URLs, including `git@github.com:owner/repo.git`, always use the access
+    token, not an SSH key.
+  - **Other Git hosts**: enter an SSH remote such as `git@host:org/repo.git`. Studio shows the
+    host's key fingerprint. Compare it with the one your Git host publishes before you trust the
+    host, then select an **SSH private key** secret. An administrator must first add
+    `ssh://host[:port]` to the files service's allowed external hosts
+    (`files.allowed_external_hosts`).
+  - **Finding the config**: Studio reads the files on demand and picks the config by the same rule
+    as an upload. When that directory has no config, Studio lists the directories below it that
+    do, so you can choose one. While looking, Studio skips hidden directories such as `.github`
+    and dependency directories such as `node_modules`, and reads at most 8 YAML files. If your
+    directory isn't listed, add it to the URL with `#sub/directory`.
+
+  See [Register an Agent](/documentation/studio/agents#register-an-agent) for details.
 
 </Tab>
 
@@ -97,6 +113,24 @@ prompts, MCP server scripts) to the `<name>-ethos` fileset, up to 500 files and 
 Deployments and evaluations stage that fileset beside `agent.yaml`, so relative paths keep
 working. The Python SDK registers the config only; use the CLI or Studio when the agent has other
 files.
+
+### Exclude Local Files
+
+For Fabric agents, `register` and `redeploy` skip these files and directories by default.
+
+- Files named `.env`
+- `.fabric/` run records in the workspace and artifacts directories, including `artifacts/pi/.fabric/`
+- `.nemo-deepagents/`, `conversation_history/`, and `large_tool_results/` at the workspace root, regardless of harness
+
+The CLI reads Git-style rules only from the `.helixignore` beside `agent.yaml`.
+Add your local Relay trace directory here if you want to skip it. Use `!` to include a file, even one excluded by default.
+
+```text
+/data/*
+!/data/product-catalog.csv
+```
+
+The CLI warns and skips non-UTF-8 files. Any symlink stops the upload, even in an ignored directory.
 
 ### Default Model
 
@@ -110,8 +144,10 @@ stores an explicit model:
   `studio.default_model`, which defaults to `NEMO_DEFAULT_MODEL` in the platform's environment.
   `nemo services run` sets that variable from your `nemo setup` default when it isn't already set.
   You can choose any other model in the workspace. For a code upload the picker appears once the
-  folder is selected. For a GitHub import it appears with the repository when a default is set;
-  without one, it appears after the first **Register** attempt reads `agent.yaml`.
+  folder is selected. For a GitHub import it appears with the repository when a default is set.
+  Without one, it appears once Studio reads the agent config: after the first **Register**
+  attempt, or, when the repository root has no config, after you choose a directory and select
+  **Register** again.
 
 The API rejects a `nemo-agents-spec-v1` config that still holds the placeholder, because nothing
 fills it in at deploy time.

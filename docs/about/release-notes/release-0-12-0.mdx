@@ -1,0 +1,85 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+title: "v0.12.0 - 2026-12-16"
+description: ""
+---
+NeMo Helix v0.12.0 runs Compass as a plugin-managed agent, adds dry-run checks and live progress for agent evaluations, lets sandboxed Gym environments run Docker, and expands model discovery and filtering in Studio.
+
+## Highlights
+
+- **Compass as a workspace agent.** Compass analyses now run as execute jobs of a plugin-managed `compass.analyst` agent, started with `nemo compass analyze`. Agents can carry an Ethos document, and standalone Compass findings can be imported. The `analysis-runs` API and commands are removed. See [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces).
+- **Check evaluations before submitting.** `agent-evaluate` jobs and Harbor taskset runs accept `?dry_run=true`, which runs every submit check without writing anything. Running jobs report trial counts by phase. See [Check a job before submitting](/documentation/evaluate-models/agent-eval#check-a-job-before-submitting).
+- **Docker in sandboxed Gym.** Gym jobs that set `docker: true` run on a rootless-Podman Gym host, so resource servers and agents can use `docker` and `docker compose`. See [Run Docker in Gym servers](/documentation/evaluate-models/agent-eval/gym-sandbox-configuration#run-docker-in-gym-servers).
+
+## What's included
+
+### Agents and Fabric
+
+- Plugins can define **plugin-managed agent types**. You create these agents with `nemo agents create <type>` and list them with `nemo agents types`. The installed plugin supplies the agent's config, context schema, and post-run actions, so the agent follows plugin upgrades. Each workspace can hold one agent per type. Execute jobs can name a post-run action such as `compass.save-insights`. See [Plugin-Managed Agents](/documentation/agents/plugin-managed-agents) and [Post-Run Actions](/documentation/agents/execute-agents-as-jobs#post-run-actions).
+- Compass runs as the workspace's `compass-analyst` agent. `nemo compass analyze <agent>` and the SDK's `client.compass.analyze(...)` submit an analysis, and `nemo agents list-jobs --agent compass-analyst` lists past analyses. Compass reads an agent's `ETHOS.md` from its `<agent>-ethos` fileset for the `ethos-divergence` Signal. `nemo compass import-insights` imports standalone Compass findings, matching existing Insights by their Compass ID. Studio's Insights flows use the same execute jobs. See [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces).
+- `nemo agents deploy --gateway-read-timeout-seconds` sets how long the gateway waits for data from a deployment. When unset, it uses `NEMO_AGENTS_GATEWAY_READ_TIMEOUT` (default 300 seconds). See [Gateway Read Timeout](/documentation/agents/deploy-agents#gateway-read-timeout).
+- Agent configurations can use `${NEMO_DEFAULT_MODEL}`. The CLI, SDK, and Studio fill it in at registration, and the API rejects a `nemo-agents-spec-v1` config that still contains the placeholder. Studio code uploads accept an agent config with any file name. See [Register Agents](/documentation/agents/register-agents).
+- The sample agent's DeepAgents harness prerequisite is documented for subprocess and container deployments. Shipped agent templates now use a reasoning budget that tool-using agents can work within. `nemo setup` picks a default agent model only if that model makes a tool call. See [Setup](/documentation/get-started/setup).
+- Agent Hardener runs war-games and benign suites as Kubernetes jobs from a pre-built victim image. `nemo agent-hardener stage` writes the victim build context, and `nemo agent-hardener refresh` re-resolves a registered-agent manifest. Registered victims must use the Fabric agent spec. A traces-based guardrails defender and war-game-ready example victims are included. See [Agent Hardener](/documentation/agents/governance) and [Run a War Game](/documentation/agents/governance/run-a-war-game).
+
+### Agent Evaluation
+
+- A dry run (`?dry_run=true`) checks an `agent-evaluate` job or a Harbor taskset run the same way submit does and creates nothing. A passing dry run returns the job it would create, or the taskset revision and task count. See [Check a job before submitting](/documentation/evaluate-models/agent-eval#check-a-job-before-submitting) and [Check a run before submitting](/documentation/evaluate-models/agent-eval/harbor-kubernetes#check-a-run-before-submitting).
+- While an `agent-evaluate` job runs, its status details report `trial_counts` by phase, plus reward totals for Harbor and Gym. See [Watch a running job](/documentation/evaluate-models/agent-eval/reading-results#watch-a-running-job).
+- Sandboxed Gym gains several options. Jobs with `docker: true` use the `sandbox_docker_profile` host and are refused when no profile is configured. An agent CLI can be installed from an agent bundle image. Hosts accept `sandbox_resources` requests, each sandbox gets its own execd access token, and job `env_vars` and `env_secrets` reach Gym servers. Upgrade the `nhx-tasks` and `nhx-gym-host` images together. See [Gym Sandbox Configuration](/documentation/evaluate-models/agent-eval/gym-sandbox-configuration).
+- Harbor runs pass a registered agent's stdio MCP servers the secrets the job binds to them. See [Run a NeMo Fabric Agent inside Harbor](/documentation/evaluate-models/agent-eval/harbor-fabric-agent).
+- `retrieve-eval` targets accept `query_prefix` and `passage_prefix` to match an embedder's training prefixes. See [Evaluation Approaches](/documentation/evaluate-models/dataset-driven-vs-task-driven-evaluation).
+- Sandboxed Gym reliability improves. Gym runs on multi-tenant OpenSandbox servers and as a non-root user, and sandboxes are labelled and swept by the job's unique ID. Leftover sandboxes are removed before a new run, a cancelled evaluation's Gym host is destroyed, and an out-of-memory kill stops only the offending process and is reported as such. Nested Gym overrides keep their resource bindings, and standalone environment servers can be staged from filesets (documentation not yet available).
+
+### Customizer
+
+- Automodel jobs accept `partial_sft` and `partial_distillation` training types with `freeze_modules` and `unfreeze_modules` selectors. Unsloth accepts `partial_sft` and `modules_to_save`. Adapters that carry fully trained modules must be merged before vLLM can serve them. See [Training Configuration](/documentation/customizer-reference/manage-customization-jobs/training-configuration).
+- Embedding jobs make retrieval pooling configurable with `training.retrieval.pooling` and `normalize`, and `lora_merged` outputs declare their pooling. See [Embedding Customization Job](/documentation/customizer-reference/tutorials/embedding-customization-job).
+- Model deployments without a model spec handle large models more reliably, and the model-spec job runs on behalf of the requesting user. With Helm network policies enabled, serving pods with LoRA sidecars can reach the Models and Files APIs through `networkPolicies.api.modelAdapters` (enabled by default) (documentation not yet available).
+
+### Studio
+
+- The sidebar is now a flat list under collapsible task sections: Agent Development, Models, Resources, Safety, Data Preparation, and Workspace. Studio remembers which sections are collapsed. Guardrails moves to **Safety > Guardrails** and Insights to **Agent Development > Insights**. See [NeMo Studio](/documentation/studio).
+- The **Model Catalog** filters base models by capabilities, input modality, minimum context length, and parameter count. Model selectors filter by provider, family, and size. The **Fine-tuning** list filters by base model, one or more fine-tuning types, and date. Capability and modality filters match only provider-served models. See [NeMo Studio Fine-tuning](/documentation/studio/customization). Model-selector and catalog filters have no task guide yet (documentation not yet available).
+- Datasets are created from a five-source **Create Dataset** panel. A reusable fileset picker with server-side search, file selection, upload, and validation checks is also exported to plugins. Dataset cards use one consistent layout and preview CSV and Parquet files as tables (documentation not yet available).
+- The **Tasksets** library adds a **Create Taskset** action, still behind the tasksets feature flag (documentation not yet available).
+- Chat groups reasoning and tool calls into a collapsible work group and shows file-writing tools as file changes. It warns when a reply stops early, and is disabled with an explanation when a model's provider is failing or an agent has no healthy deployment. Agent pages show dataset evaluation jobs, failed-deployment log states, and a link to the agent's model. Empty states offer CLI and coding-agent snippets (documentation not yet available).
+
+### Platform, CLI, and Deployment
+
+- Upgrades need two Helm values changes. `models.huggingface_model_puller` is removed, so delete it from retained values or configuration loading fails; model weight pullers use the `nhx-api` image. `auth.oidc.workload.kubernetes_token_review_enabled` is deprecated and ignored, because TokenReview and its Helm RBAC now follow the workload profile. See [Upgrade the chart](/documentation/kubernetes-deployment/setup/helm/install#upgrade-the-chart) and [Deployment Secrets](/documentation/access-control/deployment/deployment-secrets).
+- OIDC trusts a token's email claim only when the token carries `email_verified: true` (`require_verified_email`, default `true`). Users sign in again once, and older access keys whose principal is an email are affected. `clock_skew_leeway_seconds` (default 30) tolerates small identity-provider clock differences. See [OIDC Setup](/documentation/access-control/authentication/oidc-setup).
+- Workload authentication fixes cover several cases. Managed deployments with platform auth get an auth-proxy sidecar automatically, creator identity and delegation survive retries and launcher Secret fetches, and HEAD requests authenticate through the gateway. See [Credential Propagation](/documentation/access-control/deployment/credential-propagation).
+- `nemo intake evaluations compare BASELINE CANDIDATE` compares two evaluations per test case on one metric. It reports better/same/worse counts, the mean paired difference, and a 95% bootstrap interval. See the [CLI reference](/documentation/reference/cli-reference/full-cli-reference). Intake also filters spans and traces by span attributes (documentation not yet available).
+- Model entities gain an optional `metadata` field (capabilities, modalities, context length, parameter count, and more), filled by NGC and Bedrock sources for provider-served models. The Models API filters by metadata and by several providers at once (documentation not yet available).
+- Jobs record internal OpenTelemetry metrics (`nhx.jobs.run.*`) through the operator's exporters, independent of anonymous usage telemetry. Usage telemetry uses schema 1.12 with bounded metadata and explicit `NEMO_INVOCATION_ORIGIN` attribution. See [OpenTelemetry Setup](/documentation/kubernetes-deployment/setup/observability) and [Telemetry and Privacy](/documentation/reference/telemetry-and-privacy).
+- OpenSandbox Helm values can admit kubelet readiness probes from node CIDRs with `opensandbox.sandboxNetworkPolicy.probeSourceCIDRs`. Sandboxed GRPO network policies select peers by job UID. See [OpenSandbox](/documentation/kubernetes-deployment/setup/helm/open-sandbox) and [Sandboxed GRPO](/documentation/kubernetes-deployment/setup/helm/sandboxed-grpo).
+- List commands reject `--page` combined with `--all-pages`. Numeric Intake label values are coerced to numbers, and auto setup derives valid inference provider names. Docker job CPU limits are enforced on Linux, and config tuning uses CPU task images from execution profiles. See [Optimize Agents](/documentation/agents/optimize-agents) for task images (documentation not yet available).
+- Builder can use a remote build backend selected by `builder.backend`, and build specs accept per-image labels such as `role` (documentation not yet available).
+
+### Guardrails
+
+- Guarded virtual models accept only Chat Completions requests; `POST /v1/responses` returns HTTP 400. The rails engine is reused across requests instead of being rebuilt each time. See [Running Inference with Guardrails](/documentation/guardrail-models/core-concepts/running-inference).
+
+## Upgrade from v0.11.x
+
+- Remove `platformConfig.models.huggingface_model_puller` from retained Helm values before upgrading, and drop `kubernetes_token_review_enabled` from workload auth configuration.
+- Replace `nemo compass analysis-runs` commands and the `analysis-runs` API with `nemo compass analyze` or an execute job of the `compass-analyst` agent. Create the agent with `nemo agents create compass.analyst`; `nemo compass analysis enable` also creates it.
+- Make sure identity-provider tokens carry `email_verified: true` for users bound by email, or set `require_verified_email` deliberately. Expect users to sign in again once.
+- Upgrade `nhx-tasks` and `nhx-gym-host` together for sandboxed Gym. An older Gym host ignores job `env_vars` and `env_secrets`.
+
+## Current constraints
+
+- The Docker-enabled `nhx-gym-host-podman` image isn't published yet; build it from the repository to use `docker: true`.
+- Plugin-managed agent types are limited to one agent per type per workspace.
+- Neither a dry run nor submit checks that a job's named secrets exist.
+
+## Maintenance
+
+- Security and dependency updates refresh Python `semver`, install OpenShell from PyPI, and remove unused `nemo-helix` dependencies from plugins. The temporary scaled-evals plugin is removed, and a shared sandbox backend interface with a conformance suite is added. Authorization needs fewer database round trips. CI, test, and build changes speed up and stabilize validation (documentation not yet available).
+
+## Install
+
+See [Setup](/documentation/get-started/setup) for local installations and [Install](/documentation/kubernetes-deployment/setup/helm/install) for self-managed Kubernetes deployments.

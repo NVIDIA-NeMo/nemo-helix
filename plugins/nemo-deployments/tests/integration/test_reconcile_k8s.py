@@ -3,7 +3,7 @@
 
 """Integration test for deployment reconciliation against a real k8s backend.
 
-Requires the K8sDeploymentBackend to be registered in BACKEND_CLASSES.
+Requires the K8sDeploymentBackend to be registered in BACKEND_LOADERS.
 
 The puller/server scenario has no PVC mount (unlike ``test_reconcile_docker.py``): kind's
 default ``local-path`` StorageClass uses ``WaitForFirstConsumer`` binding, so an unconsumed
@@ -27,7 +27,7 @@ from kubernetes.client.rest import ApiException
 from kubernetes.stream import stream
 from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.labels import k8s_deployment_resource_name, k8s_volume_resource_name
-from nemo_deployments_plugin.backends.registry import BACKEND_CLASSES, ExecutorRegistry
+from nemo_deployments_plugin.backends.registry import BACKEND_LOADERS, ExecutorRegistry
 from nemo_deployments_plugin.config import ControllerConfig
 from nemo_deployments_plugin.entities import (
     Container,
@@ -44,7 +44,7 @@ from nemo_deployments_plugin.reconciler.volume_reconciler import VolumeReconcile
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFoundError
 
 pytestmark = [
-    pytest.mark.skipif("k8s" not in BACKEND_CLASSES, reason="Requires K8sDeploymentBackend"),
+    pytest.mark.skipif("k8s" not in BACKEND_LOADERS, reason="Requires K8sDeploymentBackend"),
     skip_without_kubeconfig,
 ]
 

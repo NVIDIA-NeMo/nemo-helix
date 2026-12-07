@@ -170,7 +170,7 @@ describe('GenerateJobsDataView', () => {
       const user = await setup(HelixJobStatus.pending);
       const dialog = await selectCancel(user);
 
-      expect(within(dialog).getByText(`Cancel ${JOB}`)).toBeInTheDocument();
+      expect(within(dialog).getByText(`Cancel Safe Synthesizer job '${JOB}'?`)).toBeInTheDocument();
       expect(posts).toBe(0);
     });
 
@@ -191,27 +191,27 @@ describe('GenerateJobsDataView', () => {
       });
       const dialog = await selectCancel(user);
 
-      await user.dblClick(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      await user.dblClick(
+        within(dialog).getByRole('button', { name: 'Cancel Safe Synthesizer Job' })
+      );
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       expect(posts).toBe(1);
     });
 
-    it('shows a 409 detail in the open dialog and closes after a successful retry', async () => {
+    it('closes and shows a 409 detail as an error toast', async () => {
       const user = await setup(HelixJobStatus.active, () =>
-        posts === 1
-          ? HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
-          : HttpResponse.json({ name: JOB, status: HelixJobStatus.cancelled })
+        HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
       );
       const dialog = await selectCancel(user);
 
-      await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
-      expect(await within(dialog).findByText('Job is already finishing')).toBeInTheDocument();
-
-      await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Safe Synthesizer Job' }));
+      expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+        'Job is already finishing'
+      );
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-      expect(posts).toBe(2);
+      expect(posts).toBe(1);
     });
 
     it('offers no Cancel item for a completed job (guard)', async () => {
@@ -219,6 +219,20 @@ describe('GenerateJobsDataView', () => {
 
       expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
       expect(screen.queryByRole('menuitem', { name: 'Cancel' })).not.toBeInTheDocument();
+    });
+
+    it('offers Delete and no Cancel item for a creation_pending job', async () => {
+      await setup(HelixJobStatus.creation_pending);
+
+      expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: 'Cancel' })).not.toBeInTheDocument();
+    });
+
+    it('offers Cancel and no Delete item for an active job', async () => {
+      await setup(HelixJobStatus.active);
+
+      expect(await screen.findByRole('menuitem', { name: 'Cancel' })).toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
     });
   });
 

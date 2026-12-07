@@ -2,6 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
+ * Returns the singular or plural form of a word for a count, without the count itself.
+ * @param text - The singular form of the word (e.g., "experiment")
+ * @param count - The number the word describes
+ * @param plural - Optional custom plural form for irregular words. Defaults to appending 's'.
+ * @example
+ * pluralize('experiment', 1) // "experiment"
+ * pluralize('experiment', 2) // "experiments"
+ * pluralize('entry', 2, 'entries') // "entries"
+ */
+export const pluralize = (text: string, count: number, plural?: string): string =>
+  count !== 1 ? (plural ?? `${text}s`) : text;
+
+/**
  * Returns a formatted string with count and properly pluralized text.
  * @param text - The singular form of the word (e.g., "entry", "file")
  * @param count - The number to display
@@ -13,10 +26,17 @@
  * getTextWithCount('file', 3)           // "3 files"
  * getTextWithCount('entry', 2, 'entries') // "2 entries"
  */
-export const getTextWithCount = (text: string, count: number, plural?: string) => {
-  const pluralForm = plural ?? `${text}s`;
-  return `${count} ${count !== 1 ? pluralForm : text}`;
-};
+export const getTextWithCount = (text: string, count: number, plural?: string) =>
+  `${count} ${pluralize(text, count, plural)}`;
+
+/**
+ * Ends text with a period unless it already ends a sentence, so a message from elsewhere,
+ * such as a server reason, can be followed by another sentence.
+ * @example
+ * toSentence('Provider is ERROR: bad key') // "Provider is ERROR: bad key."
+ * toSentence('Model does not exist.')      // "Model does not exist."
+ */
+export const toSentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 import type { FinetuningType } from '@nemo/sdk/generated/platform/schema';
 

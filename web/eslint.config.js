@@ -51,7 +51,7 @@ const baseRestrictedSyntax = [
 ];
 
 const dangerMenuItemMessage =
-  'Red menu items are reserved for delete and remove. Pass the action as `deleteAction` on ActionsMenu or QuickActionsMenuRoot instead of setting `danger`.';
+  'Red menu items are reserved for cancel, delete and remove. Pass the action as `cancelAction` or `deleteAction` on ActionsMenu or QuickActionsMenuRoot instead of setting `danger`.';
 
 const deleteActionRestrictedSyntax = [
   {
@@ -67,6 +67,15 @@ const deleteActionRestrictedSyntax = [
       "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
     message:
       'Delete and Remove menu items go in the `deleteAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them last, in red, below a divider. For DataView rows, render QuickActionsMenuRoot from the rowActionsColumn `cell` (see SafeSynthesizerJobsDataView) and confirm with DeleteConfirmationModal.',
+  },
+];
+
+const deleteModalRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement[name.name=/Modal$/]:not([name.name='DeleteConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.expression.value=/^(Delete|Remove)\\b/], [value.expression.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
+    message:
+      'Confirm a delete or remove with DeleteConfirmationModal, passing `entity`, `ids` and a one-sentence `description`. It generates the heading, button and toasts.',
   },
 ];
 
@@ -124,7 +133,12 @@ const baseRules = {
   'unused-imports/no-unused-imports': 'error',
   'unused-imports/no-unused-vars': 'error',
   '@stylistic/jsx-curly-brace-presence': ['error', { props: 'never', children: 'never' }],
-  'no-restricted-syntax': ['error', ...baseRestrictedSyntax, ...deleteActionRestrictedSyntax],
+  'no-restricted-syntax': [
+    'error',
+    ...baseRestrictedSyntax,
+    ...deleteActionRestrictedSyntax,
+    ...deleteModalRestrictedSyntax,
+  ],
 };
 
 const relativeImportPattern = {

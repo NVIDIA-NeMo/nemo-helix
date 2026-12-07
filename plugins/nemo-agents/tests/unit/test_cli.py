@@ -26,18 +26,24 @@ from nemo_agents_plugin.cli import (
     _upload_ethos_fileset,
 )
 from nemo_agents_plugin.entities import AGENT_SPEC_FILENAME
+from nemo_fabric import FabricConfig
 from nemo_helix_plugin.client.client import NemoClient
 from typer.testing import CliRunner
 
 ClientT = TypeVar("ClientT", bound=NemoClient)
 
 
-class _ValidatedAgentConfig:
-    def __init__(self, config: dict[str, Any]) -> None:
-        self._config = config
-
-    def model_dump(self, *, exclude_none: bool = False) -> dict[str, Any]:
-        return self._config
+def _validation_result(config: dict[str, Any]) -> SimpleNamespace:
+    fabric_config = FabricConfig.model_validate(
+        {
+            "metadata": {"name": config["name"]},
+            "harness": {"adapter_id": "nvidia.fabric.hermes"},
+            "environment": {"workspace": "work", "artifacts": "records"},
+        }
+    )
+    return SimpleNamespace(
+        agent_config=SimpleNamespace(model_dump=lambda **kwargs: config), fabric_config=fabric_config
+    )
 
 
 class _FakeFilesResponse:
@@ -84,7 +90,7 @@ def _upload_ethos_snapshot(agent_root: Path, *, existing_paths: Sequence[str] = 
         _upload_ethos_fileset(
             agent_name="fabric-agent",
             workspace="default",
-            agent_root=agent_root,
+            artifacts=_collect_text_agent_artifacts(agent_root),
         )
 
     return uploaded, files.deleted
@@ -549,7 +555,7 @@ def test_register_validates_platform_agent_config_before_post(tmp_path, with_reg
     async def _validate_platform_agent_config(config_dict: dict[str, Any], *, base_dir: Path):
         captured["validated_config"] = config_dict
         captured["base_dir"] = base_dir
-        return type("ValidationResult", (), {"agent_config": _ValidatedAgentConfig(normalized_config)})()
+        return _validation_result(normalized_config)
 
     def handler(req: httpx.Request) -> httpx.Response:
         captured["body"] = req.read()
@@ -589,7 +595,7 @@ def test_register_validates_platform_agent_config_before_post(tmp_path, with_reg
     mock_upload.assert_called_once_with(
         agent_name="fabric-agent",
         workspace="default",
-        agent_root=tmp_path,
+        artifacts=[(Path(config.name), config.read_bytes())],
     )
 
 
@@ -616,6 +622,12 @@ def test_register_fabric_uploads_ethos_fileset(
         )
     )
     (package / AGENT_SPEC_FILENAME).write_text("# Contract\n")
+    (package / ".env").write_text("SYNTHETIC_ONLY=1")
+    (package / ".helixignore").write_text("private.txt\n")
+    (package / "private.txt").write_text("local notes")
+    run_records = package / "records" / ".fabric"
+    run_records.mkdir(parents=True)
+    (run_records / "run-result.json").write_text("{}")
     (package / "skills").mkdir()
     (package / "skills" / "SKILL.md").write_text("# Bundle skill\n")
     if config_path == "../agent.yaml":
@@ -635,7 +647,7 @@ def test_register_fabric_uploads_ethos_fileset(
 
     async def _validate_platform_agent_config(config_dict: dict[str, Any], *, base_dir: Path):
         assert (base_dir / "skills" / "SKILL.md").read_text() == "# Bundle skill\n"
-        return type("ValidationResult", (), {"agent_config": _ValidatedAgentConfig(normalized_config)})()
+        return _validation_result(normalized_config)
 
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.method == "POST"
@@ -772,7 +784,7 @@ def test_upload_ethos_fileset_preserves_remote_ethos_over_local(tmp_path: Path) 
         _upload_ethos_fileset(
             agent_name="fabric-agent",
             workspace="default",
-            agent_root=agent_root,
+            artifacts=_collect_text_agent_artifacts(agent_root),
         )
 
     assert remote == {"ETHOS.md": b"# Remote Ethos\n", "agent.yaml": b"name: fabric-agent\n"}
@@ -845,7 +857,7 @@ def test_register_fabric_rolls_back_agent_when_fileset_upload_fails(tmp_path) ->
 
     async def _validate_platform_agent_config(config_dict: dict[str, Any], *, base_dir: Path):
         del config_dict, base_dir
-        return type("ValidationResult", (), {"agent_config": _ValidatedAgentConfig(normalized_config)})()
+        return _validation_result(normalized_config)
 
     def handler(req: httpx.Request) -> httpx.Response:
         methods.append(req.method)
@@ -901,7 +913,7 @@ def test_register_fabric_reports_rollback_failure(tmp_path) -> None:
 
     async def _validate_platform_agent_config(config_dict: dict[str, Any], *, base_dir: Path):
         del config_dict, base_dir
-        return type("ValidationResult", (), {"agent_config": _ValidatedAgentConfig(normalized_config)})()
+        return _validation_result(normalized_config)
 
     def handler(req: httpx.Request) -> httpx.Response:
         if req.method == "POST":
@@ -1564,6 +1576,69 @@ def test_compute_spec_create_and_list() -> None:
     import json as _j
 
     assert _j.loads(captured["body"])["name"] == "big"
+
+
+def test_skill_create_list_and_delete() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured.setdefault("requests", []).append((req.method, req.url.path))
+        if req.method == "POST":
+            captured["body"] = json.loads(req.read())
+            return httpx.Response(201, json={"name": "code-review", "source": captured["body"]["source"]})
+        if req.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "name": "code-review",
+                        "workspace": "default",
+                        "source": {"fileset": "default/review-skills", "path": "code-review"},
+                    }
+                ],
+                "pagination": {
+                    "page": 1,
+                    "page_size": 1,
+                    "current_page_size": 1,
+                    "total_pages": 1,
+                    "total_results": 1,
+                },
+            },
+        )
+
+    app = AgentsCLI().get_cli()
+    with _install_mock_transport(handler):
+        create = CliRunner().invoke(
+            app,
+            [
+                "skills",
+                "create",
+                "code-review",
+                "--fileset",
+                "review-skills",
+                "--path",
+                "code-review",
+                "--description",
+                "Reviews a diff.",
+            ],
+        )
+        listing = CliRunner().invoke(app, ["skills", "list", "--output-format", "json"])
+        delete = CliRunner().invoke(app, ["skills", "delete", "code-review", "--yes"])
+
+    assert create.exit_code == 0, create.stderr
+    assert listing.exit_code == 0, listing.stderr
+    assert delete.exit_code == 0, delete.stderr
+    assert captured["body"] == {
+        "name": "code-review",
+        "description": "Reviews a diff.",
+        "source": {"fileset": "review-skills", "path": "code-review"},
+    }
+    skills = "/apis/agents/v2/workspaces/default/skills"
+    assert captured["requests"] == [("POST", skills), ("GET", skills), ("DELETE", f"{skills}/code-review")]
+    assert "code-review" in listing.stdout
+    assert "Skill 'code-review' deleted." in delete.stdout
 
 
 def test_environment_delete_confirmation() -> None:
