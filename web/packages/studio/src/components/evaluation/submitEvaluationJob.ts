@@ -18,9 +18,8 @@ export const MODE_EXPERIMENT = 'experiment';
  *  `description` is the only tag the fileset API can filter on. */
 export const MODEL_EVAL_CONFIG_DESCRIPTION = 'Model Evaluation Config';
 
-/** The fileset that stores an experiment's eval config and data artifacts. */
-export const filesetNameForExperiment = (experimentName: string): string =>
-  `${experimentName}-data`;
+export const filesetNameForEvaluation = (evaluationName: string): string =>
+  `${evaluationName}-data`;
 
 /** Default parallelism for a submitted eval (Studio default; the config value is a hint). */
 export const DEFAULT_MAX_CONCURRENT_TASKS = 1;

@@ -15,8 +15,7 @@ import { useNavigate } from 'react-router';
 import { isFinished, useCancelRuns, useDeleteRuns, useSimulateJobs } from './api';
 import { ExportDialog } from './ExportDialog';
 import { useHost } from './host';
-import { NewRunPanel } from './NewRunPanel';
-import { getRunRoute } from './paths';
+import { getNewRunRoute, getRunRoute } from './paths';
 import type { Job } from './types';
 
 /** "1 run", "3 runs": a count with the noun it counts. */
@@ -156,7 +155,6 @@ export const RunListRoute = () => {
   const { data: jobs = [], isPending, isError } = useSimulateJobs();
   const runs = useVisibleRuns(jobs, dataViewState);
   const columns = useMemo(() => makeColumns(jobs), [jobs]);
-  const [creating, setCreating] = useState(false);
   const [exporting, setExporting] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState<string[] | null>(null);
   const deleteRuns = useDeleteRuns();
@@ -177,7 +175,7 @@ export const RunListRoute = () => {
             conversation is scored and published to Intake for review.
           </Text>
         </Stack>
-        <Button onClick={() => setCreating(true)}>New simulation</Button>
+        <Button onClick={() => navigate(getNewRunRoute(workspaceId))}>New simulation</Button>
       </Flex>
       {isError ? (
         <TableEmptyState
@@ -255,17 +253,14 @@ export const RunListRoute = () => {
           }}
         />
       )}
-      <NewRunPanel open={creating} onClose={() => setCreating(false)} />
       {exporting ? <ExportDialog jobs={exporting} open onClose={() => setExporting(null)} /> : null}
       <DeleteConfirmationModal
         open={!!deleting}
         onClose={() => setDeleting(null)}
         onNotify={notifications.notify}
-        simpleConfirm
-        title={`Delete ${deleting?.length ?? 0} simulation run(s)?`}
+        entity="simulation run"
+        ids={deleting ?? []}
         description="The runs and their results are deleted. Their conversations stay in Traces, and training data you already exported is kept."
-        successText="Runs deleted."
-        errorText="Some runs couldn't be deleted."
         onDelete={async () => {
           if (!deleting) return false;
           await deleteRuns.mutateAsync(deleting);

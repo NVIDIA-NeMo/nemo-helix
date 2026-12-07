@@ -38,6 +38,7 @@ from nemo_helix_plugin.evals.types import (
     Task,
     TaskImageBuild,
     Taskset,
+    TasksetMemberImageBuild,
 )
 from nemo_helix_plugin.jobs.schemas import (
     HelixJobLog,
@@ -487,6 +488,16 @@ def test_task_image_build_endpoint_shapes() -> None:
     _assert_paginated_model(listed.response_type, TaskImageBuild)
     assert one.path_template.endswith("/image-builds/{build_id}")
     assert one.response_type is TaskImageBuild
+
+
+def test_taskset_image_build_endpoint_shape() -> None:
+    listed = endpoints.list_taskset_image_builds(
+        workspace="team-a", name="suite", revision="latest", query_params={"page": 2, "page_size": 50}
+    )
+
+    assert listed.method == "GET"
+    assert listed.path_template.endswith("/tasksets/{name}/revisions/{revision}/image-builds")
+    _assert_paginated_model(listed.response_type, TasksetMemberImageBuild)
 
 
 def test_taskset_endpoint_shapes() -> None:

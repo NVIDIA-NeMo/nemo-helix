@@ -9,16 +9,13 @@ import {
   EVALS_ENABLED,
   EXPERIMENT_ENABLED,
   INTAKE_ENABLED,
-  OPTIMIZER_ENABLED,
 } from '@studio/constants/environment';
 import {
   getAgentsListRoute,
   getEvaluationResultsRoute,
   getExperimentRoute,
-  getIntakeTracesRoute,
   getNewCustomizationJobRoute,
   getNewFilesetRoute,
-  getOptimizerRoute,
   getWorkspaceNewDeploymentRoute,
 } from '@studio/routes/utils';
 import { CreateSampleAgentModal } from '@studio/routes/WorkspaceDashboardHomeRoute/CreateSampleAgentModal';
@@ -46,7 +43,6 @@ export interface QuickstartSectionProps {
    */
   agentsEnabled?: boolean;
   evalsEnabled?: boolean;
-  optimizerEnabled?: boolean;
   intakeEnabled?: boolean;
   experimentEnabled?: boolean;
   customizerEnabled?: boolean;
@@ -72,7 +68,6 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
   onDismiss,
   agentsEnabled = true,
   evalsEnabled = EVALS_ENABLED,
-  optimizerEnabled = OPTIMIZER_ENABLED,
   intakeEnabled = INTAKE_ENABLED,
   experimentEnabled = EXPERIMENT_ENABLED,
   customizerEnabled = CUSTOMIZER_ENABLED,
@@ -108,20 +103,14 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
         {
           enabled: true,
           icon: <ScmBranch className="size-4" />,
-          label: 'Import from GitHub',
-          href: getAgentsListRoute(workspace, { register: 'github' }),
+          label: 'Import from Git',
+          href: getAgentsListRoute(workspace, { register: 'git' }),
         },
         {
           enabled: evalsEnabled,
           icon: <ENTITY_ICONS.evaluationResults className="size-4" />,
           label: 'Evaluate Performance',
           href: getEvaluationResultsRoute(workspace),
-        },
-        {
-          enabled: optimizerEnabled,
-          icon: <ENTITY_ICONS.agentOptimizations className="size-4" />,
-          label: 'Optimize',
-          href: getOptimizerRoute(workspace),
         },
       ],
     },
@@ -132,19 +121,6 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
       title: 'Observability',
       description: 'Send existing traces to see how your agent behaves in production.',
       actions: [
-        // Implied by the panel's own `enabled` above, not an independent gate.
-        {
-          enabled: true,
-          icon: <Upload className="size-4" />,
-          label: 'Import Traces',
-          href: getIntakeTracesRoute(workspace),
-        },
-        {
-          enabled: optimizerEnabled,
-          icon: <ENTITY_ICONS.optimizerInsights className="size-4" />,
-          label: 'Generate Insights',
-          href: getOptimizerRoute(workspace),
-        },
         {
           enabled: experimentEnabled,
           icon: <ENTITY_ICONS.experiments className="size-4" />,

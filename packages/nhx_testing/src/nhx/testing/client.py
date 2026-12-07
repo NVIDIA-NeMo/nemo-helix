@@ -785,7 +785,7 @@ def create_test_client(
                             raise RuntimeError("Auth role binding seeding failed in test setup")
                         # With bundle_cache_seconds > 0, PDP eval does not reload policy each time.
                         # Push seeded role bindings into WASM immediately so tests see admin/etc.
-                        await load_policy_data(seeding_entity_client)
+                        await load_policy_data()
 
                     asyncio.run(_run())
 

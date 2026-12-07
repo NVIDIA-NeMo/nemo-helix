@@ -47,6 +47,7 @@ from nhx_sandbox.core.backend import (
 )
 from nhx_sandbox.core.errors import RevisionConflict, SandboxBackendError, SandboxNotFound, UnsupportedOperation
 from nhx_sandbox.egress import EgressPolicy
+from pydantic import BaseModel, ConfigDict, Field
 
 NAME = "local"
 # Variables kept from this process's environment so commands can find their tools. Nothing else leaks in.
@@ -99,6 +100,8 @@ class LocalProcessBackend:
         multi_container=False,
         egress_per_sandbox=True,
         concurrent_exec=True,
+        # Env goes straight to the local process and is never written down.
+        confidential_exec_env=True,
     )
 
     def __init__(self, base_dir: Path | None = None) -> None:
@@ -248,3 +251,26 @@ class LocalProcessBackend:
         """Remove every directory this backend made; unlike a real sandbox, nothing else could ever find them."""
         for sandbox in list(self._sandboxes.values()):
             await self.delete(sandbox.ref)
+
+
+class LocalBackendOptions(BaseModel):
+    """Options for ``create_local_backend``. Unknown keys are rejected so typos don't go unnoticed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_dir: Path | None = Field(
+        default=None,
+        description="Where to make each sandbox's directory. `None` uses the system's temporary directory.",
+    )
+
+
+async def create_local_backend(options: Mapping[str, object]) -> LocalProcessBackend:
+    """An example backend factory, used by tests.
+
+    Deliberately not registered as an entry point: this backend runs commands directly on the host, so
+    no job should be able to select it by name.
+
+    Raises:
+        ValueError: An option is unknown or invalid.
+    """
+    return LocalProcessBackend(base_dir=LocalBackendOptions.model_validate(options).base_dir)

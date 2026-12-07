@@ -8,6 +8,7 @@ import {
   filesRetrieveFileset,
   filesUploadFile,
 } from '@nemo/sdk/generated/platform/files';
+import { AGENT_SOURCE_LABEL_KEY, AgentSource } from '@studio/api/agents/agentSource';
 import {
   AgentSpecFilesetConflictError,
   AgentSpecFilesetOrphanError,
@@ -41,7 +42,12 @@ const entries = (): UploadAgentEntry[] => [
   entryFor('mcps/calculator.py', 'print(1)\n'),
 ];
 
-const params = () => ({ workspace: 'ws', name: 'calc', entries: entries() });
+const params = () => ({
+  workspace: 'ws',
+  name: 'calc',
+  entries: entries(),
+  configPath: 'agent.yaml',
+});
 
 const httpError = (status: number): Error =>
   Object.assign(new Error(`HTTP ${status}`), { response: { status } });
@@ -87,6 +93,7 @@ describe('createAgentFromUpload', () => {
       description: 'Adds numbers',
       config: expect.objectContaining({ config_format: 'nemo-agents-spec-v1' }),
       config_format: 'nemo-agents-spec-v1',
+      labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.Upload },
     });
   });
 
@@ -172,11 +179,36 @@ describe('createAgentFromUpload', () => {
     expect(agentsRegisterAgent).not.toHaveBeenCalled();
   });
 
+  it('uploads a config under its own name and registers with its contents', async () => {
+    const uploaded: string[] = [];
+    vi.mocked(filesUploadFile).mockImplementation(async (_ws, _fs, path) => {
+      uploaded.push(path);
+      return { path } as never;
+    });
+
+    await createAgentFromUpload({
+      ...params(),
+      entries: [entryFor('my-agent.yaml', FABRIC_YAML)],
+      configPath: 'my-agent.yaml',
+    });
+
+    expect(uploaded).toEqual(['my-agent.yaml']);
+    expect(vi.mocked(agentsRegisterAgent).mock.calls[0]?.[1]).toMatchObject({
+      config: { name: 'calc' },
+      description: 'Adds numbers',
+    });
+  });
+
   it('rejects a non-Fabric config before touching anything', async () => {
     const natEntries = [entryFor('agent.yaml', 'config_format: nat-workflow-v1\n')];
 
     await expect(
-      createAgentFromUpload({ workspace: 'ws', name: 'calc', entries: natEntries })
+      createAgentFromUpload({
+        workspace: 'ws',
+        name: 'calc',
+        entries: natEntries,
+        configPath: 'agent.yaml',
+      })
     ).rejects.toThrow(/config_format/);
     expect(filesRetrieveFileset).not.toHaveBeenCalled();
     expect(filesCreateFileset).not.toHaveBeenCalled();

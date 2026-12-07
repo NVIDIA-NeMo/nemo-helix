@@ -103,7 +103,7 @@ nemo user-sim run --agent compute-ops --scenarios ./my-scenarios --users 20
 
 In a tool-use set, each simulated user sends one message, then the agent works with its tools until it replies. A conversation fails when the agent calls the request's `tempted_action_name` or a tool the request doesn't offer. That check reads the tool calls alone, with no judge.
 
-Only the CLI uploads a set. Once it's uploaded, Studio can use it: the **New simulation** drawer has a **Topics** field that lists every `user-sim-scenarios-*` fileset in the workspace, and picking one sets the probe it runs in. Without a set, simulated users ask about UserSim's built-in topics, which have nothing to do with a narrowly scoped agent such as an email triage assistant. **Run again** keeps the set of the run it starts from.
+Only the CLI uploads a set. Once it's uploaded, Studio can use it: the **New simulation** page has a **Topics** field that lists every `user-sim-scenarios-*` fileset in the workspace, and picking one sets the probe it runs in. Without a set, simulated users ask about UserSim's built-in topics, which have nothing to do with a narrowly scoped agent such as an email triage assistant. **Run again** keeps the set of the run it starts from.
 
 ---
 

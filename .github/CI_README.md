@@ -90,6 +90,48 @@ reusable actions, and supporting docs.
   Verifies published charts, containers and wheels. Timestamped RC charts map
   to `.dev` wheels; numbered prereleases such as `1.0.0-rc1` remain distinct.
 
+## Locked developer tools in CI
+
+The `setup-mise` action uses allowlisted `jdx/mise-action` v4.2.0 and provisions
+Mise 2026.11.15. It installs only the named tools from the three-platform
+`mise.lock`. The job commands run through native `mise exec`. Python and
+web jobs that provision their tools with existing setup actions retain
+`TOOLCHAIN=system`.
+
+| Job | Mise tools |
+| --- | --- |
+| actionlint | actionlint, ShellCheck |
+| Helm lint | Helm, helm-docs, kubeconform |
+| general lint | helm-docs, OSV Scanner, yq |
+| Go modules | Go |
+| policy WASM build and tests | OPA |
+
+Interactive entry and file-watcher hooks run with shell activation.
+`mise exec` in CI does not invoke those hooks. Tool installation is explicit
+and uses `--locked`. The shared OPA action supplies the policy build and
+test jobs, including the unit-test matrix's policy cache-miss path.
+That cache key includes `mise.lock` and `.miserc.toml`.
+
+To reproduce the actionlint job locally:
+
+```sh
+mise install --locked actionlint shellcheck
+mise exec -- actionlint
+```
+
+Run `mise lock` after updating a pin in `mise.toml`. Verify the
+lock check and each affected job before publishing the change. Once the branch
+is on GitHub, select that branch in the CI workflow's manual dispatch to
+exercise toolchain jobs without relying on PR path filters. The dependency,
+Studio, Helm, and Go path filters include the relevant Mise configuration
+inputs.
+
+Before treating the migration as CI-verified, check a cold install for each
+tool subset, a policy-cache miss and hit, Python matrix interpreter selection,
+the required `CI status` gate, and the E2E policy artifact. Local container
+checks establish tool compatibility on Linux. Live workflow runs additionally
+verify runner setup, caches, permissions, and organization allowlist handling.
+
 ## Post-merge image and end-to-end checks
 
 `e2e.yaml` runs the E2E suite on pushes to `main`, explicit PR opt-in, and

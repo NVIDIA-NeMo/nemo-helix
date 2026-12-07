@@ -26,8 +26,8 @@ from nemo_evals.jobs.agent_spec import (
     HarborRunnerTarget,
     ModelTarget,
     RegisteredAgentSource,
+    agent_files,
     registered_agent_config,
-    registered_agent_files,
 )
 from nemo_evals.jobs.attempt_tasks import step_config_without_tasks
 from nemo_evals.jobs.environment_stage import EnvironmentStageSpec
@@ -89,7 +89,7 @@ def compile_agent_eval_job(
     if not use_subprocess:
         return _compile_agent_eval_cpu_job(spec, profile=profile).platform_spec
 
-    sandbox_plan = _sandbox_plan(spec)
+    sandbox_plan = _sandbox_plan(spec, profile=profile)
     steps = []
     staged = _staged_fileset(spec)
     if staged is not None:
@@ -114,7 +114,7 @@ def _compile_agent_eval_cpu_job(
     profile: str | None = None,
 ) -> _AgentEvalCPUCompilation:
     """Compile agent evaluation with a CPU executor and return the final step's executor."""
-    sandbox_plan = _sandbox_plan(spec)
+    sandbox_plan = _sandbox_plan(spec, profile=profile)
     steps = []
     staged = _staged_fileset(spec)
     if staged is not None:
@@ -234,7 +234,7 @@ def _agent_eval_cpu_step(
     return _AgentEvalCPUStep(step=step, executor=executor)
 
 
-def _sandbox_plan(spec: AgentEvalSpec) -> SandboxPlan | None:
+def _sandbox_plan(spec: AgentEvalSpec, *, profile: str | None) -> SandboxPlan | None:
     """Resolve the deployment-selected Gym sandbox plan once during compilation."""
     if not isinstance(spec.target, GymRunnerTarget):
         return None
@@ -242,6 +242,7 @@ def _sandbox_plan(spec: AgentEvalSpec) -> SandboxPlan | None:
         config,
         spec.target,
         sandbox_server_protocol=platform_config.sandbox_server_protocol,
+        profile=profile,
     )
 
 
@@ -265,7 +266,8 @@ def _staged_fileset(spec: AgentEvalSpec) -> EnvironmentStageSpec | None:
 
     A Gym target stages its environment package, plus, for a registered agent, that agent's Ethos files
     and the generated package that runs it; a Fabric or Harbor target running a registered agent stages
-    the agent's Ethos files (skills and prompts its config refers to by relative path).
+    the agent's Ethos files (skills and prompts its config refers to by relative path), and a Harbor target
+    stages the skills its run gives a built-in agent.
     """
     target = spec.target
     if isinstance(target, GymRunnerTarget):
@@ -273,7 +275,7 @@ def _staged_fileset(spec: AgentEvalSpec) -> EnvironmentStageSpec | None:
             agent_config = registered_agent_config(target) or {}
             return EnvironmentStageSpec(
                 environment=target.environment,
-                agent_files=registered_agent_files(target),
+                agent_files=agent_files(target),
                 gym_registered_agent=GymRegisteredAgentPackageSpec(
                     agent=target.source.agent,
                     resolved_config=agent_config,
@@ -282,7 +284,7 @@ def _staged_fileset(spec: AgentEvalSpec) -> EnvironmentStageSpec | None:
             )
         return EnvironmentStageSpec(environment=target.environment) if target.environment is not None else None
     if isinstance(target, (FabricRunnerTarget, HarborRunnerTarget)):
-        files = registered_agent_files(target)
+        files = agent_files(target)
         return EnvironmentStageSpec(environment=files) if files is not None else None
     return None
 

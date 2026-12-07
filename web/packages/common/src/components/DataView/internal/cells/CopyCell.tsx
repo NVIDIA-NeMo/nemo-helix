@@ -5,7 +5,7 @@ import type { TSFixMe } from '@nemo/common/src/components/DataView/internal/type
 import { isCellContext } from '@nemo/common/src/components/DataView/internal/utils/cell-utils';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import type { CellContext } from '@tanstack/react-table';
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 type CellComponent<TData, TValue> = (ctx: CellContext<TData, TValue>) => TSFixMe;
 
@@ -25,8 +25,14 @@ function CopyButtonWrapper({ children, value }: CopyButtonWrapperProps) {
   const handleClick = useCallback(() => {
     copyToClipboard(value);
     setIsCopied(true);
-    setTimeout(() => setIsCopied(false), 1000);
   }, [value]);
+  useEffect(() => {
+    if (!isCopied) {
+      return;
+    }
+    const timeout = setTimeout(() => setIsCopied(false), 1000);
+    return () => clearTimeout(timeout);
+  }, [isCopied]);
   return (
     <Tooltip
       slotContent={isCopied ? `Copied "${value}" to clipboard` : 'Click to copy'}

@@ -35,11 +35,12 @@ image the build steps run in; and `nhx-kaniko`, the sandbox's. On an x86 machine
 instead of `linux/arm64`.
 
 ```bash
-# The Studio UI is stubbed out; the builder doesn't use it
-mkdir -p /tmp/empty-studio/artifacts && touch /tmp/empty-studio/artifacts/.keep
+# The Studio and plugin UIs are stubbed out; the builder doesn't use them
+mkdir -p /tmp/empty-studio/artifacts /tmp/empty-plugin-ui && touch /tmp/empty-studio/artifacts/.keep
 docker buildx bake -f docker-bake.hcl nhx-api-docker nhx-builder-tasks-docker nhx-kaniko-docker --load \
-  --allow=fs.read=/tmp/empty-studio --set '*.platform=linux/arm64' \
-  --set nhx-api-docker.contexts.nhx-studio-ui=/tmp/empty-studio
+  --allow=fs.read=/tmp/empty-studio --allow=fs.read=/tmp/empty-plugin-ui --set '*.platform=linux/arm64' \
+  --set nhx-api-docker.contexts.nhx-studio-ui=/tmp/empty-studio \
+  --set nhx-api-docker.contexts.nhx-plugin-ui=/tmp/empty-plugin-ui
 
 minikube image load my-registry/nhx-api:local
 minikube image load my-registry/nhx-builder-tasks:local
@@ -813,6 +814,79 @@ files and directories with `Dockerfile` at the root. If the service takes its ow
 `timeout_seconds`. `labels` are the spec's: `role: helper` marks an image such as a sidecar.
 Ignore labels you don't know.
 
+**The GKE client.** `nhx-build remote-gke`, in the builder's own `nhx-builder-tasks` image, builds
+with Google Cloud Build and publishes to Artifact Registry. It uploads each context to
+`gs://<bucket>/<prefix>/<sha256>.tar.gz` (only if absent), creates a build that runs `docker build`
+on it and pushes the target, reads the digest the build reports, and cancels the build when the
+driver gives up on it. Each build is tagged with a hash of its key, so a retried or rerun step
+rejoins a build still running or succeeded rather than start another. It authenticates as the step
+pod's Google service account (Workload Identity), never a key.
+
+```yaml
+builder:
+  backend: remote
+  remote:
+    registry: us-central1-docker.pkg.dev
+    repository: my-project/my-repo
+    profile: build-remote
+    image: <registry>/nhx-builder-tasks:<tag>
+    command: [nhx-build, remote-gke]
+    credential_secret: null             # must be null: the client uses Workload Identity
+    platforms: [linux/amd64]
+    settings:
+      project: my-project               # the project that runs the builds
+      bucket: my-bucket                 # where contexts are uploaded
+      prefix: nhx-build-contexts        # optional
+      service_account: builds@my-project.iam.gserviceaccount.com   # optional; the account builds run as, from any project
+      region: us-central1               # optional; Cloud Build's regional endpoint, else the global one
+      machine_type: E2_HIGHCPU_8        # optional; Cloud Build's machine type
+      disk_size_gb: "200"               # optional, up to 4000; disk for the base image and layers
+```
+
+Unknown `settings` keys are refused; `prefix` is a plain object path, with no `.` or `..` segment.
+Two identities:
+
+- The step pod's Google service account, through Workload Identity: `roles/storage.objectCreator` and
+  `roles/storage.objectViewer` on the bucket (or a custom role with `storage.objects.create` and
+  `storage.objects.get`: it looks a context up before uploading it), `roles/cloudbuild.builds.editor` on
+  the project, and `roles/iam.serviceAccountUser` on the account builds run as: `service_account`, or,
+  unset, the project's default build account (not needed when that is the legacy Cloud Build account).
+- The build's service account, `service_account`: `roles/storage.objectViewer` on the bucket,
+  `roles/artifactregistry.writer` on the repository, and `roles/logging.logWriter` on the project.
+  Set it to an account of its own: unset, builds run as the project's default build account (the
+  legacy Cloud Build account or the Compute Engine default account), which usually holds broad rights
+  across the project.
+  It can't be the legacy Cloud Build account, which a build can't name. An account from another
+  project also needs the `iam.disableCrossProjectServiceAccountUsage` organization policy not enforced
+  on its project (it is by default), and `roles/iam.serviceAccountTokenCreator` on it for the build
+  project's Cloud Build service agent, `service-<project number>@gcp-sa-cloudbuild.iam.gserviceaccount.com`.
+
+The build runs a plain `docker build`, without `--network=cloudbuild`, so its `RUN` steps aren't
+given the build account's token; the push of `images` is Cloud Build's own. The build account itself
+can still read every context in the bucket and push to any tag in the repository, so `per_workspace`
+does not isolate workspaces here. Use one bucket, repository and build service account per group of
+users who trust each other. Let only the step's service account create objects under `prefix`: a
+context is found by its hash, and an object already there is not checked. Set a lifecycle rule on the
+bucket to delete old contexts.
+
+The step's Google identity belongs to the Kubernetes service account the profile's pods run as, not
+to the builder. Jobs can't yet limit a profile to one plugin, so anyone who can submit a job on
+`remote.profile` can run their own image there, get the same token from the metadata server, and use
+it: upload to the bucket and start any Cloud Build build the project allows. Such a build need not
+name `service_account`: it can run as the project's default build account, so a narrow
+`service_account` does not limit it. Give the step's account only the roles listed above, on its own
+bucket and repository, give the build's account nothing more than it needs, and take the roles the
+default build account doesn't need away from it, or run builds in a project where it has few.
+
+`build_timeout_seconds` may be at most 86400, Cloud Build's limit. Only `linux/amd64` is built:
+Cloud Build's workers are amd64 and the build sets up no emulation, so an image for another platform
+fails before its upload. The build applies the context's `.dockerignore`, but ignored files are still
+uploaded.
+
+Cloud Build's workers run Docker 20.10. The build uses BuildKit, so `RUN --mount` works, but the
+20.10 Dockerfile parser doesn't know heredocs: a Dockerfile that uses them needs a
+`# syntax=docker/dockerfile:1` first line.
+
 **What the driver does.** For each image still `queued` or `pending`, it uploads the context,
 starts the build and polls it. Upload, start and cancel are retried up to three times. It cancels
 the build on timeout, on `SIGTERM`, or on any error after the start. It marks the row ready only if
@@ -980,6 +1054,6 @@ lists what it needs to run against another cluster.
 | `entities.py` | `ContainerImage` |
 | `identity.py` | Registry hosts, repository paths and tags, and the system tag |
 | `config.py` | `BuilderConfig` |
-| `run/` | The programs: `fetch.py`, `supervise.py` and `push.py`; `main.py`, the `nhx-build` entry point; `utils.py`, what the steps share; and `tools.py`, which runs crane for `push` |
+| `run/` | The programs: `fetch.py`, `supervise.py` and `push.py`; `remote.py`, the remote backend's driver; `gke.py` and `gke_api.py`, its Cloud Build client for GKE (`nhx-build remote-gke`); `main.py`, the `nhx-build` entry point; `utils.py`, what the steps share; and `tools.py`, which runs crane for `push` |
 | `docker/builder/`, at the repository root | The `nhx-builder-tasks` and `nhx-kaniko` images |
 | `config/` | The chart values for the minikube quickstart |

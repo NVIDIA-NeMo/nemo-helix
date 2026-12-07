@@ -19,10 +19,12 @@ from nemo_deployments_plugin.backends.base import (
 )
 from nemo_deployments_plugin.backends.docker.backend import DockerDeploymentBackend
 from nemo_deployments_plugin.backends.registry import (
+    BACKEND_LOADERS,
     ExecutorNotFoundError,
     ExecutorRegistry,
     ExecutorSpec,
     UnknownBackendTypeError,
+    load_backend_class,
 )
 from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig
 from nemo_helix_plugin.capabilities import ProbeResult
@@ -226,6 +228,32 @@ def test_registry_missing_dependency_default_executor_fails(
             default_executor="sandbox-local",
             backend_classes=classes,
         )
+
+
+@pytest.mark.parametrize("backend", sorted(BACKEND_LOADERS))
+def test_backend_class_paths_load(backend: str) -> None:
+    assert issubclass(load_backend_class(backend), DeploymentBackend)
+
+
+def test_registry_skips_backend_whose_module_fails_to_import() -> None:
+    client = AsyncNemoClient(base_url="http://localhost:8080")
+
+    def _load(backend: str) -> type[DeploymentBackend]:
+        if backend == "docker":
+            raise ModuleNotFoundError("No module named 'docker'")
+        return _StubBackend
+
+    with patch("nemo_deployments_plugin.backends.registry.load_backend_class", side_effect=_load):
+        registry = ExecutorRegistry.from_config(
+            client,
+            [
+                ExecutorSpec(name="local-docker", backend="docker", config={}),
+                ExecutorSpec(name="cluster-a", backend="k8s", config={}),
+            ],
+        )
+    assert registry.registered_names() == ["cluster-a"]
+    with pytest.raises(ExecutorNotFoundError, match="docker"):
+        registry.resolve("local-docker")
 
 
 def test_registry_skips_unavailable_docker_and_keeps_other_backends(

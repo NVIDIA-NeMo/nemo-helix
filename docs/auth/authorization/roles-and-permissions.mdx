@@ -46,6 +46,13 @@ NeMo Helix provides human-facing roles for interactive users and a separate work
 - Does not include Viewer, Editor, or Admin permissions
 - Should be granted alongside the minimum human-facing role the workload needs, such as Viewer when the workload only reads workspace resources
 
+**TaskImageBuildRunner** - For Kubernetes service accounts running task-image-build jobs.
+
+- Requires an explicit role binding for the actor in the build's workspace; it is not granted automatically.
+- Allows verified task-image-build jobs to read task inputs and report progress on their own build record.
+- The creator must also have `evaluator.tasks.read` and `evaluator.tasks.image-builds.create` in that workspace.
+- Does not grant generic entity access or permission to change the build's task, revision, job, or project.
+
 ## Service Entity Storage
 
 `ServiceEntityStore` grants direct service principals `entities.create`,

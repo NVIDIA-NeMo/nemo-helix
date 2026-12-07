@@ -13,7 +13,7 @@ Isolation note: the container does **not** default to ``--network none``, becaus
 harness legitimately needs egress to reach its model endpoint. Network mode is a provider
 option (``network``), defaulting to Docker's default bridge. Endpoint-scoped egress control
 (allow the model API, deny everything else) is future work — it belongs to a policy-capable
-backend (e.g. NVIDIA OpenShell), not this provider.
+backend (e.g. OpenShell), not this provider.
 """
 
 from __future__ import annotations

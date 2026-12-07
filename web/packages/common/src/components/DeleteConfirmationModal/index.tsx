@@ -16,14 +16,11 @@ const VERB_COPY: Record<DeleteVerb, { action: string; past: string }> = {
 
 export interface DeleteModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   onDelete: () => boolean | Promise<boolean>;
-  title?: string;
-  entity?: string;
+  entity: string;
   entityPlural?: string;
-  ids?: readonly string[];
+  ids: readonly string[];
   verb?: DeleteVerb;
-  description?: string;
-  confirmationText?: string;
-  simpleConfirm?: boolean;
+  description: string;
   successText?: string;
   errorText?: string;
   suppressResultToasts?: boolean;
@@ -48,49 +45,29 @@ const describeTarget = (entity: string, entityPlural: string, ids: readonly stri
 
 export const DeleteConfirmationModal: FC<DeleteModalProps> = ({
   onDelete,
-  title,
   entity,
   entityPlural = `${entity}s`,
   ids = [],
   verb = 'delete',
-  description,
-  confirmationText,
-  simpleConfirm = true,
   successText,
   errorText,
-  suppressResultToasts,
   ...rest
 }) => {
   const { action, past } = VERB_COPY[verb];
-  const named = entity ? describeTarget(entity, entityPlural, ids) : undefined;
-
-  const confirmationDescription =
-    description ??
-    (simpleConfirm
-      ? `Are you sure you want to ${verb} this?`
-      : `If you are certain you want to ${verb} this, please type "${confirmationText}" below and click the ${verb} button.`);
+  const { isBulk, target, buttonTarget } = describeTarget(entity, entityPlural, ids);
 
   return (
     <ConfirmationModal
       {...rest}
-      title={title ?? (named ? `${action} ${named.target}?` : action)}
-      description={confirmationDescription}
+      title={`${action} ${target}?`}
       onConfirm={onDelete}
-      submitButtonText={named ? `${action} ${named.buttonTarget}` : action}
+      submitButtonText={`${action} ${buttonTarget}`}
       submitButtonColor="danger"
-      initialFocus={simpleConfirm ? 'cancel' : undefined}
-      confirmationText={confirmationText}
-      simpleConfirm={simpleConfirm}
-      successText={
-        successText ?? (named ? `${past} ${named.target}.` : `Successfully ${past.toLowerCase()}!`)
-      }
-      errorText={
-        errorText ??
-        (named ? `Couldn't ${verb} ${named.target}.` : 'Something went wrong. Please try again.')
-      }
-      suppressResultToasts={suppressResultToasts}
+      initialFocus="cancel"
+      successText={successText ?? `${past} ${target}.`}
+      errorText={errorText ?? `Couldn't ${verb} ${target}.`}
     >
-      {named?.isBulk && <DeleteIdList ids={ids} />}
+      {isBulk && <DeleteIdList ids={ids} />}
     </ConfirmationModal>
   );
 };

@@ -19,8 +19,8 @@ from data_designer_nemo.model_provider import (
     parse_provider_reference,
 )
 from data_designer_nemo.token_usage import capture_data_designer_token_usage
+from nemo_anonymizer_plugin.app.gliner_anonymizer import build_gliner_anonymizer
 from nemo_anonymizer_plugin.app.gliner_detector import (
-    build_gliner_anonymizer,
     caller_supplied_entity_detector,
     ensure_gliner_weights,
     gliner_caches_under,

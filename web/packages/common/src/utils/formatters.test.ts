@@ -1,7 +1,27 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { formatEvaluatorScore, getTextWithCount } from '@nemo/common/src/utils/formatters';
+import {
+  formatEvaluatorScore,
+  getTextWithCount,
+  pluralize,
+  toSentence,
+} from '@nemo/common/src/utils/formatters';
+
+describe('#pluralize', () => {
+  it('keeps the singular for exactly one', () => {
+    expect(pluralize('Experiment', 1)).toBe('Experiment');
+  });
+
+  it('pluralizes for zero and for several', () => {
+    expect(pluralize('Experiment', 0)).toBe('Experiments');
+    expect(pluralize('Experiment', 2)).toBe('Experiments');
+  });
+
+  it('uses a custom plural for irregular words', () => {
+    expect(pluralize('entry', 2, 'entries')).toBe('entries');
+  });
+});
 
 describe('#getTextWithCount', () => {
   it('should return the correct text with count using default suffix', () => {
@@ -14,6 +34,18 @@ describe('#getTextWithCount', () => {
     expect(getTextWithCount('entry', 0, 'entries')).toBe('0 entries');
     expect(getTextWithCount('entry', 1, 'entries')).toBe('1 entry');
     expect(getTextWithCount('entry', 2, 'entries')).toBe('2 entries');
+  });
+});
+
+describe('#toSentence', () => {
+  it('adds a period to text that does not end a sentence', () => {
+    expect(toSentence('Provider is ERROR: bad key')).toBe('Provider is ERROR: bad key.');
+  });
+
+  it('leaves text that already ends a sentence alone', () => {
+    expect(toSentence('Model does not exist.')).toBe('Model does not exist.');
+    expect(toSentence('Still starting?')).toBe('Still starting?');
+    expect(toSentence('Done!')).toBe('Done!');
   });
 });
 

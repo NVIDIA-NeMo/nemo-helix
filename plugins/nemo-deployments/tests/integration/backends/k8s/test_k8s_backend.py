@@ -22,12 +22,12 @@ from kubernetes.client.rest import ApiException
 from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.k8s.client import k8s_client_module
 from nemo_deployments_plugin.backends.labels import k8s_deployment_resource_name
-from nemo_deployments_plugin.backends.registry import BACKEND_CLASSES
+from nemo_deployments_plugin.backends.registry import BACKEND_LOADERS
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
 from nemo_deployments_plugin.entities import ConfigFile, Container, ContainerPort, Deployment, DeploymentConfig
 
 pytestmark = [
-    pytest.mark.skipif("k8s" not in BACKEND_CLASSES, reason="K8sDeploymentBackend not registered"),
+    pytest.mark.skipif("k8s" not in BACKEND_LOADERS, reason="K8sDeploymentBackend not registered"),
     skip_without_kubeconfig,
 ]
 

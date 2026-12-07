@@ -56,7 +56,19 @@ __all__ = [
     "WarGameModels",
     "effective_safety",
     "model_config_defaults",
+    "needs_own_key",
 ]
+
+
+def needs_own_key(choice: ModelChoice | None) -> bool:
+    """Whether *choice* points at an endpoint other than the default without naming its own key Secret.
+
+    The workspace's provisioned inference key is only ever sent to the default endpoint: otherwise anyone who
+    can submit could route it to a server they control. Such a choice must name its own ``api_key_secret``.
+    """
+    if choice is None or not choice.base_url or choice.api_key_secret:
+        return False
+    return choice.base_url.rstrip("/") != ANALYSIS_DEFAULT_BASE_URL.rstrip("/")
 
 
 def effective_safety(safety: ModelChoice | None, analysis: ModelChoice | None) -> ModelChoice | None:

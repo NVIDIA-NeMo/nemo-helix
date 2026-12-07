@@ -69,7 +69,7 @@ async def platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AuthConfi
         return signing_jwk_from_jwks(token, jwks).key
 
     monkeypatch.setattr("nhx.common.config.get_auth_config", lambda: config)
-    monkeypatch.setattr(access_keys_mod, "_access_key_signing_key_from_remote_jwks", from_jwks)
+    monkeypatch.setattr(access_keys_mod, "platform_signing_key_from_jwks", from_jwks)
     return config
 
 

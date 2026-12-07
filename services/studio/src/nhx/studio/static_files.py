@@ -76,8 +76,8 @@ def build_csp(
     return (
         "default-src 'self'; "
         f"script-src {script_src}; "
-        "style-src 'self' 'unsafe-inline' https://webassets.nvidia.com; "
-        "font-src 'self' https://webassets.nvidia.com https://brand-assets.cne.ngc.nvidia.com data:; "
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self' https://brand-assets.cne.ngc.nvidia.com data:; "
         "img-src 'self' data: blob: https:; "
         f"connect-src {connect_src}; "
         f"frame-src {frame_src}; "

@@ -193,7 +193,11 @@ def merge_plugin_authz_contributions(static_data: dict) -> dict:
     return merged
 
 
-async def _build_authorization_data_internal(entities_client: Optional[EntityClient] = None) -> dict:
+async def _build_authorization_data_internal(
+    entities_client: Optional[EntityClient] = None,
+    *,
+    role_bindings: list[RoleBindingEntity] | None = None,
+) -> dict:
     """Build authorization data for NeMo Helix.
 
     This function builds the authorization data structure containing:
@@ -224,8 +228,10 @@ async def _build_authorization_data_internal(entities_client: Optional[EntityCli
     if "principals" not in static_data["authz"]:
         static_data["authz"]["principals"] = {}
 
-    # Fetch dynamic data from EntityClient if available
-    if entities_client:
+    # Embedded PDP supplies complete authoritative bindings directly. Bundle HTTP
+    # clients retain their existing fetch path.
+    all_bindings = role_bindings
+    if all_bindings is None and entities_client:
         # Fetch all role bindings across ALL workspaces with pagination
         # (role bindings are stored in the workspace they grant access to)
         # Entity store API limits page_size to 1000, so we paginate through all results
@@ -245,6 +251,7 @@ async def _build_authorization_data_internal(entities_client: Optional[EntityCli
                 break
             page += 1
 
+    if all_bindings is not None:
         # Filter to only active bindings (revoked_at is None)
         active_bindings = [b for b in all_bindings if b.revoked_at is None]
 
@@ -272,7 +279,11 @@ async def _build_authorization_data_internal(entities_client: Optional[EntityCli
     return with_scope_families(static_data)
 
 
-async def build_authorization_data(entities_client: Optional[EntityClient] = None) -> dict:
+async def build_authorization_data(
+    entities_client: Optional[EntityClient] = None,
+    *,
+    role_bindings: list[RoleBindingEntity] | None = None,
+) -> dict:
     """Build authorization data for the policy engine.
 
     This extracts just the data building logic from the bundle generation,
@@ -280,11 +291,14 @@ async def build_authorization_data(entities_client: Optional[EntityClient] = Non
 
     Args:
         entities_client: Optional EntityClient for fetching dynamic data
+        role_bindings: Complete validated bindings supplied by the embedded PDP's
+            authoritative reader. When supplied (including an empty list), no HTTP
+            fetch is performed.
 
     Returns:
         dict: Authorization data with authz.principals, authz.roles, etc.
     """
-    static_data = await _build_authorization_data_internal(entities_client)
+    static_data = await _build_authorization_data_internal(entities_client, role_bindings=role_bindings)
     return static_data
 
 

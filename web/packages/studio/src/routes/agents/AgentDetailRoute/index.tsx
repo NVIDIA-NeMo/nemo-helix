@@ -4,7 +4,7 @@
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
-import { FABRIC_CONFIG_FORMAT, getAgentModelNames } from '@nemo/common/src/utils/agents';
+import { getAgentModelNames } from '@nemo/common/src/utils/agents';
 import { Cog, Commit, CopyDoc } from '@nemo/icons/icons';
 import type { OptimizationStrategy } from '@nemo/sdk/generated/agent-optimization/schema/OptimizationStrategy';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
@@ -17,6 +17,7 @@ import {
   AGENT_CONTAINER_DEPLOYMENTS_ENABLED,
   AGENT_OPTIMIZATION_FORM_ENABLED,
   AGENT_OPTIMIZATIONS_ENABLED,
+  INTAKE_ENABLED,
   OPTIMIZER_ENABLED,
 } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -52,6 +53,8 @@ import {
   TAB_SEARCH_PARAM,
   VIEW_SEARCH_PARAM,
 } from '@studio/routes/agents/AgentDetailRoute/tabs';
+import { RequiresAgentSource } from '@studio/routes/agents/AgentDetailRoute/tracesOnly/RequiresAgentSource';
+import { TracesTab } from '@studio/routes/agents/AgentDetailRoute/TracesTab';
 import { useAgentDetails } from '@studio/routes/agents/AgentDetailRoute/useAgentDetails';
 import { deriveWalkthroughStep } from '@studio/routes/agents/AgentDetailRoute/walkthrough';
 import { WalkthroughCoachmarks } from '@studio/routes/agents/AgentDetailRoute/WalkthroughCoachmarks';
@@ -62,7 +65,7 @@ import {
 import { CreateDeploymentModal } from '@studio/routes/agents/AgentsListRoute/CreateDeploymentModal';
 import { NewAgentModal } from '@studio/routes/agents/AgentsListRoute/NewAgentModal';
 import { getAgentRunEvaluationRoute, getAgentsListRoute } from '@studio/routes/utils';
-import { type FC, useCallback, useEffect, useRef, useState } from 'react';
+import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const AgentDetailRoute: FC = () => {
@@ -99,7 +102,6 @@ export const AgentDetailRoute: FC = () => {
 
   const {
     agent,
-    isAgentLoading,
     isAgentPending,
     agentDeployments,
     agentEvals,
@@ -178,32 +180,13 @@ export const AgentDetailRoute: FC = () => {
     setSelectedTab('logs');
   };
 
-  const modelNames = getAgentModelNames(agent?.config);
+  const modelNames = useMemo(() => getAgentModelNames(agent?.config), [agent?.config]);
   const canDeploy = hasAgentConfig(agent?.config);
+  const isTracesOnly = !!agent && !canDeploy;
+  const completeRegistration = () => setUploadOpen(true);
   // An agent with no config has nothing to deploy; the same buttons upload one instead.
-  const onDeploy = () => (canDeploy ? setCreateDeploymentOpen(true) : setUploadOpen(true));
-  // Narrower than canDeploy: NAT workflows package from a source checkout.
-  const canPackage = agent?.config_format === FABRIC_CONFIG_FORMAT;
-  // Survives closing the deploy modal, but not a change of agent: the route is
-  // reused across agentName, so an unscoped tag would deploy one agent's image
-  // under another's name.
-  const [builtImage, setBuiltImage] = useState<{ agent: string; image: string } | undefined>();
-  const builtImageForAgent = builtImage?.agent === agentName ? builtImage?.image : undefined;
-  // Stable identity, and a no-op when nothing changed: the panel reports the tag
-  // from an effect keyed on this callback, so a new closure or a new object here
-  // re-runs it forever.
-  const rememberBuiltImage = useCallback(
-    (image: string) => {
-      setBuiltImage((current) =>
-        current?.agent === agentName && current?.image === image
-          ? current
-          : { agent: agentName ?? '', image }
-      );
-    },
-    [agentName]
-  );
-
-  // Scoped like builtImage: the route is reused across agents.
+  const onDeploy = () => (canDeploy ? setCreateDeploymentOpen(true) : completeRegistration());
+  // Scoped to the agent: the route is reused across agents.
   const [pendingBuild, setPendingBuild] = useState<
     { agent: string; build: PendingImageBuild } | undefined
   >();
@@ -231,7 +214,7 @@ export const AgentDetailRoute: FC = () => {
       return;
     }
     const optimizeRequested =
-      actionFromUrl === 'optimize' && AGENT_OPTIMIZATIONS_ENABLED && !!agent;
+      actionFromUrl === 'optimize' && AGENT_OPTIMIZATIONS_ENABLED && !!agent && !isTracesOnly;
     if (optimizeRequested && !AGENT_OPTIMIZATION_FORM_ENABLED) setLaunchOptimizeOpen(true);
     setSearchParams(
       (current) => {
@@ -254,6 +237,7 @@ export const AgentDetailRoute: FC = () => {
     agentName,
     workspace,
     navigate,
+    isTracesOnly,
   ]);
 
   const displayName = agent?.name ?? agentName ?? 'Agent details';
@@ -274,13 +258,15 @@ export const AgentDetailRoute: FC = () => {
         title={displayName}
         slotBadges={
           <>
-            <HeaderDeploymentSelect
-              deployments={agentDeployments}
-              selected={selectedDeployment}
-              canCreate={!!agentName && !isDeploying && !isAgentPending}
-              onSelect={setSelectedDeploymentName}
-              onCreate={onDeploy}
-            />
+            {isTracesOnly ? null : (
+              <HeaderDeploymentSelect
+                deployments={agentDeployments}
+                selected={selectedDeployment}
+                canCreate={!!agentName && !isDeploying && !isAgentPending}
+                onSelect={setSelectedDeploymentName}
+                onCreate={onDeploy}
+              />
+            )}
             {agent?.id ? (
               <button
                 type="button"
@@ -330,7 +316,7 @@ export const AgentDetailRoute: FC = () => {
               isAgentPending={isAgentPending}
               canRunEvaluation={canRunEvaluation}
               isDeploying={isDeploying}
-              canOptimize={!isCreatingOptimization}
+              canOptimize={!isCreatingOptimization && canDeploy}
               deployButtonRef={deployButtonRef}
               onDeploy={onDeploy}
               onRunEvaluation={runEvaluation}
@@ -353,25 +339,47 @@ export const AgentDetailRoute: FC = () => {
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="evaluations">
-          <EvaluationsTab
-            workspace={workspace}
-            agentName={agentName}
-            evals={agentEvals}
-            jobs={agentJobs}
-          />
+          <RequiresAgentSource
+            tab="evaluations"
+            isTracesOnly={isTracesOnly}
+            onCompleteRegistration={completeRegistration}
+          >
+            <EvaluationsTab
+              workspace={workspace}
+              agentName={agentName}
+              evals={agentEvals}
+              jobs={agentJobs}
+            />
+          </RequiresAgentSource>
         </TabsContent>
 
         {AGENT_OPTIMIZATIONS_ENABLED && (
           <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="optimizations">
-            <OptimizationsTab
+            <RequiresAgentSource
+              tab="optimizations"
+              isTracesOnly={isTracesOnly}
+              onCompleteRegistration={completeRegistration}
+            >
+              <OptimizationsTab
+                agentName={agentName}
+                evals={agentEvals}
+                isEvalsPending={isAgentEvalsPending}
+                view={optimizationView}
+                onOptimize={openOptimize}
+                onViewChange={setOptimizationView}
+                onUploadConfig={() => setLaunchOptimizeOpen(true)}
+                onRunStrategy={setLaunchStrategy}
+              />
+            </RequiresAgentSource>
+          </TabsContent>
+        )}
+
+        {INTAKE_ENABLED && (
+          <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="traces">
+            <TracesTab
+              workspace={workspace}
               agentName={agentName}
-              evals={agentEvals}
-              isEvalsPending={isAgentEvalsPending}
-              view={optimizationView}
-              onOptimize={openOptimize}
-              onViewChange={setOptimizationView}
-              onUploadConfig={() => setLaunchOptimizeOpen(true)}
-              onRunStrategy={setLaunchStrategy}
+              onImportTraces={() => setImportTracesOpen(true)}
             />
           </TabsContent>
         )}
@@ -383,62 +391,73 @@ export const AgentDetailRoute: FC = () => {
         )}
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="deployments">
-          <DeploymentsTab
-            agentName={agentName}
-            deployments={agentDeployments}
-            isDeploymentsLoading={isDeploymentsLoading}
-            isDeploying={isDeploying}
-            onDeploy={onDeploy}
-            onChat={switchToChat}
-            onDelete={setDeleteDeploymentTarget}
-            onViewLogs={viewLogs}
-            canDeploy={canDeploy}
-            isAgentPending={isAgentPending}
-            specSource={specSource}
-            workspace={workspace}
-            canPackage={canPackage}
-            isAgentLoading={isAgentLoading}
-            onImageBuilt={(image) => {
-              rememberBuiltImage(image);
-              setCreateDeploymentOpen(true);
-            }}
-            onImageAvailable={rememberBuiltImage}
-            pendingBuild={pendingBuildForAgent}
-          />
+          <RequiresAgentSource
+            tab="deployments"
+            isTracesOnly={isTracesOnly}
+            onCompleteRegistration={completeRegistration}
+          >
+            <DeploymentsTab
+              agentName={agentName}
+              deployments={agentDeployments}
+              isDeploymentsLoading={isDeploymentsLoading}
+              isDeploying={isDeploying}
+              onDeploy={onDeploy}
+              onChat={switchToChat}
+              onDelete={setDeleteDeploymentTarget}
+              onViewLogs={viewLogs}
+              canDeploy={canDeploy}
+              isAgentPending={isAgentPending}
+              specSource={specSource}
+              workspace={workspace}
+              pendingBuild={pendingBuildForAgent}
+            />
+          </RequiresAgentSource>
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-auto p-0 pt-6" value="logs">
-          <DeploymentLogsView workspace={workspace} deployment={selectedDeployment} />
+          <RequiresAgentSource
+            tab="logs"
+            isTracesOnly={isTracesOnly}
+            onCompleteRegistration={completeRegistration}
+          >
+            <DeploymentLogsView workspace={workspace} deployment={selectedDeployment} />
+          </RequiresAgentSource>
         </TabsContent>
 
         <TabsContent className="min-h-0 flex-1 overflow-hidden p-0 py-6" value="chat">
-          <Flex gap="density-2xl" className="h-full min-h-0 w-full">
-            <Stack
-              gap="density-2xl"
-              className="hidden h-full w-90 shrink-0 overflow-y-auto lg:flex"
-            >
-              <AgentRuntimePanel deployment={selectedDeployment} modelNames={modelNames} />
-              <AgentToolsPanel
-                workspace={workspace}
-                config={agent?.config}
-                deployment={selectedDeployment}
-              />
-            </Stack>
-            <Block className="h-full min-w-0 flex-1 overflow-hidden rounded-xl border border-base bg-surface-raised">
-              <ChatPlaygroundContent
-                workspace={workspace}
-                agentName={agentName}
-                deployment={selectedDeployment}
-                hasHealthyDeployments={healthyDeployments.length > 0}
-                isDeploymentsLoading={isDeploymentsLoading}
-                isDeploying={isDeploying}
-                chatAreaRef={chatAreaRef}
-                onDeploy={onDeploy}
-                canDeploy={canDeploy}
-                isAgentPending={isAgentPending}
-              />
-            </Block>
-          </Flex>
+          <RequiresAgentSource
+            tab="chat"
+            isTracesOnly={isTracesOnly}
+            onCompleteRegistration={completeRegistration}
+          >
+            <Flex gap="density-2xl" className="h-full min-h-0 w-full">
+              <Stack
+                gap="density-2xl"
+                className="hidden h-full w-90 shrink-0 overflow-y-auto lg:flex"
+              >
+                <AgentRuntimePanel deployment={selectedDeployment} modelNames={modelNames} />
+                <AgentToolsPanel
+                  workspace={workspace}
+                  config={agent?.config}
+                  deployment={selectedDeployment}
+                />
+              </Stack>
+              <Block className="h-full min-w-0 flex-1 overflow-hidden rounded-xl border border-base bg-surface-raised">
+                <ChatPlaygroundContent
+                  workspace={workspace}
+                  agentName={agentName}
+                  deployment={selectedDeployment}
+                  hasHealthyDeployments={healthyDeployments.length > 0}
+                  isDeploymentsLoading={isDeploymentsLoading}
+                  isDeploying={isDeploying}
+                  chatAreaRef={chatAreaRef}
+                  onDeploy={onDeploy}
+                  canDeploy={canDeploy}
+                  isAgentPending={isAgentPending}
+                />
+              </Block>
+            </Flex>
+          </RequiresAgentSource>
         </TabsContent>
       </DetailPageLayout>
       <AgentConfigPanel
@@ -487,7 +506,6 @@ export const AgentDetailRoute: FC = () => {
           open
           agent={agentName}
           workspace={workspace}
-          initialImage={builtImageForAgent}
           onClose={() => setCreateDeploymentOpen(false)}
         />
       )}

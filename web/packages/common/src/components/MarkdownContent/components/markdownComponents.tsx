@@ -12,35 +12,48 @@ import type { Components } from 'react-markdown';
 // extracted into their own component files.
 export const markdownComponents: Components = {
   // Headings render Foundations typography on a semantic heading element via
-  // radix's `asChild` pattern.
-  h1: ({ children }) => (
+  // radix's `asChild` pattern. `id` (from rehypeHeadingIds) and `className` (e.g. the
+  // `sr-only` GFM footnotes label) are passed through so in-page anchors resolve.
+  h1: ({ children, id, className }) => (
     <Text asChild kind="title/2xl">
-      <h1 className="mb-density-lg">{children}</h1>
+      <h1 id={id} className={cn('mb-density-lg scroll-mt-6', className)}>
+        {children}
+      </h1>
     </Text>
   ),
-  h2: ({ children }) => (
+  h2: ({ children, id, className }) => (
     <Text asChild kind="title/xl">
-      <h2 className="mb-density-md mt-density-xl">{children}</h2>
+      <h2 id={id} className={cn('mb-density-md mt-density-xl scroll-mt-6', className)}>
+        {children}
+      </h2>
     </Text>
   ),
-  h3: ({ children }) => (
+  h3: ({ children, id, className }) => (
     <Text asChild kind="title/lg">
-      <h3 className="mb-density-sm mt-density-lg">{children}</h3>
+      <h3 id={id} className={cn('mb-density-sm mt-density-lg scroll-mt-6', className)}>
+        {children}
+      </h3>
     </Text>
   ),
-  h4: ({ children }) => (
+  h4: ({ children, id, className }) => (
     <Text asChild kind="title/md">
-      <h4 className="mb-density-sm mt-density-lg">{children}</h4>
+      <h4 id={id} className={cn('mb-density-sm mt-density-lg scroll-mt-6', className)}>
+        {children}
+      </h4>
     </Text>
   ),
-  h5: ({ children }) => (
+  h5: ({ children, id, className }) => (
     <Text asChild kind="title/sm">
-      <h5 className="mb-density-sm mt-density-lg">{children}</h5>
+      <h5 id={id} className={cn('mb-density-sm mt-density-lg scroll-mt-6', className)}>
+        {children}
+      </h5>
     </Text>
   ),
-  h6: ({ children }) => (
+  h6: ({ children, id, className }) => (
     <Text asChild kind="title/xs">
-      <h6 className="mb-density-sm mt-density-lg">{children}</h6>
+      <h6 id={id} className={cn('mb-density-sm mt-density-lg scroll-mt-6', className)}>
+        {children}
+      </h6>
     </Text>
   ),
 
@@ -50,11 +63,19 @@ export const markdownComponents: Components = {
     </Text>
   ),
 
-  a: ({ href, children }) => (
-    <Anchor href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </Anchor>
-  ),
+  // Same-page links (`#usage`, footnotes) stay in the current tab; MarkdownContent
+  // intercepts the click and scrolls within its own container. Everything else
+  // opens in a new tab.
+  a: ({ href, id, children }) =>
+    href?.startsWith('#') ? (
+      <Anchor href={href} id={id}>
+        {children}
+      </Anchor>
+    ) : (
+      <Anchor href={href} id={id} target="_blank" rel="noopener noreferrer">
+        {children}
+      </Anchor>
+    ),
 
   code: CodeBlock,
   pre: ({ children }) => <>{children}</>,
@@ -65,7 +86,11 @@ export const markdownComponents: Components = {
   ol: ({ children, className }) => (
     <ol className={cn('mb-density-lg list-decimal pl-density-lg', className)}>{children}</ol>
   ),
-  li: ({ children, className }) => <li className={cn('mb-density-xs', className)}>{children}</li>,
+  li: ({ children, className, id }) => (
+    <li id={id} className={cn('mb-density-xs', className)}>
+      {children}
+    </li>
+  ),
 
   table: ({ children }) => (
     <table className="mb-density-md min-w-full table-auto rounded-lg border border-base">

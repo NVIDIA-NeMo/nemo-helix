@@ -7,10 +7,11 @@ from typing import Annotated, Any, Dict, Literal, Optional, Self, Union
 
 from nemo_helix_plugin.deployment import DeploymentParams
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import validate_fileset_uri
+from nhx.automodel.entities.validators import require_fused_adam, validate_fileset_uri
 from nhx.automodel.entities.values import (
     CheckpointSelection,
     FinetuningType,
+    FusedAdamOptions,
     OutputNameType,
     Precision,
     TrainingType,
@@ -418,6 +419,13 @@ class _TrainingBase(BaseModel):
             "and torch Adam for SFT."
         ),
     )
+    fused_adam: Optional[FusedAdamOptions] = Field(
+        default=None,
+        description=(
+            "FusedAdam options, such as fp32 master weights for bf16 full-weight training. "
+            "Requires optimizer 'FusedAdam'."
+        ),
+    )
     lr_decay_style: Literal["cosine", "linear", "constant"] = Field(
         default="cosine", description="Learning-rate decay schedule."
     )
@@ -608,6 +616,11 @@ class _TrainingBase(BaseModel):
         if "warmup_steps" not in self.model_fields_set:
             updates["warmup_steps"] = warmup
         return self.model_copy(update=updates)
+
+    @model_validator(mode="after")
+    def _fused_adam_options_need_fused_adam(self) -> Self:
+        require_fused_adam(self.optimizer, self.fused_adam)
+        return self
 
     @model_validator(mode="after")
     def _explicit_pack_size_needs_packing(self) -> Self:

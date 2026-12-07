@@ -1249,7 +1249,11 @@ def _task_pass_at_k_scores(
             for observation in task_observations:
                 if observation.state == "trial_failed":
                     values.append(None)
-                elif observation.output is not None and (value := _semantic_value(observation.output)) is not None:
+                elif (
+                    observation.output is not None
+                    and (value := _semantic_value(observation.output)) is not None
+                    and not math.isnan(value)
+                ):
                     values.append(value)
             counts.append((len(values), sum(value is not None and value >= _PASS_VALUE for value in values)))
         for k in range(1, max_attempts + 1):

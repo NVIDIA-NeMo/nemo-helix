@@ -6,10 +6,10 @@ import { useInnerDataViewContext } from '@nemo/common/src/components/DataView/in
 import { useHandleResize } from '@nemo/common/src/components/DataView/internal/hooks/useResizableColumns';
 import type { IntentionalAny } from '@nemo/common/src/components/DataView/internal/types';
 import { getHeaderId } from '@nemo/common/src/components/DataView/internal/utils/header-utils';
-import { ArrowUp, ArrowUpDown, GripEdgeVertical } from '@nemo/icons/icons';
-import { Button, TableHeaderCell } from '@nvidia/foundations-react-core';
+import { GripEdgeVertical } from '@nemo/icons/icons';
+import { TableHeaderCell, TableSortButton } from '@nvidia/foundations-react-core';
 import { childrenToText } from '@nvidia/foundations-react-core/lib';
-import { flexRender, type Header, type SortDirection } from '@tanstack/react-table';
+import { flexRender, type Header } from '@tanstack/react-table';
 import classnames from 'classnames';
 import type { ComponentProps, JSX, ReactNode, Ref } from 'react';
 
@@ -39,16 +39,16 @@ export function TableColumnHeader({
     ? null
     : flexRender(header.column.columnDef.header, header.getContext());
   const headerMeta = header.column.columnDef.meta;
+  const isInteractive = !(isDataViewLoadingState || isDataViewErrorState);
   return (
     <TableHeaderCell
       ref={dragProps?.setNodeRef as Ref<HTMLTableCellElement> | undefined}
       align={headerMeta?.headerAlignment ?? headerMeta?.alignment}
+      aria-sort={isInteractive ? getAriaSort(header) : undefined}
       className={classnames(
         className,
         'group',
         'data-[pinned]:sticky data-[pinned]:z-10',
-        '[&>.data-view-header-control]:-mx-[var(--table-cell-inline-padding)] [&>.data-view-header-control]:-my-[var(--table-cell-block-padding)]',
-        '[&>.data-view-header-control]:max-w-[calc(100%+var(--table-cell-inline-padding)*2-4px)]',
         dragProps?.isDragging && 'opacity-50'
       )}
       colSpan={header.column.columns.length > 1 ? header.column.columns.length : undefined}
@@ -57,14 +57,10 @@ export function TableColumnHeader({
       title={automaticTitles ? childrenToText(children as ReactNode) || undefined : undefined}
       {...props}
     >
-      <TableHeaderControlCell
-        disabled={isDataViewLoadingState || isDataViewErrorState}
-        dragProps={dragProps}
-        header={header}
-      >
+      <TableHeaderControlCell disabled={!isInteractive} dragProps={dragProps} header={header}>
         {children as ReactNode}
       </TableHeaderControlCell>
-      {!(isDataViewLoadingState || isDataViewErrorState) && header.column.getCanResize() && (
+      {isInteractive && header.column.getCanResize() && (
         <ColumnResizerHandle
           className="absolute top-0 right-0 z-10 group-hover:opacity-100"
           header={header}
@@ -90,7 +86,6 @@ function TableHeaderControlCell({
   if (disabled) return <>{children}</>;
 
   const canSort = header.column.getCanSort();
-  const sort = header.column.getIsSorted();
   const grip = dragProps?.listeners ? (
     <button
       ref={dragProps.setActivatorNodeRef}
@@ -117,45 +112,27 @@ function TableHeaderControlCell({
     );
   }
 
-  // Sort + drag — flex wrapper keeps them together without ButtonGroup chrome
-  if (grip) {
-    return (
-      <div className="data-view-header-control flex items-center">
-        {grip}
-        <Button kind="tertiary" onClick={header.column.getToggleSortingHandler()}>
-          <span className="truncate leading-[normal]">{children}</span>
-          <SortIcon sort={sort} />
-        </Button>
-      </div>
-    );
-  }
-
-  // Sort only — current behavior
   return (
-    <Button
-      className="data-view-header-control"
-      kind="tertiary"
-      onClick={header.column.getToggleSortingHandler()}
-    >
-      <span className="truncate leading-[normal]">{children}</span>
-      <SortIcon sort={sort} />
-    </Button>
+    <TableSortButton onClick={header.column.getToggleSortingHandler()} slotEnd={grip}>
+      {children}
+    </TableSortButton>
   );
 }
 
-function SortIcon({ sort }: { sort: false | SortDirection }): JSX.Element {
-  if (sort === false) {
-    return <ArrowUpDown data-sorting-icon variant="line" />;
+function getAriaSort(
+  header: Header<IntentionalAny, unknown>
+): 'ascending' | 'descending' | 'none' | undefined {
+  if (!header.column.getCanSort()) {
+    return undefined;
   }
-  return (
-    <ArrowUp
-      className="transition-transform data-[descending]:rotate-180"
-      data-descending={sort === 'desc' || undefined}
-      data-selected
-      data-sorting-icon
-      variant="line"
-    />
-  );
+  const sort = header.column.getIsSorted();
+  if (sort === 'asc') {
+    return 'ascending';
+  }
+  if (sort === 'desc') {
+    return 'descending';
+  }
+  return 'none';
 }
 
 interface ColumnResizerHandleProps {

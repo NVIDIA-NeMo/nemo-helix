@@ -49,7 +49,7 @@ ALLOWED_UNSET = {
 #: Directory names that are not this repository's source: installed packages and build caches. Their
 #: tests are not ours to gate, and parsing them is pure noise. Matched as whole path *components*, so
 #: keep these specific -- an everyday word here would silently exempt real directories.
-NOT_OURS = frozenset({".venv", ".flox", "node_modules", "site-packages", ".git"})
+NOT_OURS = frozenset({".venv", "node_modules", "site-packages", ".git"})
 
 #: What pytest itself collects, per `python_files` in pytest.ini. Scanning only one of them would
 #: leave gates in the other invisible to this check while pytest still skipped the tests.

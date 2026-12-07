@@ -35,6 +35,7 @@ from nemo_helix_plugin.evals.types import (
     ListMetricsQueryParams,
     ListRevisionsQueryParams,
     ListTaskImageBuildsQueryParams,
+    ListTasksetImageBuildsQueryParams,
     ListTasksetsQueryParams,
     ListTasksQueryParams,
     Metric,
@@ -50,6 +51,7 @@ from nemo_helix_plugin.evals.types import (
     Task,
     TaskImageBuild,
     Taskset,
+    TasksetMemberImageBuild,
 )
 from nemo_helix_plugin.jobs.schemas import HelixJobLog, HelixJobResultResponse, HelixJobStatusResponse
 from nemo_helix_plugin.jobs.types import (
@@ -436,6 +438,17 @@ def list_taskset_revisions(
 @get(f"{_TASKSETS}/{{name}}/revisions/{{revision}}")
 @abstractmethod
 def get_taskset_revision(*, workspace: str | None = None, name: str, revision: str) -> Taskset: ...
+
+
+@get(f"{_TASKSETS}/{{name}}/revisions/{{revision}}/image-builds")
+@abstractmethod
+def list_taskset_image_builds(
+    *,
+    workspace: str | None = None,
+    name: str,
+    revision: str,
+    query_params: ListTasksetImageBuildsQueryParams | FlatQueryParams | None = None,
+) -> Paginated[TasksetMemberImageBuild]: ...
 
 
 @put(f"{_TASKSETS}/{{name}}/tags/{{tag}}")

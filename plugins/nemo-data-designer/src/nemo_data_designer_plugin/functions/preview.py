@@ -29,6 +29,7 @@ from nemo_data_designer_plugin.functions._types import (
     DatasetFrame,
     DatasetMetadataFrame,
     LogFrame,
+    PreviewFrame,
     PreviewSpec,
     ProcessorOutputFrame,
 )
@@ -46,6 +47,7 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
     name: ClassVar[str] = "preview"
     description: ClassVar[str] = "Generate a small preview dataset by streaming NDJSON frames."
     spec_schema: ClassVar[type[PreviewSpec]] = PreviewSpec
+    frame_schema: ClassVar[Any] = PreviewFrame
 
     async def run(
         self,

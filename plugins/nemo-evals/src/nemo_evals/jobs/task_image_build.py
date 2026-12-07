@@ -53,6 +53,7 @@ class TaskImageBuildJob(NemoJob):
                 entities=EntityClient(AsyncEntitiesClient.from_client(async_client)),
                 files=AsyncFilesClient.from_client(async_client),
                 builder=HttpImageBuilder(async_client, workspace=spec.workspace),
+                job_uid=ctx.job_uid,
             )
         )
         return {"status": "completed" if build.status == "ready" else "failed", "build_status": build.status}

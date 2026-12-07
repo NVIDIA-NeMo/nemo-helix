@@ -33,9 +33,14 @@ from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.models.client import AsyncModelsClient
-from nemo_safe_synthesizer.config.external_results import SafeSynthesizerSummary
+from nemo_safe_synthesizer.config.replace_pii import AUTO_DISCOVERY
 from nemo_safe_synthesizer_plugin.config import config as plugin_config
-from nemo_safe_synthesizer_plugin.job_config import SafeSynthesizerJobConfig, parse_pretrained_model_job_ref
+from nemo_safe_synthesizer_plugin.job_config import (
+    PII_INFERENCE_ENDPOINT_PATH_ENVVAR,
+    SafeSynthesizerJobConfig,
+    parse_pretrained_model_job_ref,
+)
+from nemo_safe_synthesizer_plugin.jobs.result_schemas import EvaluationReportData, SafeSynthesizerSummary
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -52,6 +57,10 @@ RESULT_ROUTES: list[HelixJobResultRoute] = [
     HelixJobResultRoute(
         name="evaluation-report",
         serializer=FileResultSerializer(),
+    ),
+    HelixJobResultRoute(
+        name="evaluation-report-data",
+        serializer=PydanticResultSerializer(model=EvaluationReportData),
     ),
     HelixJobResultRoute(
         name="adapter",
@@ -105,14 +114,13 @@ class GenerateJob(NemoJob):
             EnvironmentVariable(name="DATA_SOURCE", value=spec.data_source),
         ]
 
-        classify_model_provider = None
-        if spec.config.replace_pii:
-            classify_model_provider = spec.config.replace_pii.globals.classify.classify_model_provider
-        if classify_model_provider:
-            parts = classify_model_provider.split("/", 1)
+        _check_pii_discovery_model(spec)
+        pii_model_provider = spec.pii_model_provider
+        if pii_model_provider:
+            parts = pii_model_provider.split("/", 1)
             if len(parts) != 2:
                 raise HelixJobCompilationError(
-                    f"Invalid classify_model_provider format: '{classify_model_provider}'. "
+                    f"Invalid pii_model_provider format: '{pii_model_provider}'. "
                     "Expected 'workspace/provider_name' format."
                 )
             provider_workspace, provider_name = parts
@@ -125,12 +133,12 @@ class GenerateJob(NemoJob):
                 ) from e
             except ClientPermissionDeniedError as e:
                 raise HelixJobCompilationError(
-                    f"Failed to retrieve model provider {classify_model_provider!r}: Access denied to workspace {provider_workspace!r}"
+                    f"Failed to retrieve model provider {pii_model_provider!r}: Access denied to workspace {provider_workspace!r}"
                 ) from e
             nim_endpoint_url = models.get_provider_route_openai_url(provider)
             parsed_url = urlparse(nim_endpoint_url)
-            environment.append(EnvironmentVariable(name="CLASSIFY_LLM_ENDPOINT_PATH", value=parsed_url.path))
-            logger.info("Configured NIM endpoint URL: %s (provider: %s)", nim_endpoint_url, classify_model_provider)
+            environment.append(EnvironmentVariable(name=PII_INFERENCE_ENDPOINT_PATH_ENVVAR, value=parsed_url.path))
+            logger.info("Configured NIM endpoint URL: %s (provider: %s)", nim_endpoint_url, pii_model_provider)
 
         if spec.hf_token_secret:
             environment.append(
@@ -170,6 +178,27 @@ class GenerateJob(NemoJob):
     def run(self, config: dict) -> dict:
         del config
         raise NotImplementedError("Safe Synthesizer does not support local execution.")
+
+
+def _check_pii_discovery_model(spec: SafeSynthesizerJobConfig) -> None:
+    """Reject a job whose PII replacement would discover its plan without a model provider."""
+    if spec.uses_removed_pii_v2_config:
+        raise HelixJobCompilationError(
+            "config.replace_pii.globals and config.replace_pii.steps were removed in PII replacement v3. "
+            "Configure config.replace_pii.replacement_plan instead."
+        )
+    replace_pii = spec.config.replace_pii
+    if spec.pretrained_model_job or replace_pii is None or replace_pii.replacement_plan != AUTO_DISCOVERY:
+        return
+    if not spec.pii_model_provider:
+        raise HelixJobCompilationError(
+            "PII replacement finds PII with an LLM. Set pii_model_provider to '<workspace>/<provider>', give an "
+            "inline plan in config.replace_pii.replacement_plan, or set config.enable_replace_pii to false."
+        )
+    if not replace_pii.llm.model_id:
+        raise HelixJobCompilationError(
+            f"Set config.replace_pii.llm.model_id to the model that {spec.pii_model_provider!r} serves."
+        )
 
 
 def _create_job_step(

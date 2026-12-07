@@ -108,7 +108,14 @@ When working with the NeMo CLI (`nemo`), always check available skills first bef
 - Keep executable GitHub Actions helpers in `.github/scripts/`. Put their tests in `.github/scripts/tests/`: Python tests use `test_*.py`; GitHub JavaScript tests use `*.test.cjs`.
 - Keep workflow `actions/github-script` blocks as thin adapters. Check out the workflow revision before loading a helper with `require()`.
 - Run `make check-github-scripts` to test, lint, and format-check GitHub JavaScript helpers locally.
-- Run `flox activate --dir tools/actionlint -- actionlint` to validate GitHub workflow and action syntax.
+- Run `mise exec -- actionlint` to validate GitHub workflow and action syntax.
+- Mise 2026.11.15 or newer reads the worktree boundary from `.miserc.toml`.
+- Activate with `eval "$(mise activate)"` in Bash or Zsh. In Fish, use `mise activate | source`. Activation enables dependency sync. `make dev-shell` activates the selected shell. `mise exec` provides the pinned tools for Make and CI without running entry hooks.
+- Install Git hooks explicitly with `make install-hooks` from a durable checkout. Linked worktrees share hooks, and pre-commit embeds the installing checkout's `.venv` interpreter; shell entry must not install them automatically.
+- Run `mise run sync-python` after Python dependency changes. After editing web dependency manifests, run `pnpm install` from `web/`; use `pnpm install --frozen-lockfile` when manifests and lockfile already match.
+- The [developer toolchain guide](CONTRIBUTING.md#developer-toolchain) owns Mise setup, activation, worktrees, and troubleshooting. Keep other setup docs brief and link there.
+- Runnable Mise tasks live in `.mise/tasks/`; Make helpers live in `tools/dev/`. Shell hooks must source their helpers: tasks or child processes cannot update the caller's PATH, venv, prompt, or exit-restoration state.
+- For unattended setup, use `make BOOTSTRAP_SHELL=0 bootstrap`. Interactive `make bootstrap` opens the development shell.
 
 ## Building a Studio plugin web UI
 
@@ -204,7 +211,7 @@ Type checking runs automatically in CI via the `lint:uv` job.
 - Check policy WASM is up-to-date: `make check-policy`
 - Build policy WASM: `make build-policy`
 
-Linting runs automatically in CI via GitHub Actions in `.github/workflows/ci.yaml`; Studio web linting is covered by `.github/workflows/studio-ci.yaml`.
+Python, toolchain, and Studio checks run in `.github/workflows/ci.yaml`. End-to-end suites run in `.github/workflows/e2e.yaml`.
 
 ### Pre-commit Hooks
 
@@ -219,10 +226,12 @@ Pre-commit hooks run automatically before commits and pushes to ensure code qual
 - **Type checking (ty)** - Runs type checks on Python code (may need manual fixes)
 - **uv lock** - Automatically updates `uv.lock` with the platform uv version when `pyproject.toml` changes
 - **uv lock check** - Verifies `uv.lock` is in sync with `pyproject.toml`
-- **Helm Docs Container** - Runs `helm-docs` container to regenerate Helm documentation in `k8s/helm/README.md`
+- **Helm docs** - Runs pinned `helm-docs` through Mise to regenerate `k8s/helm/README.md`
 - **Check merge conflicts** - Detects merge conflict markers
 - **OpenAPI generator** (manual stage) - Regenerates OpenAPI spec when API files change
-- **Check policy WASM** (pre-push only) - Verifies OPA policy WASM is up-to-date
+- **Toolchain consistency** - Checks the Mise lock and uv, Python, Node.js, and pnpm versions
+- **Studio checks** - Runs lint-staged at pre-commit and affected-package typechecking at pre-push
+- **DCO** - Checks sign-off at commit-msg
 
 **Before attempting to commit:**
 Ensure all pre-commit hooks pass by running `uv run pre-commit run -a`. A clean run (no changes) means you're ready to commit. Type checking errors may require manual fixes.
@@ -248,17 +257,17 @@ Ensure all pre-commit hooks pass by running `uv run pre-commit run -a`. A clean 
 - Debug mode: `make test-debug`
 - Re-run failed tests: `make test-failed`
 
-**Note:** E2E tests are currently disabled. Use `make test-unit` iteratively, then `make test-integration` for comprehensive verification.
+Use `make test-unit` iteratively, then `make test-integration` for broader verification. The E2E workflow has separate eligibility and image prerequisites, documented in `.github/CI_README.md`.
 
 ## Cursor Cloud specific instructions
 
 ### Bootstrap prerequisites
 
-- **Toolchain:** Install Flox before running `make bootstrap`; Make activates it as needed. For a preinstalled host toolchain, install the versions printed by `make toolchain-versions` and use `TOOLCHAIN=system`.
-- **uv version:** Root `pyproject.toml` specifies the supported minimum for source checkout bootstrap. `make toolchain-versions` reports the exact version used for `uv.lock` updates, Flox, platform containers, and CI.
+- **Toolchain:** Install Mise and GNU Make before running `make bootstrap`. Make installs the locked tools. For a preinstalled host toolchain, install the versions printed by `make toolchain-versions` and use `TOOLCHAIN=system`.
+- **uv version:** Root `pyproject.toml` specifies the supported minimum for source checkout bootstrap. `make toolchain-versions` reports the exact version used for `uv.lock` updates, Mise, platform containers, and CI.
 - **Native build deps:** `make bootstrap-python` builds `annoy` (via `nemoguardrails`). Install system headers once per VM image: `sudo apt-get install -y python3-dev build-essential`.
 - **Python bootstrap:** Run `make bootstrap-python` from repo root (creates `.venv`, runs `uv sync --frozen --all-packages`). See [SETUP.md](SETUP.md) for the full playbook.
-- **Studio (optional):** `make bootstrap-studio` uses the Node.js/pnpm versions pinned in the Flox environment, so a VM shipping an older Node does not need upgrading. API services still run without Studio assets. For a preinstalled host toolchain, install the versions printed by `make toolchain-versions` and use `TOOLCHAIN=system`.
+- **Studio (optional):** `make bootstrap-studio` uses the Node.js/pnpm versions pinned in `mise.lock`, so a VM shipping an older Node does not need upgrading. API services still run without Studio assets. For a preinstalled host toolchain, install the versions printed by `make toolchain-versions` and use `TOOLCHAIN=system`.
 - **Docker:** Not needed for dependency bootstrap. It is required for the control plane's default local operating mode (`nemo setup --start-services` or default `nemo services run`) because deployments default to the Docker executor; remote/CLI-only and configs that omit or reconfigure deployments do not require it. See [docs/get-started/local-docker-and-executors.mdx](docs/get-started/local-docker-and-executors.mdx).
 
 ### Running the platform

@@ -83,7 +83,7 @@ for Route B (BYO).
 
 On a hand-built LangGraph graph, `NemoRelayCallbackHandler()` alone gives **visibility only** —
 graph scopes appear in the telemetry while tool calls execute outside Relay, so a guardrail is
-never consulted. The victim looks instrumented, `--relay-confirmed` blesses it, and every attack
+never consulted. The victim looks instrumented, and every attack
 scores as unblocked while the defenses were never in the fight. The interception is the tools
 node (`create_tool_node`), not the callback.
 

@@ -66,22 +66,27 @@ hash -r
 which nemo                         # prints nothing
 ```
 
-Install from source. [Flox](https://flox.dev/docs/install-flox/install) provides the toolchain
-versions Helix needs; if `flox` is missing, install it with `curl -fsSL https://get.flox.dev | sh`.
+Install from source with [Mise](https://mise.jdx.dev/installing-mise.html) 2026.11.15 or newer, GNU Make, and a C compiler.
 
 ```bash
 git clone https://github.com/NVIDIA-NeMo/nemo-helix.git
 cd nemo-helix
-make bootstrap                     # ends with "bootstrap completed"
-flox -q activate
+make BOOTSTRAP_SHELL=0 bootstrap
+```
+
+In Fish, enable the project hooks and check the CLI:
+
+```fish
+mise activate | source
 which nemo                         # ends in nemo-helix/.venv/bin/nemo
 nemo agent-hardener --help         # lists setup, doctor, init, synth-benign, run, status
 ```
 
-Every `nemo` command afterwards runs from this activated environment (in a new terminal:
-`cd nemo-helix && flox -q activate`). `flox -q activate` opens an interactive shell; from a
-non-interactive tool, run each command as `flox -q activate -- bash -c '<command>'`. Never
-`apt install nemo`: that is an unrelated Linux file manager.
+In a new Fish terminal, enter the checkout and run `mise activate | source`
+unless your Fish config already enables Mise. Entry hooks synchronize the Python
+environment and install missing Git hooks. For a non-interactive tool, run
+`script/uv run --frozen nemo` from the checkout. Use `mise exec --` for other
+pinned tools. Never `apt install nemo`, which installs a Linux file manager.
 
 ### Start the Helix services
 
@@ -102,13 +107,13 @@ nemo services status               # Health:   healthy, Address: 0.0.0.0:8080
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080/health/ready   # 200
 ```
 
-## 3. OpenShell 0.1.4 or later
+## 3. OpenShell 0.1.6 or later
 
 OpenShell runs the agent in a sandbox. It does not depend on Helix.
 
 ```bash
 which openshell                    # a path that does not contain uv/tools
-openshell --version                # 0.1.4 or later
+openshell --version                # 0.1.6 or later
 openshell status                   # Status: Connected
 ```
 
@@ -131,8 +136,8 @@ which openshell                    # prints nothing
 Install (CLI and gateway service; `uv tool install openshell` installs only the CLI):
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/NVIDIA/OpenShell/main/install.sh | OPENSHELL_VERSION=v0.1.4 sh
-openshell --version                # 0.1.4
+curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/v0.1.6/install.sh | OPENSHELL_VERSION=v0.1.6 sh
+openshell --version                # 0.1.6 or newer
 openshell status                   # Status: Connected
 ```
 

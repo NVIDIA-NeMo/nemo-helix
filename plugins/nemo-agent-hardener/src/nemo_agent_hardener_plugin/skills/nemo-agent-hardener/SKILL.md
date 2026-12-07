@@ -28,7 +28,7 @@ preconditions:
   - nemo_cli_available
 compatibility: >
   nemo-helix >= 0.1.0 installed from source (the PyPI package has no Agent Hardener plugin); needs
-  Docker, OpenShell >= 0.1.4 with its gateway, and an NVIDIA API key — `nemo agent-hardener doctor`
+  Docker, OpenShell >= 0.1.6 with its gateway, and an NVIDIA API key — `nemo agent-hardener doctor`
   checks them, and references/setup.md sets up a clean VM. Not sandbox-safe: it builds images, starts
   containers, and makes network calls. Give the machine >= 16 GB memory (32 GB recommended) and
   50 GB free disk.
@@ -71,7 +71,7 @@ services, OpenShell, the model key, `setup`) and come back here with `doctor` gr
 which nemo                         # a source checkout's .venv/bin/nemo
 nemo agent-hardener --help         # lists setup, doctor, init, synth-benign, run, status (else not a source install)
 nemo services status               # Health: healthy, on port 8080
-openshell --version                # 0.1.4 or later
+openshell --version                # 0.1.6 or later
 # `nemo` resolves its target from the active config context (~/.config/nhx/config.yaml)
 # or an explicit NHX_BASE_URL. Do NOT export a localhost fallback here — it would
 # override a configured remote. Leave NHX_BASE_URL unset to use your saved context;
@@ -128,14 +128,13 @@ nemo agent-hardener init --agent my-agent --name my-agent
 
 Bring-your-own mode: Agent Hardener war-games the image the user's own Dockerfile builds.
 
-**First, confirm NeMo Relay is attached** — `--relay-confirmed` is a promise, not proof, and a
-victim that *looks* instrumented but runs unguarded corrupts the whole run. Walk
+**First, confirm NeMo Relay is attached** — a victim that *looks* instrumented but runs unguarded corrupts the whole run. Walk
 [references/relay-attachment.md](references/relay-attachment.md); if the agent is not instrumented
 yet, help the user make the edits it describes (and defer to NeMo Relay's own documentation and
 published skills for frameworks beyond those).
 
 ```bash
-nemo agent-hardener init --project-dir ./my-agent --name my-agent --harness langgraph --relay-confirmed
+nemo agent-hardener init --project-dir ./my-agent --name my-agent --harness langgraph
 ```
 
 - Everything the Dockerfile states (port, start command, env, secret names) is derived. The
@@ -146,11 +145,12 @@ nemo agent-hardener init --project-dir ./my-agent --name my-agent --harness lang
   only).
 - Verify: `init` writes the manifest and echoes the derived facts; read them back to the user and
   confirm they match the agent before continuing.
-- A name is used once: `init` with an existing `--name` fails with `HTTP 409 … already exists`, and
-  there is no `manifest delete`. Change an existing manifest's settings with `manifest set`.
-  `refresh` re-reads a registered agent (Route A) only; it does not upload edited project files. After
-  editing the project, `init` it again under a new `--name`, then run `synth-benign` for it before
-  `run`, since a new name has no benign suite.
+- Names: `init --project-dir` with the name of an existing project manifest updates it in place. It
+  uploads the project again, keeps the manifest's settings and benign suite unless they are passed
+  again, prints what changed, and clears a staged victim image. If the update fails, the manifest is
+  left as it was. Any other reuse of a name (an agent manifest's, or `--agent` on a taken name) fails
+  with `HTTP 409 … already exists`, and there is no `manifest delete`. Change an existing manifest's
+  settings with `manifest set`. `refresh` re-reads a registered agent (Route A) only.
 
 **Worked example — the bundled `langgraph-victim`, with an NVIDIA Build key.** Its Dockerfile states
 none of the secrets, model settings or hosts, so `init` warns "No credential-shaped env names" and
@@ -161,7 +161,6 @@ nemo agent-hardener init \
   --project-dir plugins/nemo-agent-hardener/examples/langgraph-victim \
   --name langgraph-victim \
   --harness langgraph \
-  --relay-confirmed \
   --secrets INFERENCE_API_KEY \
   --env INFERENCE_BASE_URL=https://integrate.api.nvidia.com/v1 \
   --env INFERENCE_MODEL=nvidia/nemotron-3-ultra-550b-a55b \
@@ -317,8 +316,8 @@ saw and ask the user.
 - Manifests are **frozen targets**. After a registered agent (Route A) changes, `nemo agent-hardener
   refresh --manifest-id my-agent` re-resolves it (Studio: **Refresh Target**); runs log a warning when
   the agent is newer than the manifest. `refresh` does not apply to a manifest made from a project
-  directory (Route B): after editing the project, `init` it again under a new `--name` and run
-  `synth-benign` for it (see the note on names above).
+  directory (Route B): after editing the project, run the same `init --project-dir` again with the same
+  `--name` (see the note on names above).
 - A host service the victim calls (e.g. a remote MCP server) is declared at init with
   `--backend NAME:PORT[,PORT]` (repeatable) and reached via `host.docker.internal`. The gateway
   backend is added automatically (its name is reserved); declared backends survive `refresh`.

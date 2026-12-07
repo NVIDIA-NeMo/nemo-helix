@@ -123,6 +123,27 @@ for postgres_case in default disabled external; do
   reject_postgres_output '# Source: nemo-helix/templates/networking/postgres-networkpolicy.yaml' "${postgres_output}"
 done
 
+# LoRA API ingress stays limited to adapter-serving pods in the release namespace.
+model_adapters_policy=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/37-api-model-adapters.yaml" \
+  --show-only templates/networking/api-networkpolicy.yaml)
+grep -Fq 'nhx.nvidia.com/managed-by: models-controller' <<<"${model_adapters_policy}"
+grep -Fq 'nhx.nvidia.com/models-role: server' <<<"${model_adapters_policy}"
+grep -Fq 'nhx.nvidia.com/lora-adapters: "true"' <<<"${model_adapters_policy}"
+grep -Fq 'port: 9443' <<<"${model_adapters_policy}"
+if grep -Fq 'namespaceSelector:' <<<"${model_adapters_policy}"; then
+  echo "LoRA API ingress unexpectedly allows other namespaces" >&2
+  exit 1
+fi
+model_adapters_disabled=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/37-api-model-adapters.yaml" \
+  --set networkPolicies.api.modelAdapters.enabled=false \
+  --show-only templates/networking/api-networkpolicy.yaml)
+if grep -Fq 'ingress:' <<<"${model_adapters_disabled}"; then
+  echo "API ingress remains allowed with every ingress source disabled" >&2
+  exit 1
+fi
+
 validate_rendered_envoy_config
 
 # StatefulSet volumeClaimTemplates are immutable, so chart metadata must not change them.

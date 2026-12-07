@@ -16,6 +16,7 @@ lifetime ended from one deleted early, and a check that never raises and never w
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
@@ -31,6 +32,8 @@ from pydantic import BaseModel, ConfigDict, Field
 # published SDK doesn't ship; keep the two in step.
 TERMINATION_FILENAME_PREFIX = "nemo-sandbox-termination"
 TERMINATION_GLOB = f"{TERMINATION_FILENAME_PREFIX}-*.json"
+# How much of a sandbox ID a record's filename keeps; a hash of the whole ID tells apart IDs cut to the same name.
+RECORD_ID_CHARS = 64
 # How far past its deadline check_termination lets a backend run before abandoning the check. Backends
 # keep to the deadline they are given; this only stops one that doesn't from holding up its caller.
 BACKSTOP_GRACE_SEC = 5.0
@@ -165,10 +168,21 @@ async def check_termination(
     )
 
 
+def sandbox_record_filename(prefix: str, sandbox_id: str) -> str:
+    """A filename for one sandbox's record. ``sandbox_id`` is opaque and may hold any character.
+
+    The ID stays readable where it can: other characters become ``_`` and it's cut to
+    ``RECORD_ID_CHARS``, so the name, even with ``.tmp`` added while it's written, stays under the
+    255-byte limit most filesystems set. A hash of the full ID keeps IDs that end up the same apart.
+    """
+    readable = "".join(char if char.isascii() and (char.isalnum() or char in "-._") else "_" for char in sandbox_id)
+    digest = hashlib.sha256(sandbox_id.encode()).hexdigest()[:12]
+    return f"{prefix}-{readable[:RECORD_ID_CHARS]}-{digest}.json"
+
+
 def termination_filename(sandbox_id: str) -> str:
     """Name of one sandbox's termination record."""
-    safe = "".join(char if char.isalnum() or char in "-._" else "_" for char in sandbox_id)
-    return f"{TERMINATION_FILENAME_PREFIX}-{safe}.json"
+    return sandbox_record_filename(TERMINATION_FILENAME_PREFIX, sandbox_id)
 
 
 def write_termination(directory: Path, termination: SandboxTermination) -> Path:

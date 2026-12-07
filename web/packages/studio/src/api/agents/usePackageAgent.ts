@@ -27,6 +27,7 @@ import { useState } from 'react';
 interface UsePackageAgentParams {
   workspace: string;
   agentName: string;
+  enabled?: boolean;
 }
 
 /**
@@ -35,7 +36,11 @@ interface UsePackageAgentParams {
  * The image tag is not on the job row — the task writes it to the
  * `package_result` artifact, so it is fetched separately once the job completes.
  */
-export const usePackageAgent = ({ workspace, agentName }: UsePackageAgentParams) => {
+export const usePackageAgent = ({
+  workspace,
+  agentName,
+  enabled = true,
+}: UsePackageAgentParams) => {
   const [jobName, setJobName] = useState<string | undefined>();
   const [submittedAt, setSubmittedAt] = useState<number | undefined>();
   const queryClient = useQueryClient();
@@ -55,10 +60,11 @@ export const usePackageAgent = ({ workspace, agentName }: UsePackageAgentParams)
       if (!job?.name) return null;
       return { name: job.name, createdAt: parseJobTimestamp(job.created_at) };
     },
-    enabled: !jobName,
+    enabled: enabled && !jobName,
   });
 
-  const activeJobName = jobName ?? lastJob.data?.name;
+  const restoredJob = enabled ? lastJob.data : undefined;
+  const activeJobName = jobName ?? restoredJob?.name;
 
   const submit = useMutation({
     mutationFn: (input: Omit<PackageAgentInput, 'agent'> = {}) =>
@@ -104,7 +110,7 @@ export const usePackageAgent = ({ workspace, agentName }: UsePackageAgentParams)
   // The status poll doubles as the clock, so no extra timer is needed. A
   // restored job has no submit time, so it falls back to when it was created —
   // otherwise the stall warning never survives the reload it exists for.
-  const startedAt = submittedAt ?? lastJob.data?.createdAt;
+  const startedAt = submittedAt ?? restoredJob?.createdAt;
 
   return {
     /** Start a build. Extra `PackageAgentInput` fields are optional overrides. */
@@ -117,9 +123,9 @@ export const usePackageAgent = ({ workspace, agentName }: UsePackageAgentParams)
     /** The status poll is failing, so the build can no longer be followed. */
     isUnreachable,
     /** The build predates this page load, so its progress was not watched here. */
-    isRestored: !jobName && Boolean(lastJob.data),
+    isRestored: !jobName && Boolean(restoredJob),
     /** When a restored build ran, so a months-old tag does not read as fresh. */
-    restoredAt: !jobName ? lastJob.data?.createdAt : undefined,
+    restoredAt: !jobName ? restoredJob?.createdAt : undefined,
     isQueued: jobStatus === 'created' && !isUnreachable,
     /** Accepted but never dispatched — nothing is running the job. */
     isStalled: isQueuedTooLong(jobStatus, startedAt, status.dataUpdatedAt),

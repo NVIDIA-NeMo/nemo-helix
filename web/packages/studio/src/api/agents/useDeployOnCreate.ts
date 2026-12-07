@@ -6,64 +6,41 @@ import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import {
   getAgentsListDeploymentsQueryKey,
   useAgentsCreateDeployment,
-  useAgentsListDeploymentModes,
 } from '@nemo/sdk/generated/agents/agent-deployments';
 import { buildThenDeployNavigation } from '@studio/api/agents/buildThenDeploy';
 import {
-  type DeploymentMode,
-  DeploymentModeAvailabilityMode,
-  IMAGE_DEPLOYMENT_MODES,
-  useDeploymentModes,
-} from '@studio/api/agents/useDeploymentModes';
-import { useImageBuildsUnsupported } from '@studio/api/agents/useImageBuildsUnsupported';
-import { AGENT_CONTAINER_DEPLOYMENTS_ENABLED } from '@studio/constants/environment';
+  type DeploymentPlan,
+  type DeploymentTargetFormData,
+  deploymentTargetFormSchema,
+} from '@studio/api/agents/deploymentTarget';
+import { type DeploymentTarget, useDeploymentTarget } from '@studio/api/agents/useDeploymentTarget';
 import { getAgentDetailRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo } from 'react';
+import { useCallback } from 'react';
 import { useNavigate } from 'react-router';
-import { z } from 'zod';
 
-const OFFERED_ON_CREATE: readonly DeploymentMode[] = AGENT_CONTAINER_DEPLOYMENTS_ENABLED
-  ? ['subprocess', ...IMAGE_DEPLOYMENT_MODES]
-  : ['subprocess'];
+/** Form fields for a create flow that also deploys; merge into the flow's own schema. */
+export const deployOnCreateFormSchema = deploymentTargetFormSchema;
 
-/** Form fields for a create flow that can also deploy; merge into the flow's own schema. */
-export const deployOnCreateFormSchema = z.object({
-  deploy: z.boolean().default(true),
-  deploymentMode: z.nativeEnum(DeploymentModeAvailabilityMode).default('subprocess'),
-});
-
-export type DeployOnCreateFormData = z.infer<typeof deployOnCreateFormSchema>;
+export type DeployOnCreateFormData = DeploymentTargetFormData;
 
 export const DEPLOY_ON_CREATE_FORM_DEFAULTS: DeployOnCreateFormData =
   deployOnCreateFormSchema.parse({});
 
-export interface DeployOnCreatePlan {
-  mode: DeploymentMode;
-  buildImage: boolean;
-}
-
 export interface DeployOnCreate {
-  /** Runtimes a brand-new agent can be deployed to. Empty while loading or when none can be. */
-  modes: readonly DeploymentMode[];
-  isLoading: boolean;
-  canDeploy: boolean;
-  /** Why the runtimes could not be read, or null. A requested deployment waits on a retry or opt-out. */
-  discoveryError: string | null;
-  isRetrying: boolean;
-  retry: () => void;
-  /** Whether submit must wait: a requested deployment cannot be planned until the runtimes are known. */
-  blocksSubmit: (deploy: boolean) => boolean;
-  needsImageBuild: (mode: DeploymentMode) => boolean;
+  workspace: string;
+  target: DeploymentTarget;
+  /** Whether submit must wait: the runtimes are loading, or the chosen runtime has no image. */
+  blocksSubmit: (choice: DeployOnCreateFormData) => boolean;
   /** The deployment to run once the agent exists, or null to only create it. */
-  plan: (choice: DeployOnCreateFormData) => DeployOnCreatePlan | null;
+  plan: (choice: DeployOnCreateFormData) => DeploymentPlan | null;
   /** Whether a deployment request is in flight; callers hold submit until it settles. */
   isDeploying: boolean;
   /** Opens the new agent's page, deploying it first or handing an image build to that page. */
   openCreatedAgent: (
     workspace: string,
     agentName: string,
-    plan: DeployOnCreatePlan | null
+    plan: DeploymentPlan | null
   ) => Promise<void>;
 }
 
@@ -74,44 +51,7 @@ export const useDeployOnCreate = (
   const toast = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-
-  // A new agent has no image yet, so a mode that needs one is offered only if the platform can build it.
-  const modeState = useDeploymentModes(workspace, { enabled });
-  const imageBuildsUnsupported = useImageBuildsUnsupported();
-  const modes = useMemo<readonly DeploymentMode[]>(
-    () =>
-      modeState.status === 'ready'
-        ? OFFERED_ON_CREATE.filter(
-            (mode) =>
-              modeState.withoutImage.includes(mode) ||
-              (modeState.enabled.includes(mode) && !imageBuildsUnsupported)
-          )
-        : [],
-    [modeState, imageBuildsUnsupported]
-  );
-  const needsImageBuild = useCallback(
-    (mode: DeploymentMode) =>
-      modeState.status === 'ready' && !modeState.withoutImage.includes(mode),
-    [modeState]
-  );
-  const canDeploy = modes.length > 0;
-  const isLoading = modeState.status === 'loading';
-
-  // Shares the modes query's cache entry; read here for its error and a retry.
-  const {
-    error: modesError,
-    isFetching: isRetrying,
-    refetch,
-  } = useAgentsListDeploymentModes(workspace, { query: { enabled } });
-  let discoveryError: string | null = null;
-  if (modeState.status === 'unknown') {
-    discoveryError = (modesError && getErrorMessage(modesError)) || 'unknown error';
-  }
-  const retry = useCallback(() => void refetch(), [refetch]);
-  const blocksSubmit = useCallback(
-    (deploy: boolean) => deploy && (isLoading || discoveryError !== null),
-    [isLoading, discoveryError]
-  );
+  const target = useDeploymentTarget(workspace, { enabled, agent: null });
 
   // Toasts live on the hook, not on mutate(): opening the new agent unmounts the caller.
   const { mutateAsync: deployAgent, isPending: isDeploying } = useAgentsCreateDeployment({
@@ -130,21 +70,26 @@ export const useDeployOnCreate = (
     },
   });
 
+  const { canDeploy, isLoading, plan: planTarget, missingImage } = target;
+  // Without readable runtimes the agent is created without deploying, so only loading waits.
   const plan = useCallback(
-    ({ deploy, deploymentMode }: DeployOnCreateFormData): DeployOnCreatePlan | null => {
-      if (!deploy || !canDeploy) return null;
-      const mode = modes.includes(deploymentMode) ? deploymentMode : modes[0]!;
-      return { mode, buildImage: needsImageBuild(mode) };
-    },
-    [canDeploy, modes, needsImageBuild]
+    (choice: DeployOnCreateFormData) => (canDeploy ? planTarget(choice) : null),
+    [canDeploy, planTarget]
+  );
+  const blocksSubmit = useCallback(
+    (choice: DeployOnCreateFormData) => isLoading || (canDeploy && missingImage(choice)),
+    [isLoading, canDeploy, missingImage]
   );
 
   const openCreatedAgent = useCallback(
-    async (agentWorkspace: string, agentName: string, deployment: DeployOnCreatePlan | null) => {
+    async (agentWorkspace: string, agentName: string, deployment: DeploymentPlan | null) => {
       if (deployment?.buildImage) {
         // The build outlives the caller, so the agent's page runs it and deploys the tag.
         navigate(
-          ...buildThenDeployNavigation(agentWorkspace, agentName, { mode: deployment.mode })
+          ...buildThenDeployNavigation(agentWorkspace, agentName, {
+            mode: deployment.mode,
+            ...(deployment.registry ? { registry: deployment.registry } : {}),
+          })
         );
         return;
       }
@@ -152,7 +97,11 @@ export const useDeployOnCreate = (
         // A failure is toasted by onError; the agent exists either way, so its page still opens.
         await deployAgent({
           workspace: agentWorkspace,
-          data: { agent: agentName, deployment_mode: deployment.mode },
+          data: {
+            agent: agentName,
+            deployment_mode: deployment.mode,
+            ...(deployment.image ? { image: deployment.image } : {}),
+          },
         }).catch(() => undefined);
       }
       navigate(getAgentDetailRoute(agentWorkspace, agentName));
@@ -160,17 +109,5 @@ export const useDeployOnCreate = (
     [navigate, deployAgent]
   );
 
-  return {
-    modes,
-    isLoading,
-    canDeploy,
-    discoveryError,
-    isRetrying,
-    retry,
-    blocksSubmit,
-    needsImageBuild,
-    plan,
-    isDeploying,
-    openCreatedAgent,
-  };
+  return { workspace, target, blocksSubmit, plan, isDeploying, openCreatedAgent };
 };

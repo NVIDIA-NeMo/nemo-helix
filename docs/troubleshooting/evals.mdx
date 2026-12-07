@@ -109,9 +109,9 @@ mean artifact finalization is complete.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `Gym environment FileSets require sandboxed execution` | The target sets `environment`, but sandboxing is disabled | Enable `evaluator.sandboxed_gym_default` or omit the custom environment |
+| `Gym environment FileSets require sandboxed execution` | The target sets `environment`, but sandboxing is disabled | Enable sandboxing for the selected execution profile with `sandboxed_gym_profiles` or the deployment default, or omit the custom environment |
 | Cluster is not marked sandbox-capable | Evaluator is configured to sandbox, but its capability gate is false | Install OpenSandbox, then enable the platform and Evaluator capability settings |
-| Missing `sandbox_runtime_image` or `sandbox_job_storage_pvc_claim` | Required operator configuration is incomplete | Configure the `nhx-gym-host` image and shared Jobs PVC |
+| Missing `sandbox_runtime_image` or `sandbox_job_storage_pvc_claim` | Required operator configuration is incomplete | Configure the `nhx-gym-host` image. If the host provider mounts a PVC, configure the shared Jobs claim |
 | Sandbox has no route to a model | Both model base URLs and additional egress lists are empty or incomplete | Add the model endpoint to `sandbox_policy_base_urls` |
 | Credential-shaped `env_vars` are rejected | A plaintext API key, password, or token would be visible to environment code | Store the value in NeMo Helix Secrets and map it through `env_secrets` |
 | Jobs PVC and sandbox PVC do not match | FileSet staging writes to a different claim from the Gym host mount | Set `sandbox_job_storage_pvc_claim` to the Jobs execution profile's PVC |

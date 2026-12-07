@@ -9,7 +9,6 @@ import {
   getDataDesignerJobListRoute,
   getEvaluationResultsRoute,
   getGuardrailsRoute,
-  getIntakeTracesRoute,
   getModelCompareRoute,
   getNewDataDesignerJobRoute,
   getNewFilesetRoute,
@@ -224,9 +223,10 @@ const STUDIO_UI_DESTINATIONS: readonly StudioUiDestination[] = [
   },
   {
     id: 'traces',
-    title: 'Open Traces',
-    description: 'Studio has a UI for inspecting intake traces and recording feedback.',
-    getHref: getIntakeTracesRoute,
+    title: 'Open Agent Traces',
+    description:
+      "Studio shows each agent's traces, with feedback, on the agent's Traces tab. Pick an agent from the list.",
+    getHref: getAgentsListRoute,
     requiredFeatureFlags: ['intakeEnabled'],
     patterns: [
       /\bintake (annotation|annotations|traces?|trace review)\b/i,

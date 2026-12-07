@@ -29,13 +29,16 @@ from nemo_helix_plugin.agents.types import (
     CreateEnvironmentSpecRequest,
     CreateExecuteJobRequest,
     CreateSessionRequest,
+    CreateSkillRequest,
     DeploymentLogsResponse,
     DeploymentModeAvailability,
     DeploymentModeList,
+    FilesetSkillSource,
     InvokeAgentRequest,
     JsonObject,
     LogLine,
     RegisterAgentRequest,
+    Skill,
 )
 from nemo_helix_plugin.client.types import BinaryContent, CursorPagination, Paginated, PreparedRequest, Stream
 from pydantic import JsonValue
@@ -180,6 +183,30 @@ def test_environment_resources() -> None:
     assert get_origin(endpoints.list_compute_specs(workspace="default").response_type) is Paginated
     assert endpoints.get_compute_spec(workspace="default", name="small").response_type is AgentComputeSpec
     assert endpoints.delete_compute_spec(workspace="default", name="small").response_type is None
+
+
+def test_skills() -> None:
+    create = endpoints.create_skill(
+        workspace="default",
+        body=CreateSkillRequest(
+            name="code-review", source=FilesetSkillSource(fileset="review-skills", path="/review/")
+        ),
+    )
+
+    assert (create.method, create.path_template) == ("POST", f"{_PREFIX}/skills")
+    assert create.response_type is Skill
+    assert _json_body(create) == {"name": "code-review", "source": {"fileset": "review-skills", "path": "review"}}
+    assert get_origin(endpoints.list_skills(workspace="default").response_type) is Paginated
+    assert endpoints.get_skill(workspace="default", name="code-review").path_template == f"{_PREFIX}/skills/{{name}}"
+    assert endpoints.get_skill(workspace="default", name="code-review").response_type is Skill
+    assert endpoints.delete_skill(workspace="default", name="code-review").response_type is None
+
+
+def test_a_skill_source_fileset_is_read_from_the_workspace_that_names_it() -> None:
+    bare = FilesetSkillSource(fileset="review-skills", path="review")
+
+    assert bare.in_workspace("dev") == FilesetSkillSource(fileset="dev/review-skills", path="review")
+    assert bare.in_workspace("dev").in_workspace("other").fileset == "dev/review-skills"
 
 
 def test_gateway_invocation() -> None:
