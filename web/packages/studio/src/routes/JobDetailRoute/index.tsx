@@ -36,7 +36,7 @@ import { ArtifactFilesPanel } from '@studio/routes/JobDetailRoute/components/Art
 import { resolveJobBackendLinks } from '@studio/routes/JobDetailRoute/utils';
 import { getWorkspaceJobsRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
-import { skipToken, useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, type FC } from 'react';
 
 async function fetchAttemptLinks(
@@ -80,9 +80,10 @@ export const JobDetailRoute: FC = () => {
   const jobId = job?.id;
   const pollInterval = getJobRefetchInterval(job?.status);
   const currentAttempt = job?.attempt_id;
+  const queryClient = useQueryClient();
   const history = useQuery({
     queryKey: ['job-link-history', workspace, jobId, currentAttempt],
-    staleTime: Infinity,
+    enabled: false,
     queryFn: jobId
       ? async ({ signal }) => {
           const attempts = await fetchAllPages((page, page_size) =>
@@ -114,8 +115,21 @@ export const JobDetailRoute: FC = () => {
 
   // Read the final step status once after polling stops, keeping the last successful links.
   useEffect(() => {
-    if (jobId && currentAttempt && pollInterval === false) void refreshLinks();
-  }, [jobId, workspace, currentAttempt, pollInterval, refreshLinks]);
+    if (!jobId || !currentAttempt || pollInterval !== false) return;
+    let active = true;
+    // A cold in-flight request would otherwise be reused, even with cancelRefetch.
+    void queryClient
+      .cancelQueries({
+        queryKey: ['job-attempt-links', workspace, jobId, currentAttempt],
+        exact: true,
+      })
+      .then(() => {
+        if (active) void refreshLinks();
+      });
+    return () => {
+      active = false;
+    };
+  }, [jobId, workspace, currentAttempt, pollInterval, refreshLinks, queryClient]);
 
   const backendLinks = [...(history.data ?? []), ...(currentLinks ?? [])];
 
@@ -177,6 +191,14 @@ export const JobDetailRoute: FC = () => {
                   ))}
                 </Stack>
               )}
+              {jobId && (
+                <Button disabled={history.isFetching} onClick={() => void history.refetch()}>
+                  {history.isFetched
+                    ? 'Refresh previous attempt links'
+                    : 'Load previous attempt links'}
+                </Button>
+              )}
+              {history.isSuccess && !history.data.length && <Text>No previous attempt links.</Text>}
               {(history.isError || currentLinksFailed) && (
                 <Stack gap="density-xs">
                   <Text role="status">

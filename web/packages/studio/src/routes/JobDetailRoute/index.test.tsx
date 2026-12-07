@@ -130,15 +130,14 @@ describe('JobDetailRoute backend links', () => {
             null,
             { label: 'Invalid scheme', url: 'javascript:alert(1)' },
             { label: 'Credentials', url: 'https://viewer@example.test/' },
-            { label: 'Valid', url: PROVIDER_URL },
+            { label: 'Valid', url: 'https:compute.example/logs' },
           ],
         }),
       ],
     ]);
-    expect(await screen.findByRole('link', { name: /Valid.*evaluate/ })).toHaveAttribute(
-      'href',
-      PROVIDER_URL
-    );
+    expect(
+      await screen.findByRole('link', { name: /Valid.*evaluate.*compute.example/ })
+    ).toHaveAttribute('href', 'https://compute.example/logs');
     expect(screen.queryByRole('link', { name: /Invalid scheme|Credentials/ })).toBeNull();
   });
 
@@ -155,6 +154,8 @@ describe('JobDetailRoute backend links', () => {
         }),
       ],
     ]);
+    await screen.findByRole('link', { name: /Provider job.*evaluate/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Load previous attempt links' }));
     await waitFor(() =>
       expect(screen.getAllByRole('link', { name: /Provider job.*evaluate/ })).toHaveLength(2)
     );
@@ -200,8 +201,53 @@ describe('JobDetailRoute backend links', () => {
     await act(async () => {
       await jobQuery?.fetch();
     });
+    await waitFor(() => expect(screen.queryByRole('link', { name: /Old job logs/ })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Load previous attempt links' }));
     await waitFor(() => expect(newAttempts).toHaveBeenCalled());
     expect(screen.queryByRole('link', { name: /Old job logs/ })).toBeNull();
+  });
+
+  it('fetches final links even when the first active request is still pending', async () => {
+    const cache = new QueryCache();
+    renderJob([[]], 'active', cache);
+    let finish: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const first = vi.fn(async () => {
+      await pending;
+      return HttpResponse.json({ data: [] });
+    });
+    server.use(http.get(ATTEMPT_STEPS, first));
+    try {
+      await waitFor(() => expect(first).toHaveBeenCalled());
+      server.use(
+        http.get(JOB_URL, () =>
+          HttpResponse.json({
+            id: JOB_NAME,
+            name: JOB_NAME,
+            attempt_id: 'attempt-1',
+            status: 'completed',
+            workspace: DEFAULT_WORKSPACE,
+          })
+        ),
+        http.get(ATTEMPT_STEPS, () =>
+          HttpResponse.json({
+            data: [
+              makeStep('step-1', 'evaluate', 'attempt-1', {
+                links: [{ label: 'Final logs', url: PROVIDER_URL }],
+              }),
+            ],
+          })
+        )
+      );
+      await act(async () => {
+        await cache.find({ queryKey: getJobsGetJobQueryKey(DEFAULT_WORKSPACE, JOB_NAME) })?.fetch();
+      });
+      expect(await screen.findByRole('link', { name: /Final logs/ })).toBeInTheDocument();
+    } finally {
+      finish();
+    }
   });
 
   it('preserves a focused link when the final fetch is pending and then fails', async () => {
@@ -316,6 +362,6 @@ describe('JobDetailRoute backend links', () => {
       await screen.findByRole('link', { name: /Provider job.*evaluate/ }, { timeout: 7000 })
     ).toBeInTheDocument();
     expect(requests).toBeGreaterThanOrEqual(2);
-    expect(historyRequests).toBe(1);
+    expect(historyRequests).toBe(0);
   });
 });

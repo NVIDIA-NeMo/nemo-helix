@@ -73,7 +73,7 @@ export const resolveJobBackendLinks = (steps: ReadonlyArray<HelixJobStepWithCont
     if (!Array.isArray(links)) return [];
     return links.filter(isBackendLink).map(({ label, url }) => ({
       label,
-      url,
+      url: new URL(url).href,
       stepId: step.id,
       stepName: step.name,
     }));
