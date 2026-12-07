@@ -37,7 +37,7 @@ from nemo_evals.jobs.publication_spec import RowPublicationSpec
 from nemo_evals.jobs.result_persistence import persist_evaluate_result
 from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY, RunOutcome, report_run_outcome, row_eval_outcome
 from nemo_evals.jobs.token_usage import report_row_evaluation_usage
-from nemo_evals.jobs.utils import async_client_from_sync_client, job_evaluator, run_with_isolated_async_client
+from nemo_evals.jobs.utils import async_client_from_sync_client, run_with_isolated_async_client
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_evals.shared.metric_bundles.bundles import unbundle_metric
 from nemo_evals.shared.metric_bundles.inline import INLINE_KIND
@@ -409,6 +409,8 @@ class _EvaluateJobBase(NemoJob):
         # Stamped here because the row evaluator records no timing at all and `EvaluationResult` has
         # nowhere to put it. Publication needs a start time that is a function of the run, not of
         # when it was published, or re-ingest duplicates spans instead of replacing them.
+        from nemo_evals.jobs.job_evaluator import job_evaluator
+
         started_at = datetime.now(UTC)
         evaluator = job_evaluator(evaluate_secret_refs(spec))
         params = resolve_params(spec.params, spec.target)

@@ -6,13 +6,7 @@
 from typing import TYPE_CHECKING
 
 from nemo_evals.filesets import FilesetRef
-from nemo_evals.sdk.types import (
-    ExecutionMode,
-    PluginDatasetInput,
-    RunConfig,
-    RunConfigOnline,
-    RunConfigOnlineModel,
-)
+from nhx_evals_sdk.values import RunConfig, RunConfigOnline, RunConfigOnlineModel
 
 if TYPE_CHECKING:
     from nemo_evals.sdk.job_resources import AsyncEvaluatorJobResource, EvaluatorJobResource
@@ -42,6 +36,7 @@ __all__ = [
 ]
 
 _TASKSET_RUN_EXPORTS = frozenset({"NamedTask", "TaskResult", "TasksetRunResults", "TasksetRunSubmitError"})
+_TYPE_EXPORTS = frozenset({"ExecutionMode", "PluginDatasetInput"})
 
 
 def __getattr__(name: str) -> object:
@@ -74,4 +69,8 @@ def __getattr__(name: str) -> object:
         from nemo_evals.sdk import taskset_run_resources
 
         return getattr(taskset_run_resources, name)
+    if name in _TYPE_EXPORTS:
+        from nemo_evals.sdk import types
+
+        return getattr(types, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

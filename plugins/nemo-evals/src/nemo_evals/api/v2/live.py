@@ -49,9 +49,7 @@ from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entity_client import get_entity_client
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
-from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
 from nhx_evals_sdk.execution.config import resolve_params
-from nhx_evals_sdk.execution.evaluator import Evaluator
 from nhx_evals_sdk.execution.utils import unique_metric_keys
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithModels
 from nhx_evals_sdk.metrics.utils import metric_type_name
@@ -487,6 +485,9 @@ async def _run(
     The backend is constructed per request so its secret resolver carries that caller's
     credentials, and is never shared between callers.
     """
+    from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
+    from nhx_evals_sdk.execution.evaluator import Evaluator
+
     backend = LocalBackend()
     backend.secret_resolver = secret_resolver
     evaluator = Evaluator(client=backend)
