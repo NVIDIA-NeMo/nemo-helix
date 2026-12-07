@@ -82,12 +82,10 @@ export function CreateDatasetPanel({
   const nameStatus = useFilesetNameStatus(workspace, formatError ? '' : draft.name);
   const nameTaken = nameStatus === 'conflict' || takenNames.includes(draft.name);
 
-  const folderAtRoot = purpose === FilesetPurpose.model;
   const errors = validateDraft(tab, draft, {
     workspace,
     nameTaken,
     noun: copy.noun,
-    folderAtRoot,
     // A failed lookup is not an empty workspace.
     noSecrets: !secrets.isLoading && !secrets.isError && secrets.names.length === 0,
   });
@@ -102,7 +100,9 @@ export function CreateDatasetPanel({
 
     const outcome = await submit(
       buildCreateRequest(input, purpose),
-      tab === 'upload' ? draftEntries(draft, { folderAtRoot }) : undefined
+      tab === 'upload'
+        ? draftEntries(draft, { folderAtRoot: purpose === FilesetPurpose.model })
+        : undefined
     );
     if (outcome.status === 'conflict') {
       dispatch({ type: 'name-taken', name: draft.name });
