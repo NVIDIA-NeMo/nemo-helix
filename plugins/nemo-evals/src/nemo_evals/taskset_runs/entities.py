@@ -116,8 +116,9 @@ class TasksetRunProgress(BaseModel):
         default=None,
         description=(
             "When the controller last saw these counts change: the time of the cycle that stored them. It moves "
-            "only when a count changes, so an old value means no task changed since, not that the controller "
-            "stopped. None on a count that was never stored."
+            "only when one of the counts here changes, so an old value means the totals have not changed since, "
+            "not that no task did (two tasks can swap states and leave every count as it was), and not that the "
+            "controller stopped. None on a count that was never stored."
         ),
     )
 
@@ -253,17 +254,18 @@ class TasksetRunControllerEntity(EntityBase):
     behind: dict[str, dict[str, datetime]] = Field(
         default_factory=dict,
         description=(
-            "Open runs whose stored progress snapshot that cycle could not bring up to date, by workspace then run "
-            "name, each with the start of the first of the consecutive recorded cycles that left it behind. The "
-            "longest behind first, up to a fixed number; empty when the cycle left none behind. A run with no "
+            "Open runs whose stored progress snapshot the controller has not been able to bring up to date, by "
+            "workspace ID then run name, each with the start of the first cycle that left it behind, recorded "
+            "or not. By ID, not name: a workspace created under a deleted one's name never sees that one's "
+            "runs. The longest behind first, up to a fixed number; empty when none is behind. A run with no "
             "stored snapshot is never here: it reads as unavailable, not stale."
         ),
     )
     more_behind_since: datetime | None = Field(
         default=None,
         description=(
-            "Set when more runs are behind than ``behind`` names: since when the unnamed ones may have been. "
-            "None when every run that is behind is named."
+            "Set when more runs are behind than ``behind`` names: since when the earliest of the unnamed ones "
+            "has been. None when every run that is behind is named."
         ),
     )
 

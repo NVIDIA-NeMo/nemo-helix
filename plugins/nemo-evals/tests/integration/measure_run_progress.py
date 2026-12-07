@@ -595,18 +595,35 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
 
     Left in place, a record written by a controller that read one workspace would say the platform's controller
     had just finished a cycle over every open run. Only this store's own writes are undone. When it wrote
-    nothing, or someone else has written the record since its last write (a controller started on the platform
-    meanwhile), the record is theirs and is left as it is: the undo is a versioned write of the very version
-    this store last wrote, and it gives way to any write that gets there first.
+    nothing, or someone else has written the record at any time since the block was entered (a controller
+    started on the platform meanwhile), the record is theirs and is left as it is: every write this store makes
+    without a known version is checked against the record as it last left it, a write that loses to another
+    marks the record theirs, and the undo is a versioned write of the very version this store last wrote,
+    which gives way to any write that gets there first.
     """
     before = await store.find_controller()
     record_cycle = store.record_cycle
     last: TasksetRunControllerEntity | None = None
+    theirs = False  # someone else wrote the record between entry and this store's first write: nothing to undo
+
+    def version(record: TasksetRunControllerEntity | None) -> tuple[str, int] | None:
+        return (record.id, record.db_version) if record is not None else None
 
     async def recorded(known: TasksetRunControllerEntity | None, **cycle: Any) -> TasksetRunControllerEntity:
-        nonlocal last
-        last = await record_cycle(known, **cycle)
-        return last
+        nonlocal last, theirs
+        if known is None and not theirs:
+            # A write with no known version lands on whatever is there. It must be the record as this store
+            # last left it (as found, before its first write): written over anything newer, it would make that
+            # writer's record look like this store's own, and the undo would then remove it.
+            known = await store.find_controller()
+            theirs = version(known) != version(last if last is not None else before)
+        try:
+            written = await record_cycle(known, **cycle)
+        except NemoEntityConflictError:
+            theirs = True  # someone wrote between two of this store's writes
+            raise
+        last = None if theirs else written
+        return written
 
     store.record_cycle = recorded  # ty: ignore[invalid-assignment]
     try:

@@ -28,7 +28,12 @@ from nemo_evals.taskset_runs.entities import (
 from nemo_evals.taskset_runs.progress import build_progress, progress_snapshot
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
-from nemo_helix_plugin.client.errors import AuthenticationError, InternalServerError, PermissionDeniedError
+from nemo_helix_plugin.client.errors import (
+    AuthenticationError,
+    InternalServerError,
+    NotFoundError,
+    PermissionDeniedError,
+)
 from nemo_helix_plugin.dependencies import get_effective_principal_id
 from nemo_helix_plugin.entities import ListResponse, PaginationInfo
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
@@ -961,12 +966,13 @@ async def test_the_controller_status_names_this_workspaces_stale_runs_and_no_oth
     """The record names runs of every workspace. The route returns those of the workspace in its path that have
     been behind for longer than three intervals, and says nothing of anyone else's."""
     long_ago, just_now = FINISHED_AT - timedelta(seconds=61), FINISHED_AT - timedelta(seconds=20)
-    old, new, theirs = ("default", "run-old"), ("default", "run-new"), ("other", "run-theirs")
-    first = await run_store.record_cycle(
-        None, started_at=long_ago, finished_at=long_ago, interval_seconds=20.0, behind=[old, theirs]
-    )
+    behind = {
+        ("id-default", "run-old"): long_ago,
+        ("id-default", "run-new"): just_now,
+        ("id-other", "run-theirs"): long_ago,
+    }
     await run_store.record_cycle(
-        first, started_at=just_now, finished_at=FINISHED_AT, interval_seconds=20.0, behind=[old, new, theirs]
+        None, started_at=just_now, finished_at=FINISHED_AT, interval_seconds=20.0, behind=behind
     )
 
     response = await read_client.get(CONTROLLER_PATH)
@@ -977,6 +983,52 @@ async def test_the_controller_status_names_this_workspaces_stale_runs_and_no_oth
     theirs_view = (await read_client.get(CONTROLLER_PATH.replace("/default/", "/other/"))).json()
     assert theirs_view["stale_runs"] == ["run-theirs"]
     assert (await read_client.get(CONTROLLER_PATH.replace("/default/", "/empty/"))).json()["stale_runs"] == []
+
+
+async def test_a_workspace_created_under_a_deleted_ones_name_is_not_given_its_runs(
+    read_client, run_store, controller_clock, workspace_ids
+):
+    """A workspace can be deleted and another created under the same name while the record still names the
+    first one's runs. They are kept by the workspace's ID, so the second workspace's reader gets none of them,
+    whether or not the controller is still cycling."""
+    long_ago, just_now = FINISHED_AT - timedelta(seconds=61), FINISHED_AT - timedelta(seconds=20)
+    await run_store.record_cycle(
+        None,
+        started_at=just_now,
+        finished_at=FINISHED_AT,
+        interval_seconds=20.0,
+        behind={("id-first", "run-of-the-first"): long_ago},
+    )
+    workspace_ids["default"] = "id-first"
+    assert (await read_client.get(CONTROLLER_PATH)).json()["stale_runs"] == ["run-of-the-first"]
+
+    workspace_ids["default"] = "id-second"  # deleted, and created again under the same name
+    for at in (FINISHED_AT, FINISHED_AT + timedelta(hours=1)):  # with the controller cycling, then stopped
+        controller_clock(at)
+        response = await read_client.get(CONTROLLER_PATH)
+        assert response.json()["stale_runs"] == [] and "run-of-the-first" not in response.text
+
+
+async def test_a_workspace_that_is_gone_gets_the_controller_status_without_any_run(
+    read_client, run_store, controller_clock, monkeypatch
+):
+    """The workspace's ID is read only when the record names a run. That read failing as not found must not
+    turn an answer that was 200 a moment ago into a 500 because another workspace's run fell behind."""
+    long_ago, just_now = FINISHED_AT - timedelta(seconds=61), FINISHED_AT - timedelta(seconds=20)
+    await run_store.record_cycle(
+        None,
+        started_at=just_now,
+        finished_at=FINISHED_AT,
+        interval_seconds=20.0,
+        behind={("id-other", "run-theirs"): long_ago},
+    )
+    not_found = NotFoundError(httpx.Response(404, json={"detail": "gone"}, request=httpx.Request("GET", "http://x")))
+    monkeypatch.setattr(run_store, "workspace_id", AsyncMock(side_effect=not_found))
+
+    response = await read_client.get(CONTROLLER_PATH)
+
+    assert response.status_code == 200
+    assert (response.json()["stale"], response.json()["stale_runs"]) == (False, [])
 
 
 def test_a_run_left_behind_by_one_long_cycle_alone_is_not_named_stale():
@@ -990,12 +1042,13 @@ def test_a_run_left_behind_by_one_long_cycle_alone_is_not_named_stale():
         cycle_started_at=began,
         cycle_finished_at=FINISHED_AT - timedelta(seconds=35),
         interval_seconds=20.0,
-        behind={"default": {"run-once": began, "run-twice": began - timedelta(seconds=35)}},
+        behind={"id-default": {"run-once": began, "run-twice": began - timedelta(seconds=35)}},
     )
 
-    current = to_controller_status(record, workspace="default", now=FINISHED_AT)
+    current = to_controller_status(record, workspace_id="id-default", now=FINISHED_AT)
 
     assert (current.stale, current.stale_runs) == (False, ["run-twice"])
+    assert to_controller_status(record, workspace_id=None, now=FINISHED_AT).stale_runs == []
 
 
 async def test_the_controller_status_is_stale_when_more_runs_are_behind_than_the_record_names(
@@ -1004,12 +1057,12 @@ async def test_the_controller_status_is_stale_when_more_runs_are_behind_than_the
     """Past its bound the record can't say which runs: then any open run's progress may be behind."""
     monkeypatch.setattr("nemo_evals.taskset_runs.store.MAX_BEHIND_LISTED", 1)
     long_ago = FINISHED_AT - timedelta(seconds=61)
-    behind = [("default", "run-a"), ("default", "run-b")]
-    first = await run_store.record_cycle(
-        None, started_at=long_ago, finished_at=long_ago, interval_seconds=20.0, behind=behind
-    )
     await run_store.record_cycle(
-        first, started_at=FINISHED_AT, finished_at=FINISHED_AT, interval_seconds=20.0, behind=behind
+        None,
+        started_at=FINISHED_AT,
+        finished_at=FINISHED_AT,
+        interval_seconds=20.0,
+        behind={("id-default", "run-a"): long_ago, ("id-default", "run-b"): long_ago},
     )
 
     for workspace in ("default", "other"):
@@ -1061,13 +1114,13 @@ def test_a_cycle_record_read_back_without_a_timezone_is_judged_as_utc():
         behind={"default": {"run-a": (FINISHED_AT - timedelta(seconds=20)).replace(tzinfo=None)}},
         more_behind_since=(FINISHED_AT - timedelta(seconds=20)).replace(tzinfo=None),
     )
-    current = to_controller_status(record, workspace="default", now=FINISHED_AT + timedelta(seconds=30))
+    current = to_controller_status(record, workspace_id="default", now=FINISHED_AT + timedelta(seconds=30))
     assert current.stale is False
     # Returned beside an aware as_of that clients compare them with, so they carry the offset too.
     assert current.cycle_finished_at == FINISHED_AT and current.cycle_started_at == FINISHED_AT
-    assert to_controller_status(record, workspace="default", now=FINISHED_AT + timedelta(seconds=90)).stale is True
+    assert to_controller_status(record, workspace_id="default", now=FINISHED_AT + timedelta(seconds=90)).stale is True
     assert current.stale_runs == []  # behind for 50 s then
-    later = to_controller_status(record, workspace="default", now=FINISHED_AT + timedelta(seconds=41))
+    later = to_controller_status(record, workspace_id="default", now=FINISHED_AT + timedelta(seconds=41))
     assert (later.stale, later.stale_runs) == (True, ["run-a"])  # 61 s: the named run, and the unnamed ones
 
 

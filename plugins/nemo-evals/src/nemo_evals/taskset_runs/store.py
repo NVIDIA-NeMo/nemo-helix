@@ -3,7 +3,7 @@
 
 """Atomic run acceptance and reads over Entity Store and Files."""
 
-from collections.abc import Collection
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Protocol, Self, cast
@@ -39,6 +39,7 @@ from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityN
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.filter_ops import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nemo_helix_plugin.schema import Page, PaginationData
+from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 
 
 # The platform default retries 409. For a named create, 409 means "this name is taken": a final
@@ -155,24 +156,20 @@ MAX_BEHIND_LISTED = 200
 size stays bounded however many runs a wide failure leaves behind."""
 
 
-def _behind_since(
-    known: TasksetRunControllerEntity | None, behind: Collection[tuple[str, str]], started_at: datetime
+def _named_behind(
+    behind: Mapping[tuple[str, str], datetime],
 ) -> tuple[dict[str, dict[str, datetime]], datetime | None]:
-    """Since when each run in ``behind`` (workspace, run name) has been behind, and since when the unnamed ones.
+    """``behind`` as the record keeps it: the longest behind named, and since when the earliest of the rest.
 
-    A run the last record named keeps its time; a new one gets this cycle's start, or the last record's time
-    for its unnamed runs when it had any, since the run may have been one of them. The longest behind are named,
-    up to ``MAX_BEHIND_LISTED``. Runs no longer in ``behind`` drop out: the map is rebuilt every recorded cycle.
+    ``behind`` maps (workspace ID, run name) to when the controller first failed to bring that run's stored
+    snapshot up to date, as the controller itself observed it. Up to ``MAX_BEHIND_LISTED`` are named, by
+    workspace ID then run name. The time kept for the rest is theirs alone: it says some unnamed run has been
+    behind since then, and is never lent to a run named later.
     """
-    previous = known.behind if known is not None else {}
-    unnamed = known.more_behind_since if known is not None else None
-    since = sorted(
-        (_utc(previous.get(workspace, {}).get(name) or unnamed or started_at), workspace, name)
-        for workspace, name in set(behind)
-    )
+    since = sorted((_utc(when), workspace_id, name) for (workspace_id, name), when in behind.items())
     named: dict[str, dict[str, datetime]] = {}
-    for when, workspace, name in since[:MAX_BEHIND_LISTED]:
-        named.setdefault(workspace, {})[name] = when
+    for when, workspace_id, name in since[:MAX_BEHIND_LISTED]:
+        named.setdefault(workspace_id, {})[name] = when
     return named, since[MAX_BEHIND_LISTED][0] if len(since) > MAX_BEHIND_LISTED else None
 
 
@@ -592,6 +589,15 @@ class TasksetRunStore:
             return run
         return await self._update_run(run.model_copy(update={"progress": progress}))
 
+    async def workspace_id(self, name: str) -> str:
+        """The immutable ID of the workspace now called ``name``.
+
+        A workspace can be deleted and another created under its name. What the cycle record keeps about a
+        workspace's runs is keyed by this ID, so the new workspace's readers never get the old one's runs.
+        """
+        response = await AsyncWorkspacesClient.from_client(self.files_client).get_workspace(name=name)
+        return response.data().id
+
     async def find_controller(self) -> TasksetRunControllerEntity | None:
         """The run controller's cycle record; None until a controller has finished a cycle on this platform.
 
@@ -610,21 +616,21 @@ class TasksetRunStore:
         started_at: datetime,
         finished_at: datetime,
         interval_seconds: float,
-        behind: Collection[tuple[str, str]] = (),
+        behind: Mapping[tuple[str, str], datetime] | None = None,
     ) -> TasksetRunControllerEntity:
         """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
 
         ``known`` is the record as this controller last wrote it; with None it is read first, and created when
-        the platform has none. ``behind`` is every open run, as (workspace, run name), whose stored snapshot
-        the cycle could not bring up to date; the record keeps since when for each (``_behind_since``), so a
-        restarted controller carries it on. Returns the record at its new version, to pass back next cycle.
+        the platform has none. ``behind`` is every open run whose stored snapshot the controller has not been
+        able to bring up to date, as (workspace ID, run name), with when that began; the record is rebuilt from
+        it, so a run that is current again drops out (``_named_behind``). Returns the record at its new version, to pass back next cycle.
 
         Raises:
             NemoEntityConflictError: Another controller wrote the record first (two overlap during a restart);
                 pass None next cycle to read it again.
         """
         known = known or await self.find_controller()
-        named, more_behind_since = _behind_since(known, behind, started_at)
+        named, more_behind_since = _named_behind(behind or {})
         if known is None:
             record = TasksetRunControllerEntity(
                 name=CONTROLLER_RECORD,

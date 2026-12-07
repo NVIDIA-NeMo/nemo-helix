@@ -16,6 +16,7 @@ from types import ModuleType
 import pytest
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.taskset_runs.store import TasksetRunStore
+from nemo_helix_plugin.entity_client import NemoEntityConflictError
 
 STARTED = datetime(2026, 10, 14, 12, 0, tzinfo=timezone.utc)
 FINISHED = STARTED + timedelta(seconds=7)
@@ -104,6 +105,46 @@ async def test_a_record_someone_else_wrote_is_left_alone_when_the_measurement_wr
         await other.record_cycle(None, started_at=later, finished_at=later, interval_seconds=20.0)
     newer = await store.find_controller()
     assert newer is not None and newer.cycle_finished_at == later
+
+
+@pytest.mark.parametrize("found", [False, True])
+async def test_a_record_someone_else_wrote_before_the_measurements_first_write_is_left_alone(
+    script, store, entity_store, files_client, found
+):
+    """A real controller records a cycle after the measurement began and before its first write. The
+    measurement then writes over that record, but it never owned it: the undo must not remove it or roll it
+    back to what was there before the controller wrote."""
+    other = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    theirs, measured = FINISHED + timedelta(seconds=80), FINISHED + timedelta(seconds=100)
+    if found:
+        await other.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=7.5)
+
+    async with script.cycle_record_restored(store):
+        await other.record_cycle(None, started_at=theirs, finished_at=theirs, interval_seconds=20.0)
+        await store.record_cycle(None, started_at=measured, finished_at=measured, interval_seconds=20.0)
+
+    record = await store.find_controller()
+    assert record is not None and record.cycle_finished_at == measured  # neither deleted nor put back
+
+
+async def test_a_record_someone_else_wrote_between_two_of_the_measurements_writes_is_left_alone(
+    script, store, entity_store, files_client
+):
+    """The measurement wrote first, then a real controller, then the measurement again: its versioned write
+    loses, and the next one, made without a version as a controller does after a conflict, lands on the real
+    controller's record. That record was never the measurement's to remove."""
+    other = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    theirs, later = FINISHED + timedelta(seconds=80), FINISHED + timedelta(seconds=100)
+
+    async with script.cycle_record_restored(store):
+        mine = await store.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=20.0)
+        await other.record_cycle(None, started_at=theirs, finished_at=theirs, interval_seconds=20.0)
+        with pytest.raises(NemoEntityConflictError):
+            await store.record_cycle(mine, started_at=later, finished_at=later, interval_seconds=20.0)
+        await store.record_cycle(None, started_at=later, finished_at=later, interval_seconds=20.0)
+
+    record = await store.find_controller()
+    assert record is not None and record.cycle_finished_at == later
 
 
 async def test_a_record_someone_else_wrote_after_the_measurements_last_write_is_left_alone(

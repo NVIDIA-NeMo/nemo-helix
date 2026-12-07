@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import nemo_evals.taskset_runs.controller as controller_module
+import nemo_evals.taskset_runs.store as store_module
 import pytest
 from nemo_evals.agent_layers.models import AgentLayerEntity, AgentLayerRequest, image_digest
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
@@ -344,8 +345,14 @@ def config(**caps: Any) -> RunControllerConfig:
 
 
 @pytest.fixture
-def store(entity_store, files_client) -> TasksetRunStore:
-    return TasksetRunStore._with_entity_adapter(entity_store, files_client)
+def store(entity_store, files_client, workspace_ids) -> TasksetRunStore:
+    store = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+
+    async def workspace_id(name: str) -> str:
+        return workspace_ids.get(name, f"id-{name}")
+
+    store.workspace_id = workspace_id  # ty: ignore[invalid-assignment]
+    return store
 
 
 @pytest.fixture
@@ -3231,7 +3238,8 @@ async def test_a_start_whose_reply_was_lost_keeps_its_snapshot_and_refuses_the_l
 async def test_every_finished_cycle_records_itself_with_one_write(
     harness, harbor_plan, jobs, entity_store, monkeypatch
 ):
-    """One write a cycle for the whole controller, whatever the number of runs or changes, and one read ever."""
+    """One write a cycle for the whole controller, whatever the number of runs or changes. It is read once when
+    the process starts, and once more before the first write on a platform that has no record yet."""
     writes: list[TasksetRunControllerEntity] = []
     reads = 0
     create, update, get = entity_store.create, entity_store.update, entity_store.get
@@ -3265,7 +3273,7 @@ async def test_every_finished_cycle_records_itself_with_one_write(
     jobs.finish("run-00-task-0", "active")
     await harness.cycle()  # one run changes
 
-    assert len(writes) == 4 and reads == 1
+    assert len(writes) == 4 and reads == 2
     assert [w.cycle_finished_at for w in writes] == [T0 + n * CYCLE for n in range(4)]
     stored = await harness.store.find_controller()
     assert stored is not None and stored.cycle_finished_at == T0 + 3 * CYCLE
@@ -3390,7 +3398,7 @@ async def test_a_failed_snapshot_write_is_counted_behind_and_the_cycle_still_rec
     assert (report.progress_writes, report.progress_behind) == (0, 1)
     record = await store.find_controller()
     assert record is not None and record.cycle_finished_at == T0 + CYCLE
-    assert record.behind == {"default": {"run-a": T0 + CYCLE}}
+    assert record.behind == {"id-default": {"run-a": T0 + CYCLE}}
 
     monkeypatch.setattr(store, "write_progress", real)
     report = await harness.cycle()
@@ -3623,21 +3631,265 @@ async def test_a_snapshot_that_keeps_failing_is_named_stale_while_the_controller
     for _ in range(6):
         await harness.cycle()
         record = await store.find_controller()
-        statuses.append(to_controller_status(record, workspace="default", now=harness.clock.now))
+        statuses.append(to_controller_status(record, workspace_id="id-default", now=harness.clock.now))
 
     assert (await harness.run(run)).progress == before  # the counts never moved
-    assert record is not None and record.behind == {"default": {"run-a": failing_since}}
+    assert record is not None and record.behind == {"id-default": {"run-a": failing_since}}
     assert [status.stale for status in statuses] == [False] * 6  # every cycle finished and was recorded
     assert [status.stale_runs for status in statuses] == [[], [], [], [], ["run-a"], ["run-a"]]  # 75 s, 90 s
-    elsewhere = to_controller_status(record, workspace="other", now=harness.clock.now)
+    elsewhere = to_controller_status(record, workspace_id="id-other", now=harness.clock.now)
     assert (elsewhere.stale, elsewhere.stale_runs) == (False, [])
 
     monkeypatch.setattr(store, "write_progress", real)
     await harness.cycle()
     record = await store.find_controller()
     assert record is not None and record.behind == {}
-    assert to_controller_status(record, workspace="default", now=harness.clock.now).stale_runs == []
+    assert to_controller_status(record, workspace_id="id-default", now=harness.clock.now).stale_runs == []
     assert (await stored_progress(harness, run)).task_jobs[HelixJobStatus.ACTIVE] == 1
+
+
+@pytest.mark.parametrize("unrecorded", ["another run's members can't be listed", "the record can't be written"])
+async def test_a_run_behind_through_cycles_that_record_nothing_is_stale_once_recording_resumes(
+    make_harness, store, harbor_plan, jobs, monkeypatch, unrecorded
+):
+    """Run a's snapshot write fails in every cycle while, for another reason, no cycle is recorded. When that
+    other failure ends, run a has still been behind since its first failure: the first recorded cycle must
+    name it stale, not start its clock again."""
+    harness = make_harness()
+    behind = await harness.submit(harbor_plan, name="run-a")
+    other = await harness.submit(harbor_plan, name="run-b", workspace="other", creator="user:bob")
+    await harness.cycle()
+    before = (await harness.run(behind)).progress
+    jobs.finish(task(behind, 0), "active")
+    failing_since = harness.clock.now
+    write, list_members, record_cycle = store.write_progress, store.list_all_members, store.record_cycle
+
+    async def fails_for_a(run, progress):
+        if run.name == behind.name:
+            raise RuntimeError("write failed")
+        return await write(run, progress)
+
+    async def fails_for_b(run):
+        if run.name == other.name:
+            raise RuntimeError("the member list failed")
+        return await list_members(run)
+
+    monkeypatch.setattr(store, "write_progress", fails_for_a)
+    if unrecorded.startswith("another run"):
+        monkeypatch.setattr(store, "list_all_members", fails_for_b)
+    else:
+        monkeypatch.setattr(store, "record_cycle", AsyncMock(side_effect=RuntimeError("Entity Store refused it")))
+    for _ in range(5):
+        await harness.cycle()
+    unrecorded_for = to_controller_status(
+        await store.find_controller(), workspace_id="id-default", now=harness.clock.now
+    )
+    assert unrecorded_for.stale is True  # no cycle has been recorded for 75 s
+
+    monkeypatch.setattr(store, "list_all_members", list_members)
+    monkeypatch.setattr(store, "record_cycle", record_cycle)
+    await harness.cycle()
+
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"id-default": {"run-a": failing_since}}
+    status = to_controller_status(record, workspace_id="id-default", now=harness.clock.now)
+    assert (status.stale, status.stale_runs) == (False, ["run-a"])
+    assert (await harness.run(behind)).progress == before
+
+
+async def test_a_run_that_first_fails_after_a_wide_failure_cleared_is_not_stale(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """More runs were behind than the record names, for longer than three intervals; then all of them
+    recovered. A different run that now misses one write has been behind for one cycle, whatever the record
+    said about runs it could not name."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 2)
+    wide = [await harness.submit(harbor_plan, name=f"run-{name}") for name in "abc"]
+    newcomer = await harness.submit(harbor_plan, name="run-d")
+    await harness.cycle()
+    for run in wide:
+        jobs.finish(task(run, 0), "active")
+    real = store.write_progress
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    for _ in range(5):
+        await harness.cycle()
+    record = await store.find_controller()
+    assert record is not None and record.more_behind_since == T0 + CYCLE
+    assert to_controller_status(record, workspace_id="id-default", now=harness.clock.now).stale is True
+
+    jobs.finish(task(newcomer, 0), "active")
+
+    async def fails_for_the_newcomer(run, progress):
+        if run.name == newcomer.name:
+            raise RuntimeError("write failed")
+        return await real(run, progress)
+
+    monkeypatch.setattr(store, "write_progress", fails_for_the_newcomer)
+    first_failure = harness.clock.now
+    await harness.cycle()  # the three recover in the very cycle the newcomer first fails
+
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"id-default": {"run-d": first_failure}}
+    assert record.more_behind_since is None
+    status = to_controller_status(record, workspace_id="id-default", now=harness.clock.now)
+    assert (status.stale, status.stale_runs) == (False, [])
+
+
+async def test_a_restarted_controller_dates_a_failure_it_cant_place_from_the_last_recorded_cycle(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    """A new process has no history. A run it finds behind, which the last record does not name, may have been
+    failing through cycles nobody recorded: its time starts at the last recorded cycle, when it was known to
+    be current, not at the restart. A run the record does name keeps the time recorded for it."""
+    harness = Harness(entity_store, store, jobs, config())
+    named = await harness.submit(harbor_plan, name="run-a")
+    unplaced = await harness.submit(harbor_plan, name="run-b")
+    await harness.cycle()
+    last_recorded = harness.clock.now
+    jobs.finish(task(named, 0), "active")
+    real = store.write_progress
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    await harness.cycle()  # recorded: names run a
+    jobs.finish(task(unplaced, 0), "active")
+    harness.clock.now += timedelta(seconds=90)  # the old process is gone
+
+    restarted = Harness(entity_store, store, jobs, config())
+    restarted.plans, restarted.clock.now = harness.plans, harness.clock.now
+    await restarted.cycle()
+
+    record = await store.find_controller()
+    assert record is not None
+    assert record.behind == {"id-default": {"run-a": last_recorded, "run-b": last_recorded}}
+    monkeypatch.setattr(store, "write_progress", real)
+
+
+async def test_progress_writes_that_time_out_never_hold_a_cycle_past_their_budget(
+    make_harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Twelve runs have a snapshot due, beside four that changed nothing, and every write times out. A pass
+    spends its budget on them and no more, so the next cycle, and the slots it hands out to a run submitted
+    meanwhile, are not kept waiting for all twelve. The ones a pass had no time for are counted behind, and
+    the next pass starts with them."""
+    elapsed = 0.0
+    monkeypatch.setattr(controller_module, "PROGRESS_WRITE_BUDGET_SECONDS", 25.0)
+    monkeypatch.setattr(controller_module, "_monotonic", lambda: elapsed)
+    harness = make_harness(settle_concurrency=2)
+    unchanged = [await harness.submit(sized(harbor_plan, 1), name=f"run-a{n}") for n in range(4)]
+    runs = [await harness.submit(sized(harbor_plan, 1), name=f"run-b{n:02d}") for n in range(12)]
+    await harness.cycle()
+    for run in runs:
+        jobs.finish(task(run, 0), "active")
+    passes: list[list[str]] = [[]]
+
+    async def times_out(run, progress):
+        nonlocal elapsed
+        passes[-1].append(run.name)
+        await asyncio.sleep(0)
+        elapsed += 10.0  # the client's timeout
+        raise httpx.ReadTimeout("the snapshot write timed out")
+
+    monkeypatch.setattr(store, "write_progress", times_out)
+    report = await harness.cycle()
+
+    # Two at a time: two time out at 10 s and 20 s, two more at 30 s and 40 s, and by then the budget is spent.
+    assert passes[-1] == ["run-b00", "run-b01", "run-b02", "run-b03"] and report.progress_behind == 12
+    submitted = await harness.submit(sized(harbor_plan, 1), name="run-new", workspace="other", creator="user:bob")
+    passes.append([])
+    report = await harness.cycle()
+    assert report.grants == ["run-new"] and await harness.phases(submitted) == ["registered"]
+    for _ in range(4):
+        await harness.cycle()
+    attempted = [name for name in passes[-1] if name != "run-new"]
+    # Each pass starts with the runs the one before it left out: every run gets its turn before any gets two.
+    assert attempted[:12] == [f"run-b{n:02d}" for n in range(4, 12)] + [f"run-b{n:02d}" for n in range(4)]
+    assert not {run.name for run in unchanged} & set(passes[0] + passes[-1])
+
+
+async def test_a_restarted_controller_keeps_the_time_of_runs_the_last_record_could_not_name(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    """More runs were behind than the record names when the controller restarted, and they still are. The new
+    process can't tell which of them the record left out, so each one it can't place is behind since the
+    record's time for its unnamed runs: the status stays stale instead of clearing for three intervals."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 2)
+    harness = Harness(entity_store, store, jobs, config())
+    runs = [await harness.submit(harbor_plan, name=f"run-{name}") for name in "abc"]
+    await harness.cycle()
+    for run in runs:
+        jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    failing_since = harness.clock.now
+    for _ in range(5):
+        await harness.cycle()
+
+    restarted = Harness(entity_store, store, jobs, config())
+    restarted.plans, restarted.clock.now = harness.plans, harness.clock.now
+    await restarted.cycle()
+
+    record = await store.find_controller()
+    assert record is not None and record.more_behind_since == failing_since
+    assert record.behind == {"id-default": {"run-a": failing_since, "run-b": failing_since}}
+    assert to_controller_status(record, workspace_id="id-default", now=restarted.clock.now).stale is True
+
+
+async def test_a_run_whose_workspace_cant_be_read_keeps_its_time_and_the_cycle_records_nothing(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    """The record keeps runs by workspace ID. A cycle that can't read a behind run's workspace can't name the
+    run, so it must not be recorded as having covered it; and the run's time, here the one a previous process
+    recorded, is still its time when the read works again."""
+    harness = Harness(entity_store, store, jobs, config())
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    failing_since = harness.clock.now
+    await harness.cycle()
+    recorded = await store.find_controller()
+    assert recorded is not None and recorded.behind == {"id-default": {"run-a": failing_since}}
+
+    restarted = Harness(entity_store, store, jobs, config())
+    restarted.plans, restarted.clock.now = harness.plans, harness.clock.now
+    workspace_id = store.workspace_id
+    monkeypatch.setattr(store, "workspace_id", AsyncMock(side_effect=RuntimeError("Entity Store timed out")))
+    await restarted.cycle()
+    unrecorded = await store.find_controller()
+    assert unrecorded is not None and unrecorded.db_version == recorded.db_version  # nothing written
+
+    monkeypatch.setattr(store, "workspace_id", workspace_id)
+    await restarted.cycle()
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"id-default": {"run-a": failing_since}}
+
+
+async def test_the_workspaces_of_runs_behind_are_read_once_each_and_a_gone_one_is_left_out(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Many runs fall behind at once in a wide failure. Their workspaces are read once each, not once a run;
+    a workspace that no longer exists has no reader, so its runs are not recorded and the cycle still is."""
+    here = [await harness.submit(harbor_plan, name=f"run-{n}") for n in range(5)]
+    gone = await harness.submit(harbor_plan, name="run-gone", workspace="deleted", creator="user:bob")
+    await harness.cycle()
+    for run in [*here, gone]:
+        jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    asked: list[str] = []
+
+    async def workspace_id(name: str) -> str:
+        asked.append(name)
+        if name == "deleted":
+            raise http_error(NotFoundError, 404, "workspace not found")
+        return f"id-{name}"
+
+    monkeypatch.setattr(store, "workspace_id", workspace_id)
+    failing_since = harness.clock.now
+    await harness.cycle()
+    await harness.cycle()
+
+    assert sorted(asked) == ["default", "deleted"]  # once each, in the first of the two cycles
+    record = await store.find_controller()
+    assert record is not None and record.cycle_finished_at == failing_since + CYCLE
+    assert record.behind == {"id-default": {f"run-{n}": failing_since for n in range(5)}}
 
 
 async def test_a_snapshot_write_that_fails_once_is_never_named_stale(harness, store, harbor_plan, jobs, monkeypatch):
@@ -3649,8 +3901,8 @@ async def test_a_snapshot_write_that_fails_once_is_never_named_stale(harness, st
     monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
     await harness.cycle()
     record = await store.find_controller()
-    assert record is not None and record.behind == {"default": {"run-a": T0 + CYCLE}}
-    assert to_controller_status(record, workspace="default", now=harness.clock.now).stale_runs == []
+    assert record is not None and record.behind == {"id-default": {"run-a": T0 + CYCLE}}
+    assert to_controller_status(record, workspace_id="id-default", now=harness.clock.now).stale_runs == []
 
     monkeypatch.setattr(store, "write_progress", real)
     await harness.cycle()

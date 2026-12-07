@@ -73,9 +73,15 @@ def acceptance(plan: TasksetRunPlan) -> RunAcceptance:
 
 
 @pytest.fixture
-def store(entity_store, files_client: AsyncFilesClient) -> TasksetRunStore:
+def store(entity_store, files_client: AsyncFilesClient, workspace_ids) -> TasksetRunStore:
     """Return a store over the entity and Files fixtures without production retries."""
-    return TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    store = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+
+    async def workspace_id(name: str) -> str:
+        return workspace_ids.get(name, f"id-{name}")
+
+    store.workspace_id = workspace_id  # ty: ignore[invalid-assignment]
+    return store
 
 
 @pytest.fixture

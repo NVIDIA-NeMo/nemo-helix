@@ -306,7 +306,8 @@ for a page of them with `evaluator.taskset_runs.list(progress=True)`.
   `progress`, never with counts from before it ended. Absent means unavailable, not
   zero progress.
 - **Whether it is current.** `progress.changed_at` is when the counts last changed.
-  Counts that stay the same, or an old `changed_at`, mean no task changed; they don't
+  Counts that stay the same, or an old `changed_at`, mean the totals have not changed
+  (two tasks can swap states and leave every count as it was); they don't
   show whether they are current. `evaluator.taskset_runs.controller()`
   (`GET .../agent-evaluate/run-controller`) does. An open run's progress may be
   behind its tasks when its `stale` is true or the run is in its `stale_runs`:

@@ -1171,7 +1171,7 @@ def _status_table(
         lines.append(f"  completed tasks' scores: nemo evals runs results {run.run_id}{workspace_flag}")
     lines.append("")
     if not tasks:
-        return [*lines, "no tasks yet"]
+        return [*lines, _no_tasks(run)]
     lines += _task_lines(tasks, run)
     done = [p for p in phases if p in SETTLED_MEMBER_PHASES]
     counts = {p: done.count(p) for p in SETTLED_MEMBER_PHASES}
@@ -1282,11 +1282,17 @@ def _short_ref(ref: str) -> str:
     return f"{name}{sep}{digest[:8]}"
 
 
+def _no_tasks(run: TasksetRunStatus | None) -> str:
+    """The line for a run with no task to list. An ended run gets no more: "yet" would have the reader wait."""
+    ended = run is not None and run.phase in _RUN_TERMINAL
+    return "no tasks: the run ended before any was created" if ended else "no tasks yet"
+
+
 def _results_table(results: TasksetRunResults, *, workspace_flag: str = "") -> list[str]:
     """The results screen; ``workspace_flag`` (see ``_workspace_flag``) completes its printed command."""
     tasks, record = results.tasks, results.result
     if not tasks:
-        return ["no tasks yet"]
+        return [_no_tasks(results.run)]
     found = [t.result for t in tasks if t.result is not None]
     names = list(dict.fromkeys(score.name for result in found for score in result.scores.scores))
     states = [_state_cell(t, results.run) for t in tasks]

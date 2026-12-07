@@ -1299,26 +1299,27 @@ async def test_the_controllers_cycle_record_is_created_once_then_updated(store, 
     assert len([e for e in entity_store.entities.values() if isinstance(e, TasksetRunControllerEntity)]) == 1
 
 
-async def test_the_cycle_record_keeps_since_when_each_run_has_been_behind(store) -> None:
-    """A run stays named from the cycle that first left it behind, across a controller restart, until a cycle
-    brings it up to date."""
-    second_cycle, third_cycle = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=40)
-    a, b = ("default", "run-a"), ("other", "run-b")
+async def test_the_cycle_record_is_rebuilt_from_the_runs_the_controller_says_are_behind(store) -> None:
+    """The controller keeps since when each run has been behind; the record holds what it was last told, by
+    workspace ID, and a run that is current again drops out."""
+    second_cycle = CYCLE_AT + timedelta(seconds=20)
+    a, b = ("id-default", "run-a"), ("id-other", "run-b")
 
-    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0, behind=[a])
-    assert first.behind == {"default": {"run-a": CYCLE_AT}} and first.more_behind_since is None
+    first = await store.record_cycle(
+        None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0, behind={a: CYCLE_AT}
+    )
+    assert first.behind == {"id-default": {"run-a": CYCLE_AT}} and first.more_behind_since is None
 
     second = await store.record_cycle(
-        first, started_at=second_cycle, finished_at=second_cycle, interval_seconds=20.0, behind=[a, b, b]
+        first,
+        started_at=second_cycle,
+        finished_at=second_cycle,
+        interval_seconds=20.0,
+        behind={a: CYCLE_AT, b: second_cycle},
     )
-    assert second.behind == {"default": {"run-a": CYCLE_AT}, "other": {"run-b": second_cycle}}
+    assert second.behind == {"id-default": {"run-a": CYCLE_AT}, "id-other": {"run-b": second_cycle}}
 
-    restarted = await store.record_cycle(  # a new process reads the record first: run b keeps its time
-        None, started_at=third_cycle, finished_at=third_cycle, interval_seconds=20.0, behind=[b]
-    )
-    assert restarted.behind == {"other": {"run-b": second_cycle}}
-
-    clean = await store.record_cycle(restarted, started_at=third_cycle, finished_at=third_cycle, interval_seconds=20.0)
+    clean = await store.record_cycle(second, started_at=second_cycle, finished_at=second_cycle, interval_seconds=20.0)
     assert clean.behind == {} and clean.more_behind_since is None
     stored = await store.find_controller()
     assert stored is not None and stored.behind == {}
@@ -1326,27 +1327,27 @@ async def test_the_cycle_record_keeps_since_when_each_run_has_been_behind(store)
 
 async def test_the_cycle_record_names_a_bounded_number_of_runs_and_says_since_when_the_rest(store, monkeypatch) -> None:
     """A wide failure must not grow the record without bound. The longest behind are named; for the rest the
-    record keeps the earliest time any of them began, and a run first named later may have been one of them."""
+    record keeps the earliest time any of them began. That time is theirs: a different run that fails after
+    they recovered is recorded with its own."""
     monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 2)
     second_cycle, third_cycle = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=40)
-    a, b, c, d, e = (("default", name) for name in ("run-a", "run-b", "run-c", "run-d", "run-e"))
+    a, b, c, d, e = (("id-default", name) for name in ("run-a", "run-b", "run-c", "run-d", "run-e"))
 
-    first = await store.record_cycle(
-        None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0, behind=[a, b]
+    wide = await store.record_cycle(
+        None,
+        started_at=third_cycle,
+        finished_at=third_cycle,
+        interval_seconds=20.0,
+        behind={d: third_cycle, c: second_cycle, b: CYCLE_AT, a: CYCLE_AT},
     )
-    assert first.more_behind_since is None
+    assert wide.behind == {"id-default": {"run-a": CYCLE_AT, "run-b": CYCLE_AT}}
+    assert wide.more_behind_since == second_cycle
 
-    second = await store.record_cycle(
-        first, started_at=second_cycle, finished_at=second_cycle, interval_seconds=20.0, behind=[d, c, b, a]
+    later = third_cycle + timedelta(seconds=20)
+    newcomer = await store.record_cycle(
+        wide, started_at=later, finished_at=later, interval_seconds=20.0, behind={e: later}
     )
-    assert second.behind == {"default": {"run-a": CYCLE_AT, "run-b": CYCLE_AT}}
-    assert second.more_behind_since == second_cycle
-
-    third = await store.record_cycle(
-        second, started_at=third_cycle, finished_at=third_cycle, interval_seconds=20.0, behind=[c, e]
-    )
-    assert third.behind == {"default": {"run-c": second_cycle, "run-e": second_cycle}}
-    assert third.more_behind_since is None
+    assert newcomer.behind == {"id-default": {"run-e": later}} and newcomer.more_behind_since is None
 
 
 async def test_a_new_controller_process_updates_the_record_it_finds(store) -> None:

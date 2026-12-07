@@ -873,8 +873,14 @@ def test_check_run_rejects_progress_that_is_not_the_final_counts(progress: dict[
         check_run(parse_status(body))
 
 
-def test_save_controller_cycles_keeps_only_the_cycle_lines(tmp_path: Path) -> None:
-    cycle = "Taskset runs: task slots 2/50, queued tasks 0, open runs 1, created 2, progress writes 1, cycle 6.2s"
+def test_save_controller_cycles_keeps_this_tests_cycles_and_only_their_figures(tmp_path: Path) -> None:
+    """The controller's line lists every creator on the platform with the slots they hold, and its log reaches
+    back before this test. The evidence keeps the cycle figures alone, from the test's own interval."""
+    cycle = (
+        "2026-12-04T20:55:01 INFO Taskset runs: task slots 2/50, queued tasks 0, open runs 3, oldest queued run "
+        "waited -, held per creator {'user:someone-else@example.com': 7, 'service:evals': 2}, stuck Jobs 0, "
+        "created 2, progress writes 1, progress behind 0, cycle 6.2s, Jobs timeouts 0, Jobs reads 4"
+    )
     calls: list[list[str]] = []
 
     def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
@@ -883,14 +889,19 @@ def test_save_controller_cycles_keeps_only_the_cycle_lines(tmp_path: Path) -> No
             return done("pod/nemo-helix-core-controller-abc\npod/nemo-helix-api-def\n")
         return done(f"starting\n{cycle}\nControl loop is healthy\n{cycle}\n")
 
+    clock = Clock()
     driver, _ = make_driver(
-        tmp_path, lambda args, timeout: done(), Clock(), kube_context="kind-e2e", kube_namespace="ns", kubectl=kubectl
+        tmp_path, lambda args, timeout: done(), clock, kube_context="kind-e2e", kube_namespace="ns", kubectl=kubectl
     )
+    clock.now += 90
 
     assert driver.save_controller_cycles() == 2
     assert [call[4] for call in calls] == ["get", "logs"] and "pod/nemo-helix-core-controller-abc" in calls[1]
+    assert "--since=91s" in calls[1] and "--tail=-1" not in calls[1]  # nothing from before the test began
     saved = (tmp_path / "evidence" / "taskset-runs-e2e-inv-controller-cycles.txt").read_text()
-    assert saved == f"{cycle}\n{cycle}\n"
+    figures = "created 2, progress writes 1, progress behind 0, cycle 6.2s"
+    assert saved == f"{figures}\n{figures}\n"
+    assert "someone-else" not in saved and "held per creator" not in saved and "open runs" not in saved
 
 
 def test_save_controller_cycles_without_a_cluster_or_with_a_failing_kubectl_saves_nothing(tmp_path: Path) -> None:

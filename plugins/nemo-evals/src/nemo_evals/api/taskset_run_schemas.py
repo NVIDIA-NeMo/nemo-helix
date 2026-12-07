@@ -394,8 +394,9 @@ class TasksetRunControllerStatus(BaseModel):
         description=(
             "Runs in this workspace, by run_id, that were open in the cycle that finished at cycle_finished_at "
             "and whose stored progress the controller has failed to bring up to date for longer than "
-            "stale_after_seconds: a snapshot it could not count or store in that cycle and the ones before it, "
-            "counted from the start of the first of them. Their counts may be behind their tasks. A run leaves "
+            "stale_after_seconds: a snapshot it could not count or store, or had no time left to store, in that "
+            "cycle and the ones before it, counted from the start of the first of them. Their counts may be "
+            "behind their tasks. A run leaves "
             "the list with the next finished cycle that stored its snapshot or found it ended. Empty when there "
             "are none. A run with no stored progress is never listed: its progress is unavailable, not stale."
         ),
@@ -408,11 +409,13 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def to_controller_status(
-    record: TasksetRunControllerEntity | None, *, workspace: str, now: datetime
+    record: TasksetRunControllerEntity | None, *, workspace_id: str | None, now: datetime
 ) -> TasksetRunControllerStatus:
-    """Project the controller's cycle record for ``workspace``, judged at ``now``; a platform with no record is stale.
+    """Project the controller's cycle record for one workspace, judged at ``now``; a platform with no record is stale.
 
-    The record names runs of every workspace; only ``workspace``'s are returned.
+    The record names runs of every workspace, by workspace ID; only those under ``workspace_id`` are returned.
+    The ID, not the name: a workspace created under a deleted one's name must not be given that one's runs.
+    None returns no run.
     """
     if record is None:
         return TasksetRunControllerStatus(as_of=now, stale=True)
@@ -433,7 +436,7 @@ def to_controller_status(
         # cycle alone left behind is retried by the next, however long this one took.
         stale_runs=sorted(
             name
-            for name, since in record.behind.get(workspace, {}).items()
+            for name, since in record.behind.get(workspace_id or "", {}).items()
             if too_long(since) and _as_utc(since) < started
         ),
     )

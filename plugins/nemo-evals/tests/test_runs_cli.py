@@ -1385,6 +1385,19 @@ def test_status_of_an_ended_run_without_a_snapshot_says_none_was_stored():
 
 
 @pytest.mark.parametrize("command", ["status", "results"])
+def test_an_ended_run_without_rows_or_a_readable_taskset_is_not_said_to_have_tasks_coming(command):
+    """A failed run with no task rows, whose pinned taskset can't be read: nothing more will appear, so neither
+    the progress line nor the last line may tell the reader to wait."""
+    ended = RUN | {"phase": "failed", "result_state": "none", "error": "plan_unreadable: the plan is gone"}
+    result = invoke_on(results_platform(run=ended, rows=[], taskset_status=403), command)
+    assert result.exit_code == 0, result.output
+    if command == "status":
+        assert "progress  unavailable: this run has no final progress snapshot" in result.output
+    assert result.output.splitlines()[-1] == "no tasks: the run ended before any was created"
+    assert "yet" not in result.output
+
+
+@pytest.mark.parametrize("command", ["status", "results"])
 def test_a_run_without_rows_or_a_readable_taskset_has_no_tasks_yet(command):
     result = invoke_on(results_platform(rows=[], taskset_status=403), command)
     assert result.exit_code == 0, result.output

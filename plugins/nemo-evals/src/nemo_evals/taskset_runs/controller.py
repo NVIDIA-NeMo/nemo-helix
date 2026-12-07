@@ -131,6 +131,12 @@ A create that failed after the first write leaves a Job that either shows no ste
 DEVELOPMENT_CALLER = "user:development"
 READ_TIMEOUT_SECONDS = 10.0
 """Client timeout for Jobs reads and cancels, Intake, Entity Store and Files: one hung call can't hold a cycle."""
+PROGRESS_WRITE_BUDGET_SECONDS = 10.0
+"""How long one snapshot pass keeps starting progress writes. They are for display, and the cycle ends only when
+they are done: a store that times out on each of hundreds of them must not keep the next cycle, and the slots it
+would hand out, waiting for all of them. Past the budget the rest are left for the next cycle, which starts with
+them; a write already out still runs to its own timeout."""
+_monotonic = time.monotonic  # bound here so a test can pace the write budget without patching the shared clock
 CREATE_TIMEOUT_SECONDS = 30.0
 """Client timeout for Job creates (the SDK default is 60 s)."""
 NO_RETRY = RetryPolicy(max_retries=0)
@@ -532,6 +538,21 @@ class TasksetRunReconciler:
         self._stuck_cursor: tuple[str, str] | None = None
         self._retry_last: tuple[str, int] | None = None  # (run id, task index) of the last retried create
         self._cycle_record: TasksetRunControllerEntity | None = None  # as last written; None: read it first
+        # Open runs whose stored snapshot is behind: (workspace, run name) -> (workspace ID, since which cycle's
+        # start). Kept here, not derived from the record, so the time survives cycles that record nothing. None
+        # until the first cycle of this process has read what the last one recorded.
+        # Open runs whose stored snapshot is behind: (workspace, run name) -> since which cycle's start. Kept
+        # here, not derived from the record, so the time survives cycles that record nothing. None until the
+        # first cycle of this process has read what the last one recorded (``_track_behind``).
+        self._behind: dict[tuple[str, str], datetime] | None = None
+        self._behind_workspace: dict[tuple[str, str], str | None] = {}  # its workspace's ID; None: workspace gone
+        # What the last process recorded, for runs this one has not yet seen current: their failure may be older
+        # than this process. (workspace ID -> run name -> since), and the time to assume for any other of them.
+        self._inherited: set[tuple[str, str]] = set()
+        self._inherited_named: dict[str, dict[str, datetime]] = {}
+        self._inherited_since: datetime | None = None
+        # The run each of a cycle's two snapshot passes last began a write for: where its next one starts.
+        self._progress_after: dict[bool, tuple[str, str]] = {}
 
     @property
     def grace(self) -> timedelta:
@@ -595,7 +616,7 @@ class TasksetRunReconciler:
         # queue timeout is about to pass. The cycle still ends only when they are done, as it does for the
         # settle phase's own writes.
         early = asyncio.ensure_future(
-            self._store_progress([s for s in ordered if s.run.id not in granting], report, writes)
+            self._store_progress([s for s in ordered if s.run.id not in granting], report, writes, early=True)
         )
         try:
             if plan is None:
@@ -607,13 +628,18 @@ class TasksetRunReconciler:
             else:
                 await self._hand_out(ordered, plan, report)
             # After the grants, so these snapshots count this cycle's create intents and registrations.
-            stored = await self._store_progress([s for s in ordered if s.run.id in granting], report, writes)
+            stored = await self._store_progress(
+                [s for s in ordered if s.run.id in granting], report, writes, early=False
+            )
         except BaseException:
             early.cancel()  # the cycle is over: nothing of it may still be writing when the next one starts
             raise
         stored = await early and stored
-        if stored and not listing_failed and not self._stop_requested():
-            await self._record_cycle(cycle_started_at, report.snapshots_behind)
+        # Which runs are behind is kept up in every cycle whose passes ran, recorded or not: a cycle that can't
+        # be recorded (another run's members couldn't be listed) must not make a run's failure look new later.
+        if stored and not self._stop_requested() and await self._track_behind(runs, ordered, report, cycle_started_at):
+            if not listing_failed:
+                await self._record_cycle(cycle_started_at)
         self._report(report, ordered, stuck_by_creator, breaker, now, started, runs)
         return report
 
@@ -1190,7 +1216,9 @@ class TasksetRunReconciler:
             return True
         return outcome is not Registration.AMBIGUOUS
 
-    async def _store_progress(self, states: list[_RunState], report: CycleReport, writes: asyncio.Semaphore) -> bool:
+    async def _store_progress(
+        self, states: list[_RunState], report: CycleReport, writes: asyncio.Semaphore, *, early: bool
+    ) -> bool:
         """Store ``states``' changed progress snapshots; never raises. False when the pass itself failed.
 
         The snapshots are for display, and the first pass of a cycle runs beside the grant phase: nothing that
@@ -1202,13 +1230,15 @@ class TasksetRunReconciler:
         snapshots nobody stored.
         """
         try:
-            await self._write_snapshots(states, report, writes)
+            await self._write_snapshots(states, report, writes, early=early)
         except Exception:
             logger.exception("Storing taskset run progress failed; the cycle goes on and is not recorded")
             return False
         return True
 
-    async def _write_snapshots(self, states: list[_RunState], report: CycleReport, writes: asyncio.Semaphore) -> None:
+    async def _write_snapshots(
+        self, states: list[_RunState], report: CycleReport, writes: asyncio.Semaphore, *, early: bool
+    ) -> None:
         """Store each of ``states``' progress snapshots when it changed this cycle, counting the writes in ``report``.
 
         Called twice a cycle over disjoint runs: beside the grant phase for the runs it can't touch, and after it
@@ -1237,59 +1267,157 @@ class TasksetRunReconciler:
         cycle.
         """
         now = self._clock()
+        deadline = _monotonic() + PROGRESS_WRITE_BUDGET_SECONDS
 
         def left_behind(state: _RunState) -> None:
             report.progress_behind += 1
             if state.run.progress is not None:  # one that shows nothing yet reads as unavailable, not stale
                 report.snapshots_behind.append((state.run.workspace, state.run.name))
 
-        async def write(state: _RunState) -> None:
+        def failed(state: _RunState, exc: Exception) -> None:
+            logger.warning(
+                "Run %s/%s: counting or storing its progress failed (%s: %s); each later cycle retries it",
+                state.run.workspace,
+                state.run.name,
+                type(exc).__name__,
+                exc,
+            )
+            left_behind(state)
+
+        async def write(state: _RunState, progress: TasksetRunProgress) -> None:
             async with writes:
                 if self._stop_requested():
                     return
+                if _monotonic() >= deadline:
+                    left_behind(state)  # out of time for display writes: the next pass starts with it
+                    return
+                self._progress_after[early] = (state.run.workspace, state.run.name)
                 try:
-                    progress = progress_snapshot(state.members, stored=state.run.progress, now=now)
-                    if progress is None or progress == state.run.progress:
-                        return
                     state.run = await self.store.write_progress(state.run, progress)
                 except NemoEntityConflictError:
                     logger.debug("Run %s changed before its progress was stored; next cycle retries it", state.run.name)
                     left_behind(state)
                     return
                 except Exception as exc:
-                    logger.warning(
-                        "Run %s/%s: counting or storing its progress failed (%s: %s); each later cycle retries it",
-                        state.run.workspace,
-                        state.run.name,
-                        type(exc).__name__,
-                        exc,
-                    )
-                    left_behind(state)
+                    failed(state, exc)
                     return
             report.progress_writes += 1
 
-        due = []
+        due: list[tuple[_RunState, TasksetRunProgress]] = []
         for state in states:
             if state.run.phase in TERMINAL_RUN_PHASES:
                 continue
             if state.members_unconfirmed or (state.run.progress is None and state.plan is None and state.members):
                 left_behind(state)  # withheld: its members aren't known to be the whole stored set
             elif state.members:
-                due.append(state)
-        await asyncio.gather(*(write(state) for state in due))
+                try:
+                    progress = progress_snapshot(state.members, stored=state.run.progress, now=now)
+                except Exception as exc:
+                    failed(state, exc)
+                    continue
+                if progress is not None and progress != state.run.progress:
+                    due.append((state, progress))
+        # Only runs that need a write, in a fixed order, starting just past the last one a pass began a write
+        # for: the runs a pass ran out of time for go first in the next, and are not always the same ones.
+        due.sort(key=lambda item: (item[0].run.workspace, item[0].run.name))
+        after = self._progress_after.get(early)
+        first = next(
+            (n for n, (state, _) in enumerate(due) if after and (state.run.workspace, state.run.name) > after), 0
+        )
+        await asyncio.gather(*(write(state, progress) for state, progress in [*due[first:], *due[:first]]))
 
-    async def _record_cycle(self, started_at: datetime, behind: list[tuple[str, str]]) -> None:
+    async def _track_behind(
+        self, runs: list[TasksetRunEntity], ordered: list[_RunState], report: CycleReport, started_at: datetime
+    ) -> bool:
+        """Keep, for each open run whose stored snapshot this cycle left behind, when that began; False if it can't.
+
+        Called in every cycle whose snapshot passes ran, whether or not the cycle is recorded, so a run's time
+        runs from the first cycle that failed it. A run this cycle brought up to date, or one that is no longer
+        open, drops out. A run whose members couldn't be listed this cycle keeps what it had: nothing was
+        learned about it. A run new to the map gets this cycle's start.
+
+        A process has no history of the runs that were open before it started. Until it has seen such a run
+        current, a failure of that run may be older than the process: it takes the time the last process
+        recorded for the run, else the earliest time that record can't rule out, which is since when its
+        unnamed runs had been behind, or its own cycle start. A failure whose age is unknown is never dated
+        later than it was.
+
+        The record keeps runs by workspace ID, read here once per workspace, all together and within the
+        budget of a snapshot pass: these reads must not hold the cycle either. A workspace that is gone has
+        no reader, so its runs are not recorded. False when the last record or a workspace can't be read: the
+        cycle then records nothing, as it must not vouch for a run it could not name, and the times are kept.
+        """
+        open_runs = {(run.workspace, run.name) for run in runs}
+        if self._behind is None:
+            try:
+                record = self._cycle_record or await self.store.find_controller()
+            except Exception as exc:
+                logger.warning("Reading the run controller's cycle record failed (%s); the next cycle reads it", exc)
+                return False
+            self._cycle_record, self._behind, self._inherited = record, {}, set(open_runs)
+            if record is not None:
+                oldest_unknown = record.more_behind_since or record.cycle_started_at
+                self._inherited_named = record.behind
+                self._inherited_since = min(_utc(oldest_unknown), _utc(record.cycle_started_at), started_at)
+        settled = {(state.run.workspace, state.run.name) for state in ordered}
+        now_behind = set(report.snapshots_behind)
+        behind = {key: since for key, since in self._behind.items() if key in open_runs and key not in settled}
+        for key in now_behind:
+            unknown = self._inherited_since if key in self._inherited else None
+            behind[key] = self._behind.get(key) or unknown or started_at
+        self._inherited = (self._inherited & open_runs) - (settled - now_behind)  # seen current: history is ours
+        self._inherited -= {key for key in now_behind if key in self._behind_workspace}
+        self._behind = behind
+        self._behind_workspace = {key: ws for key, ws in self._behind_workspace.items() if key in behind}
+
+        unplaced = {key for key in behind if key not in self._behind_workspace}
+        names = sorted({workspace for workspace, _ in unplaced})
+
+        async def workspace_id(name: str) -> str | None:
+            try:
+                return await self.store.workspace_id(name)
+            except NotFoundError:
+                return None
+
+        try:
+            async with asyncio.timeout(PROGRESS_WRITE_BUDGET_SECONDS):
+                found = await asyncio.gather(*(workspace_id(name) for name in names), return_exceptions=True)
+        except TimeoutError:
+            found = [TimeoutError("timed out")] * len(names)
+        ids = dict(zip(names, found, strict=True))
+        placed = True
+        for key in unplaced:
+            workspace = ids[key[0]]
+            if isinstance(workspace, BaseException):
+                logger.warning(
+                    "Reading workspace %s failed (%s); run %s is recorded behind later", key[0], workspace, key[1]
+                )
+                placed = False
+                continue
+            self._behind_workspace[key] = workspace
+            named = self._inherited_named.get(workspace or "", {}).get(key[1])
+            if key in self._inherited and named is not None:
+                behind[key] = min(behind[key], _utc(named))  # the last process had it behind since then
+            self._inherited.discard(key)
+        return placed
+
+    async def _record_cycle(self, started_at: datetime) -> None:
         """Record that this cycle finished: the one write that says the controller is watching its runs.
 
         Written after the snapshots, so a reader who sees it knows a cycle listed every open run's members and
-        stored the snapshots that had changed, except those of the runs in ``behind``: the ones that show a
-        stored snapshot this cycle could not count or store. The record names them with since when, so a
+        stored the snapshots that had changed, except those of the runs it names: the ones that show a stored
+        snapshot the controller could not count or store (``_track_behind``), each with since when. So a
         snapshot that keeps failing shows as stale instead of current; each later cycle retries it.
         ``started_at`` is from before the open runs were listed. Not written when the open runs, or
         any run's members, couldn't be listed, when a snapshot pass failed as a whole, or when a shutdown cut the
         cycle short: a controller that can't read its runs or store their snapshots must look stopped. A failure
         is only logged; it never fails the cycle.
         """
+        behind = {
+            (workspace_id, name): since
+            for (workspace, name), since in (self._behind or {}).items()
+            if (workspace_id := self._behind_workspace.get((workspace, name))) is not None
+        }
         try:
             self._cycle_record = await self.store.record_cycle(
                 self._cycle_record,
