@@ -49,7 +49,12 @@ export const InferenceProviderDetailsSidePanel: FC<InferenceProviderDetailsSideP
   const statusMessage = provider?.status_message?.trim();
 
   const statusMessageContent = isStatusMessageError(provider.status) ? (
-    <Banner className="w-full" kind="inline" status="error">
+    <Banner
+      attributes={{ BannerHeader: { className: 'min-w-0' } }}
+      className="w-full"
+      kind="inline"
+      status="error"
+    >
       <Text className="whitespace-pre-wrap break-words" kind="body/regular/sm">
         {statusMessage}
       </Text>
