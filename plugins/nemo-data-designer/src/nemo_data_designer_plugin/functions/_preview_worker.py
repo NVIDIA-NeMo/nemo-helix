@@ -28,12 +28,7 @@ def make_preview_dataset(
     config_builder: dd.DataDesignerConfigBuilder,
     num_records: int,
 ) -> None:
-    """
-    Synchronous function that runs on a worker thread under
-    :func:`anyio.to_thread.run_sync`. The Data Designer engine and its
-    filesystem readers use sync APIs here; ``send_frame`` is the only bridge
-    back to the async request context.
-    """
+    """Runs on a worker thread; ``send_frame`` is the only bridge back to the request."""
     with forward_data_designer_logs(send_frame):
         preview_results = data_designer.preview(config_builder, num_records=num_records)
 

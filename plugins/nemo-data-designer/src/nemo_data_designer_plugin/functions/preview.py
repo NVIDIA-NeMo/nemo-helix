@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib
 import tempfile
 from collections.abc import AsyncIterator
 from typing import Any, ClassVar
@@ -69,6 +70,8 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                     "Caught an anyio resource error. Most likely the request was canceled."
                 ) from None
 
+        # The first import of DataDesigner takes about a second; keep it off the event loop.
+        await anyio.to_thread.run_sync(importlib.import_module, "nemo_data_designer_plugin.functions._preview_worker")
         from nemo_data_designer_plugin import _data_designer
         from nemo_data_designer_plugin.functions import _preview_worker
 
