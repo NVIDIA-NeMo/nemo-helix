@@ -22,9 +22,8 @@ import {
 } from './api';
 import { ExportDialog } from './ExportDialog';
 import { useHost } from './host';
-import { getRunListRoute, getRunRoute } from './paths';
+import { getRerunRoute, getRunListRoute, getRunRoute } from './paths';
 import { ConversationViewer } from './ConversationViewer';
-import { NewRunPanel } from './NewRunPanel';
 import type { SimulateRequest } from './types';
 import {
   axisLabel,
@@ -124,7 +123,6 @@ export const RunDetailRoute = () => {
   const dataViewState = useStudioDataViewState();
   const [exporting, setExporting] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [rerunning, setRerunning] = useState(false);
   const navigate = useNavigate();
   const deleteRuns = useDeleteRuns();
   const cancelRuns = useCancelRuns();
@@ -225,7 +223,10 @@ export const RunDetailRoute = () => {
             Delete
           </Button>
           {run ? (
-            <Button kind="secondary" onClick={() => setRerunning(true)}>
+            <Button
+              kind="secondary"
+              onClick={() => navigate(getRerunRoute(workspaceId, job))}
+            >
               Run again
             </Button>
           ) : null}
@@ -340,25 +341,14 @@ export const RunDetailRoute = () => {
           }
         />
       )}
-      {run ? (
-        // Keyed so each opening starts from the run's settings, not the last edits.
-        <NewRunPanel
-          key={String(rerunning)}
-          open={rerunning}
-          onClose={() => setRerunning(false)}
-          from={{ job, spec: run.spec }}
-        />
-      ) : null}
       <ExportDialog jobs={[job]} open={exporting} onClose={() => setExporting(false)} />
       <DeleteConfirmationModal
         open={deleting}
         onClose={() => setDeleting(false)}
         onNotify={notifications.notify}
-        simpleConfirm
-        title={`Delete ${job}?`}
+        entity="simulation run"
+        ids={[job]}
         description="The run and its results are deleted. Its conversations stay in Traces, and training data you already exported is kept."
-        successText="Run deleted."
-        errorText="The run couldn't be deleted."
         onDelete={async () => {
           await deleteRuns.mutateAsync([job]);
           navigate(getRunListRoute(workspaceId));
