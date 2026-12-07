@@ -6,6 +6,8 @@ import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import type { RecentEntry } from '@studio/components/CommandPalette/recents';
+import { PluginContext } from '@studio/plugins/PluginContext';
+import type { LoadedPlugin } from '@studio/plugins/types';
 import { getAgentDetailRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
@@ -41,11 +43,29 @@ const Page: FC = () => {
   return <LocationDisplay />;
 };
 
+const examplePlugin: LoadedPlugin = {
+  name: 'example',
+  Root: () => null,
+  navItems: () => [],
+  commands: (workspaceId) => [
+    { id: 'demo', label: 'Open plugin demo', href: `/workspaces/${workspaceId}/plugin/demo` },
+  ],
+};
+
 const renderPalette = ({ workspaceNav = true } = {}) => {
   const element = (
-    <CommandPaletteRoot workspaceNav={workspaceNav}>
-      <Page />
-    </CommandPaletteRoot>
+    <PluginContext.Provider
+      value={{
+        plugins: [examplePlugin],
+        installedNames: new Set(['example']),
+        isLoaded: true,
+        isError: false,
+      }}
+    >
+      <CommandPaletteRoot workspaceNav={workspaceNav}>
+        <Page />
+      </CommandPaletteRoot>
+    </PluginContext.Provider>
   );
   return renderRoute(element, {
     history: `/workspaces/${WORKSPACE}/jobs`,
@@ -87,6 +107,21 @@ describe('CommandPalette', () => {
     fireEvent.click(within(section).getByRole('option', { name: /Rebuild the thing/ }));
     expect(pageAction).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole('combobox')).not.toBeInTheDocument());
+  });
+
+  it('leaves plugin commands out while the side nav is hidden', async () => {
+    renderPalette({ workspaceNav: false });
+    await openPalette();
+    await screen.findByRole('option', { name: /Rebuild the thing/ });
+    expect(screen.queryByRole('option', { name: /Open plugin demo/ })).not.toBeInTheDocument();
+    await closePalette();
+  });
+
+  it('lists plugin commands under Actions and navigates to their href', async () => {
+    renderPalette();
+    await openPalette();
+    fireEvent.click(await screen.findByRole('option', { name: /Open plugin demo/ }));
+    await waitFor(() => expect(location()).toBe(`/workspaces/${WORKSPACE}/plugin/demo`));
   });
 
   it('does not call any API while filtering commands', async () => {

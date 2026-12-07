@@ -108,6 +108,21 @@ export interface PluginNavGroup {
 }
 
 /**
+ * A command-palette entry contributed by a plugin. Declarative, like nav items: the plugin's code
+ * may not be loaded when the user picks it, so a command is a destination, not a callback. Link
+ * to a route that performs the action on arrival (e.g. `?action=create`) when you need one.
+ */
+export interface PluginCommand {
+  /** Unique within the plugin; Studio namespaces it with the plugin name. */
+  id: string;
+  label: string;
+  /** Extra words the palette filter matches. */
+  keywords?: string[];
+  /** Absolute Studio path, like a nav item's `href`. */
+  href: string;
+}
+
+/**
  * A plugin bundle loaded at runtime via dynamic `import()`.
  *
  * The plugin's `Root` is rendered *inside* Studio's React tree — under the same
@@ -123,12 +138,15 @@ export interface LoadedPlugin {
   Root: ComponentType<PluginRootProps>;
   /** Return nav items scoped to the given workspace. */
   navItems: (workspaceId: string) => PluginNavGroup[];
+  /** Optional palette commands scoped to the given workspace. */
+  commands?: (workspaceId: string) => PluginCommand[];
 }
 
 /** The exports a loaded plugin bundle module must expose. */
 export interface PluginModule {
   Root: LoadedPlugin['Root'];
   navItems: LoadedPlugin['navItems'];
+  commands?: LoadedPlugin['commands'];
 }
 
 /** Result of fetching the manifest and loading each plugin's bundle. */

@@ -26,7 +26,11 @@ export function isPluginModule(mod: unknown): mod is PluginModule {
     return false;
   }
   const m = mod as Record<string, unknown>;
-  return typeof m.Root === 'function' && typeof m.navItems === 'function';
+  return (
+    typeof m.Root === 'function' &&
+    typeof m.navItems === 'function' &&
+    (m.commands === undefined || typeof m.commands === 'function')
+  );
 }
 
 export async function loadPlugin(
@@ -50,7 +54,12 @@ export async function loadPlugin(
       logger.warn(`[plugins] Plugin "${manifest.name}" missing required exports (Root, navItems)`);
       return null;
     }
-    return { name: manifest.name, Root: module.Root, navItems: module.navItems };
+    return {
+      name: manifest.name,
+      Root: module.Root,
+      navItems: module.navItems,
+      ...(module.commands ? { commands: module.commands } : {}),
+    };
   } catch (err) {
     logger.warn(`[plugins] Failed to load plugin "${manifest.name}":`, err);
     return null;
