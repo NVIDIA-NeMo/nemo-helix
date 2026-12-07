@@ -167,6 +167,48 @@ async def test_an_agent_row_trial_publishes_its_runtime_as_the_trajectory_window
     assert invocation["end_timestamp"] - invocation["start_timestamp"] == 37.25
 
 
+@pytest.mark.parametrize(
+    ("request_body", "first_user_step"),
+    [
+        ({"input_message": "is this legit?"}, "is this legit?"),
+        (
+            {
+                "messages": [
+                    {"role": "user", "content": "first turn"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "last turn"},
+                ]
+            },
+            "first turn",
+        ),
+    ],
+)
+async def test_the_published_first_user_step_is_the_rows_input(
+    request_body: dict[str, Any], first_user_step: str
+) -> None:
+    row = RowScore(
+        row_index=0,
+        item={"q": "a"},
+        sample={"output_text": "4", "response": {}},
+        metrics={},
+        requests=[{"request": request_body, "response": {}}],
+        generation_request_count=1,
+        runtime_sec=1.0,
+    )
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(row_scores=[row], aggregate_scores=AggregatedMetricResult(scores=[])),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+
+    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+
+    (body,) = intake.atif_requests
+    assert next(step["message"] for step in body["steps"] if step["source"] == "user") == first_user_step
+    assert result.trials[0].metadata["instruction"] == first_user_step
+
+
 async def test_an_agent_row_publishes_its_input_ahead_of_its_output_idempotently() -> None:
     row = RowScore(
         row_index=0,

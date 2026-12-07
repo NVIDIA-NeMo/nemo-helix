@@ -531,7 +531,7 @@ def _inputs(rows: list[RowScore]) -> list[str | None]:
     return [trial_instruction(trial, None) for trial in _adapt(rows).trials]
 
 
-def test_the_last_user_message_of_the_generation_request_is_the_input() -> None:
+def test_the_first_user_turn_of_the_generation_request_is_the_input() -> None:
     row = _online(
         _row(),
         {
@@ -544,7 +544,7 @@ def test_the_last_user_message_of_the_generation_request_is_the_input() -> None:
         },
         {"messages": [{"role": "user", "content": "judge prompt"}]},
     )
-    assert _inputs([row]) == ["2+2?"]
+    assert _inputs([row]) == ["earlier turn"]
 
 
 @pytest.mark.parametrize(
@@ -554,7 +554,7 @@ def test_the_last_user_message_of_the_generation_request_is_the_input() -> None:
         ({"input_message": "nat input"}, "nat input"),
         (
             {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]},
-            '[{"type": "text", "text": "hi"}]',
+            '[{"text": "hi", "type": "text"}]',
         ),
     ],
 )
@@ -590,8 +590,8 @@ def test_a_known_judge_only_rows_request_is_not_its_input() -> None:
     assert _inputs([row]) == [None]
 
 
-def test_a_request_without_recognized_input_has_no_input() -> None:
-    assert _inputs([_online(_row(), {"args": "x"})]) == [None]
+def test_a_generic_body_is_its_input_and_a_conversation_without_a_user_turn_has_none() -> None:
+    assert _inputs([_online(_row(), {"args": "x"})]) == ['{"args": "x"}']
     assert _inputs([_online(_row(), {"messages": [{"role": "system", "content": "x"}]})]) == [None]
 
 

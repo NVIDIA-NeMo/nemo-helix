@@ -117,29 +117,17 @@ def _output(row: RowScore) -> AgentOutput | None:
 
 
 def _input_text(row: RowScore) -> str | None:
-    """The input the target was asked, read from the row's generation request.
+    """The input the target was asked: the first user step published for its generation request.
 
-    The request is the one ``_generation_request`` picks, whether its call succeeded or failed. An
-    offline row, or one whose inference function logged nothing, has none and so no input.
+    That is the step Intake reads a trace's input from, so a multi-turn conversation's input is its
+    first user turn wherever it is shown. The request is the one ``_generation_request`` picks,
+    whether its call succeeded or failed. An offline row, or one whose inference function logged
+    nothing, has none and so no input.
     """
     request = _generation_request(row)
     if request is None:
         return None
-    messages = request.get("messages")
-    if isinstance(messages, list):
-        value = next(
-            (
-                message.get("content")
-                for message in reversed(messages)
-                if isinstance(message, Mapping) and message.get("role") == "user"
-            ),
-            None,
-        )
-    else:
-        value = request.get("prompt", request.get("input_message"))
-    if value is None:
-        return None
-    return value if isinstance(value, str) else json.dumps(value, default=str)
+    return next((step["message"] for step in _request_steps(request) if step["source"] == "user"), None)
 
 
 def _evidence(row: RowScore, output: AgentOutput | None) -> CandidateEvidence | None:
@@ -216,7 +204,8 @@ def _text(content: object) -> str:
 
 
 def _request_steps(request: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """ATIF steps for what the target was sent: its chat messages, else the whole request body."""
+    """ATIF steps for what the target was sent: its chat messages, its prompt or NAT ``input_message``,
+    else the whole request body."""
     messages = request.get("messages")
     if isinstance(messages, list) and messages:
         if all(isinstance(msg, Mapping) and isinstance(msg.get("role"), str) and "content" in msg for msg in messages):
@@ -224,7 +213,7 @@ def _request_steps(request: Mapping[str, Any]) -> list[dict[str, Any]]:
                 {"source": _MESSAGE_SOURCES.get(msg["role"], "user"), "message": _text(msg["content"])}
                 for msg in messages
             ]
-    elif isinstance(prompt := request.get("prompt"), str):
+    elif isinstance(prompt := request.get("prompt", request.get("input_message")), str):
         return [{"source": "user", "message": prompt}]
     # A generic target's rendered body is its request; the sampling settings ride along with it.
     return [{"source": "user", "message": _text(dict(request))}]
