@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import {
   AUTH_AUTHORITY,
   AUTH_CLIENT_ID,
@@ -36,7 +37,7 @@ export const AUTH_SERVER_SESSION_LOGIN_ATTEMPT_STORAGE_KEY =
 const SERVER_SESSION_LOGIN_RETRY_SUPPRESSION_MS = 60_000;
 
 const getServerSessionReturnTo = (pathname: string, search: string, hash: string): string => {
-  const studioBasePath = BASE_URL.replace(/\/+$/, '');
+  const studioBasePath = trimTrailingSlashes(BASE_URL);
   return `${studioBasePath}${pathname}${search}${hash}`;
 };
 

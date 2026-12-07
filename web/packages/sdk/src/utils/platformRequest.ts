@@ -11,7 +11,7 @@ import {
   STUDIO_SOURCE_HEADER,
   STUDIO_SOURCE_VALUE,
 } from './oidcBrowserAuthentication';
-import { resolveBrowserBaseUrl } from './url';
+import { resolveBrowserBaseUrl, trimTrailingSlashes } from './url';
 
 interface OidcUserStorage {
   getItem(key: string): string | null;
@@ -188,13 +188,13 @@ export const withHelixBrowserAuthAxios = async <TConfig extends AxiosRequestConf
 };
 
 const getHelixBaseUrl = (): string =>
-  resolveBrowserBaseUrl(import.meta.env.VITE_PLATFORM_BASE_URL).replace(/\/+$/, '');
+  trimTrailingSlashes(resolveBrowserBaseUrl(import.meta.env.VITE_PLATFORM_BASE_URL));
 
 const isRequest = (input: RequestInfo | URL): input is Request =>
   typeof Request !== 'undefined' && input instanceof Request;
 
 const isWithinBasePath = (pathname: string, basePathname: string): boolean => {
-  const normalizedBasePath = basePathname.replace(/\/+$/, '');
+  const normalizedBasePath = trimTrailingSlashes(basePathname);
   return (
     normalizedBasePath === '' ||
     pathname === normalizedBasePath ||
