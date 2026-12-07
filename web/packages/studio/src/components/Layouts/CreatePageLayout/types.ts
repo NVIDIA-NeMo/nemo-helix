@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import type { StartTemplate } from '@studio/components/StartOptions/types';
+import type { ReactNode } from 'react';
+
+/** One tab of a create page. Tab 0 is the "New <entity>" view; the route declares the rest. */
+export interface CreatePageTab<T extends string = string> {
+  readonly value: T;
+  readonly label: string;
+  readonly content: ReactNode;
+  readonly disabled?: boolean;
+}
+
+/** A starting point the user can pick from the "Start with a template" column. */
+export interface CreateTemplate {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  /** Section heading to list it under. Templates sharing a group sit together; omit for none. */
+  readonly group?: string;
+  /** Icon from `@nemo/icons/icons`, as the main app's templates use. */
+  readonly icon?: StartTemplate['icon'];
+}
+
+/** One copyable step in the "Use the NeMo CLI" snippets. */
+export interface TerminalSnippet {
+  readonly label?: string;
+  readonly code: string;
+}
+
+export interface DescribeWithAiHeroProps {
+  /** One line under the heading, saying what the prompt is for. */
+  readonly description?: string;
+  readonly placeholder: string;
+  /** Prompts that fill the box when clicked. */
+  readonly examples?: readonly string[];
+  readonly onSubmit: (prompt: string) => void;
+}
+
+export interface TerminalCreateSectionProps {
+  /** Singular, lowercase entity name for the heading, e.g. "fine-tuning job". */
+  readonly entity: string;
+  readonly cliSnippets: readonly TerminalSnippet[];
+  /** The prompt a user pastes into a local coding agent. */
+  readonly agentPrompt: string;
+}
+
+export interface ScratchSectionProps {
+  readonly entity: string;
+  readonly onStartFromScratch: () => void;
+}
+
+export interface TemplateListProps {
+  readonly templates: readonly CreateTemplate[];
+  readonly onSelectTemplate: (templateId: string) => void;
+}
+
+/** A link shown as a small button under the intro. */
+export interface IntroAction {
+  readonly label: string;
+  readonly href: string;
+  /** Renders as the primary (brand) button; the rest are secondary. */
+  readonly primary?: boolean;
+}
+
+/** The title block at the top of the left column. */
+export interface IntroProps {
+  readonly title: string;
+  readonly description: string;
+  readonly actions?: readonly IntroAction[];
+}
+
+/** Everything the "New <entity>" view needs. The layout fixes the structure; routes supply this. */
+export interface NewEntityViewProps {
+  /** Singular, lowercase entity name, e.g. "fine-tuning job". */
+  readonly entity: string;
+  readonly intro?: IntroProps;
+  readonly ai: DescribeWithAiHeroProps;
+  readonly terminal: Pick<TerminalCreateSectionProps, 'cliSnippets' | 'agentPrompt'>;
+  readonly templates: readonly CreateTemplate[];
+  readonly onSelectTemplate: (templateId: string) => void;
+  readonly onStartFromScratch: () => void;
+}
