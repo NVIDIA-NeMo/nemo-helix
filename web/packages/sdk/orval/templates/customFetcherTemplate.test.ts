@@ -9,6 +9,7 @@ type RequestInterceptor = (
 
 const mocks = vi.hoisted(() => ({
   axios: vi.fn(),
+  installAxiosConnectivityTracking: vi.fn(),
   requestUse: vi.fn(),
   withHelixBrowserAuthAxios: vi.fn(),
 }));
@@ -23,6 +24,10 @@ vi.mock('axios', () => {
 
 vi.mock('../../src/utils/platformRequest', () => ({
   withHelixBrowserAuthAxios: mocks.withHelixBrowserAuthAxios,
+}));
+
+vi.mock('../../src/utils/connectivity', () => ({
+  installAxiosConnectivityTracking: mocks.installAxiosConnectivityTracking,
 }));
 
 vi.mock('../../src/utils/url', () => ({
@@ -51,5 +56,13 @@ describe('customFetcherTemplate auth interceptor', () => {
     await interceptor(config);
 
     expect(mocks.withHelixBrowserAuthAxios).toHaveBeenCalledWith(config);
+  });
+
+  it('tracks connectivity on the shared axios instance', async () => {
+    mocks.installAxiosConnectivityTracking.mockClear();
+
+    await loadRequestInterceptor();
+
+    expect(mocks.installAxiosConnectivityTracking).toHaveBeenCalledWith(mocks.axios);
   });
 });

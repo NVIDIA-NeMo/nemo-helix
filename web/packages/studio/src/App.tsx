@@ -7,6 +7,7 @@ import {
   type Theme,
   TooltipProvider,
 } from '@nvidia/foundations-react-core';
+import { startConnectivitySync } from '@studio/api/connectivitySync';
 import { queryClient } from '@studio/api/queryClient';
 import {
   AUTH_AUTHORITY,
@@ -57,10 +58,15 @@ const expandScopes = (scopes: string, scopePrefix?: string): string => {
 // manually disposes of the router upon hot reload, so we are folowing their lead.
 // https://github.com/remix-run/react-router/blob/main/examples/navigation-blocking/src/app.tsx#L42C1-L44C2
 if (import.meta.hot) {
-  import.meta.hot.dispose(() => router.dispose());
+  import.meta.hot.dispose(() => {
+    router.dispose();
+    stopConnectivitySync();
+  });
 }
 
 const router = createBrowserRouter(routes, { basename: BASE_URL ?? '/' });
+// Pause queries while Studio can't reach the server, and refresh them once it can again.
+const stopConnectivitySync = startConnectivitySync(queryClient);
 configureLogger(OTEL_SERVICE_NAME);
 logVersion();
 

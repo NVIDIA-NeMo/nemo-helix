@@ -3,6 +3,7 @@
 
 import type { AxiosRequestConfig } from 'axios';
 
+import { fetchWithConnectivityTracking } from './connectivity';
 import { getStoredOidcBearerToken } from './oidcBearerToken';
 import {
   getOidcBrowserAuthentication,
@@ -244,5 +245,8 @@ export const platformFetch = async (
   }
   const requestInit =
     isRequest(input) && init?.headers === undefined ? { ...init, headers: input.headers } : init;
-  return fetch(resolveHelixUrl(input, baseUrl), await withHelixBrowserAuthRequest(requestInit));
+  return fetchWithConnectivityTracking(
+    resolveHelixUrl(input, baseUrl),
+    await withHelixBrowserAuthRequest(requestInit)
+  );
 };
