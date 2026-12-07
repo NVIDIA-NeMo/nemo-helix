@@ -474,9 +474,11 @@ def _inline_rows(dataset: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [dict(row) for row in dataset]
 
 
-def _import_local_evaluator() -> None:
+# The OpenAI client loads its resource modules (~180 ms) on first use, not when openai is imported.
+def _import_live_runtime() -> None:
     import nhx_evals_sdk.execution.backends.local.backend
     import nhx_evals_sdk.execution.evaluator  # noqa: F401
+    import openai.resources.chat  # noqa: F401
 
 
 async def _run(
@@ -491,7 +493,7 @@ async def _run(
     The backend is constructed per request so its secret resolver carries that caller's
     credentials, and is never shared between callers.
     """
-    await anyio.to_thread.run_sync(_import_local_evaluator)
+    await anyio.to_thread.run_sync(_import_live_runtime)
     from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
     from nhx_evals_sdk.execution.evaluator import Evaluator
 
