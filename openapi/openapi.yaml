@@ -3561,27 +3561,27 @@ paths:
       tags:
       - Files
       summary: Find Files in a Git Repository
-      description: 'Find every file with a given name in the commit a git storage
-        config resolves to.
+      description: 'Find files by name or name pattern in the commit a git or GitHub
+        storage config resolves to, and read a few.
 
 
-        Without `known_hosts`, returns the host''s public keys instead and reads nothing,
-        as
+        For git storage without `known_hosts`, returns the host''s public keys instead
+        and reads nothing, as ssh prompts
 
-        ssh prompts on a first connection: confirm one key''s fingerprint, then repeat
-        the
+        on a first connection: confirm one key''s fingerprint, then repeat the request
+        with only that key''s
 
-        request with only that key''s `known_hosts_line`. This needs only the storage
-        `url`.
+        `known_hosts_line`. This needs only the storage `url`.
 
 
-        With `known_hosts`, `ssh_key_secret` and `file_name` are required. It runs
-        the same
+        Otherwise `file_name` or `file_patterns` is required, and git storage also
+        needs `ssh_key_secret`. It runs the
 
-        checks as creating a fileset with this storage, without creating one. A fileset
-        created afterwards from the same branch or tag
+        same checks as creating a fileset with this storage, without creating one.
+        A fileset created afterwards from the
 
-        resolves it again, so if the branch has moved since, its files may differ.'
+        same branch or tag resolves it again, so if the branch has moved since, its
+        files may differ.'
       operationId: find_git_repository_files_apis_files_v2_workspaces__workspace__git_repositories_find_files_post
       parameters:
       - name: workspace
@@ -16832,17 +16832,51 @@ components:
     FindGitRepositoryFilesRequest:
       properties:
         storage:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/GitLookupStorageConfig'
-          description: The storage a git fileset would be created with. Leave known_hosts
-            empty to get the host's keys; that needs only the url.
+          - $ref: '#/components/schemas/GithubStorageConfig'
+          title: Storage
+          description: The storage a git or GitHub fileset would be created with.
+            For git, leave known_hosts empty to get the host's keys; that needs only
+            the url.
         file_name:
           title: File Name
           description: A file name, without a directory, to look for anywhere under
-            the storage path. Required with known_hosts.
+            the storage path. This or file_patterns is required to read the repository.
           type: string
           minLength: 1
           pattern: ^[^/]+$
+        file_patterns:
+          items:
+            type: string
+            minLength: 1
+            pattern: ^[^/]+$
+          type: array
+          maxItems: 10
+          title: File Patterns
+          description: Glob patterns matched, ignoring case, against a file's name
+            without its directory, e.g. '*.yaml'. With file_name, a directory holding
+            file_name contributes only that file.
+        exclude:
+          items:
+            type: string
+            minLength: 1
+            pattern: ^[^/]+$
+          type: array
+          maxItems: 50
+          title: Exclude
+          description: Glob patterns matched against each directory and file name
+            in a path; a file is skipped when any of them matches, e.g. '.*' for hidden
+            files and directories.
+        read_limit:
+          type: integer
+          maximum: 20.0
+          minimum: 0.0
+          title: Read Limit
+          description: Return the text of up to this many matches, shallowest directory
+            first and a directory's matches all or none. Files over 64 KiB are not
+            read. Reading a GitHub repository costs one GitHub API request per file.
+          default: 0
       type: object
       required:
       - storage
@@ -16868,9 +16902,17 @@ components:
             type: string
           type: array
           title: Paths
-          description: 'Paths of every file with that name, relative to the storage
-            path. Empty when host_keys is set: the repository was not read, so an
-            empty list then says nothing about its files.'
+          description: 'Paths of every matching file, relative to the storage path.
+            Empty when host_keys is set: the repository was not read, so an empty
+            list then says nothing about its files.'
+        contents:
+          additionalProperties:
+            type: string
+          type: object
+          title: Contents
+          description: 'The text of the matches that were read, by path. A path missing
+            here was not read: read_limit was reached, the file is too large, or it
+            is not UTF-8 text.'
       type: object
       title: FindGitRepositoryFilesResponse
     FinetuningType:

@@ -188,6 +188,8 @@ export const findNonUtf8Path = async (entries: UploadAgentEntry[]): Promise<stri
   return offenders.find((path) => path !== undefined);
 };
 
+export const AGENT_CONFIG_RULE = `An agent config is a YAML file that sets config_format: ${FABRIC_CONFIG_FORMAT}.`;
+
 export class AgentConfigParseError extends Error {}
 
 export const parseAgentConfig = (
