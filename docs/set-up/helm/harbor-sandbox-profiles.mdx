@@ -111,8 +111,15 @@ The egress sidecar that enforces a sandbox's policy needs the `NET_ADMIN` capabi
 - Each task Job and each sandbox logs a warning, and the trial's `nemo-applied-egress-*.json` record carries `"verification": "off"`.
 
 <Warning>
-Use `"off"` only for tasks and agents you trust, on a profile of its own. Restrict what sandbox pods can reach another way, for example with a network policy on their namespace.
+A profile is not an access boundary: anyone who can submit a run can pick any profile the deployment offers. Offering a profile with `"off"` lets every such user run task and agent code with no egress policy, so treat it as a setting of the whole deployment, and only offer it where you trust everyone who can submit runs and the tasks and agents they run. Restrict what sandbox pods can reach another way first, for example with a network policy on their namespace.
 </Warning>
+
+Roll it out in this order:
+
+1. Upgrade the API, the core-controller and the task image to a release that knows `"off"`. A pinned `dispatcher_image` must be from that release too.
+2. Then add the profile.
+
+A run is accepted with the mode and the task image it had at submit. One accepted while the task image was older fails every task before a sandbox starts, and changing the config doesn't repair it: submit it again as a new run.
 
 ### Resources
 
