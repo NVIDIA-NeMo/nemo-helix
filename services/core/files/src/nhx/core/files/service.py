@@ -82,7 +82,9 @@ class FilesService(Service[FilesConfig]):
             entities = self.dependency_provider.get_service_entity_client(self.name)
             job_reporter = JobRetainedBytesReporter(partial(build_job_artifact_inventory, entities, default_storage))
         inventory = RetainedBytesInventory(storage, meter=metrics.get_meter(__name__), job_reporter=job_reporter)
-        self._inventory_task = asyncio.create_task(inventory.run())
+        self._inventory_task = asyncio.create_task(
+            inventory.run(refresh_seconds=self._service_config.retained_bytes_refresh_seconds)
+        )
 
     async def on_shutdown(self) -> None:
         """Clean up resources on shutdown."""

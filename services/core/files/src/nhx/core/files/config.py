@@ -35,6 +35,11 @@ class FilesConfig(create_service_config_class("files")):  # type: ignore
         "Use 'off' to disable the inventory, 'aggregate' for total bytes and inventory freshness gauges, "
         "or 'per-job' to also emit Job snapshots when OTLP log export is enabled.",
     )
+    retained_bytes_refresh_seconds: int = Field(
+        default=60,
+        ge=1,
+        description="Seconds to wait after each retained-byte inventory scan finishes before starting the next.",
+    )
 
     @model_validator(mode="after")
     def validate_retained_bytes_storage(self) -> "FilesConfig":

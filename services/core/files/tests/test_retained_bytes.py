@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Literal
 
 import pytest
+from nhx.common.config import Configuration
 from nhx.common.observability import structured_logging
 from nhx.common.observability.otel import settings
 from nhx.core.files import service as files_service
@@ -27,6 +28,7 @@ from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import Gauge, InMemoryMetricReader
 from opentelemetry.sdk.resources import Resource
+from pydantic import ValidationError
 
 RETAINED = "nhx.files.retained"
 SNAPSHOT_TIMESTAMP = "nhx.files.retained.snapshot_timestamp"
@@ -173,13 +175,28 @@ async def test_incomplete_inventory_preserves_the_last_successful_snapshot(
     assert recovered[SNAPSHOT_TIMESTAMP] >= previous[SNAPSHOT_TIMESTAMP]
 
 
-@pytest.mark.parametrize("mode", [None, "aggregate", "per-job"], ids=["default-off", "aggregate", "per-job"])
+@pytest.mark.parametrize("refresh_seconds", [0, -1])
+def test_files_inventory_requires_a_positive_refresh_interval(refresh_seconds: int) -> None:
+    with pytest.raises(ValidationError, match="retained_bytes_refresh_seconds"):
+        FilesConfig(retained_bytes_refresh_seconds=refresh_seconds)
+
+
+@pytest.mark.parametrize(
+    ("mode", "refresh_seconds"),
+    [
+        pytest.param(None, None, id="default-off"),
+        pytest.param("aggregate", None, id="aggregate"),
+        pytest.param("aggregate", 120, id="aggregate-custom-interval"),
+        pytest.param("per-job", None, id="per-job"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_files_service_reports_retained_bytes_for_the_configured_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     job_log_exporter: tuple[InMemoryLogRecordExporter, list[LoggerProvider]],
     mode: Literal["aggregate", "per-job"] | None,
+    refresh_seconds: int | None,
 ) -> None:
     storage_config = LocalStorageConfig(path=str(tmp_path))
     storage = LocalStorageImpl(storage_config)
@@ -192,11 +209,13 @@ async def test_files_service_reports_retained_bytes_for_the_configured_mode(
     provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
     monkeypatch.setattr(files_service, "metrics", SimpleNamespace(get_meter=provider.get_meter))
     monkeypatch.delenv("NHX_FILES_RETAINED_BYTES_MODE", raising=False)
-    config = (
-        FilesConfig(default_storage_config=storage_config)
-        if mode is None
-        else FilesConfig(default_storage_config=storage_config, retained_bytes_mode=mode)
-    )
+    monkeypatch.delenv("NHX_FILES_RETAINED_BYTES_REFRESH_SECONDS", raising=False)
+    files_settings: dict[str, object] = {"default_storage_config": storage_config.model_dump()}
+    if mode is not None:
+        files_settings["retained_bytes_mode"] = mode
+    if refresh_seconds is not None:
+        files_settings["retained_bytes_refresh_seconds"] = refresh_seconds
+    config = Configuration.global_settings_to_service_config({"files": files_settings}, FilesConfig)
     service = files_service.FilesService().with_config(config)
     scans = 0
     job_lookups = 0
@@ -232,12 +251,13 @@ async def test_files_service_reports_retained_bytes_for_the_configured_mode(
             assert scans == 0
             assert observations(reader) == {}
         else:
-            assert await asyncio.wait_for(delays.get(), 5) == 60
+            expected_delay = refresh_seconds if refresh_seconds is not None else 60
+            assert await asyncio.wait_for(delays.get(), 5) == expected_delay
             assert observations(reader)[RETAINED] == 18
             await _upload(storage, artifact, b"d" * 5)
             assert observations(reader)[RETAINED] == 18
             next_scan.release()
-            assert await asyncio.wait_for(delays.get(), 5) == 60
+            assert await asyncio.wait_for(delays.get(), 5) == expected_delay
             assert scans == 2
             assert observations(reader)[RETAINED] == 16
         assert await asyncio.to_thread(logger_provider.force_flush)

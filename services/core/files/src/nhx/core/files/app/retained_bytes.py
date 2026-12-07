@@ -18,7 +18,6 @@ from opentelemetry.metrics import CallbackOptions, Meter, Observation
 
 logger = logging.getLogger(__name__)
 _JOB_BYTES_EVENT = "nhx.files.job.retained_bytes"
-_INVENTORY_INTERVAL_SECONDS = 60
 _JOB_SNAPSHOT_INTERVAL_SECONDS = 300
 
 
@@ -132,7 +131,7 @@ class RetainedBytesInventory:
         if reporter is not None and jobs is not None:
             await reporter.publish(jobs, timestamp)
 
-    async def run(self) -> None:
+    async def run(self, *, refresh_seconds: int) -> None:
         while True:
             await self.refresh()
-            await asyncio.sleep(_INVENTORY_INTERVAL_SECONDS)
+            await asyncio.sleep(refresh_seconds)

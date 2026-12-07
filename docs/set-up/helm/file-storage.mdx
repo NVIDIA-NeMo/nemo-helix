@@ -167,12 +167,15 @@ Set `platformConfig.files.retained_bytes_mode` in your Helm values.
 platformConfig:
   files:
     retained_bytes_mode: per-job
+    retained_bytes_refresh_seconds: 60
 ```
 
-Helix starts the inventory at startup and waits 60 seconds after each scan finishes before starting
-the next scan. Per-Job snapshots use the next successful scan at least 300 seconds after the previous
-snapshot batch. Helix manages both intervals internally. Failed Job inventory lookups are retried
-after the 300-second interval.
+Helix starts the inventory at startup. Set `platformConfig.files.retained_bytes_refresh_seconds` to
+control how many seconds Helix waits after each scan finishes before starting the next. The default
+is 60 seconds.
+
+Per-Job snapshots use the next successful scan at least 300 seconds after the previous snapshot
+batch. Failed Job inventory lookups are retried on the next scan after the 300-second interval.
 
 For Prometheus, set `telemetry.OTEL_METRICS_EXPORTER` to `prometheus` and enable
 `api.serviceMonitor.enabled` if you use Prometheus Operator. `nhx_files_retained_bytes` reports the
