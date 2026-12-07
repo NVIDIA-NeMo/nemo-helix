@@ -757,10 +757,9 @@ paths:
           title: Name
       responses:
         '200':
-          description: Successful Response
+          description: Server-sent events, one per log line.
           content:
-            application/json:
-              schema: {}
+            text/event-stream: {}
         '422':
           description: Validation Error
           content:
@@ -2961,6 +2960,157 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/skills:
+    post:
+      tags:
+      - Agent Skills
+      summary: Create Skill
+      description: Create a Skill. A source FileSet named without a workspace is the
+        skill's own workspace's.
+      operationId: create_skill_apis_agents_v2_workspaces__workspace__skills_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSkillRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Agent Skills
+      summary: List Skills
+      description: List Skills in the workspace.
+      operationId: list_skills_apis_agents_v2_workspaces__workspace__skills_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -created_at
+          title: Sort
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          description: Page size.
+          default: 20
+          title: Page Size
+        description: Page size.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NemoListResponse_Skill_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/agents/v2/workspaces/{workspace}/skills/{name}:
+    get:
+      tags:
+      - Agent Skills
+      summary: Get Skill
+      description: Get a Skill by name.
+      operationId: get_skill_apis_agents_v2_workspaces__workspace__skills__name__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Agent Skills
+      summary: Delete Skill
+      description: Delete a Skill by name. The files its source names are left as
+        they are.
+      operationId: delete_skill_apis_agents_v2_workspaces__workspace__skills__name__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
   schemas:
     Agent:
@@ -4172,6 +4322,30 @@ components:
       - deployment_id
       title: CreateSessionRequest
       description: Request body for ``POST /v2/workspaces/{workspace}/sessions``.
+    CreateSkillRequest:
+      properties:
+        description:
+          type: string
+          title: Description
+          description: Human-readable description of the skill.
+          default: ''
+        source:
+          allOf:
+          - $ref: '#/components/schemas/FilesetSkillSource'
+          description: Where the skill's files live.
+        name:
+          type: string
+          pattern: ^[\w\-][\w\-.]*$
+          title: Name
+          description: 'Unique skill name within the workspace. It is the folder an
+            agent finds the skill under: letters, digits, `_`, `-` and `.`, not starting
+            with a dot.'
+      type: object
+      required:
+      - source
+      - name
+      title: CreateSkillRequest
+      description: Request body for ``POST /v2/workspaces/{workspace}/skills``.
     DatetimeFilter:
       additionalProperties: false
       properties:
@@ -5091,6 +5265,25 @@ components:
       enum:
       - fileset
       title: FileStorageType
+    FilesetSkillSource:
+      properties:
+        fileset:
+          type: string
+          title: Fileset
+          description: The FileSet that holds the skill, as `workspace/name`, or `name`
+            in the workspace of whatever names this source.
+        path:
+          title: Path
+          description: The folder of the FileSet that holds the skill's `SKILL.md`.
+            Unset, the skill is the whole FileSet.
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - fileset
+      title: FilesetSkillSource
+      description: 'Where an agent skill''s files live: a folder of a FileSet that
+        holds a ``SKILL.md``.'
     GatewayProviderBinding:
       properties:
         profile:
@@ -5630,6 +5823,29 @@ components:
       required:
       - data
       title: NemoListResponse_Agent_
+    NemoListResponse_Skill_:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/Skill'
+          type: array
+          title: Data
+        pagination:
+          allOf:
+          - $ref: '#/components/schemas/PaginationData'
+          description: "Pagination metadata \u2014 page, page_size, total_results,\
+            \ etc."
+        sort:
+          title: Sort
+          description: Sort field applied to this result set (e.g. '-created_at').
+          type: string
+        filter:
+          title: Filter
+          description: Filter criteria echoed back from the request.
+      type: object
+      required:
+      - data
+      title: NemoListResponse_Skill_
     PackageAgentInput:
       properties:
         agent:
@@ -6432,6 +6648,95 @@ components:
       - closed
       title: SessionStatus
       description: Lifecycle status of an agent session.
+    Skill:
+      properties:
+        description:
+          type: string
+          title: Description
+          description: Human-readable description of the skill.
+          default: ''
+        source:
+          allOf:
+          - $ref: '#/components/schemas/FilesetSkillSource'
+          description: Where the skill's files live.
+        name:
+          type: string
+          title: Name
+          description: Entity name within the workspace
+          default: ''
+        workspace:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Workspace
+          description: Workspace identifier
+        project:
+          title: Project
+          description: The name of the project associated with this entity.
+          type: string
+        id:
+          type: string
+          title: Id
+          readOnly: true
+        created_at:
+          title: Created At
+          readOnly: true
+          type: string
+          format: date-time
+        created_by:
+          title: Created By
+          readOnly: true
+          nullable: true
+          type: string
+        updated_at:
+          title: Updated At
+          readOnly: true
+          type: string
+          format: date-time
+        updated_by:
+          title: Updated By
+          readOnly: true
+          nullable: true
+          type: string
+        entity_id:
+          type: string
+          title: Entity Id
+          description: Alias for id for backwards compatibility.
+          readOnly: true
+        parent:
+          title: Parent
+          description: Parent entity ID for nested entities.
+          readOnly: true
+          type: string
+        db_version:
+          type: integer
+          title: Db Version
+          description: Database version of the entity for optimistic locking.
+          readOnly: true
+      type: object
+      required:
+      - source
+      - workspace
+      - id
+      - created_at
+      - created_by
+      - updated_at
+      - updated_by
+      - entity_id
+      - parent
+      - db_version
+      title: Skill
+      description: 'A named agent skill: a pointer to where the skill''s files live.
+
+
+        Entity type: ``agent_skill``
+
+        The entity holds no skill content. Its name is the folder an agent finds the
+        skill under, and its
+
+        ``source`` says where the files are: a run that names the skill copies them
+        from there when it is
+
+        submitted.'
     StringFilter:
       additionalProperties: false
       properties:

@@ -19,7 +19,7 @@ from harbor.agents.installed.base import NonZeroAgentExitCodeError
 from harbor.agents.nop import NopAgent
 from harbor.environments.base import ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities
-from harbor.models.task.config import NetworkMode, NetworkPolicy
+from harbor.models.task.config import MCPServerConfig, NetworkMode, NetworkPolicy
 from harbor.models.trial.config import AgentConfig
 from nemo_evals.harbor import agent_setup_egress
 from nemo_evals.harbor.agent_setup_egress import (
@@ -181,6 +181,19 @@ def test_harbor_builds_the_real_agent_from_the_wrapper_import_path(tmp_path):
     agent = _agent(tmp_path)
     assert isinstance(agent, NopAgent)
     assert type(agent).__name__ == "NopAgent" and agent.name() == NopAgent.name()
+
+
+def test_the_real_agent_keeps_the_trials_mcp_servers_and_skills(tmp_path):
+    """Harbor hands a trial's MCP servers and skills directory to the wrapper, then checks the agent can take them."""
+    server = MCPServerConfig(name="docs", transport="streamable-http", url="https://mcp.example.com/mcp")
+    config = AgentConfig(import_path=SETUP_EGRESS_AGENT, kwargs={INNER_AGENT_KWARG: "codex"})
+
+    agent = AgentFactory.create_agent_from_config(
+        config, logs_dir=tmp_path, mcp_servers=[server], skills_dir="/harbor/skills"
+    )
+
+    assert (agent.mcp_servers, agent.skills_dir) == ([server], "/harbor/skills")
+    assert agent.capabilities.mcp_servers and agent.capabilities.skills
 
 
 async def test_setup_runs_inside_the_window(tmp_path, monkeypatch):

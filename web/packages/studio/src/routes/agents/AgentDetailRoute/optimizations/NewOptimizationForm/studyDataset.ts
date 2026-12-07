@@ -80,7 +80,7 @@ const downloadText = async (workspace: string, fileset: string, path: string): P
 /** Intake omits grading context; use the exact config saved on the selected evaluation. */
 export const loadStudyEvaluation = async (
   workspace: string,
-  evaluation: EvaluationResponse
+  evaluation: Omit<EvaluationResponse, 'experiments'>
 ): Promise<StudyEvaluation> => {
   const filesetName = evaluationFilesetName(evaluation);
   if (!filesetName) {

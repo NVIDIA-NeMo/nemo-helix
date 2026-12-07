@@ -6,11 +6,13 @@
 A job that runs in a container (Helm) has no Docker to build the victim, and OpenShell only creates a sandbox
 from an image the cluster can pull. So the operator builds it: this job runs ``agent-hardener stage`` on the
 frozen manifest and saves the context as a ``.tar.gz`` result, which ``docker build -t <ref> - < archive``
-consumes as-is. The pushed ``<ref>`` then goes on the manifest as ``victim_image``.
+consumes as-is. The pushed ``<ref>`` then goes on the manifest as ``victim_image``. With ``build``, the job does
+that itself through the builder plugin (:mod:`~nemo_agent_hardener_plugin.jobs.victim_build`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import subprocess
 import tarfile
@@ -18,6 +20,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
+from nemo_agent_hardener_plugin.entities import AGENT_HARDENER_MANIFEST_TYPE
 from nemo_agent_hardener_plugin.jobs import _common
 from nemo_agent_hardener_plugin.jobs.errors import (
     AGENT_HARDENER_ERROR_FILE_ENVVAR,
@@ -29,7 +32,10 @@ from nemo_agent_hardener_plugin.jobs.errors import (
 )
 from nemo_agent_hardener_plugin.jobs.execution import _build_native_subprocess_env
 from nemo_agent_hardener_plugin.jobs.manifest import _materialize_manifest
+from nemo_agent_hardener_plugin.jobs.victim_build import build_in_cluster
 from nemo_helix_plugin.agent_hardener.types import VictimContextSpec
+from nemo_helix_plugin.client.adapter import client_from_platform
+from nemo_helix_plugin.entities.client import EntitiesClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.api_factory import HelixJobSpec, HelixJobStep
@@ -80,7 +86,7 @@ class AgentHardenerVictimContextJob(NemoJob):
     def run(self, config: dict, *, ctx: JobContext, sdk: Any = None) -> dict:
         """Stage the context, classifying any failure into an operator-facing error result."""
         try:
-            archive = self._execute(VictimContextSpec.model_validate(config), ctx=ctx, sdk=sdk)
+            outputs = self._execute(VictimContextSpec.model_validate(config), ctx=ctx, sdk=sdk)
         except Exception as exc:
             failure = classify_exception(exc)
             logger.exception("agent-hardener stage failed [%s]: %s", failure.category, failure.message)
@@ -89,17 +95,39 @@ class AgentHardenerVictimContextJob(NemoJob):
                 "returncode": 1,
                 "error": {"category": failure.category, "message": failure.message, "remediation": failure.remediation},
             }
-        return {"status": "completed", "returncode": 0, "context_archive": str(archive)}
+        return {"status": "completed", "returncode": 0, **outputs}
 
-    def _execute(self, spec: VictimContextSpec, *, ctx: JobContext, sdk: Any) -> Path:
+    def _execute(self, spec: VictimContextSpec, *, ctx: JobContext, sdk: Any) -> dict[str, str]:
         plugin_config = AgentHardenerConfig.get()
         _common.require_provisioned(plugin_config)
+        # Read before staging: the build is of this upload, and must not be recorded once it is replaced.
+        project_fileset = _project_fileset(sdk, spec.manifest_id, ctx.workspace)
         manifest = _materialize_manifest(sdk, spec.manifest_id, ctx)
         context_dir = _stage(plugin_config, manifest, ctx)
         archive = ctx.storage.persistent / f"{spec.manifest_id}-{CONTEXT_RESULT}.tar.gz"
         _archive_context(context_dir, archive)
-        ctx.results.save(CONTEXT_RESULT, archive)
-        return archive
+        saved = ctx.results.save(CONTEXT_RESULT, archive)
+        outputs = {"context_archive": str(archive)}
+        if spec.build:
+            outputs["victim_image"] = asyncio.run(
+                build_in_cluster(
+                    workspace=ctx.workspace,
+                    manifest_id=spec.manifest_id,
+                    context_ref=saved.artifact_url,
+                    project_fileset=project_fileset,
+                )
+            )
+        return outputs
+
+
+def _project_fileset(sdk: Any, manifest_id: str, workspace: str) -> str:
+    """The project upload the manifest points at now ('' for an agent-source manifest)."""
+    record = (
+        client_from_platform(sdk, EntitiesClient)
+        .get_entity_by_name(name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=workspace)
+        .data()
+    )
+    return str((getattr(record, "data", None) or {}).get("project_fileset") or "")
 
 
 def _stage(plugin_config: AgentHardenerConfig, manifest: str, ctx: JobContext) -> Path:

@@ -34,6 +34,9 @@ from nemo_helix_plugin.client.oidc import (
     NHXOIDCConfig as NHXOIDCConfig,
 )
 from nemo_helix_plugin.client.oidc import (
+    build_effective_scope as build_effective_scope,
+)
+from nemo_helix_plugin.client.oidc import (
     parse_bearer_token_source as parse_bearer_token_source,
 )
 from nemo_helix_plugin.client.oidc import (
@@ -187,20 +190,6 @@ def _parse_nhx_config(payload: object) -> NHXOIDCConfig:
         if "bearer_token_source" in str(exc):
             raise
         raise AttributeError("auth discovery response did not match expected shape") from exc
-
-
-def build_effective_scope(requested_scopes: str, scope_prefix: str | None) -> str:
-    """Prepend scope_prefix to custom scopes (those with ':' or ending with '.default')."""
-    prefix = normalize_scope_prefix(scope_prefix)
-    if not prefix:
-        return requested_scopes
-    expanded = []
-    for s in requested_scopes.split():
-        if ":" in s or s.endswith(".default"):
-            expanded.append(f"{prefix}{s}")
-        else:
-            expanded.append(s)
-    return " ".join(expanded)
 
 
 def validate_requested_scopes_granted(

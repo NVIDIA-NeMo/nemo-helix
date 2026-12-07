@@ -134,13 +134,13 @@ def test_token_claims_extractor_keeps_verified_email(auth_config: AuthConfig, ve
 
 
 def test_token_claims_extractor_unverified_email_never_becomes_authz_alias(auth_config: AuthConfig) -> None:
-    from nhx.common.auth.token_resolver import ResolvedBearerToken
+    from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
     claims: JsonObject = {"preferred_username": "mallory", "mail": "victim-admin@corp.test", "email_verified": False}
     token_claims = TokenClaimsExtractor(auth_config).extract(claims)
     assert token_claims is not None
 
-    principal = ResolvedBearerToken(claims=token_claims, token_kind="oidc_access_token").principal
+    principal = ResolvedBearerToken(claims=token_claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN).principal
 
     assert principal.email is None
     assert principal.authz_aliases == ["mallory"]

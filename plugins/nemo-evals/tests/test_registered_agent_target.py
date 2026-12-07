@@ -32,9 +32,9 @@ from nemo_evals.jobs.agent_spec import (
     HarborImportedAgentSource,
     HarborRunnerTarget,
     RegisteredAgentSource,
+    agent_files,
+    agent_files_receipt,
     registered_agent_config_needs_files,
-    registered_agent_files,
-    registered_agent_files_receipt,
     registered_agent_name,
     target_agent_identity,
 )
@@ -185,7 +185,7 @@ async def test_fabric_target_by_agent_becomes_the_config_a_deployment_would_run(
     # No credential travels: the gateway authenticates upstream from Secrets, the harness gets a placeholder.
     assert resolved.config["environment"]["env"]["NVIDIA_API_KEY"] == "not-used"
     assert resolved.env_secrets == {}
-    assert registered_agent_files(resolved) is None  # config-only agent: nothing to stage
+    assert agent_files(resolved) is None  # config-only agent: nothing to stage
 
 
 async def test_a_qualified_ref_names_the_agents_workspace(mocker: MockerFixture) -> None:
@@ -207,7 +207,7 @@ async def test_an_agent_whose_config_refers_to_files_snapshots_its_ethos_fileset
     resolved = await _resolve(_by_agent())
 
     assert isinstance(resolved, FabricRunnerTarget)
-    snapshot = registered_agent_files(resolved)
+    snapshot = agent_files(resolved)
     assert snapshot is not None and snapshot.root.startswith("dev/agent-files-")
     assert snapshot.root != "dev/calculator-agent-ethos"
     created = files.create_fileset.await_args.kwargs
@@ -226,7 +226,7 @@ async def test_a_config_without_relative_paths_takes_no_snapshot(mocker: MockerF
 
     resolved = await _resolve(_by_agent())
 
-    assert isinstance(resolved, FabricRunnerTarget) and registered_agent_files(resolved) is None
+    assert isinstance(resolved, FabricRunnerTarget) and agent_files(resolved) is None
     files.create_fileset.assert_not_awaited()
 
 
@@ -280,9 +280,9 @@ async def test_a_deferred_snapshot_is_named_at_resolution_and_taken_only_by_its_
     )
 
     assert isinstance(spec, AgentEvalSpec) and isinstance(spec.target, FabricRunnerTarget)
-    named = registered_agent_files(spec.target)
+    named = agent_files(spec.target)
     assert named is not None and named.root.startswith("dev/agent-files-")
-    assert registered_agent_files_receipt(spec.target) is None  # nothing to delete if the submission stops here
+    assert agent_files_receipt(spec.target) is None  # nothing to delete if the submission stops here
     files.create_fileset.assert_not_awaited()
     # The job compiles as it will run: staging from the snapshot it names.
     staging = compile_agent_eval_job(spec, use_subprocess=True).steps[0]
@@ -293,7 +293,7 @@ async def test_a_deferred_snapshot_is_named_at_resolution_and_taken_only_by_its_
 
     created = files.create_fileset.await_args.kwargs
     assert f"dev/{created['body'].name}" == named.root
-    assert registered_agent_files_receipt(stored.target) == FilesetReceipt(ref=named.root, fileset_id="snapshot-id")
+    assert agent_files_receipt(stored.target) == FilesetReceipt(ref=named.root, fileset_id="snapshot-id")
 
 
 async def test_a_target_that_arrives_with_a_legacy_snapshot_gets_no_second_one(mocker: MockerFixture) -> None:
@@ -762,7 +762,7 @@ async def test_a_harbor_agent_whose_config_refers_to_files_snapshots_its_ethos_f
     resolved = await _resolve(_harbor_by_agent())
 
     assert isinstance(resolved, HarborRunnerTarget)
-    snapshot = registered_agent_files(resolved)
+    snapshot = agent_files(resolved)
     assert snapshot is not None and snapshot.root == f"dev/{files.create_fileset.await_args.kwargs['body'].name}"
 
 
@@ -1003,16 +1003,16 @@ def test_resolved_config_is_derived_never_submitted() -> None:
 def test_staged_files_are_the_snapshot_resolution_took_never_named_by_the_submitter() -> None:
     """``source.files`` is resolution's output: read by staging, rejected on a submitted spec."""
     with_skills = {"harness": {"adapter_id": "x"}, "skills": {"paths": ["skills/a"]}}
-    assert registered_agent_files(FabricRunnerTarget(source=FabricConfigSource(config=with_skills))) is None
-    assert registered_agent_files(_by_agent(AgentRef(root="ws/calc"), resolved_config=with_skills)) is None
+    assert agent_files(FabricRunnerTarget(source=FabricConfigSource(config=with_skills))) is None
+    assert agent_files(_by_agent(AgentRef(root="ws/calc"), resolved_config=with_skills)) is None
     snapshot = FilesetRef(root="ws/agent-files-0123abcd4567")
     resolved = FabricRunnerTarget(
         source=RegisteredAgentSource(agent=AgentRef(root="ws/calc"), files=snapshot), resolved_config=with_skills
     )
-    assert registered_agent_files(resolved) == snapshot
+    assert agent_files(resolved) == snapshot
 
     submitted = {"kind": "fabric", "source": {"agent": "calc", "files": "ws/agent-files-0123abcd4567"}}
-    with pytest.raises(ValidationError, match="`source.files` is set by registered-agent resolution"):
+    with pytest.raises(ValidationError, match="`source.files` is set at submit"):
         AgentEvalInputSpec.model_validate({"tasks": [{"id": "t", "intent": "x", "inputs": {}}], "target": submitted})
 
 
@@ -1137,7 +1137,7 @@ def test_receipt_accessor_is_silent_until_the_caller_upgrades_legacy_data(
     files: FilesetRef | None, fileset_id: str | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     target = FabricRunnerTarget(source=RegisteredAgentSource(agent=_AGENT, files=files, fileset_id=fileset_id))
-    receipt = registered_agent_files_receipt(target)
+    receipt = agent_files_receipt(target)
     assert not caplog.records
     if files is not None and fileset_id is not None:
         assert receipt is not None
@@ -1147,6 +1147,6 @@ def test_receipt_accessor_is_silent_until_the_caller_upgrades_legacy_data(
 
 
 def test_snapshot_cleanup_without_a_registered_agent_is_silent(caplog: pytest.LogCaptureFixture) -> None:
-    assert registered_agent_files_receipt(None) is None
-    assert registered_agent_files_receipt(FabricRunnerTarget(source=_INLINE)) is None
+    assert agent_files_receipt(None) is None
+    assert agent_files_receipt(FabricRunnerTarget(source=_INLINE)) is None
     assert not caplog.records

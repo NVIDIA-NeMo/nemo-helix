@@ -36,9 +36,10 @@ const findCyclicIds = (byId: ReadonlyMap<string, FilesetValidationCheck>): Set<s
 /**
  * Runs every applicable check and resolves once all have finished, so results can be shown together.
  *
- * A check is left `not-checked` (and never run) when it needs a file and none is chosen, when a
- * dependency neither passed nor was an unmet optional check, or when its `dependsOn` names an
- * unknown id or forms a cycle.
+ * A check is left `not-checked` (and never run) when it needs a file (file scope or a `column`) and
+ * none is chosen, when a dependency neither passed nor was an unmet optional check, or when its
+ * `dependsOn` names an unknown id or forms a cycle. A check whose `column` has no source column
+ * mapped is not run either, and is `needs-mapping`.
  */
 export const runFilesetChecks = (
   checks: readonly FilesetValidationCheck[],
@@ -55,7 +56,10 @@ export const runFilesetChecks = (
       return cached;
     }
     const result = (async (): Promise<FilesetCheckState> => {
-      if (cyclicIds.has(check.id) || (check.scope === 'file' && !context.file)) {
+      if (
+        cyclicIds.has(check.id) ||
+        ((check.scope === 'file' || check.column !== undefined) && !context.file)
+      ) {
         return 'not-checked';
       }
       for (const dependencyId of check.dependsOn ?? []) {
@@ -63,6 +67,9 @@ export const runFilesetChecks = (
         if (!dependency || !isSatisfied(await resolve(dependency))) {
           return 'not-checked';
         }
+      }
+      if (check.column !== undefined && context.resolveColumn(check.column) === undefined) {
+        return 'needs-mapping';
       }
       if (context.signal.aborted) {
         return 'not-checked';

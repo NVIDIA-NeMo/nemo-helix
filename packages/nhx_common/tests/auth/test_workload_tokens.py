@@ -11,6 +11,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from nhx.common.auth.models import Principal
+from nhx.common.auth.token_resolver import ResolvedTokenKind
 from nhx.common.auth.workload_tokens import (
     issue_service_workload_access_token_async,
     resolve_workload_access_token,
@@ -72,7 +73,7 @@ async def test_service_workload_access_token_resolves_to_service_principal(tmp_p
     resolved = await resolve_workload_access_token(config, token)
 
     assert resolved is not None
-    assert resolved.token_kind == "workload_access_token"
+    assert resolved.token_kind == ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN
     assert resolved.principal.id == "service:models"
     assert resolved.principal.authz_aliases == ["service:models"]
     assert resolved.scopes == ["openid", "email", "groups"]
@@ -85,6 +86,7 @@ async def test_delegated_service_workload_access_token_preserves_obo_principal(t
         id="user:alice",
         email="alice@example.test",
         groups=["workspace-editors"],
+        account_id="account-alice",
         authz_aliases=["legacy-alice"],
     )
 
@@ -96,6 +98,9 @@ async def test_delegated_service_workload_access_token_preserves_obo_principal(t
     assert resolved.principal.on_behalf_of == "user:alice"
     assert resolved.principal.on_behalf_of_email == "alice@example.test"
     assert resolved.principal.on_behalf_of_groups == ["workspace-editors"]
+    assert resolved.principal.on_behalf_of_account_id == "account-alice"
+    assert resolved.principal.effective_principal.account_id == "account-alice"
+    assert resolved.principal.account_id is None
     assert resolved.principal.on_behalf_of_authz_aliases == ["user:alice", "alice@example.test", "legacy-alice"]
 
 
@@ -147,7 +152,7 @@ async def test_workload_subject_token_resolves_with_configured_subject_issuer(tm
         resolved = await resolve_workload_subject_token(config, token)
 
     assert resolved is not None
-    assert resolved.token_kind == "workload_subject_token"
+    assert resolved.token_kind == ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN
     assert resolved.principal.id == "svc-nemo"
     assert resolved.principal.email == "svc-nemo@example.test"
     assert resolved.principal.groups == ["nemo-workloads"]

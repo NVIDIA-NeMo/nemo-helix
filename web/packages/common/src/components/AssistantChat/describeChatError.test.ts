@@ -3,6 +3,7 @@
 
 import {
   describeChatError,
+  unusableChatSessionId,
   GENERIC_CHAT_ERROR,
   humanizeChatError,
 } from '@nemo/common/src/components/AssistantChat/describeChatError';
@@ -96,6 +97,50 @@ describe('describeChatError', () => {
     expect(describeChatError('Something nobody mapped')).toBeUndefined();
     expect(describeChatError('Agent returned 502: {"detail":"boom"}')).toBeUndefined();
     expect(describeChatError('')).toBeUndefined();
+  });
+});
+
+describe('unusableChatSessionId', () => {
+  it.each([
+    "409 Session ID 'agent-session-1' has expired and cannot be invoked.",
+    "409 Session ID 'agent-session-1' has status 'closed' and cannot be invoked.",
+    "404 Session ID 'agent-session-1' not found in workspace 'default'.",
+    "404 Session ID 'agent-session-1' was deleted before invocation.",
+    "Session ID 'agent-session-1' has expired and cannot be invoked.",
+    "409 Session ID 'agent-session-1' is bound to deployment ID 'deployment-9'; it does not belong to requested deployment 'calc'.",
+    "409 Session ID 'agent-session-1' is bound to deployment ID 'deployment-9'; its deployment belongs to agent 'other', not requested agent 'calc'.",
+    "404 Deployment ID 'deployment-9' for session ID 'agent-session-1' was not found in workspace 'default'.",
+  ])('reads the session id from %s', (message) => {
+    expect(unusableChatSessionId(message)).toBe('agent-session-1');
+  });
+
+  it.each([
+    "409 Session ID 'agent-session-1' is being modified concurrently.",
+    "503 Could not persist activity for session ID 'agent-session-1'.",
+    "503 Session ID 'agent-session-1' has expired and cannot be invoked.",
+    "502 Agent failed: Session ID 'agent-session-1' has expired and cannot be invoked.",
+    "404 Deployment 'calc' not found in workspace 'default'.",
+    "409 Deployment ID 'deployment-9' for session ID 'agent-session-1' was not found in workspace 'default'.",
+  ])('leaves a live or unrelated session alone: %s', (message) => {
+    expect(unusableChatSessionId(message)).toBeUndefined();
+  });
+
+  it('asks the user to resend after the session ended', () => {
+    expect(
+      humanizeChatError(
+        "409 Session ID 'agent-session-1' has expired and cannot be invoked.",
+        describeChatError
+      )
+    ).toBe('Your chat session ended. Send your message again to continue in a new session.');
+  });
+
+  it.each([
+    "409 Session ID 'agent-session-1' is bound to deployment ID 'deployment-9'; it does not belong to requested deployment 'calc'.",
+    "404 Deployment ID 'deployment-9' for session ID 'agent-session-1' was not found in workspace 'default'.",
+  ])('asks the user to resend when the session belongs to another deployment: %s', (message) => {
+    expect(humanizeChatError(message, describeChatError)).toBe(
+      'Your chat session no longer matches this deployment. Send your message again to continue in a new session.'
+    );
   });
 });
 

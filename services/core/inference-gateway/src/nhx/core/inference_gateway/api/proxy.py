@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Coroutine
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Union
 from urllib.parse import urlsplit, urlunsplit
@@ -67,6 +67,16 @@ ResponseResult = Union[dict[str, Any], AsyncIterator[dict[str, Any]]]
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHUNK_SIZE = 4096
+
+_post_response_tasks: set[asyncio.Task[None]] = set()
+
+
+def _start_post_response_task(coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    task = asyncio.create_task(coro)
+    _post_response_tasks.add(task)
+    task.add_done_callback(_post_response_tasks.discard)
+    return task
+
 
 # A model name safe to blind-substring-replace inside an error body: the entity-ref
 # shape (``[\w.-]`` segments with an optional ``/``), which both the entity store
@@ -1483,7 +1493,7 @@ async def virtual_model_proxy(
                 ctx.backend_format,
                 response_body_annotations=inference_response.response_body_annotations,
             )
-        post_response_task = asyncio.create_task(
+        post_response_task = _start_post_response_task(
             execute_post_response_middleware(
                 post_response_middleware_calls,
                 registry.plugins,

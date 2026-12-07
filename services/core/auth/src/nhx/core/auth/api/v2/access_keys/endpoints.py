@@ -24,6 +24,7 @@ from nhx.common.auth.access_keys import (
 )
 from nhx.common.auth.openapi import BEARER_AUTH_OPENAPI
 from nhx.common.auth.principal_identifier import parse_principal_identifier
+from nhx.common.auth.token_resolver import ResolvedTokenKind
 from nhx.common.config import get_auth_config
 from nhx.common.entities import EntityConflictError
 from nhx.common.service.dependencies import get_nemo_client
@@ -136,7 +137,7 @@ def get_workspaces_client(
 def _caller_access_key_scope(auth_client: AuthClient) -> list[str] | None:
     """The caller's own Scoped Access Key scope restriction, if any."""
     resolved = auth_client.resolved_bearer_token
-    if resolved is None or resolved.token_kind != "access_key":
+    if resolved is None or resolved.token_kind != ResolvedTokenKind.ACCESS_KEY:
         return None
     services = sorted({scope.split(":", 1)[0] for scope in resolved.scopes if ":" in scope})
     return services or None

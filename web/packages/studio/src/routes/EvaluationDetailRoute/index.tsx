@@ -3,6 +3,8 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
+import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { pluralize } from '@nemo/common/src/utils/formatters';
 import { useCompassGetInsight } from '@nemo/sdk/generated/compass/compass-insights';
 import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
 import { useGetExperiment } from '@nemo/sdk/generated/platform/experiments';
@@ -10,6 +12,8 @@ import type { EvaluationSessionResponse } from '@nemo/sdk/generated/platform/sch
 import { Badge, Card, Flex, PageHeader, Stack, Text } from '@nvidia/foundations-react-core';
 import { EvaluationSessionsDataView } from '@studio/components/dataViews/EvaluationSessionsDataView';
 import { listEvaluationSessionsWithModeFallback } from '@studio/components/dataViews/EvaluationSessionsDataView/listEvaluationSessionsWithModeFallback';
+import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
+import { Loading } from '@studio/components/Layouts/Loading';
 import { OriginatingInsightLink } from '@studio/components/OriginatingInsightLink';
 import { OPTIMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -20,6 +24,7 @@ import { getExperimentDetailRoute, getExperimentRoute } from '@studio/routes/uti
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import { evaluationSessionsExport } from '@studio/util/resultExports';
 import type { FC } from 'react';
+import { useSearchParams } from 'react-router';
 
 const SESSIONS_PAGE_SIZE = 1000;
 
@@ -46,9 +51,16 @@ export const EvaluationDetailRoute: FC = () => {
     ROUTE_PARAMS.experimentName,
     ROUTE_PARAMS.evaluationName,
   ]);
-  const { data: evaluation } = useGetEvaluation(workspace, evaluationName);
+  const [searchParams] = useSearchParams();
+  const evidenceId = searchParams.get('evaluationId');
+  const evidenceQuery = evidenceId
+    ? { retry: false, staleTime: 0, refetchOnMount: 'always' as const }
+    : undefined;
+  const evaluationQuery = useGetEvaluation(workspace, evaluationName, { query: evidenceQuery });
+  const evaluation = evaluationQuery.data;
   // Evaluations reach their originating insight through the owning group's insight_id.
-  const { data: experiment } = useGetExperiment(workspace, experimentName);
+  const experimentQuery = useGetExperiment(workspace, experimentName, { query: evidenceQuery });
+  const experiment = experimentQuery.data;
   const insightId = experiment?.insight_id ?? '';
   const { data: insight } = useCompassGetInsight(workspace, insightId, {
     query: { enabled: OPTIMIZER_ENABLED && Boolean(insightId) },
@@ -65,6 +77,36 @@ export const EvaluationDetailRoute: FC = () => {
       { slotLabel: evaluationName },
     ],
   });
+
+  if (evidenceId) {
+    if (
+      (!evaluationQuery.isFetchedAfterMount && evaluationQuery.isFetching) ||
+      (!experimentQuery.isFetchedAfterMount && experimentQuery.isFetching)
+    ) {
+      return <Loading description="Checking recorded evaluation..." />;
+    }
+    if (
+      !evaluationQuery.isFetchedAfterMount ||
+      !experimentQuery.isFetchedAfterMount ||
+      evaluationQuery.isError ||
+      experimentQuery.isError ||
+      evaluation?.id !== evidenceId ||
+      evaluation.workspace !== workspace ||
+      evaluation.name !== evaluationName ||
+      experiment?.workspace !== workspace ||
+      experiment.name !== experimentName ||
+      !evaluation.experiment_ids?.includes(experiment.id)
+    ) {
+      return (
+        <AccessibleTitle title={evaluationName}>
+          <ErrorMessage
+            header="Recorded evaluation unavailable"
+            message="The original evaluation or its experiment is no longer available."
+          />
+        </AccessibleTitle>
+      );
+    }
+  }
 
   return (
     <AccessibleTitle title={evaluationName}>
@@ -86,6 +128,14 @@ export const EvaluationDetailRoute: FC = () => {
             />
           }
         />
+        {!!evaluation?.experiments?.length && (
+          <Flex align="center" gap="density-sm" className="flex-wrap">
+            <Text kind="label/regular/sm" className="text-secondary">
+              {pluralize('Experiment', evaluation.experiments.length)}
+            </Text>
+            <ExperimentLinks workspace={workspace} experiments={evaluation.experiments} />
+          </Flex>
+        )}
         <EvaluationDetailMetrics evaluationName={evaluationName} />
         {showInsightCard ? (
           <Card className="!h-fit">

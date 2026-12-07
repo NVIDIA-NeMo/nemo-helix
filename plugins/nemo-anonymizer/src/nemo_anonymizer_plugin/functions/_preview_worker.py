@@ -20,7 +20,7 @@ import pandas as pd
 from anonymizer.config.anonymizer_config import AnonymizerConfig, AnonymizerInput
 from anonymizer.interface.anonymizer import Anonymizer
 from data_designer.config.models import ModelProvider as DDModelProvider
-from nemo_anonymizer_plugin.app.gliner_detector import build_gliner_anonymizer
+from nemo_anonymizer_plugin.app.gliner_anonymizer import build_gliner_anonymizer
 from nemo_anonymizer_plugin.app.upstream_logging import preserve_root_logging
 from nemo_anonymizer_plugin.functions.preview import (
     FailedRecordsFrame,

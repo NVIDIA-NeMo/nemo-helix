@@ -1,40 +1,71 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timezone
-from typing import Literal
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from threading import Event
+from unittest.mock import AsyncMock, Mock, call
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import jwt
+import jwt.algorithms
 import pytest
 import respx
-from fastapi import FastAPI
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from httpx2 import Response as Httpx2Response
 from nemo_helix_plugin.config import Runtime
-from nhx.common.auth.token_claims import TokenClaims
-from nhx.common.auth.token_resolver import ResolvedBearerToken
-from nhx.common.config import Configuration, HelixConfig
+from nhx.common.auth.access_keys import access_key_jwks_uri, get_platform_signing_key, platform_token_issuer
+from nhx.common.auth.broker_tokens import validate_broker_access_token
+from nhx.common.auth.jwt import JWTValidator
+from nhx.common.auth.token_claims import TokenClaims, TokenClaimsExtractor
+from nhx.common.auth.token_resolver import ResolvedTokenKind, resolve_bearer_token
+from nhx.common.config import Configuration, HelixConfig, get_auth_config
 from nhx.common.config.base import (
     AuthConfig,
     OIDCConfidentialClientConfig,
     OIDCConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
+    OIDCTokenSource,
 )
+from nhx.common.http_clients import close_shared_http_clients, shared_async_http_client
+from nhx.core.auth.api.v2.authenticate import (
+    AuthenticateDependencies,
+    get_authenticate_dependencies,
+)
+from nhx.core.auth.api.v2.authenticate import (
+    router as authenticate_router,
+)
+from nhx.core.auth.app.bundle import build_authorization_data
+from nhx.core.auth.app.embedded_pdp import evaluate, set_policy_data
+from nhx.core.auth.oidc_broker import routes
 from nhx.core.auth.oidc_broker.crypto import client_secret_basic_header, pkce_challenge
 from nhx.core.auth.oidc_broker.routes import get_credential_store, get_identity_store, get_login_store
 from nhx.core.auth.oidc_broker.store import DBAuthLoginTransaction, LoginRecord, OidcLoginStore
-from nhx.core.entities.app.repository import AccountCredentialRecord, AccountCredentialType
+from nhx.core.entities.app.repository import (
+    AccountCredentialConflictError,
+    AccountCredentialRecord,
+    AccountCredentialType,
+)
 from nhx.core.entities.app.repository.account_identity import AccountIdentityRecord
 from nhx.core.entities.app.repository.sqlalchemy.base import Base
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 _CLI_CODE_VERIFIER = "v" * 48
 _CLI_CODE_CHALLENGE = pkce_challenge(_CLI_CODE_VERIFIER)
 _CLI_STATE = "cli-state-1234567890"
+_VALIDATE_PROVIDER_TOKEN = JWTValidator.validate_token
 
 
 class MemoryLoginStore:
@@ -66,7 +97,7 @@ class MemoryCredentialStore:
         credential_type = kwargs.pop("credential_type")
         subject_account_id = kwargs.pop("subject_account_id", None) or kwargs["owner_account_id"]
         record = AccountCredentialRecord(
-            id=f"credential-{len(self.rows) + 1}",
+            id=f"credential-{credential_type}-{handle}",
             credential_type=credential_type,
             lookup_hash=f"hash:{handle}",
             subject_account_id=subject_account_id,
@@ -76,6 +107,7 @@ class MemoryCredentialStore:
             revoked_at=None,
             revoked_by=None,
             db_version=1,
+            encrypted_payload=kwargs.pop("encrypted_payload", None),
             **kwargs,
         )
         self.rows[(credential_type, handle)] = record
@@ -83,7 +115,7 @@ class MemoryCredentialStore:
 
     async def get_active(self, credential_type: AccountCredentialType, handle: str) -> AccountCredentialRecord | None:
         record = self.rows.get((credential_type, handle))
-        if record is None or record.status != "ACTIVE":
+        if record is None or record.status not in ("ACTIVE", "ROTATING"):
             return None
         return record
 
@@ -97,33 +129,42 @@ class MemoryCredentialStore:
 
     async def update(self, record: AccountCredentialRecord) -> AccountCredentialRecord:
         for key, current in self.rows.items():
-            if current.id == record.id:
+            if current.id == record.id and current.db_version == record.db_version:
                 updated = replace(record, db_version=record.db_version + 1)
                 self.rows[key] = updated
                 return updated
-        raise AssertionError("credential not found")
+        raise AccountCredentialConflictError("credential changed")
 
     async def rotate_active(
         self,
         record: AccountCredentialRecord,
         *,
+        new_credential_type: AccountCredentialType,
         new_handle: str,
         expires_at: datetime | None,
+        valid_until: datetime,
         public_metadata: dict[str, object],
-        encrypted_payload: str,
     ) -> AccountCredentialRecord | None:
+        now = datetime.now(timezone.utc)
+        if valid_until <= now:
+            return None
         for key, current in list(self.rows.items()):
-            if current.id == record.id and current.status == "ACTIVE":
+            if (
+                current.id == record.id
+                and (current.expires_at is None or current.expires_at > now)
+                and current.db_version == record.db_version
+                and current.status in ("ACTIVE", "ROTATING")
+            ):
                 del self.rows[key]
                 return await self.create(
-                    credential_type=record.credential_type,
+                    credential_type=new_credential_type,
                     handle=new_handle,
                     owner_account_id=record.owner_account_id,
                     subject_account_id=record.subject_account_id,
                     account_identity_id=record.account_identity_id,
                     expires_at=expires_at,
                     public_metadata=public_metadata,
-                    encrypted_payload=encrypted_payload,
+                    encrypted_payload=record.encrypted_payload,
                 )
         return None
 
@@ -131,7 +172,7 @@ class MemoryCredentialStore:
         record = self.rows.get((credential_type, handle))
         if record is None or record.status == "REVOKED":
             return False
-        self.rows[(credential_type, handle)] = replace(record, status="REVOKED")
+        self.rows[(credential_type, handle)] = replace(record, status="REVOKED", db_version=record.db_version + 1)
         return True
 
 
@@ -165,7 +206,7 @@ def test_pkce_s256_is_stable() -> None:
 def _confidential_auth_config(
     *,
     authorization_endpoint: str = "https://idp.example.com/authorize",
-    bearer_token_source: Literal["access_token"] = "access_token",
+    bearer_token_source: OIDCTokenSource = "access_token",
 ) -> AuthConfig:
     return AuthConfig(
         enabled=True,
@@ -273,12 +314,24 @@ async def _login_transaction_kinds(session_maker: async_sessionmaker[AsyncSessio
         return set(result.all())
 
 
+@pytest.fixture(scope="module")
+def broker_signing_key_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    key_file = tmp_path_factory.mktemp("broker") / "signing-key.pem"
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_file.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return key_file
+
+
 @pytest.fixture
-def broker_app(monkeypatch: pytest.MonkeyPatch):
+def broker_app(monkeypatch: pytest.MonkeyPatch, broker_signing_key_file: Path):
     transactions = MemoryLoginStore()
     credentials = MemoryCredentialStore()
     identities = MemoryIdentityStore()
-    Configuration.set_override(_confidential_auth_config())
+    config = _confidential_auth_config()
+    config.token_signing.private_key_file = str(broker_signing_key_file)
+    Configuration.set_override(config)
     Configuration.set_override(
         HelixConfig(
             runtime=Runtime.NONE,
@@ -289,19 +342,21 @@ def broker_app(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("NHX_OIDC_CLIENT_SECRET", "user-login-secret")
     monkeypatch.setenv("NHX_AUTH_SESSION_ENCRYPTION_KEY", "session-key")
 
-    async def resolved_token(*args, **kwargs) -> ResolvedBearerToken:
-        return ResolvedBearerToken(
-            claims=TokenClaims(
-                subject="user-1",
-                email="user@example.com",
-                groups=["nemo-users"],
-                scopes=["openid"],
-                raw_claims={"sub": "user-1", "email": "user@example.com", "name": "User One"},
-            ),
-            token_kind="oidc_access_token",
+    async def resolved_token(*args, **kwargs) -> TokenClaims:
+        return TokenClaims(
+            subject="user-1",
+            email="user@example.com",
+            groups=["nemo-users"],
+            scopes=["openid"],
+            raw_claims={
+                "sub": "user-1",
+                "email": "user@example.com",
+                "name": "User One",
+                "exp": int(time.time()) + 3600,
+            },
         )
 
-    monkeypatch.setattr("nhx.core.auth.oidc_broker.routes.resolve_bearer_token", resolved_token)
+    monkeypatch.setattr(JWTValidator, "validate_token", resolved_token)
     app = FastAPI()
     from nhx.core.auth.oidc_broker.routes import router
 
@@ -313,9 +368,10 @@ def broker_app(monkeypatch: pytest.MonkeyPatch):
     Configuration.clear_overrides()
 
 
-def _start_cli_authorization(client: TestClient) -> tuple[str, Httpx2Response]:
+def _start_cli_authorization(client: TestClient, oidc_client: str = "confidential") -> tuple[str, Httpx2Response]:
     start = client.post(
         "/apis/auth/v2/authorize",
+        params={"client": oidc_client},
         json={
             "redirect_uri": "http://127.0.0.1:54321/callback",
             "code_challenge": _CLI_CODE_CHALLENGE,
@@ -361,17 +417,19 @@ def test_callback_validates_selected_client_bearer(
     Configuration.set_override(config)
     validated = []
 
-    async def resolve_selected(config, token, **kwargs):
+    async def resolve_selected(validator: JWTValidator, token: str) -> TokenClaims | None:
         validated.append(token)
         if token != "selected-signed-jwt":
             return None
-        assert kwargs == {"skip_access_key_check": True}
-        return ResolvedBearerToken(
-            claims=TokenClaims(subject="user-1", email=None, groups=[], scopes=[], raw_claims={"sub": "user-1"}),
-            token_kind="oidc_access_token",
+        return TokenClaims(
+            subject="user-1",
+            email=None,
+            groups=[],
+            scopes=[],
+            raw_claims={"sub": "user-1", "exp": int(time.time()) + 3600},
         )
 
-    monkeypatch.setattr("nhx.core.auth.oidc_broker.routes.resolve_bearer_token", resolve_selected)
+    monkeypatch.setattr(JWTValidator, "validate_token", resolve_selected)
     tokens = {"access_token": "opaque-access-token", "id_token": "unselected-id-token"}
     tokens["access_token"] = "selected-signed-jwt"
     if selected_token == "missing":
@@ -383,17 +441,7 @@ def test_callback_validates_selected_client_bearer(
         if flow == "browser":
             state, _redirect = _start_web_session_login(client, oidc_client=client_name)
         else:
-            start = client.post(
-                "/apis/auth/v2/authorize",
-                params={"client": client_name},
-                json={
-                    "redirect_uri": "http://127.0.0.1:54321/callback",
-                    "code_challenge": _CLI_CODE_CHALLENGE,
-                    "state": _CLI_STATE,
-                },
-            )
-            assert start.status_code == 200
-            state = start.json()["transaction_id"]
+            state, _redirect = _start_cli_authorization(client, oidc_client=client_name)
         callback = client.get(
             "/apis/auth/v2/login/callback",
             params={"code": "auth-code", "state": state},
@@ -414,8 +462,312 @@ def test_callback_validates_selected_client_bearer(
         assert len(credentials.rows) == 1
 
 
-def test_web_session_login_sets_account_bound_cookie_and_supports_logout(broker_app) -> None:
+@pytest.mark.parametrize("client_name", ["public", "confidential"])
+@pytest.mark.parametrize("flow", ["browser", "cli"])
+@pytest.mark.parametrize("client_claims", [(), ("azp",), ("client_id",), ("azp", "client_id")])
+def test_broker_id_token_sign_in(
+    broker_app,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    time_machine,
+    client_name: str,
+    flow: str,
+    client_claims: tuple[str, ...],
+) -> None:
     client, _transactions, credentials = broker_app
+    config = _confidential_auth_config(bearer_token_source="id_token")
+    public = _public_broker_auth_config().oidc.public_client
+    assert public is not None and config.oidc.confidential_client is not None
+    public.bearer_token_source = "id_token"
+    config.oidc.public_client = public
+    config.oidc.groups_claim = "roles"
+    config.oidc.jwks_uri = "https://idp.example.com/jwks"
+    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_file = tmp_path / "helix-signing.pem"
+    key_file.write_bytes(
+        signing_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    config.token_signing.private_key_file = str(key_file)
+    Configuration.set_override(config)
+    monkeypatch.setattr(JWTValidator, "validate_token", _VALIDATE_PROVIDER_TOKEN)
+
+    idp_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    idp_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(idp_key.public_key()))
+    idp_jwk["kid"] = "idp"
+    start = _start_web_session_login if flow == "browser" else _start_cli_authorization
+
+    with respx.mock:
+        respx.get(config.oidc.jwks_uri).respond(200, json={"keys": [idp_jwk]})
+        token_route = respx.post("https://idp.example.com/token")
+        if flow == "browser":
+            state, redirect = start(client, oidc_client=client_name)
+            assert redirect.cookies.get(routes._login_cookie_name(state)) not in (None, state)
+            state_cookie = redirect.headers["set-cookie"]
+            for attribute in ("Max-Age=600", "Path=/", "Secure", "HttpOnly", "SameSite=lax"):
+                assert attribute in state_cookie
+            assert "Domain=" not in state_cookie
+            client.cookies.clear()
+            wrong_browser = client.get(
+                "/apis/auth/v2/login/callback",
+                params={"code": "auth-code", "state": state},
+                follow_redirects=False,
+            )
+            assert wrong_browser.status_code == 400
+            assert not token_route.called
+
+        for invalid_claims in (
+            {"nonce": "wrong-nonce"},
+            {"aud": "another-client"},
+            {"iss": "https://other.example.com"},
+            {"azp": "another-client"},
+            {"client_id": "another-client"},
+            {"azp": None},
+            {"client_id": None},
+            {"exp": 1},
+            {"aud": ["nemo-helix-public", "nemo-helix-user", "evalhub"]},
+            {},
+        ):
+            state, redirect = start(client, oidc_client=client_name)
+            params = parse_qs(urlparse(redirect.headers["location"]).query)
+            client_id = params["client_id"][0]
+            now = int(time.time())
+            id_token = jwt.encode(
+                {
+                    "iss": config.oidc.issuer,
+                    "sub": "federated-user",
+                    "aud": [client_id, config.oidc.audience],
+                    **dict.fromkeys(client_claims, client_id),
+                    "iat": now,
+                    "exp": now + 300,
+                    "nonce": params["nonce"][0],
+                    "roles": {"nhx-admin": "Application administrator"},
+                    **invalid_claims,
+                },
+                idp_key,
+                algorithm="RS256",
+                headers={"kid": "idp"},
+            )
+            token_route.respond(200, json={"id_token": id_token, "access_token": "provider-access"})
+            callback = client.get(
+                "/apis/auth/v2/login/callback",
+                params={"code": "auth-code", "state": state},
+                follow_redirects=False,
+            )
+            if invalid_claims:
+                assert callback.json() == {"detail": "Identity provider returned an invalid id_token"}
+                assert callback.status_code == 401
+                assert not credentials.rows
+            else:
+                assert callback.status_code == 302, callback.text
+
+        assert all(record.encrypted_payload is None for record in credentials.rows.values())
+        assert asyncio.run(resolve_bearer_token(config, id_token)) is None
+        api_claims = {
+            "iss": config.oidc.issuer,
+            "sub": "api-user",
+            "aud": config.oidc.audience,
+            "iat": now,
+            "exp": now + 300,
+        }
+        direct_public = public.model_copy(update={"server_side_sessions": False, "bearer_token_source": "access_token"})
+        direct_config = config.model_copy(
+            update={"oidc": config.oidc.model_copy(update={"public_client": direct_public})}
+        )
+        for api_client_id in (None, public.client_id, config.oidc.confidential_client.client_id):
+            client_claim = {"client_id": api_client_id} if api_client_id is not None else {}
+            api_token = jwt.encode({**api_claims, **client_claim}, idp_key, algorithm="RS256", headers={"kid": "idp"})
+            assert asyncio.run(resolve_bearer_token(config, api_token)) is None
+            assert asyncio.run(resolve_bearer_token(direct_config, api_token)) is not None
+        direct_public.bearer_token_source = "id_token"
+        direct_id_claims = {**api_claims, "aud": public.client_id, "nonce": "browser-nonce", "azp": public.client_id}
+        direct_id_token = jwt.encode(direct_id_claims, idp_key, algorithm="RS256", headers={"kid": "idp"})
+        assert asyncio.run(resolve_bearer_token(direct_config, direct_id_token)) is not None
+        assert asyncio.run(resolve_bearer_token(config, direct_id_token)) is None
+        assert asyncio.run(resolve_bearer_token(direct_config, api_token)) is None
+        confidential_only = config.model_copy(update={"oidc": config.oidc.model_copy(update={"public_client": None})})
+        assert asyncio.run(resolve_bearer_token(confidential_only, api_token)) is None
+        if flow == "browser":
+            cleared_cookie = next(
+                header
+                for header in callback.headers.get_list("set-cookie")
+                if header.startswith(f"{routes._login_cookie_name(state)}=")
+            )
+            assert "Max-Age=0" in cleared_cookie
+            assert client.get("/apis/auth/v2/session").json()["groups"] == ["nhx-admin"]
+            return
+
+        code = parse_qs(urlparse(callback.headers["location"]).query)["code"][0]
+        response = client.post(
+            "/apis/auth/v2/token",
+            json={"grant_type": "authorization_code", "code": code, "code_verifier": _CLI_CODE_VERIFIER},
+        )
+        assert response.status_code == 200, response.text
+        issued = response.json()
+        assert set(issued) == {"access_token", "token_type", "expires_in", "refresh_token"}
+        access_token = issued["access_token"]
+        assert access_token not in (id_token, "provider-access")
+        resolved = asyncio.run(resolve_bearer_token(config, access_token))
+        assert resolved is not None
+        assert resolved.token_kind == ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN
+        assert resolved.principal.groups == ["nhx-admin"]
+        assert resolved.principal.account_id == "account-1"
+        refresh = issued["refresh_token"]
+        initial_refresh = credentials.rows[("broker_refresh", refresh)]
+        refreshed_at = initial_refresh.issued_at + timedelta(days=1)
+        time_machine.move_to(refreshed_at, tick=False)
+        requests_at_login = token_route.call_count
+        refreshed = client.post("/apis/auth/v2/token", json={"grant_type": "refresh_token", "refresh_token": refresh})
+        assert refreshed.status_code == 200, refreshed.text
+        assert token_route.call_count == requests_at_login
+        assert ("broker_refresh", refresh) not in credentials.rows
+        rotated_refresh = credentials.rows[("broker_refresh", refreshed.json()["refresh_token"])]
+        assert rotated_refresh.expires_at == refreshed_at + timedelta(days=30)
+
+
+@pytest.mark.parametrize("flow", ["browser", "cli"])
+def test_in_progress_broker_login_rejects_a_changed_provider(broker_app, flow: str) -> None:
+    client, _transactions, credentials = broker_app
+    config = get_auth_config()
+    profile = config.oidc.confidential_client
+    assert profile is not None
+    start = _start_web_session_login if flow == "browser" else _start_cli_authorization
+    state, redirect = start(client)
+    assert redirect.status_code == 302
+    profile.token_endpoint = "https://replacement.example.com/token"
+    config.oidc.issuer = "https://replacement.example.com"
+
+    with respx.mock:
+        replacement = respx.post(profile.token_endpoint).respond(200, json={"access_token": "new-provider-access"})
+        callback = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "old-provider-code", "state": state},
+            follow_redirects=False,
+        )
+        assert callback.status_code == 400
+        assert "sign in again" in callback.json()["detail"]
+        assert replacement.call_count == 0
+        assert not credentials.rows
+
+
+@pytest.mark.parametrize("change", ["issuer", "token_endpoint", "legacy"])
+@pytest.mark.parametrize("source", ["access_token", "id_token"])
+def test_broker_credentials_require_their_original_provider(
+    broker_app, monkeypatch: pytest.MonkeyPatch, change: str, source: OIDCTokenSource
+) -> None:
+    client, _transactions, credentials = broker_app
+    config = get_auth_config()
+    profile = config.oidc.confidential_client
+    assert profile is not None and profile.token_endpoint is not None
+    profile.bearer_token_source = source
+    if source == "id_token":
+        monkeypatch.setattr(
+            JWTValidator,
+            "validate_login_id_token",
+            AsyncMock(
+                return_value=TokenClaims(
+                    subject="user-1", email=None, groups=[], scopes=[], raw_claims={"sub": "user-1"}
+                )
+            ),
+        )
+    response = {"access_token": "provider-access", "refresh_token": "provider-refresh", "id_token": "provider-id"}
+
+    def complete_login(state: str) -> Httpx2Response:
+        callback = client.get(
+            "/apis/auth/v2/login/callback", params={"code": "provider-code", "state": state}, follow_redirects=False
+        )
+        assert callback.status_code == 302, callback.text
+        return callback
+
+    def issue_cli_token(code: str) -> Httpx2Response:
+        return client.post(
+            "/apis/auth/v2/token",
+            json={"grant_type": "authorization_code", "code": code, "code_verifier": _CLI_CODE_VERIFIER},
+        )
+
+    def cli_code() -> str:
+        state, _redirect = _start_cli_authorization(client)
+        callback = complete_login(state)
+        return parse_qs(urlparse(callback.headers["location"]).query)["code"][0]
+
+    initial_endpoint = profile.token_endpoint
+    with respx.mock:
+        original = respx.post(initial_endpoint).respond(200, json=response)
+        web_state, _redirect = _start_web_session_login(client)
+        browser_callback = complete_login(web_state)
+        session_id = browser_callback.cookies["nhx_session"]
+        issued = issue_cli_token(cli_code())
+        assert issued.status_code == 200, issued.text
+        handle = issued.json()["refresh_token"]
+        pending_code = cli_code()
+        assert client.get("/apis/auth/v2/session").status_code == 200
+
+        if change == "issuer":
+            config.oidc.issuer = "https://replacement.example.com"
+        elif change == "token_endpoint":
+            profile.token_endpoint = "https://replacement.example.com/token"
+        else:
+            for record in credentials.rows.values():
+                del record.public_metadata["provider_binding"]
+
+        if source == "access_token":
+            credentials.rows[("web_session", session_id)].public_metadata["provider_grant_expires_at"] = int(
+                time.time()
+            )
+        target = original
+        if profile.token_endpoint != initial_endpoint:
+            target = respx.post(profile.token_endpoint).respond(200, json=response)
+        initial_calls = target.call_count
+
+        assert client.get("/apis/auth/v2/session").status_code == 401
+        refreshed = client.post("/apis/auth/v2/token", json={"grant_type": "refresh_token", "refresh_token": handle})
+        assert refreshed.status_code == 400
+        assert "sign in again" in refreshed.json()["detail"]
+        assert issue_cli_token(pending_code).status_code == 400
+        assert target.call_count == initial_calls
+
+        assert issue_cli_token(cli_code()).status_code == 200
+        new_web_state, _redirect = _start_web_session_login(client)
+        complete_login(new_web_state)
+        assert client.get("/apis/auth/v2/session").status_code == 200
+        assert target.call_count == initial_calls + 2
+
+
+def test_two_browser_logins_keep_separate_callback_cookies(broker_app) -> None:
+    client, _transactions, _credentials = broker_app
+    with respx.mock:
+        provider = respx.post("https://idp.example.com/token").respond(200, json={"access_token": "provider-access"})
+        first, _ = _start_web_session_login(client)
+        second, _ = _start_web_session_login(client)
+
+        for state in (first, second):
+            cookie_name = routes._login_cookie_name(state)
+            assert cookie_name in client.cookies
+            callback = client.get(
+                "/apis/auth/v2/login/callback",
+                params={"code": "auth-code", "state": state},
+                follow_redirects=False,
+            )
+            assert callback.status_code == 302
+            assert cookie_name not in client.cookies
+
+        assert provider.call_count == 2
+
+
+@pytest.mark.parametrize("configured_ttl", [None, 60 * 60])
+def test_web_session_login_sets_account_bound_cookie_and_supports_logout(
+    broker_app, configured_ttl: int | None
+) -> None:
+    client, _transactions, credentials = broker_app
+    sessions = get_auth_config().oidc.server_sessions
+    assert sessions is not None
+    sessions.broker_refresh_ttl_seconds = 60
+    if configured_ttl is not None:
+        sessions.web_session_ttl_seconds = configured_ttl
+    expected_ttl = configured_ttl if configured_ttl is not None else 30 * 24 * 60 * 60
     with respx.mock:
         token_route = respx.post("https://idp.example.com/token").mock(
             return_value=httpx.Response(
@@ -423,6 +775,17 @@ def test_web_session_login_sets_account_bound_cookie_and_supports_logout(broker_
                 json={"access_token": "provider-access", "refresh_token": "provider-refresh"},
             )
         )
+        state, redirect = _start_web_session_login(client)
+        assert redirect.cookies.get(routes._login_cookie_name(state)) not in (None, state)
+        client.cookies.clear()
+        wrong_browser = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "auth-code", "state": state},
+            follow_redirects=False,
+        )
+        assert wrong_browser.status_code == 400
+        assert not token_route.called
+
         state, redirect = _start_web_session_login(client)
         provider_query = parse_qs(urlparse(redirect.headers["location"]).query)
         assert provider_query["client_id"] == ["nemo-helix-user"]
@@ -436,11 +799,19 @@ def test_web_session_login_sets_account_bound_cookie_and_supports_logout(broker_
 
     assert callback.status_code == 302
     assert callback.headers["location"] == "/studio/workspaces/example"
+    assert routes._login_cookie_name(state) not in client.cookies
     assert token_route.calls[0].request.headers["authorization"] == client_secret_basic_header(
         "nemo-helix-user", "user-login-secret"
     )
     session_handle = callback.cookies["nhx_session"]
+    session_cookie = next(
+        header for header in callback.headers.get_list("set-cookie") if header.startswith("nhx_session=")
+    )
+    assert f"Max-Age={expected_ttl}" in session_cookie
     session_record = credentials.rows[("web_session", session_handle)]
+    assert session_record.expires_at is not None
+    remaining = session_record.expires_at - session_record.issued_at
+    assert timedelta(seconds=expected_ttl - 1) <= remaining <= timedelta(seconds=expected_ttl)
     assert session_record.owner_account_id == "account-1"
     assert session_record.account_identity_id == "identity-1"
     assert session_record.public_metadata["oidc_client"] == "confidential"
@@ -450,6 +821,7 @@ def test_web_session_login_sets_account_bound_cookie_and_supports_logout(broker_
 
     session = client.get("/apis/auth/v2/session")
     assert session.status_code == 200
+    assert session.headers["Cache-Control"] == "no-store"
     assert session.json() == {
         "id": "user-1",
         "email": "user@example.com",
@@ -458,12 +830,28 @@ def test_web_session_login_sets_account_bound_cookie_and_supports_logout(broker_
         "authz_aliases": ["user-1", "user@example.com"],
     }
     assert "provider-access" not in session.text
+    assert session_record.public_metadata["scopes"] == ["openid"]
+
+    session_record.public_metadata["provider_grant_expires_at"] = int(time.time()) - 1
+    with respx.mock:
+        refresh = respx.post("https://idp.example.com/token").respond(
+            200, json={"access_token": "renewed-access", "refresh_token": "rotated-provider-refresh", "expires_in": 60}
+        )
+        assert client.get("/apis/auth/v2/session").status_code == 200
+        assert refresh.call_count == 1
+        assert parse_qs(refresh.calls[0].request.content.decode())["refresh_token"] == ["provider-refresh"]
+    renewed_record = credentials.rows[("web_session", session_handle)]
+    assert renewed_record.public_metadata["provider_grant_expires_at"] > int(time.time())
+    assert renewed_record.expires_at == session_record.expires_at
+    assert renewed_record.encrypted_payload != session_record.encrypted_payload
 
     missing_csrf = client.post("/apis/auth/v2/logout")
     assert missing_csrf.status_code == 403
     assert client.get("/apis/auth/v2/session").status_code == 200
 
-    logout = client.post("/apis/auth/v2/logout", headers={"X-Source": "NeMo Studio"})
+    logout = client.post(
+        "/apis/auth/v2/logout", headers={"X-Source": "NeMo Studio", "Origin": "https://nemo.example.com"}
+    )
     assert logout.status_code == 204
     assert credentials.rows[("web_session", session_handle)].status == "REVOKED"
     assert client.get("/apis/auth/v2/session").status_code == 401
@@ -507,6 +895,123 @@ def test_web_session_login_rejects_non_relative_return_target(broker_app, return
     assert response.json() == {"detail": "return_to must be a relative path"}
 
 
+@pytest.mark.parametrize("client_name", ["public", "confidential"])
+@pytest.mark.parametrize("flow", ["browser", "cli"])
+def test_broker_authorization_expands_only_short_custom_scopes(broker_app, client_name: str, flow: str) -> None:
+    client, _transactions, _credentials = broker_app
+    config = _public_broker_auth_config() if client_name == "public" else _confidential_auth_config()
+    profile = config.oidc.public_client if client_name == "public" else config.oidc.confidential_client
+    assert profile is not None
+    profile.scope_prefix = "api://helix"
+    profile.default_scopes = (
+        "openid profile email offline_access platform:read api.default "
+        "api://helix/platform:write https://other.example.com/.default urn:example:scope"
+    )
+    Configuration.set_override(config)
+
+    start = _start_web_session_login if flow == "browser" else _start_cli_authorization
+    _state, redirect = start(client, oidc_client=client_name)
+
+    assert redirect.status_code == 302
+    query = parse_qs(urlparse(redirect.headers["location"]).query)
+    assert query["scope"] == [
+        "openid profile email offline_access api://helix/platform:read api://helix/api.default "
+        "api://helix/platform:write https://other.example.com/.default urn:example:scope"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_broker_jwks_verification_requires_the_platform_signing_key(broker_app) -> None:
+    config = get_auth_config()
+    platform = await get_platform_signing_key(config)
+    workload = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    workload_jwk = dict(jwt.algorithms.RSAAlgorithm.to_jwk(workload.public_key(), as_dict=True), kid="workload-key")
+    now = int(time.time())
+    claims = {
+        "iss": f"{platform_token_issuer(config)}/oidc-broker",
+        "aud": "https://nemo.example.com",
+        "sub": "user-1",
+        "iat": now,
+        "exp": now + 120,
+        "groups": [],
+        "nhx_actor_account_id": "account-1",
+        "nhx_actor_aliases": ["user-1"],
+    }
+    platform_token = jwt.encode(
+        claims, platform.private_key, algorithm="RS256", headers={"kid": platform.kid, "typ": "nhx-oidc-broker+jwt"}
+    )
+    workload_token = jwt.encode(
+        claims, workload, algorithm="RS256", headers={"kid": "workload-key", "typ": "nhx-oidc-broker+jwt"}
+    )
+
+    assert await validate_broker_access_token(config, platform_token) is not None
+    assert await validate_broker_access_token(config, workload_token) is None
+    config.token_signing.private_key_file = None
+    jwks_uri = access_key_jwks_uri(config)
+    with respx.mock:
+        jwks = respx.get(jwks_uri).respond(200, json={"keys": [dict(platform.public_jwk), workload_jwk]})
+        assert await validate_broker_access_token(config, platform_token) is not None
+        assert await validate_broker_access_token(config, workload_token) is None
+        assert jwks.call_count == 1
+
+
+@pytest.mark.parametrize("flow", ["browser", "cli"])
+@pytest.mark.parametrize(
+    ("prefix", "requested", "returned", "expected_scopes"),
+    [
+        ("api://helix", "openid platform:read", "openid api://helix/platform:read", ["openid", "platform:read"]),
+        ("api://helix/", "openid platform:read", "openid api://helix/platform:read", ["openid", "platform:read"]),
+        ("api://helix", "openid platform:read", "openid", None),
+        ("api://helix", "openid platform:read", None, None),
+        ("api://helix", "openid", None, []),
+    ],
+)
+def test_initial_broker_grant_preserves_requested_api_scope_enforcement(
+    broker_app,
+    monkeypatch: pytest.MonkeyPatch,
+    flow: str,
+    prefix: str,
+    requested: str,
+    returned: str | None,
+    expected_scopes: list[str] | None,
+) -> None:
+    client, _transactions, credentials = broker_app
+    config = get_auth_config()
+    profile = config.oidc.confidential_client
+    assert profile is not None
+    profile.default_scopes = requested
+    profile.scope_prefix = prefix
+    scope_fields = {"scope": returned} if returned is not None else {}
+
+    async def validated_token(self: JWTValidator, token: str) -> TokenClaims | None:
+        return TokenClaimsExtractor(config).extract({"sub": "user-1", "exp": int(time.time()) + 300, **scope_fields})
+
+    monkeypatch.setattr(JWTValidator, "validate_token", validated_token)
+    start = _start_web_session_login if flow == "browser" else _start_cli_authorization
+    state, redirect = start(client)
+    assert redirect.status_code == 302
+    if "platform:read" in requested:
+        assert parse_qs(urlparse(redirect.headers["location"]).query)["scope"] == ["openid api://helix/platform:read"]
+    profile.default_scopes = "openid"
+    with respx.mock:
+        respx.post("https://idp.example.com/token").respond(
+            200, json={"access_token": "provider-access", **scope_fields}
+        )
+        callback = client.get(
+            "/apis/auth/v2/login/callback", params={"code": "auth-code", "state": state}, follow_redirects=False
+        )
+
+    if expected_scopes is None:
+        assert callback.status_code == 401
+        assert callback.json() == {"detail": "Identity provider did not grant the requested API scopes"}
+        assert not credentials.rows
+    else:
+        assert callback.status_code == 302, callback.text
+        assert len(credentials.rows) == 1
+        [record] = credentials.rows.values()
+        assert record.public_metadata["scopes"] == expected_scopes
+
+
 def test_cli_authorization_url_preserves_provider_query_params(broker_app) -> None:
     client, _transactions, _credentials = broker_app
     Configuration.set_override(
@@ -540,6 +1045,39 @@ def test_invalid_provider_token_response_is_sanitized(broker_app) -> None:
 
     assert callback.status_code == 502
     assert callback.json() == {"detail": "Identity provider token response was invalid"}
+
+
+@pytest.mark.asyncio
+async def test_pooled_token_requests_skip_cookies_and_redirects(broker_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = routes._broker_client("confidential")
+    pool = shared_async_http_client(stateless=True)
+    borrow_client = Mock(wraps=shared_async_http_client)
+    monkeypatch.setattr(routes, "shared_async_http_client", borrow_client)
+    try:
+        with respx.mock(assert_all_called=False) as router:
+            token_endpoint = router.post(client.token_endpoint).mock(
+                side_effect=[
+                    httpx.Response(
+                        200, json={"access_token": "provider-token"}, headers={"Set-Cookie": "session=secret"}
+                    ),
+                    httpx.Response(307, headers={"Location": "https://idp.example.com/redirected"}),
+                ]
+            )
+            redirected = router.post("https://idp.example.com/redirected").respond(200)
+
+            tokens, _ = await routes._post_token(client, {"grant_type": "authorization_code", "code": "code-1"})
+            assert tokens["access_token"] == "provider-token"
+            with pytest.raises(HTTPException, match="Identity provider token request failed"):
+                await routes._post_token(client, {"grant_type": "authorization_code", "code": "code-2"})
+
+            assert borrow_client.call_args_list == [call(stateless=True), call(stateless=True)]
+            assert shared_async_http_client(stateless=True) is pool
+            assert token_endpoint.call_count == 2
+            assert all("Cookie" not in call.request.headers for call in token_endpoint.calls)
+            assert not redirected.called
+    finally:
+        await close_shared_http_clients()
+    assert pool.is_closed
 
 
 def test_provider_token_transport_failure_is_sanitized(broker_app) -> None:
@@ -640,8 +1178,19 @@ def test_token_authorization_rejects_invalid_loopback_redirect(broker_app, redir
     assert response.status_code == 400
 
 
-def test_token_endpoint_returns_opaque_refresh_handle_and_refresh_uses_provider_token(broker_app) -> None:
+@pytest.mark.parametrize(("failed_grant_writes", "configured_ttl"), [(1, None), (1, 2 * 24 * 60 * 60), (2, None)])
+def test_token_endpoint_returns_opaque_refresh_handle_and_refresh_uses_provider_token(
+    broker_app, monkeypatch: pytest.MonkeyPatch, time_machine, failed_grant_writes: int, configured_ttl: int | None
+) -> None:
     client, transactions, credentials = broker_app
+    sessions = get_auth_config().oidc.server_sessions
+    assert sessions is not None
+    sessions.web_session_ttl_seconds = 60
+    if configured_ttl is not None:
+        sessions.broker_refresh_ttl_seconds = configured_ttl
+    expected_ttl = timedelta(seconds=configured_ttl) if configured_ttl is not None else timedelta(days=30)
+    signed_in_at = datetime.now(timezone.utc)
+    time_machine.move_to(signed_in_at, tick=False)
     with respx.mock:
         token_route = respx.post("https://idp.example.com/token").mock(
             side_effect=[
@@ -658,7 +1207,7 @@ def test_token_endpoint_returns_opaque_refresh_handle_and_refresh_uses_provider_
                     json={
                         "access_token": "provider-access-2",
                         "refresh_token": "provider-refresh-2",
-                        "expires_in": 900,
+                        "expires_in": 30,
                     },
                 ),
             ]
@@ -673,7 +1222,17 @@ def test_token_endpoint_returns_opaque_refresh_handle_and_refresh_uses_provider_
         )
         transaction_id = start.json()["transaction_id"]
         assert transaction_id in transactions.rows
-        assert start.json()["authorization_url"] == f"https://nemo.example.com/apis/auth/v2/authorize/{transaction_id}"
+        authorization_url = start.json()["authorization_url"]
+        assert authorization_url == f"https://nemo.example.com/apis/auth/v2/authorize/{transaction_id}"
+        unbound = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "auth-code", "state": transaction_id},
+            follow_redirects=False,
+        )
+        assert unbound.status_code == 400
+        assert not token_route.called
+        redirect = client.get(authorization_url, follow_redirects=False)
+        assert redirect.cookies.get(routes._login_cookie_name(transaction_id)) not in (None, transaction_id)
         callback = client.get(
             "/apis/auth/v2/login/callback",
             params={"code": "auth-code", "state": transaction_id},
@@ -686,29 +1245,85 @@ def test_token_endpoint_returns_opaque_refresh_handle_and_refresh_uses_provider_
         assert pending.encrypted_payload is not None
         assert "provider-refresh-1" not in pending.encrypted_payload
         assert parse_qs(urlparse(callback.headers["location"]).query)["state"] == [_CLI_STATE]
-        exchanged = client.post(
-            "/apis/auth/v2/token",
-            json={
-                "grant_type": "authorization_code",
-                "code": one_time_code,
-                "code_verifier": _CLI_CODE_VERIFIER,
-            },
-        )
+        redemption = {
+            "grant_type": "authorization_code",
+            "code": one_time_code,
+            "code_verifier": _CLI_CODE_VERIFIER,
+        }
+        sign = routes.mint_broker_access_token
+
+        async def unavailable(*args, **kwargs):
+            raise RuntimeError("signing key temporarily unavailable")
+
+        monkeypatch.setattr(routes, "mint_broker_access_token", unavailable)
+        assert client.post("/apis/auth/v2/token", json=redemption).status_code == 503
+        assert credentials.rows[("token_authorization_code", one_time_code)] == pending
+        monkeypatch.setattr(routes, "mint_broker_access_token", sign)
+        exchanged = client.post("/apis/auth/v2/token", json=redemption)
         assert exchanged.status_code == 200
-        refresh_handle = exchanged.json()["refresh_token"]
+        assert client.post("/apis/auth/v2/token", json=redemption).status_code == 400
+        issued = exchanged.json()
+        config = get_auth_config()
+        assert issued["access_token"] != "provider-access-1"
+        resolved = asyncio.run(resolve_bearer_token(config, issued["access_token"]))
+        assert resolved is not None and resolved.token_kind == ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN
+        assert resolved.scopes == ["openid"]
+        refresh_handle = issued["refresh_token"]
         assert refresh_handle != "provider-refresh-1"
         assert ("token_authorization_code", one_time_code) not in credentials.rows
-        assert ("broker_refresh", refresh_handle) in credentials.rows
+        original_refresh = credentials.rows[("broker_refresh", refresh_handle)]
+        assert original_refresh.expires_at == signed_in_at + expected_ttl
 
-        refreshed = client.post(
-            "/apis/auth/v2/token",
-            json={"grant_type": "refresh_token", "refresh_token": refresh_handle},
-        )
-        assert refreshed.json()["access_token"] == "provider-access-2"
+        refreshed_at = signed_in_at + timedelta(days=1)
+        time_machine.move_to(refreshed_at, tick=False)
+
+        validate_provider = JWTValidator.validate_token
+
+        async def provider_without_email_or_scopes(validator: JWTValidator, token: str) -> TokenClaims | None:
+            claims = await validate_provider(validator, token)
+            return replace(claims, email=None, scopes=[]) if claims is not None else None
+
+        monkeypatch.setattr(JWTValidator, "validate_token", provider_without_email_or_scopes)
+        update = credentials.update
+        grant_writes = 0
+
+        async def fail_grant_write(record: AccountCredentialRecord) -> AccountCredentialRecord:
+            nonlocal grant_writes
+            if record.public_metadata.get("provider_grant_pending"):
+                grant_writes += 1
+                if grant_writes <= failed_grant_writes:
+                    raise OperationalError("credential update", None, RuntimeError("temporary database failure"))
+            return await update(record)
+
+        monkeypatch.setattr(credentials, "update", fail_grant_write)
+        monkeypatch.setattr(routes, "mint_broker_access_token", unavailable)
+        refresh_request = {"grant_type": "refresh_token", "refresh_token": refresh_handle}
+        failed = client.post("/apis/auth/v2/token", json=refresh_request)
+        assert failed.status_code == 503
+        assert grant_writes == 2
+        assert token_route.call_count == 2
+        if failed_grant_writes == 2:
+            assert failed.json()["detail"] == "Sign-in refresh could not be saved"
+            assert credentials.rows[("broker_refresh", refresh_handle)].status == "ROTATING"
+            assert client.post("/apis/auth/v2/token", json=refresh_request).status_code == 409
+            assert token_route.call_count == 2
+            return
+        monkeypatch.setattr(routes, "mint_broker_access_token", sign)
+        refreshed = client.post("/apis/auth/v2/token", json=refresh_request)
+        assert refreshed.status_code == 200, refreshed.text
+        assert token_route.call_count == 2
+        assert refreshed.json()["access_token"] != "provider-access-2"
+        renewed = asyncio.run(resolve_bearer_token(config, refreshed.json()["access_token"]))
+        assert renewed is not None and renewed.token_kind == ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN
+        assert renewed.scopes == ["openid"]
+        assert renewed.principal.email is None
+        assert renewed.principal.authz_aliases == ["user-1"]
+        assert 0 < refreshed.json()["expires_in"] <= 30
         rotated_refresh_handle = refreshed.json()["refresh_token"]
         assert rotated_refresh_handle != refresh_handle
         assert ("broker_refresh", refresh_handle) not in credentials.rows
-        assert ("broker_refresh", rotated_refresh_handle) in credentials.rows
+        rotated_refresh = credentials.rows[("broker_refresh", rotated_refresh_handle)]
+        assert rotated_refresh.expires_at == refreshed_at + expected_ttl
         assert token_route.calls[-1].request.content == b"grant_type=refresh_token&refresh_token=provider-refresh-1"
 
         reused = client.post(
@@ -762,34 +1377,438 @@ def test_refresh_rejects_missing_access_token_without_rotating_handle(
             json={"grant_type": "refresh_token", "refresh_token": refresh_handle},
         )
         assert rejected.status_code == 502
-        assert rejected.json() == {"detail": "Identity provider token response did not include access_token"}
-        assert credentials.rows == {("broker_refresh", refresh_handle): original_record}
+        assert rejected.json() == {"detail": "Identity provider token response was incomplete"}
+        retained = credentials.rows[("broker_refresh", refresh_handle)]
+        assert retained == replace(original_record, db_version=retained.db_version)
 
         retried = client.post(
             "/apis/auth/v2/token",
             json={"grant_type": "refresh_token", "refresh_token": refresh_handle},
         )
         assert retried.status_code == 200
-        assert retried.json()["access_token"] == "renewed-access"
+        assert retried.json()["access_token"] != "renewed-access"
+        resolved = asyncio.run(resolve_bearer_token(get_auth_config(), retried.json()["access_token"]))
+        assert resolved is not None and resolved.token_kind == ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN
         assert retried.json()["refresh_token"] != refresh_handle
         assert ("broker_refresh", refresh_handle) not in credentials.rows
         assert token_route.calls[-1].request.content == b"grant_type=refresh_token&refresh_token=provider-refresh"
 
 
-def test_broker_response_uses_access_token_and_never_falls_back_to_id_token() -> None:
-    from fastapi import HTTPException
-    from nhx.core.auth.oidc_broker.routes import _token_response
-
-    response = _token_response(
-        {"access_token": "provider-access", "id_token": "provider-id", "expires_in": 900},
-        refresh_handle=None,
-    )
-    assert response["access_token"] == "provider-access"
-    with pytest.raises(HTTPException, match="access_token"):
-        _token_response(
-            {"id_token": "provider-id"},
-            refresh_handle=None,
+@pytest.mark.parametrize(
+    ("provider_failure", "can_retry"),
+    [
+        pytest.param(httpx.ConnectError("connection failed"), True, id="connect-error"),
+        pytest.param(httpx.ConnectTimeout("connection timed out"), True, id="connect-timeout"),
+        pytest.param(httpx.PoolTimeout("connection pool timed out"), True, id="pool-timeout"),
+        pytest.param(httpx.ReadTimeout("response timed out"), False, id="read-timeout"),
+        pytest.param(
+            httpx.Response(503, json={"error": "temporarily_unavailable"}, headers={"Retry-After": "60"}),
+            True,
+            id="explicit-temporary-refusal",
+        ),
+        pytest.param(httpx.Response(503, text="upstream unavailable"), False, id="ambiguous-503"),
+        pytest.param(httpx.Response(503, json={"error": "server_error"}), False, id="provider-server-error"),
+    ],
+)
+@pytest.mark.parametrize("flow", ["browser", "cli"])
+def test_provider_refresh_claim_after_failure(
+    broker_app, provider_failure: httpx.TransportError | httpx.Response, can_retry: bool, flow: str
+) -> None:
+    client, _transactions, credentials = broker_app
+    with respx.mock:
+        provider = respx.post("https://idp.example.com/token").respond(
+            200, json={"access_token": "provider-access", "refresh_token": "provider-refresh", "expires_in": 60}
         )
+        start = _start_web_session_login if flow == "browser" else _start_cli_authorization
+        state, _ = start(client)
+        callback = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "auth-code", "state": state},
+            follow_redirects=False,
+        )
+        assert callback.status_code == 302
+        if flow == "browser":
+            key = ("web_session", callback.cookies["nhx_session"])
+            credentials.rows[key].public_metadata["provider_grant_expires_at"] = int(time.time()) - 1
+            method, path, args = "GET", "/apis/auth/v2/session", {}
+        else:
+            code = parse_qs(urlparse(callback.headers["location"]).query)["code"][0]
+            path = "/apis/auth/v2/token"
+            exchanged = client.post(
+                path, json={"grant_type": "authorization_code", "code": code, "code_verifier": _CLI_CODE_VERIFIER}
+            )
+            assert exchanged.status_code == 200, exchanged.text
+            handle = exchanged.json()["refresh_token"]
+            key = ("broker_refresh", handle)
+            method, args = "POST", {"json": {"grant_type": "refresh_token", "refresh_token": handle}}
+
+        if isinstance(provider_failure, httpx.Response):
+            provider.mock(return_value=provider_failure)
+        else:
+            provider.mock(side_effect=provider_failure)
+        failed = client.request(method, path, **args)
+        assert failed.status_code == 502
+        assert failed.json() == {"detail": "Identity provider token request failed"}
+        record = credentials.rows[key]
+        provider.respond(200, json={"access_token": "provider-renewed", "refresh_token": "rotated", "expires_in": 60})
+
+        if not can_retry:
+            assert record.status == "ROTATING"
+            assert record.public_metadata["provider_refresh_sent"] is True
+            record.public_metadata["provider_refresh_claim_until"] = int(time.time()) - 1
+            retry = client.request(method, path, **args)
+            assert retry.status_code == 401, retry.text
+            assert provider.call_count == 2
+        else:
+            assert record.status == "ACTIVE"
+            assert "provider_refresh_claim_until" not in record.public_metadata
+            assert "provider_refresh_sent" not in record.public_metadata
+            retry = client.request(method, path, **args)
+            assert retry.status_code == 200, retry.text
+            assert provider.call_count == 3
+            assert parse_qs(provider.calls[-1].request.content.decode())["refresh_token"] == ["provider-refresh"]
+
+
+@pytest.mark.asyncio
+async def test_abandoned_refresh_claim_can_only_be_reused_before_provider_request() -> None:
+    store = MemoryCredentialStore()
+    abandoned = await store.create(
+        credential_type="broker_refresh",
+        handle="handle",
+        owner_account_id="account",
+        account_identity_id=None,
+        status="ROTATING",
+        expires_at=None,
+        public_metadata={"provider_refresh_claim_until": 1, "provider_refresh_sent": False},
+    )
+    recovered = await routes._claim_provider_refresh(abandoned, store)
+    assert recovered.db_version > abandoned.db_version
+    with pytest.raises(HTTPException) as conflict:
+        await routes._update_provider_refresh(store, abandoned)
+    assert conflict.value.status_code == 409
+
+    unknown = await store.update(
+        replace(
+            recovered,
+            public_metadata={"provider_refresh_claim_until": 1, "provider_refresh_sent": True},
+        )
+    )
+    with pytest.raises(HTTPException) as reauthenticate:
+        await routes._claim_provider_refresh(unknown, store)
+    assert reauthenticate.value.status_code == 401
+
+
+def test_concurrent_refresh_only_calls_provider_once(broker_app) -> None:
+    client, _transactions, _credentials = broker_app
+    entered = Event()
+    release = Event()
+
+    async def refresh_provider(_request: httpx.Request) -> httpx.Response:
+        entered.set()
+        if not await asyncio.to_thread(release.wait, 10):
+            raise AssertionError("provider refresh was not released")
+        return httpx.Response(200, json={"access_token": "provider-renewed"})
+
+    with respx.mock:
+        provider = respx.post("https://idp.example.com/token").respond(
+            200, json={"access_token": "provider-access", "refresh_token": "provider-refresh"}
+        )
+        state, _redirect = _start_cli_authorization(client)
+        callback = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "provider-code", "state": state},
+            follow_redirects=False,
+        )
+        code = parse_qs(urlparse(callback.headers["location"]).query)["code"][0]
+        exchanged = client.post(
+            "/apis/auth/v2/token",
+            json={"grant_type": "authorization_code", "code": code, "code_verifier": _CLI_CODE_VERIFIER},
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        payload = {"grant_type": "refresh_token", "refresh_token": exchanged.json()["refresh_token"]}
+        provider.mock(side_effect=refresh_provider)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            first = executor.submit(client.post, "/apis/auth/v2/token", json=payload)
+            try:
+                assert entered.wait(10)
+                second = client.post("/apis/auth/v2/token", json=payload)
+                assert second.status_code == 409
+            finally:
+                release.set()
+            assert first.result(timeout=10).status_code == 200
+        assert provider.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("outcome", "expected_status"), [("renewed", 200), ("revoked", 401), ("pending", 409)])
+async def test_concurrent_browser_requests_share_provider_renewal(
+    broker_app, monkeypatch: pytest.MonkeyPatch, outcome: str, expected_status: int
+) -> None:
+    client, _transactions, credentials = broker_app
+    client.app.include_router(authenticate_router, prefix="/apis/auth")
+    client.app.dependency_overrides[get_authenticate_dependencies] = lambda: AuthenticateDependencies(
+        workload_token_exchange_service=Mock(), access_key_registry=Mock(), issuer_boundary=Mock()
+    )
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    contender_read_claim = asyncio.Event()
+    original_get_active = credentials.get_active
+
+    async def get_active(credential_type: AccountCredentialType, handle: str) -> AccountCredentialRecord | None:
+        record = await original_get_active(credential_type, handle)
+        if credential_type == "web_session" and record is not None and record.status == "ROTATING":
+            contender_read_claim.set()
+        return record
+
+    async def refresh_provider(_request: httpx.Request) -> httpx.Response:
+        entered.set()
+        await release.wait()
+        return httpx.Response(
+            200, json={"access_token": "provider-renewed", "refresh_token": "rotated-refresh", "expires_in": 60}
+        )
+
+    monkeypatch.setattr(credentials, "get_active", get_active)
+    with respx.mock:
+        provider = respx.post("https://idp.example.com/token").respond(
+            200, json={"access_token": "provider-access", "refresh_token": "provider-refresh"}
+        )
+        state, _ = _start_web_session_login(client)
+        callback = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "provider-code", "state": state},
+            follow_redirects=False,
+        )
+        assert callback.status_code == 302
+        handle = callback.cookies["nhx_session"]
+        record = credentials.rows[("web_session", handle)]
+        record.public_metadata["provider_grant_expires_at"] = int(time.time()) - 1
+        provider.mock(side_effect=refresh_provider)
+
+        async with (
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=client.app),
+                base_url="https://nemo.example.com",
+                cookies={"nhx_session": handle},
+            ) as browser,
+            asyncio.timeout(10),
+            asyncio.TaskGroup() as tasks,
+        ):
+            first = tasks.create_task(browser.get("/apis/auth/v2/session"))
+            try:
+                await entered.wait()
+                second = tasks.create_task(
+                    browser.post(
+                        "/apis/auth/ext-authz/apis/entities/v2/workspaces",
+                        headers={"Origin": "https://nemo.example.com", "X-Source": "NeMo Studio"},
+                    )
+                )
+                await contender_read_claim.wait()
+                if outcome == "revoked":
+                    assert await credentials.revoke("web_session", handle)
+                if outcome != "pending":
+                    release.set()
+                response = await second
+            finally:
+                release.set()
+
+        assert response.status_code == expected_status, response.text
+        expected_winner = 401 if outcome == "revoked" else 200
+        assert first.result().status_code == expected_winner, first.result().text
+        assert provider.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential_type", ["web_session", "broker_refresh"])
+@pytest.mark.parametrize(
+    ("old_scopes", "new_scopes", "reject_refresh", "allow_write"),
+    [
+        (["openid", "platform:read"], ["openid"], True, False),
+        (["openid", "external:read"], ["openid"], False, True),
+        (["openid", "platform:read", "models:read"], ["openid", "platform:read"], False, False),
+    ],
+)
+async def test_provider_refresh_preserves_platform_scope_enforcement(
+    broker_app,
+    monkeypatch: pytest.MonkeyPatch,
+    credential_type: AccountCredentialType,
+    old_scopes: list[str],
+    new_scopes: list[str],
+    reject_refresh: bool,
+    allow_write: bool,
+) -> None:
+    _client, _transactions, credentials = broker_app
+    policy_data = await build_authorization_data()
+    policy_data["authz"]["principals"]["user-1"] = {"workspaces": {"demo": ["Editor"]}}
+    policy_data["authz"]["workspaces"]["demo"] = {}
+    set_policy_data(policy_data)
+    write_request = {"principal_id": "user-1", "method": "POST", "path": "/apis/models/v2/workspaces/demo/models"}
+    assert evaluate("allow", {**write_request, "scopes": ["openid"]})["allowed"] is True
+    assert evaluate("allow", {**write_request, "scopes": old_scopes})["allowed"] is allow_write
+
+    now = int(time.time())
+    record = await credentials.create(
+        credential_type=credential_type,
+        handle="original-handle",
+        owner_account_id="account-1",
+        account_identity_id="identity-1",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        public_metadata={"principal_id": "user-1", "scopes": old_scopes},
+        encrypted_payload=routes._encrypted_tokens({"refresh_token": "provider-refresh"}),
+    )
+    monkeypatch.setattr(
+        routes,
+        "_send_token_request",
+        AsyncMock(return_value=({"access_token": "renewed-access", "scope": " ".join(new_scopes)}, now)),
+    )
+    monkeypatch.setattr(
+        JWTValidator,
+        "validate_token",
+        AsyncMock(
+            return_value=TokenClaims(
+                subject="user-1",
+                email=None,
+                groups=[],
+                scopes=new_scopes,
+                raw_claims={"exp": now + 3600, "scp": " ".join(new_scopes)},
+            )
+        ),
+    )
+    config = routes._broker_client("confidential")
+    if reject_refresh:
+        with pytest.raises(
+            HTTPException, match="Identity provider refresh did not preserve the authorized scopes"
+        ) as exc:
+            await routes._renew_provider_grant(config, record, credentials)
+        assert exc.value.status_code == 401
+    else:
+        await routes._renew_provider_grant(config, record, credentials)
+
+    persisted = credentials.rows[(credential_type, "original-handle")]
+    expected_scopes = old_scopes if reject_refresh else new_scopes
+    assert persisted.public_metadata["scopes"] == expected_scopes
+    assert evaluate("allow", {**write_request, "scopes": persisted.public_metadata["scopes"]})["allowed"] is allow_write
+
+
+@pytest.mark.parametrize(
+    ("token_response_scope", "expected"),
+    [
+        ({}, ["openid", "platform:write"]),
+        ({"scope": "openid platform:write"}, ["openid", "platform:write"]),
+        ({"scope": "platform:write"}, ["platform:write"]),
+        ({"scope": "openid platform:read"}, None),
+        ({"scope": ""}, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_provider_grant_reconciles_response_and_validated_claim_scopes(
+    broker_app, token_response_scope: dict[str, str], expected: list[str] | None
+) -> None:
+    now = int(time.time())
+    claims = TokenClaims(
+        subject="user-1",
+        email=None,
+        groups=[],
+        scopes=["openid", "platform:write"],
+        raw_claims={"scope": "openid platform:write", "exp": now + 60},
+    )
+    if expected is None:
+        with pytest.raises(HTTPException, match="conflicting access token scopes"):
+            await routes._provider_grant_metadata(claims, token_response_scope, now)
+    else:
+        grant = await routes._provider_grant_metadata(claims, token_response_scope, now)
+        assert grant["scopes"] == expected
+
+
+@pytest.mark.asyncio
+async def test_local_refresh_preparation_failure_keeps_grant_retryable(
+    broker_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client, _transactions, credentials = broker_app
+    client = routes._broker_client("confidential")
+    record = await credentials.create(
+        credential_type="broker_refresh",
+        handle="original-handle",
+        owner_account_id="account-1",
+        account_identity_id="identity-1",
+        expires_at=None,
+        public_metadata={"principal_id": "user-1", "scopes": ["openid"]},
+        encrypted_payload=routes._encrypted_tokens({"refresh_token": "provider-refresh"}),
+    )
+    with monkeypatch.context() as env:
+        env.delenv("NHX_OIDC_CLIENT_SECRET")
+        with pytest.raises(HTTPException, match="OIDC server-side login is not available") as failure:
+            await routes._renew_provider_grant(client, record, credentials)
+        assert failure.value.status_code == 503
+    assert await credentials.get_active("broker_refresh", "original-handle") == record
+
+    with respx.mock:
+        provider = respx.post(client.token_endpoint).respond(200, json={"access_token": "renewed-access"})
+        renewed = await routes._renew_provider_grant(client, record, credentials)
+    assert provider.call_count == 1
+    assert renewed.status == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_exchange_rejects_grant_expiring_during_signing_before_rotation(
+    broker_app, monkeypatch: pytest.MonkeyPatch, time_machine
+) -> None:
+    _client, _transactions, credentials = broker_app
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    time_machine.move_to(now, tick=False)
+    record = await credentials.create(
+        credential_type="token_authorization_code",
+        handle="expiring-code",
+        owner_account_id="account-1",
+        account_identity_id="identity-1",
+        expires_at=now + timedelta(minutes=2),
+        public_metadata={
+            "principal_id": "user-1",
+            "groups": [],
+            "authz_aliases": ["user-1"],
+            "session_version": routes.WEB_SESSION_VERSION,
+            "provider_grant_expires_at": int(now.timestamp()) + 5,
+        },
+    )
+
+    async def sign_after_expiry(*args) -> str:
+        time_machine.shift(6)
+        return "helix-token"
+
+    monkeypatch.setattr(routes, "mint_broker_access_token", sign_after_expiry)
+    with pytest.raises(HTTPException, match="Sign-in has expired") as failure:
+        await routes._helix_token_response(record, credentials)
+    assert failure.value.status_code == 401
+    assert await credentials.get_active("token_authorization_code", "expiring-code") == record
+
+
+def test_access_grant_without_provider_refresh_expires_at_provider_deadline(broker_app) -> None:
+    client, _transactions, credentials = broker_app
+    with respx.mock:
+        provider = respx.post("https://idp.example.com/token").respond(
+            200, json={"access_token": "provider-access", "expires_in": 30}
+        )
+        state, _redirect = _start_cli_authorization(client)
+        callback = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "provider-code", "state": state},
+            follow_redirects=False,
+        )
+        assert callback.status_code == 302, callback.text
+        code = parse_qs(urlparse(callback.headers["location"]).query)["code"][0]
+        exchanged = client.post(
+            "/apis/auth/v2/token",
+            json={"grant_type": "authorization_code", "code": code, "code_verifier": _CLI_CODE_VERIFIER},
+        )
+        assert exchanged.status_code == 200, exchanged.text
+        assert 0 < exchanged.json()["expires_in"] <= 30
+        handle = exchanged.json()["refresh_token"]
+        record = credentials.rows[("broker_refresh", handle)]
+        assert record.encrypted_payload is None
+        record.public_metadata["provider_grant_expires_at"] = int(time.time()) - 1
+
+        refreshed = client.post("/apis/auth/v2/token", json={"grant_type": "refresh_token", "refresh_token": handle})
+        assert refreshed.status_code == 401
+        assert provider.call_count == 1
 
 
 def test_token_endpoint_rejects_wrong_cli_code_verifier(broker_app) -> None:
@@ -835,7 +1854,9 @@ def test_token_endpoint_rejects_wrong_cli_code_verifier(broker_app) -> None:
 
 def test_public_broker_exchanges_without_client_secret_basic(broker_app) -> None:
     client, _transactions, credentials = broker_app
-    Configuration.set_override(_public_broker_auth_config())
+    config = _public_broker_auth_config()
+    config.token_signing = get_auth_config().token_signing
+    Configuration.set_override(config)
     with respx.mock:
         token_route = respx.post("https://idp.example.com/token").mock(
             return_value=httpx.Response(
@@ -881,7 +1902,9 @@ def test_public_broker_exchanges_without_client_secret_basic(broker_app) -> None
         },
     )
     assert exchanged.status_code == 200
-    assert exchanged.json()["access_token"] == "provider-access"
+    assert exchanged.json()["access_token"] != "provider-access"
+    resolved = asyncio.run(resolve_bearer_token(config, exchanged.json()["access_token"]))
+    assert resolved is not None and resolved.token_kind == ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN
     refresh_handle = exchanged.json()["refresh_token"]
 
     with respx.mock:
@@ -894,7 +1917,9 @@ def test_public_broker_exchanges_without_client_secret_basic(broker_app) -> None
         )
 
     assert refreshed.status_code == 200
-    assert refreshed.json()["access_token"] == "provider-access-2"
+    assert refreshed.json()["access_token"] != "provider-access-2"
+    renewed = asyncio.run(resolve_bearer_token(config, refreshed.json()["access_token"]))
+    assert renewed is not None and renewed.token_kind == ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN
     assert "authorization" not in refresh_route.calls[0].request.headers
     assert parse_qs(refresh_route.calls[0].request.content.decode()) == {
         "grant_type": ["refresh_token"],

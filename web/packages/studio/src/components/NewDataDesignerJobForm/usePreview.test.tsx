@@ -305,5 +305,20 @@ describe('usePreview', () => {
         await second;
       });
     });
+
+    it('aborts the in-flight run on unmount', async () => {
+      mockHangingStream();
+      const { result, unmount } = renderPreview();
+
+      await act(async () => {
+        void result.current.runPreview();
+      });
+      const signal = streamPreviewMock.mock.calls[0]?.[3] as AbortSignal;
+      expect(signal.aborted).toBe(false);
+
+      unmount();
+
+      expect(signal.aborted).toBe(true);
+    });
   });
 });

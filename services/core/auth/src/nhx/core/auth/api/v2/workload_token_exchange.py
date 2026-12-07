@@ -496,7 +496,7 @@ async def auth_jwks_response(
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
-    if config.access_keys.enabled:
+    if config.access_keys.enabled or (config.oidc.brokered_login_enabled and config.token_signing.private_key_file):
         keys.append(await public_jwk_from_private_key_pem_async(config))
     return JsonWebKeySetResponse(keys=[JsonWebKey(**key) for key in _dedupe_public_jwks(keys)])
 
@@ -769,8 +769,15 @@ def _build_delegated_claims(
         claims["email"] = delegated_principal.email
     if delegated_principal.groups:
         claims["groups"] = ",".join(delegated_principal.groups)
+    if delegated_principal.account_id:
+        claims["nhx_subject_account_id"] = delegated_principal.account_id
     if delegated_principal.authz_aliases:
         claims[SUBJECT_ALIASES_CLAIM] = list(delegated_principal.authz_aliases)
+    if delegation.job_id and verified_subject.bound_reference is not None:
+        claims["nhx_workload_job"] = delegation.job_id
+        claims["nhx_workload_workspace"] = delegation.workload_workspace
+        if delegation.job_uid:
+            claims["nhx_workload_job_uid"] = delegation.job_uid
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:

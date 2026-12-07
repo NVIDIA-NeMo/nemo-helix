@@ -51,7 +51,7 @@ const baseRestrictedSyntax = [
 ];
 
 const dangerMenuItemMessage =
-  'Red menu items are reserved for delete and remove. Pass the action as `deleteAction` on ActionsMenu or QuickActionsMenuRoot instead of setting `danger`.';
+  'Red menu items are reserved for cancel, delete and remove. Pass the action as `cancelAction` or `deleteAction` on ActionsMenu or QuickActionsMenuRoot instead of setting `danger`.';
 
 const deleteActionRestrictedSyntax = [
   {
