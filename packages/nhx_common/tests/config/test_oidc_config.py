@@ -15,18 +15,36 @@ def test_oidc_bearer_token_source_defaults_to_access_token() -> None:
     assert OIDCPublicClientConfig(client_id="public").bearer_token_source == "access_token"
 
 
-@pytest.mark.parametrize("client_config_type", [OIDCPublicClientConfig, OIDCConfidentialClientConfig])
-def test_oidc_bearer_token_source_rejects_id_token(
-    client_config_type: type[OIDCPublicClientConfig | OIDCConfidentialClientConfig],
-) -> None:
+def test_confidential_bearer_token_source_rejects_id_token() -> None:
     with pytest.raises(ValidationError, match="bearer_token_source"):
-        client_config_type.model_validate(
+        OIDCConfidentialClientConfig.model_validate(
             {
                 "client_id": "client",
                 "client_secret_env_var": "OIDC_CLIENT_SECRET",
                 "login_redirect_uri": "https://helix.example/apis/auth/v2/login/callback",
                 "bearer_token_source": "id_token",
             }
+        )
+
+
+@pytest.mark.parametrize(
+    ("server_side_sessions", "default_scopes", "error"),
+    [(True, "openid", "direct public client"), (False, "roles", "openid scope")],
+)
+def test_public_id_token_mode_requires_direct_login_with_openid(
+    server_side_sessions: bool, default_scopes: str, error: str
+) -> None:
+    with pytest.raises(ValidationError, match=error):
+        OIDCConfig(
+            enabled=True,
+            issuer="https://idp.example.com",
+            audience="helix-api",
+            public_client=OIDCPublicClientConfig(
+                client_id="helix-public",
+                bearer_token_source="id_token",
+                default_scopes=default_scopes,
+                server_side_sessions=server_side_sessions,
+            ),
         )
 
 

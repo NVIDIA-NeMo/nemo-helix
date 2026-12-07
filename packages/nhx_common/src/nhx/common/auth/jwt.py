@@ -96,17 +96,15 @@ class JWTValidator:
         endpoint = discovery.get("introspection_endpoint")
         return endpoint if isinstance(endpoint, str) and endpoint else None
 
-    async def _introspect_token(self, token: str) -> JsonObject | None:
-        """Resolve an opaque access token to claims via RFC 7662 introspection.
-
-        Returns None when introspection is unavailable or reports the token as inactive.
-        """
+    async def _introspect_token(
+        self, token: str, *, client_id: str | None, client_secret_env_var: str | None
+    ) -> JsonObject | None:
+        """Resolve an active token to claims via RFC 7662 introspection."""
         introspection_endpoint = await self._introspection_endpoint()
         if introspection_endpoint is None:
             logger.warning("Cannot introspect opaque token: no introspection_endpoint configured or discoverable")
             return None
 
-        client_secret_env_var = self.config.oidc.introspection_client_secret_env_var
         client_secret = None
         if client_secret_env_var:
             client_secret = os.environ.get(client_secret_env_var)
@@ -115,13 +113,6 @@ class JWTValidator:
                     "Cannot introspect opaque token: configured introspection client secret env var is not set or empty"
                 )
                 return None
-        confidential_client = self.config.oidc.confidential_client
-        public_client = self.config.oidc.public_client
-        client_id = self.config.oidc.introspection_client_id
-        if client_id is None and confidential_client is not None:
-            client_id = confidential_client.client_id
-        if client_id is None and public_client is not None:
-            client_id = public_client.client_id
         if client_secret and client_id is None:
             logger.warning("Cannot introspect opaque token: no introspection client ID is configured")
             return None
@@ -144,7 +135,7 @@ class JWTValidator:
             return None
 
         audiences = self._accepted_audiences()
-        if not any(self._introspected_audience_matches(claims.get("aud"), audience) for audience in audiences):
+        if not any(self._audience_matches(claims.get("aud"), audience) for audience in audiences):
             logger.warning(f"Introspected token audience does not include any of {audiences!r}")
             return None
 
@@ -155,8 +146,8 @@ class JWTValidator:
         return [audience for audience in [oidc.audience, *oidc.additional_audiences] if audience]
 
     @staticmethod
-    def _introspected_audience_matches(claim_audience: object, expected: str) -> bool:
-        """Check an RFC 7662 aud claim (string or list) contains the expected audience."""
+    def _audience_matches(claim_audience: object, expected: str) -> bool:
+        """Check whether the audience claim contains the expected value."""
         if isinstance(claim_audience, str):
             return claim_audience == expected
         if isinstance(claim_audience, list):
@@ -165,14 +156,21 @@ class JWTValidator:
 
     async def _resolve_opaque_token(self, token: str) -> token_claims.TokenClaims | None:
         if self.config.oidc.introspect_opaque_tokens:
-            claims = await self._introspect_token(token)
-            if claims is None:
+            oidc = self.config.oidc
+            client = oidc.confidential_client or oidc.public_client
+            client_id = oidc.introspection_client_id
+            if client_id is None and client is not None:
+                client_id = client.client_id
+            claims = await self._introspect_token(
+                token,
+                client_id=client_id,
+                client_secret_env_var=oidc.introspection_client_secret_env_var,
+            )
+            if claims is None or not isinstance(claims.get("scope"), str):
                 return None
+            claims.pop("scp", None)
             return self._claims_extractor.extract(claims)
         return None
-
-    def _opaque_resolution_enabled(self) -> bool:
-        return self.config.oidc.introspect_opaque_tokens
 
     async def _get_jwks_client(self) -> AsyncJWKSClient:
         """Get or create JWKS client for token validation.
@@ -189,6 +187,69 @@ class JWTValidator:
         self._jwks_client = AsyncJWKSClient(jwks_uri, lifespan=_JWKS_CACHE_LIFESPAN)
         return self._jwks_client
 
+    async def validate_direct_id_token(self, token: str, *, client_id: str) -> token_claims.TokenClaims | None:
+        try:
+            jwks = await self._get_jwks_client()
+            signing_key = await jwks.get_signing_key_from_jwt(token)
+            claims = decode(
+                token,
+                signing_key.key,
+                algorithms=["RS256", "ES256"],
+                audience=client_id,
+                options={"require": ["iss", "aud", "exp", "iat", "sub"]},
+                leeway=self.config.oidc.clock_skew_leeway_seconds,
+            )
+        except (jwt.PyJWTError, httpx.HTTPError, TypeError, ValueError) as exc:
+            logger.warning("Direct OIDC ID token validation failed (%s)", type(exc).__name__)
+            return None
+
+        if claims["iss"] not in (self.config.oidc.issuer, *self.config.oidc.additional_issuers):
+            return None
+        if not claims["sub"] or ("azp" in claims and claims["azp"] != client_id):
+            return None
+        audiences = claims["aud"]
+        if isinstance(audiences, list) and any(
+            audience not in (client_id, self.config.oidc.audience) for audience in audiences
+        ):
+            return None
+
+        # Login assertions authorize through role bindings.
+        claims.pop("scope", None)
+        claims.pop("scp", None)
+        return self._claims_extractor.extract(claims)
+
+    async def _validate_introspected_jwt_access_token(
+        self, token: str, claims: JsonObject
+    ) -> token_claims.TokenClaims | None:
+        oidc = self.config.oidc
+        client_id = oidc.introspection_client_id
+        secret_env = oidc.introspection_client_secret_env_var
+        if client_id is None and oidc.confidential_client is not None:
+            client_id = oidc.confidential_client.client_id
+            secret_env = oidc.confidential_client.client_secret_env_var
+        if not client_id or not secret_env:
+            return None
+
+        active = await self._introspect_token(token, client_id=client_id, client_secret_env_var=secret_env)
+        if (
+            active is None
+            or active.get("sub") != claims["sub"]
+            or active.get("iss") != claims["iss"]
+            or not any(
+                self._audience_matches(claims.get("aud"), audience)
+                and self._audience_matches(active.get("aud"), audience)
+                for audience in self._accepted_audiences()
+            )
+        ):
+            return None
+        scope = active.get("scope")
+        if not isinstance(scope, str):
+            return None
+        signed_scopes = token_claims.scopes_from_claim(claims.get("scope") or claims.get("scp"))
+        if signed_scopes and set(scope.split()) != set(signed_scopes):
+            return None
+        return self._claims_extractor.extract({**claims, "scope": scope, "scp": None})
+
     async def validate_token(self, token: str) -> token_claims.TokenClaims | None:
         """Validate a JWT token and extract claims.
 
@@ -199,19 +260,14 @@ class JWTValidator:
             TokenClaims if valid, None if invalid or validation fails.
         """
         try:
-            token_alg = ""
             try:
                 token_header = get_unverified_header(token)
-                token_alg = str(token_header.get("alg", "")).lower()
             except jwt.PyJWTError:
-                token_alg = ""
-                opaque_claims = await self._resolve_opaque_token(token)
-                if opaque_claims is not None:
-                    return opaque_claims
-                if self._opaque_resolution_enabled() or token.count(".") != 2:
-                    return None
+                return await self._resolve_opaque_token(token)
 
-            if token_alg == "none":
+            if str(token_header.get("alg", "")).lower() == "none":
+                if self.config.oidc.introspect_jwt_access_tokens:
+                    return None
                 if not self.config.allow_unsigned_jwt:
                     logger.warning("Unsigned JWT rejected: auth.allow_unsigned_jwt is disabled")
                     raise UnsignedJWTRejectedError(
@@ -270,12 +326,17 @@ class JWTValidator:
                 logger.warning("Invalid token issuer")
                 return None
             except jwt.PyJWTError as e:
-                logger.warning(f"JWT validation failed; trying opaque token resolution if configured: {e}")
-                return await self._resolve_opaque_token(token)
+                logger.warning(f"JWT validation failed: {e}")
+                return None
             except httpx.HTTPError as e:
-                logger.error(f"Failed to fetch JWKS; trying opaque token resolution if configured: {e}")
-                return await self._resolve_opaque_token(token)
-            return self._claims_extractor.extract(claims)
+                logger.error(f"Failed to fetch JWKS: {e}")
+                return None
+            header_type = token_header.get("typ")
+            if isinstance(header_type, str) and header_type.lower() in {"at+jwt", "application/at+jwt"}:
+                return self._claims_extractor.extract(claims)
+            if self.config.oidc.introspect_jwt_access_tokens:
+                return await self._validate_introspected_jwt_access_token(token, claims)
+            return None
 
         except jwt.ExpiredSignatureError:
             logger.warning("Token has expired")

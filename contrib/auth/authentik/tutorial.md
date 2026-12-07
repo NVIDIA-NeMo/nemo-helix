@@ -125,9 +125,9 @@ uv run nemo --context "$AUTHENTIK_CONTEXT" auth status
 ```
 
 Expected result: `auth status` shows `Auth Type: oauth`, the email
-`nemo-user@example.com`, a refresh token, and an access token.
+`nemo-user@example.com`, a refresh token, and a bearer token. The public client uses the ID token as its bearer.
 
-Wait for the short-lived access token to get close to expiry, then run a normal
+Wait for the short-lived bearer token to get close to expiry, then run a normal
 authenticated command:
 
 ```bash

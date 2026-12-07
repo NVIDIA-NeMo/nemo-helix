@@ -283,21 +283,19 @@ nemo-helix:
       oidc:
         enabled: true
         issuer: '{{ include "nemo-helix-authentik.serviceUrl" (dict "root" . "serviceName" "authentik-server" "scheme" "http") }}/application/o/nemo-user/'
-        # Authentik sets aud to the issuing provider's client_id: "nemo-helix" for setup/e2e
-        # tokens, and nemo-helix-user / nemo-helix-cli for browser and CLI logins.
-        audience: "nemo-helix"
+        audience: "nemo-helix-user"
+        introspect_jwt_access_tokens: true
+        introspection_endpoint: '{{ include "nemo-helix-authentik.serviceUrl" (dict "root" . "serviceName" "authentik-server" "scheme" "http") }}/application/o/introspect/'
         additional_audiences:
-          - "nemo-helix-user"
           - "nemo-helix-cli"
         additional_issuers:
-          - '{{ include "nemo-helix-authentik.serviceUrl" (dict "root" . "serviceName" "authentik-server" "scheme" "http") }}/application/o/nemo/'
           - '{{ include "nemo-helix-authentik.serviceUrl" (dict "root" . "serviceName" "authentik-server" "scheme" "http") }}/application/o/nemo-cli/'
           - '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/nemo-user/'
           - '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/nemo-cli/'
-          - '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/nemo/'
         public_client:
           client_id: "nemo-helix-cli"
           server_side_sessions: false
+          bearer_token_source: id_token
           authorization_endpoint: '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/authorize/'
           token_endpoint: '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/token/'
           device_authorization_endpoint: '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/device/'

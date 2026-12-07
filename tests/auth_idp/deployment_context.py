@@ -112,7 +112,7 @@ def write_deployment_context(args: argparse.Namespace) -> None:
     if gateway_port is None:
         raise ValueError("gateway URL must include the selected external port")
     provider_paths = {
-        "authentik": ("/application/o/nemo/.well-known/openid-configuration", "/application/o/token/"),
+        "authentik": ("/application/o/nemo-user/.well-known/openid-configuration", "/application/o/token/"),
         "zitadel": ("/.well-known/openid-configuration", "/oauth/v2/token"),
     }
     discovery_path, token_path = provider_paths[args.provider]

@@ -399,11 +399,11 @@ def _public_discovery_config(
     )
 
 
-@pytest.mark.parametrize("source", ["id_token", "refresh_token"])
+@pytest.mark.parametrize("source", ["refresh_token", None])
 def test_sdk_rejects_unsupported_bearer_sources(source: object) -> None:
     from nemo_helix_plugin.client.oidc import parse_bearer_token_source
 
-    with pytest.raises(ValueError, match="ID-token API bearers are no longer supported"):
+    with pytest.raises(ValueError, match="bearer_token_source"):
         parse_bearer_token_source(source)
 
 
@@ -596,6 +596,30 @@ class TestOIDCTokenProvider:
             result = provider.get_access_token()
 
         assert result == "opaque-access-token"
+        assert provider.tokens.refresh_token == "rotated-refresh"
+
+    @pytest.mark.parametrize("returns_id_token", [True, False])
+    def test_direct_id_token_refresh_does_not_use_access_token(self, returns_id_token):
+        new_id_token = _make_jwt(exp=time.time() + 300)
+        provider = OIDCTokenProvider(
+            token_endpoint="https://idp/token",
+            client_id="client",
+            tokens=TokenSet(access_token="old-id-token", refresh_token="refresh-me", expires_at=time.time() - 100),
+            bearer_token_source="id_token",
+        )
+        response = {"access_token": "new-access-token", "refresh_token": "rotated-refresh", "expires_in": 3600}
+        if returns_id_token:
+            response["id_token"] = new_id_token
+
+        with patch("nemo_helix_plugin.client.oidc.refresh_token_grant", return_value=response):
+            if returns_id_token:
+                assert provider.get_access_token() == new_id_token
+                assert provider.tokens.expires_at == TokenSet.from_access_token(new_id_token).expires_at
+            else:
+                with pytest.raises(RuntimeError, match="did not include the configured id_token"):
+                    provider.get_access_token()
+                assert provider.tokens.access_token == "old-id-token"
+
         assert provider.tokens.refresh_token == "rotated-refresh"
 
     @pytest.mark.parametrize("token_source", ["access_token"])

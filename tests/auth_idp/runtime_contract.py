@@ -30,6 +30,11 @@ class AuthIdpCase:
 class TokenSet:
     access_token: str
     claims: JsonObject
+    id_token: str | None = None
+
+    @property
+    def bearer_token(self) -> str:
+        return self.id_token or self.access_token
 
 
 @dataclass(frozen=True)

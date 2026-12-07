@@ -30,8 +30,8 @@ def test_authentik_stack_fixture_uses_pooled_gateway_metadata():
         mode="compose-ci",
         compose_file=Path("docker-compose.yml"),
         gateway_base_url="https://127.0.0.1:18080",
-        issuer_url="http://authentik-server:9000/application/o/nemo/",
-        discovery_url="https://127.0.0.1:18080/application/o/nemo/.well-known/openid-configuration",
+        issuer_url="http://authentik-server:9000/application/o/nemo-user/",
+        discovery_url="https://127.0.0.1:18080/application/o/nemo-user/.well-known/openid-configuration",
         token_endpoint="https://127.0.0.1:18080/application/o/token/",
         nemo_config=Path("config/platform-compose-authentik.yaml"),
         interactive_user_username="nemo-user",
@@ -68,7 +68,7 @@ def test_authentik_stack_fixture_uses_pooled_gateway_metadata():
     stack = fixture_fn(None, provider, "https://127.0.0.1:28080")
 
     assert stack.gateway_base_url == "https://127.0.0.1:28080"
-    assert stack.discovery_url == "https://127.0.0.1:28080/application/o/nemo/.well-known/openid-configuration"
+    assert stack.discovery_url == "https://127.0.0.1:28080/application/o/nemo-user/.well-known/openid-configuration"
     assert stack.token_endpoint == "https://127.0.0.1:28080/application/o/token/"
     assert stack.nemo_config == provider.nemo_config
 
@@ -81,8 +81,8 @@ def test_auth_idp_runtime_event_line_includes_compose_instance_metadata(tmp_path
             mode="compose-ci",
             compose_file=Path("docker-compose.yml"),
             gateway_base_url="https://127.0.0.1:18080",
-            issuer_url="http://authentik-server:9000/application/o/nemo/",
-            discovery_url="https://127.0.0.1:18080/application/o/nemo/.well-known/openid-configuration",
+            issuer_url="http://authentik-server:9000/application/o/nemo-user/",
+            discovery_url="https://127.0.0.1:18080/application/o/nemo-user/.well-known/openid-configuration",
             token_endpoint="https://127.0.0.1:18080/application/o/token/",
             nemo_config=Path("config/platform-compose-authentik.yaml"),
             interactive_user_username="nemo-user",
@@ -131,8 +131,8 @@ def test_auth_idp_runtime_event_line_includes_kubernetes_instance_metadata():
             mode="kubernetes-ci",
             compose_file=None,
             gateway_base_url="https://127.0.0.1:18081",
-            issuer_url="http://authentik-server:9000/application/o/nemo/",
-            discovery_url="https://127.0.0.1:18081/application/o/nemo/.well-known/openid-configuration",
+            issuer_url="http://authentik-server:9000/application/o/nemo-user/",
+            discovery_url="https://127.0.0.1:18081/application/o/nemo-user/.well-known/openid-configuration",
             token_endpoint="https://127.0.0.1:18081/application/o/token/",
             nemo_config=Path("config/platform-compose-authentik.yaml"),
             interactive_user_username="nemo-user",

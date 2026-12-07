@@ -197,7 +197,7 @@ def test_provider_workload_deployment_runs_with_managed_obo(
     deployment_name = f"workload-dep-{suffix}"
     base = _deployment_api_base(auth_idp_runtime, auth_idp_workspace)
     workload_provider_token = auth_idp_runtime.workload_platform_token().access_token
-    setup_token = auth_idp_runtime.e2e_setup_token().access_token
+    setup_token = auth_idp_runtime.e2e_setup_token().bearer_token
     caller = _request_json(
         "GET",
         f"{auth_idp_runtime.gateway_base_url}/apis/auth/authenticate",

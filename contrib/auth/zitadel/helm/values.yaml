@@ -366,6 +366,7 @@ nemo-helix:
         public_client:
           client_id: "__ZITADEL_NEMO_CLIENT_ID__"
           server_side_sessions: false
+          bearer_token_source: access_token
           authorization_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oauth/v2/authorize'
           token_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oauth/v2/token'
           device_authorization_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oauth/v2/device_authorization'
@@ -384,7 +385,6 @@ nemo-helix:
         introspection_endpoint: '{{ include "nemo-helix-zitadel.serviceUrl" (dict "root" . "serviceName" "nemo-helix-envoy" "namespace" .Values.envoyProxy.serviceNamespace "scheme" "https" "port" 8080) }}/oauth/v2/introspect'
         introspection_client_id: "__ZITADEL_INTROSPECTION_CLIENT_ID__"
         introspection_client_secret_env_var: "NHX_AUTH_OIDC_INTROSPECTION_CLIENT_SECRET"
-        resolve_opaque_tokens_via_userinfo: false
         userinfo_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oidc/v1/userinfo'
         workload:
           client_id: "nemo-helix-workload"

@@ -18,11 +18,9 @@ workload token exchange, and the NeMo Helix Envoy configuration.
 The shared PostgreSQL image is pinned to
 `docker.io/library/postgres:18.4`, which reports PostgreSQL `18.4` at runtime.
 
-The chart blueprint includes a `nemo-setup` service account and app-password
-solely for the automated auth-idp E2E test harness. It is not part of the
-browser/device login path and it is not a workload identity pattern. Do not copy
-`nemo-setup` or `e2e_setup_password_grant` into production deployments; use
-normal OIDC login for users and workload token exchange for workloads.
+The demo administrator `nemo-setup` signs in through the same public device flow as
+`nemo-user`. The test harness reads its password from `AUTHENTIK_SETUP_PASSWORD`
+and uses that session to create and clean up test resources.
 
 ## Demo Secrets
 

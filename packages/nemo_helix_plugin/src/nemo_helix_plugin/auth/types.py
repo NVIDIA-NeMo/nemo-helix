@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 
 MAX_PRINCIPAL_ID_LENGTH = 256
 
-ResolvedTokenKind = Literal["access_key", "oidc_access_token", "workload_access_token", "workload_subject_token"]
+ResolvedTokenKind = Literal[
+    "access_key", "oidc_access_token", "oidc_id_token", "workload_access_token", "workload_subject_token"
+]
 
 
 class AuthenticateErrorResponse(BaseModel):

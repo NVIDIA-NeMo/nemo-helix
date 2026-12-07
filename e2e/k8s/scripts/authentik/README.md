@@ -14,7 +14,7 @@ the `nemo-helix-jobs` ServiceAccount on behalf of the submitter. They build on t
 | --- | --- | --- |
 | `lib.sh` | Generic | Sourced. The cluster, namespace, release, gateway URL and state-dir settings, plus `KUBECONFIG`. Helpers: `authentik_admin`, `gateway_keepalive`, `gateway_stop`, `log`, `die`. |
 | `admin.py` | Generic | Authentik API calls with the bootstrap token: `app-password <user> <out>`, `set-email <user> <email>`, `token-validity <provider> <validity>`. Call it through `authentik_admin`, which keeps the token out of logs. |
-| `user_token.sh` | Generic | `user_token.sh <user> <out>`: an OIDC access token for a demo user, written to a 0600 file. |
+| `user_token.sh` | Generic | `user_token.sh <user> <out>`: a public device-flow bearer for a demo user, written to a 0600 file. |
 | `setup_taskset_runs.sh` | Taskset runs | The taskset-run layer: the builder, OpenSandbox, the evals values, and the builder's `system` secrets. Use it as the template for a new setup. |
 
 Related helpers outside this folder:
@@ -65,14 +65,13 @@ Related helpers outside this folder:
 ### Users
 
 - `nemo-user`: a non-admin editor, the usual submitter.
-- `nemo-setup`: the demo's setup user. To make it the platform admin, which writes to the `system` workspace needs,
-  run `authentik_admin set-email nemo-setup "${PLATFORM_ADMIN_EMAIL}"`.
+- `nemo-setup`: the demo administrator who can write to the `system` workspace.
 
 ### Settings
 
 - `KIND_CLUSTER_NAME`: the cluster. The default is `nhx-authentik-reuse`.
 - `NHX_AUTHENTIK_K8S_GATEWAY_PORT`: the gateway port, for a second cluster next to the first. The default is `18082`.
-- `NHX_E2E_STATE_DIR`: where app passwords and tokens go (0700). The default is `~/.cache/nhx-e2e/<cluster>`.
+- `NHX_E2E_STATE_DIR`: where tokens and builder credentials go (0700). The default is `~/.cache/nhx-e2e/<cluster>`.
 
 ### Limits
 

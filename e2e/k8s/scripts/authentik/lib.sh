@@ -5,7 +5,7 @@
 # Shared settings and helpers for the Authentik demo on kind; see README.md. Sourced, not run.
 #
 #   KIND_CLUSTER_NAME   the kind cluster (default nhx-authentik-reuse, run.sh's reusable cluster)
-#   NHX_E2E_STATE_DIR   secrets that must outlive one step: registry password, signing key, app passwords, tokens
+#   NHX_E2E_STATE_DIR   secrets that must outlive one step: registry password, signing key, tokens
 #                       (default ~/.cache/nhx-e2e/<cluster>, 0700; never printed)
 
 # shellcheck disable=SC2034  # used by the scripts that source this
@@ -21,8 +21,6 @@ CLUSTER_DIR="${GENERATED_DIR}/k8s/${CLUSTER}"
 # run.sh writes an isolated kubeconfig; every kubectl and helm call here and after uses it.
 export KUBECONFIG="${CLUSTER_DIR}/kubeconfig.yaml"
 export KUBE_CONTEXT="kind-${CLUSTER}"
-# auth.admin_email in contrib/auth/authentik/helm/values.yaml; no demo user has it until the setup gives it.
-PLATFORM_ADMIN_EMAIL="admin@example.com"
 
 log() { printf '[authentik-e2e] %s\n' "$*" >&2; }
 die() { printf '[authentik-e2e] error: %s\n' "$*" >&2; exit 1; }

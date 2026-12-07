@@ -13,7 +13,6 @@ x-authentik-env: &authentik-env
   AUTHENTIK_BOOTSTRAP_PASSWORD: ${AUTHENTIK_BOOTSTRAP_PASSWORD:?run contrib/auth/authentik/run.sh prepare-local}
   AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN:?run contrib/auth/authentik/run.sh prepare-local}
   AUTHENTIK_INTERACTIVE_USER_PASSWORD: ${AUTHENTIK_INTERACTIVE_USER_PASSWORD:?run contrib/auth/authentik/run.sh prepare-local}
-  AUTHENTIK_SETUP_CLIENT_SECRET: ${AUTHENTIK_SETUP_CLIENT_SECRET:?run contrib/auth/authentik/run.sh prepare-local}
   AUTHENTIK_SETUP_PASSWORD: ${AUTHENTIK_SETUP_PASSWORD:?run contrib/auth/authentik/run.sh prepare-local}
   AUTHENTIK_WORKLOAD_IDENTITY_PASSWORD: ${AUTHENTIK_WORKLOAD_IDENTITY_PASSWORD:?run contrib/auth/authentik/run.sh prepare-local}
 

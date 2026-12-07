@@ -163,9 +163,9 @@ AUTHENTIK_DOCKER_E2E_CONFIG = pytest.mark.e2e_config(
             },
             "oidc": {
                 "additional_issuers": [
-                    "http://authentik-server:9000/application/o/nemo/",
+                    "http://authentik-server:9000/application/o/nemo-cli/",
                     "${gateway_url}/application/o/nemo-cli/",
-                    "${gateway_url}/application/o/nemo/",
+                    "${gateway_url}/application/o/nemo-user/",
                 ],
                 "token_endpoint": "${gateway_url}/application/o/token/",
                 "device_authorization_endpoint": "${gateway_url}/application/o/device/",

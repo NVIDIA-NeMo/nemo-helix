@@ -72,7 +72,7 @@ def test_provider_gateway_accepts_e2e_setup_token(auth_idp_case, auth_idp_runtim
     require_capability(auth_idp_case, "gateway_authn")
     require_capability(auth_idp_case, "workspace_rbac")
 
-    token = auth_idp_runtime.e2e_setup_token().access_token
+    token = auth_idp_runtime.e2e_setup_token().bearer_token
     tls_config = runtime_tls_config(auth_idp_runtime)
     response = _gateway_get_with_transient_retries(
         f"{auth_idp_runtime.gateway_base_url}/apis/entities/v2/workspaces/{auth_idp_workspace}",

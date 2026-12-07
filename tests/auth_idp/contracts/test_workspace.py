@@ -39,7 +39,7 @@ def _workload_platform_token_for_workspace_rbac(
     return auth_idp_runtime.workload_platform_token()
 
 
-def _interactive_user_access_token(auth_idp_case: AuthIdpCase, auth_idp_runtime: AuthIdpRuntime) -> str:
+def _interactive_user_bearer_token(auth_idp_case: AuthIdpCase, auth_idp_runtime: AuthIdpRuntime) -> str:
     require_capability(auth_idp_case, "device_flow")
 
     oidc = discover_runtime_nhx_config(auth_idp_runtime)
@@ -56,9 +56,9 @@ def _interactive_user_access_token(auth_idp_case: AuthIdpCase, auth_idp_runtime:
         password=auth_idp_case.provider.interactive_user_password,
         tls_config=tls_config,
     )
-    access_token = token_response.get("access_token")
-    assert isinstance(access_token, str)
-    return access_token
+    bearer_token = token_response.get(public_client.bearer_token_source)
+    assert isinstance(bearer_token, str)
+    return bearer_token
 
 
 def test_provider_workload_identity_is_denied_before_binding(
@@ -119,7 +119,7 @@ def test_provider_interactive_user_is_allowed_by_email_alias_binding(
     require_capability(auth_idp_case, "workspace_rbac")
     require_capability(auth_idp_case, "interactive_email_alias")
 
-    access_token = _interactive_user_access_token(auth_idp_case, auth_idp_runtime)
+    access_token = _interactive_user_bearer_token(auth_idp_case, auth_idp_runtime)
     token_claims = jwt_claims(access_token)
     email = token_claims.get("email")
     assert isinstance(email, str)

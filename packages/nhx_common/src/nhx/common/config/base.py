@@ -77,7 +77,7 @@ class OIDCPublicClientConfig(BaseSettings):
     authorization_endpoint: str | None = None
     token_endpoint: str | None = None
     device_authorization_endpoint: str | None = None
-    bearer_token_source: Literal["access_token"] = "access_token"
+    bearer_token_source: Literal["access_token", "id_token"] = "access_token"
     default_scopes: str = "openid profile email offline_access"
     scope_prefix: str | None = None
     device_authorization_requires_device_id: bool = False
@@ -222,14 +222,20 @@ class OIDCConfig(BaseSettings):
     introspection_endpoint: str | None = Field(
         default=None,
         description="Override RFC 7662 token introspection endpoint (defaults to discovery). "
-        "Only used when introspect_opaque_tokens is enabled.",
+        "Used when introspect_opaque_tokens or introspect_jwt_access_tokens is enabled.",
+    )
+
+    introspect_jwt_access_tokens: bool = Field(
+        default=False,
+        description="Use RFC 7662 introspection for signed JWTs without an explicit access-token type. Allows a direct public ID-token "
+        "profile to coexist with introspected JWT access tokens for separate clients.",
     )
 
     introspection_client_id: str | None = Field(
         default=None,
         description=(
-            "Client ID used to authenticate RFC 7662 introspection requests. Defaults to the confidential client ID, "
-            "then the public client ID, when unset."
+            "Client ID used to authenticate RFC 7662 introspection requests. For opaque tokens, defaults to the "
+            "confidential client ID, then the public client ID, when unset."
         ),
     )
 
@@ -254,6 +260,16 @@ class OIDCConfig(BaseSettings):
 
     @model_validator(mode="after")
     def validate_interactive_clients(self) -> Self:
+        public = self.public_client
+        if public is not None and public.bearer_token_source == "id_token":
+            if public.server_side_sessions:
+                raise ValueError("bearer_token_source=id_token requires a direct public client")
+            if not self.enabled or not self.issuer:
+                raise ValueError("bearer_token_source=id_token requires an enabled OIDC issuer")
+            if "openid" not in public.default_scopes.split():
+                raise ValueError("bearer_token_source=id_token requires the openid scope")
+        if self.introspect_jwt_access_tokens and self.introspect_opaque_tokens:
+            raise ValueError("Choose either introspect_jwt_access_tokens or introspect_opaque_tokens")
         sessions_required = self.confidential_client is not None or (
             self.public_client is not None and self.public_client.server_side_sessions
         )

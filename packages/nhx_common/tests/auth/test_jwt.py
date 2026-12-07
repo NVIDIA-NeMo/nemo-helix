@@ -13,6 +13,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
+from jwt.utils import base64url_encode
 from nhx.common import http_clients
 from nhx.common.auth.jwt import (
     JWTValidator,
@@ -26,6 +27,10 @@ from nhx.common.auth.token_claims import (
 )
 from nhx.common.config import AuthConfig
 from nhx.common.config.base import OIDCConfig, OIDCPublicClientConfig
+
+# The signed-token unit tests mock signature and payload verification.
+_ACCESS_HEADER = base64url_encode(b'{"alg":"RS256","typ":"at+jwt"}').decode()
+_MOCK_ACCESS_TOKEN = f"{_ACCESS_HEADER}.e30.c2ln"
 
 
 @pytest.fixture
@@ -276,7 +281,7 @@ class TestJWTValidator:
 
             # Make jwt.decode raise ExpiredSignatureError
             with patch("nhx.common.auth.jwt.decode", side_effect=jwt.ExpiredSignatureError("Token expired")):
-                result = await jwt_validator.validate_token("expired.token.here")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is None
 
@@ -291,7 +296,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", side_effect=jwt.InvalidAudienceError("Invalid audience")):
-                result = await jwt_validator.validate_token("invalid.audience.token")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is None
 
@@ -306,7 +311,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", side_effect=jwt.InvalidIssuerError("Invalid issuer")):
-                result = await jwt_validator.validate_token("invalid.issuer.token")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is None
 
@@ -454,7 +459,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", side_effect=jwt.ImmatureSignatureError("not yet")) as decode:
-                await jwt_validator.validate_token("signed.token.here")
+                await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
         assert decode.call_args.kwargs["leeway"] == jwt_validator.config.oidc.clock_skew_leeway_seconds == 30
 
@@ -507,7 +512,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", return_value=valid_claims):
-                result = await jwt_validator.validate_token("valid.token.here")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is not None
             assert result.subject == "user123"
@@ -541,7 +546,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", return_value=valid_claims):
-                result = await jwt_validator.validate_token("valid.token.here")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is not None
             assert result.subject == "creator@example.com"
@@ -572,7 +577,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", return_value=valid_claims):
-                result = await jwt_validator.validate_token("valid.token.here")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is not None
             assert result.actor is None
@@ -597,7 +602,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", return_value=valid_claims):
-                result = await jwt_validator.validate_token("valid.token.here")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is not None
             assert result.actor is None
@@ -622,7 +627,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", return_value=valid_claims):
-                result = await jwt_validator.validate_token("valid.token.here")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is not None
             assert result.groups == ["admin", "users", "developers"]
@@ -647,7 +652,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", return_value=valid_claims):
-                result = await jwt_validator.validate_token("valid.token.here")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is not None
             assert result.groups == ["admin", "users"]
@@ -672,7 +677,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", return_value=valid_claims):
-                result = await jwt_validator.validate_token("valid.token.here")
+                result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is not None
             # Should fall back to cognito:groups when groups claim is not present
@@ -710,7 +715,7 @@ class TestJWTValidator:
             mock_get_jwks.return_value = mock_jwks
 
             with patch("nhx.common.auth.jwt.decode", return_value=valid_claims) as mock_decode:
-                result = await validator.validate_token("valid.token.here")
+                result = await validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             # Verify audience is passed as a list with the configured value
             call_kwargs = mock_decode.call_args
@@ -745,7 +750,7 @@ class TestJWTValidator:
             mock_jwks.get_signing_key_from_jwt = AsyncMock(return_value=MagicMock(key="test-key"))
             mock_get_jwks.return_value = mock_jwks
             with patch("nhx.common.auth.jwt.decode", return_value=claims) as mock_decode:
-                result = await validator.validate_token("valid.token.here")
+                result = await validator.validate_token(_MOCK_ACCESS_TOKEN)
 
         assert mock_decode.call_args[1]["audience"] == ["expected-audience", "other-client"]
         assert result is not None
@@ -768,7 +773,7 @@ class TestJWTValidator:
         with patch.object(jwt_validator, "_get_jwks_client") as mock_get_jwks:
             mock_get_jwks.side_effect = httpx.HTTPError("Connection failed")
 
-            result = await jwt_validator.validate_token("some.token.here")
+            result = await jwt_validator.validate_token(_MOCK_ACCESS_TOKEN)
 
             assert result is None
 
@@ -856,7 +861,7 @@ class TestJWTValidator:
             },
             private_key,
             algorithm="RS256",
-            headers={"kid": "oidc-key"},
+            headers={"kid": "oidc-key", "typ": "at+jwt"},
         )
 
         class ForbiddenPyJWKClient:
@@ -981,9 +986,9 @@ class TestOpaqueTokenIntrospection:
 
             assert result is None
 
+    @pytest.mark.parametrize("error", [jwt.InvalidAudienceError, jwt.InvalidSignatureError])
     @pytest.mark.asyncio
-    async def test_invalid_audience_does_not_fall_back_to_introspection(self):
-        """Signed JWT audience failures stay invalid even when opaque introspection is enabled."""
+    async def test_invalid_jwt_does_not_fall_back_to_opaque_introspection(self, error: type[jwt.PyJWTError]):
         validator = self._validator(
             introspect_opaque_tokens=True,
             introspection_endpoint="https://sso.example.com/introspect",
@@ -998,18 +1003,17 @@ class TestOpaqueTokenIntrospection:
             mock_get_jwks.return_value = mock_jwks
 
             with (
-                patch("nhx.common.auth.jwt.get_unverified_header", return_value={"alg": "RS256"}),
-                patch("nhx.common.auth.jwt.decode", side_effect=jwt.InvalidAudienceError("Invalid audience")),
+                patch("nhx.common.auth.jwt.decode", side_effect=error),
                 patch.object(http_clients, "shared_async_http_client") as mock_shared_client,
             ):
-                result = await validator.validate_token("invalid.audience.token")
+                result = await validator.validate_token(_MOCK_ACCESS_TOKEN)
 
         assert result is None
         mock_shared_client.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_jwt_shaped_opaque_token_introspects_after_jwks_failure(self):
-        """Opaque tokens that parse as JWT-like strings still fall back to introspection."""
+    async def test_opaque_token_with_dots_introspects_without_fetching_jwks(self):
+        """Opaque tokens may contain dots without having a JWT header."""
         validator = self._validator(
             introspect_opaque_tokens=True,
             introspection_endpoint="https://sso.example.com/introspect",
@@ -1017,16 +1021,19 @@ class TestOpaqueTokenIntrospection:
 
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
-        mock_response.content = json.dumps({"active": True, "sub": "user123", "aud": "test-audience"}).encode("utf-8")
+        mock_response.content = json.dumps(
+            {"active": True, "sub": "user123", "aud": "test-audience", "scope": "openid"}
+        ).encode("utf-8")
         mock_client = AsyncMock()
         mock_client.post.return_value = mock_response
 
         with (
-            patch.object(validator, "_get_jwks_client", side_effect=httpx.HTTPError("Connection failed")),
+            patch.object(validator, "_get_jwks_client") as get_jwks_client,
             patch.object(http_clients, "shared_async_http_client", return_value=mock_client),
         ):
             result = await validator.validate_token("opaque.token.value")
 
+        get_jwks_client.assert_not_called()
         assert result is not None
         assert result.subject == "user123"
         mock_client.post.assert_called_once()
@@ -1043,7 +1050,9 @@ class TestOpaqueTokenIntrospection:
 
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
-        mock_response.content = json.dumps({"active": True, "sub": "user123", "aud": "test-audience"}).encode("utf-8")
+        mock_response.content = json.dumps(
+            {"active": True, "sub": "user123", "aud": "test-audience", "scope": "openid"}
+        ).encode("utf-8")
         mock_client = AsyncMock()
         mock_client.post.return_value = mock_response
 
@@ -1108,7 +1117,9 @@ class TestOpaqueTokenIntrospection:
 
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
-        mock_response.content = json.dumps({"active": True, "sub": "user123", "aud": "nemo-api"}).encode("utf-8")
+        mock_response.content = json.dumps(
+            {"active": True, "sub": "user123", "aud": "nemo-api", "scope": "openid"}
+        ).encode("utf-8")
         mock_client = AsyncMock()
         mock_client.post.return_value = mock_response
 
@@ -1119,7 +1130,7 @@ class TestOpaqueTokenIntrospection:
         assert result.subject == "user123"
 
     @pytest.mark.asyncio
-    async def test_opaque_token_introspection_accepts_matching_list_audience(self):
+    async def test_opaque_token_introspection_accepts_api_and_public_client_audiences(self):
         """An introspected token whose aud claim list contains the configured audience is accepted."""
         validator = self._validator(
             introspect_opaque_tokens=True,
@@ -1129,9 +1140,9 @@ class TestOpaqueTokenIntrospection:
 
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
-        mock_response.content = json.dumps({"active": True, "sub": "user123", "aud": ["other-api", "nemo-api"]}).encode(
-            "utf-8"
-        )
+        mock_response.content = json.dumps(
+            {"active": True, "sub": "user123", "aud": ["test-client", "nemo-api"], "scope": "openid"}
+        ).encode("utf-8")
         mock_client = AsyncMock()
         mock_client.post.return_value = mock_response
 
@@ -1152,7 +1163,9 @@ class TestOpaqueTokenIntrospection:
 
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
-        mock_response.content = json.dumps({"active": True, "sub": "user123", "aud": "test-audience"}).encode("utf-8")
+        mock_response.content = json.dumps(
+            {"active": True, "sub": "user123", "aud": "test-audience", "scope": "openid"}
+        ).encode("utf-8")
         mock_client = AsyncMock()
         mock_client.post.return_value = mock_response
 
@@ -1203,7 +1216,9 @@ class TestOpaqueTokenIntrospection:
         }
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
-        mock_response.content = json.dumps({"active": True, "sub": "user123", "aud": "test-audience"}).encode("utf-8")
+        mock_response.content = json.dumps(
+            {"active": True, "sub": "user123", "aud": "test-audience", "scope": "openid"}
+        ).encode("utf-8")
         mock_client = AsyncMock()
         mock_client.post.return_value = mock_response
 

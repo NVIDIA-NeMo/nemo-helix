@@ -783,12 +783,10 @@ ensure_authentik_secret_files() {
         else
             workload_identity_password="$(openssl rand -hex 32)"
             interactive_user_password="Nemo$(openssl rand -hex 12)1!"
-            setup_client_secret="$(openssl rand -hex 32)"
-            setup_password="$(openssl rand -hex 32)"
+            setup_password="Nemo$(openssl rand -hex 12)1!"
             write_generated_env_file "${e2e_env}" \
                 "AUTHENTIK_WORKLOAD_IDENTITY_PASSWORD=${workload_identity_password}" \
                 "AUTHENTIK_INTERACTIVE_USER_PASSWORD=${interactive_user_password}" \
-                "AUTHENTIK_SETUP_CLIENT_SECRET=${setup_client_secret}" \
                 "AUTHENTIK_SETUP_PASSWORD=${setup_password}"
         fi
         echo "Generated auth-idp E2E secret file: ${e2e_env}"
@@ -796,9 +794,6 @@ ensure_authentik_secret_files() {
         generated_env_has_value "${e2e_env}" AUTHENTIK_WORKLOAD_IDENTITY_PASSWORD || fail "Generated auth-idp E2E secret file is invalid: ${e2e_env}"
         if ! generated_env_has_value "${e2e_env}" AUTHENTIK_INTERACTIVE_USER_PASSWORD; then
             append_generated_env_file "${e2e_env}" "AUTHENTIK_INTERACTIVE_USER_PASSWORD=Nemo$(openssl rand -hex 12)1!"
-        fi
-        if ! generated_env_has_value "${e2e_env}" AUTHENTIK_SETUP_CLIENT_SECRET; then
-            append_generated_env_file "${e2e_env}" "AUTHENTIK_SETUP_CLIENT_SECRET=$(openssl rand -hex 32)"
         fi
         if ! generated_env_has_value "${e2e_env}" AUTHENTIK_SETUP_PASSWORD; then
             append_generated_env_file "${e2e_env}" "AUTHENTIK_SETUP_PASSWORD=$(openssl rand -hex 32)"

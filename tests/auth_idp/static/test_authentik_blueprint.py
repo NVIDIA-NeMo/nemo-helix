@@ -101,8 +101,7 @@ def test_static_authentik_blueprint_declares_workload_provider_defaults() -> Non
     assert workload_provider_attrs["access_token_validity"] == "minutes=5"
 
     cli_provider = _entry_by_id(blueprint, "nemo-cli-provider")
-    assert _attrs(cli_provider)["access_token_validity"] == "minutes=2"
-    assert 'Use a longer value such as "hours=1"' in BLUEPRINT.read_text(encoding="utf-8")
+    assert _attrs(cli_provider)["access_token_validity"] == "hours=1"
 
     workload_application = _entry_by_identifier(blueprint, "authentik_core.application", "slug", "nemo-workload")
     assert workload_application["identifiers"] == {"slug": "nemo-workload"}
@@ -137,7 +136,9 @@ def test_authentik_blueprint_reads_workload_identity_password_from_env() -> None
         and "identifier" in entry["identifiers"]
     ]
     token_keys = [
-        _attrs(entry).get("key") for entry in _entries(blueprint) if entry.get("model") == "authentik_core.token"
+        _attrs(entry).get("key")
+        for entry in _entries(blueprint)
+        if entry.get("model") == "authentik_core.token" and entry.get("state") != "absent"
     ]
 
     workload_token = _entry_by_identifier(blueprint, "authentik_core.token", "identifier", "svc-nemo-token")
@@ -162,23 +163,17 @@ def test_authentik_blueprint_reads_confidential_callback_from_deployment_environ
     ]
 
 
-def test_authentik_blueprint_declares_e2e_setup_identity_as_test_only() -> None:
-    blueprint_text = BLUEPRINT.read_text(encoding="utf-8")
+def test_authentik_demo_admin_uses_normal_interactive_login() -> None:
     blueprint = _load_blueprint()
-
-    assert "E2E TEST HARNESS ONLY" in blueprint_text
-
     setup_user = _entry_by_id(blueprint, "nemo-setup")
     setup_user_attrs = _attrs(setup_user)
     assert setup_user["model"] == "authentik_core.user"
-    assert setup_user_attrs["type"] == "service_account"
+    assert setup_user_attrs["type"] == "internal"
+    assert setup_user_attrs["password"] == TaggedYamlValue("!Env", "AUTHENTIK_SETUP_PASSWORD")
     assert setup_user_attrs["groups"] == [TaggedYamlValue("!KeyOf", "group-nemo-admins")]
-
     setup_token = _entry_by_identifier(blueprint, "authentik_core.token", "identifier", "nemo-setup-token")
-    setup_token_attrs = _attrs(setup_token)
-    assert setup_token_attrs["intent"] == "app_password"
-    assert setup_token_attrs["user"] == TaggedYamlValue("!KeyOf", "nemo-setup")
-    assert setup_token_attrs["key"] == TaggedYamlValue("!Env", "AUTHENTIK_SETUP_PASSWORD")
+    assert setup_token["state"] == "absent"
+    assert setup_user_attrs["email"] == "admin@example.com"
 
 
 def test_authentik_blueprint_has_single_canonical_source() -> None:

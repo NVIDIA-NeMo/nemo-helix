@@ -9,10 +9,10 @@ from typing import Protocol, runtime_checkable
 
 import httpx
 import pytest
-from nemo_helix_ext.auth.helpers import NHXOIDCConfig, discover_nhx_config
+from nemo_helix_ext.auth.helpers import NHXOIDCConfig, discover_nhx_config, select_advertised_client
 from nemo_helix_ext.client.tls import HttpxTLSConfig, httpx_tls_config_from_env
 
-from tests.auth_idp.runtime_contract import AuthIdpCase, AuthIdpRuntime, JsonObject
+from tests.auth_idp.runtime_contract import AuthIdpCase, AuthIdpRuntime, JsonObject, TokenSet
 
 
 @runtime_checkable
@@ -89,3 +89,24 @@ def discover_runtime_nhx_config(auth_idp_runtime: AuthIdpRuntime) -> NHXOIDCConf
         auth_idp_runtime.gateway_base_url,
         runtime_tls_config(auth_idp_runtime),
     )
+
+
+def authentik_setup_login(runtime: AuthIdpRuntime) -> TokenSet:
+    return authentik_device_login(runtime, username="nemo-setup", password=os.environ["AUTHENTIK_SETUP_PASSWORD"])
+
+
+def authentik_device_login(runtime: AuthIdpRuntime, *, username: str, password: str) -> TokenSet:
+    public = select_advertised_client(discover_runtime_nhx_config(runtime), "public")
+    assert public.device_authorization_endpoint and public.token_endpoint
+    response = runtime.authenticate_device_flow(
+        device_authorization_endpoint=public.device_authorization_endpoint,
+        token_endpoint=public.token_endpoint,
+        client_id=public.client_id,
+        scope=public.default_scopes,
+        username=username,
+        password=password,
+        tls_config=runtime_tls_config(runtime),
+    )
+    access_token, id_token = response.get("access_token"), response.get("id_token")
+    assert isinstance(access_token, str) and isinstance(id_token, str)
+    return TokenSet(access_token=access_token, claims=jwt_claims(id_token), id_token=id_token)
