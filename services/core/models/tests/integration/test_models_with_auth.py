@@ -38,6 +38,7 @@ from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
 from nhx.core.auth.app.bundle import build_authorization_data as _real_build_authorization_data
+from nhx.core.auth.entities import RoleBindingEntity
 from nhx.core.files.service import FilesService
 from nhx.core.models.config import config as models_config
 from nhx.core.models.service import ModelsService
@@ -77,13 +78,15 @@ from .conftest import (
 pytestmark = pytest.mark.xdist_group("models_with_auth")
 
 
-async def _build_authorization_data_without_secrets(entities_client=None):
+async def _build_authorization_data_without_secrets(
+    entities_client=None, *, role_bindings: list[RoleBindingEntity] | None = None
+):
     """Wraps the real build_authorization_data to inject an EditorNoSecrets role.
 
     The custom role has all Editor write permissions but inherits from a
     ViewerNoSecrets role that strips secrets.read and secrets.list.
     """
-    data = await _real_build_authorization_data(entities_client)
+    data = await _real_build_authorization_data(entities_client, role_bindings=role_bindings)
     data["authz"]["roles"]["ViewerNoSecrets"] = {
         "description": "Viewer without secrets (test-only)",
         "permissions": [
@@ -98,12 +101,14 @@ async def _build_authorization_data_without_secrets(entities_client=None):
     return data
 
 
-async def _build_authorization_data_without_deployment_read(entities_client=None):
+async def _build_authorization_data_without_deployment_read(
+    entities_client=None, *, role_bindings: list[RoleBindingEntity] | None = None
+):
     """Inject EditorNoDeploymentRead: Editor without inference.deployments.read.
 
     Used to test that provider model_deployment_id requires inference.deployments.read.
     """
-    data = await _real_build_authorization_data(entities_client)
+    data = await _real_build_authorization_data(entities_client, role_bindings=role_bindings)
     strip = ("inference.deployments.read", "inference.deployments.list")
     data["authz"]["roles"]["ViewerNoDeploymentRead"] = {
         "description": "Viewer without deployment read (test-only)",
@@ -117,12 +122,14 @@ async def _build_authorization_data_without_deployment_read(entities_client=None
     return data
 
 
-async def _build_authorization_data_without_deployment_config_read(entities_client=None):
+async def _build_authorization_data_without_deployment_config_read(
+    entities_client=None, *, role_bindings: list[RoleBindingEntity] | None = None
+):
     """Inject EditorNoDeploymentConfigRead: Editor without inference.deployment-configs.read.
 
     Used to test that deployment config reference requires inference.deployment-configs.read.
     """
-    data = await _real_build_authorization_data(entities_client)
+    data = await _real_build_authorization_data(entities_client, role_bindings=role_bindings)
     strip = ("inference.deployment-configs.read", "inference.deployment-configs.list")
     data["authz"]["roles"]["ViewerNoDeploymentConfigRead"] = {
         "description": "Viewer without deployment config read (test-only)",
@@ -136,12 +143,14 @@ async def _build_authorization_data_without_deployment_config_read(entities_clie
     return data
 
 
-async def _build_authorization_data_without_model_read(entities_client=None):
+async def _build_authorization_data_without_model_read(
+    entities_client=None, *, role_bindings: list[RoleBindingEntity] | None = None
+):
     """Inject EditorNoModelRead: Editor without models.read.
 
     Used to test that deployment config model_entity_id requires models.read.
     """
-    data = await _real_build_authorization_data(entities_client)
+    data = await _real_build_authorization_data(entities_client, role_bindings=role_bindings)
     strip = ("models.read", "models.list")
     data["authz"]["roles"]["ViewerNoModelRead"] = {
         "description": "Viewer without model read (test-only)",
@@ -155,12 +164,14 @@ async def _build_authorization_data_without_model_read(entities_client=None):
     return data
 
 
-async def _build_authorization_data_without_fileset_read(entities_client=None):
+async def _build_authorization_data_without_fileset_read(
+    entities_client=None, *, role_bindings: list[RoleBindingEntity] | None = None
+):
     """Inject EditorNoFilesetRead: Editor without filesets.read.
 
     Used to test that model/adapter fileset reference requires filesets.read.
     """
-    data = await _real_build_authorization_data(entities_client)
+    data = await _real_build_authorization_data(entities_client, role_bindings=role_bindings)
     strip = ("filesets.read", "filesets.list")
     data["authz"]["roles"]["ViewerNoFilesetRead"] = {
         "description": "Viewer without fileset read (test-only)",
