@@ -29,7 +29,6 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field, fields
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -947,19 +946,13 @@ def render_fabric_dockerfile(
 
 
 def get_contract_version() -> str:
-    """Use installed metadata, or the stable Helm release tag for an unstamped image."""
+    """Return the published ``nemo-helix`` package version."""
+    from importlib.metadata import PackageNotFoundError, version
+
     try:
-        installed = version("nemo-helix")
+        return version("nemo-helix")
     except PackageNotFoundError:
         return UNRESOLVED_CONTRACT_VERSION
-
-    if installed == UNRESOLVED_CONTRACT_VERSION:
-        # SHA-built images are promoted without rebuilding. Only stable image tags
-        # map directly to PyPI versions (in particular, rc-<timestamp> does not).
-        release_tag = os.environ.get("NEMO_AGENTS_RELEASE_TAG", "")
-        if re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", release_tag):
-            return release_tag
-    return installed
 
 
 def require_installable_contract_version(contract_version: str, *, pins_contract_version: bool = True) -> None:

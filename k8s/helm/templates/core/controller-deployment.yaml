@@ -60,8 +60,6 @@ spec:
             - {{ . | quote }}
             {{- end }}
           env:
-            - name: NEMO_AGENTS_RELEASE_TAG
-              value: {{ default .Chart.AppVersion .Values.core.image.tag | quote }}
             - name: NHX_CONFIG_FILE_PATH
               value: /etc/nhx/config.yaml
             - name: NHX_BASE_URL

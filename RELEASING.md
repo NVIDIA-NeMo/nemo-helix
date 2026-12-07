@@ -119,7 +119,7 @@ America/Los_Angeles.
    one; otherwise an untagged SHA gets the next patch by the RC rule above.
    Multiple matching tags are ambiguous and stop dispatch. CI passes the result
    to Bake as `NHX_PACKAGE_VERSION`, so the image's installed `nemo-helix` wheel
-   carries that version even outside Helm. Stable registration checks the staged
+   carries that version. Stable registration checks the staged
    API and CPU task images before promotion; a mismatch requires building the
    intended source with the correct package version, not merely retagging it.
    To reproduce a candidate after tags advance, replay the downstream build
@@ -129,11 +129,7 @@ America/Los_Angeles.
 5. Packages the Helm chart with the planned chart version. An RC chart uses
    the same base version and timestamp as its wheels and containers:
    `X.Y.Z-rc-YYYYMMDDHHMMSS`. A stable chart uses the stable release version
-   unless `helm-version` is set for a stable Helm-only release. The chart passes
-   the configured image tag (default: **app version**, not chart version) to Fabric packaging
-   as `NEMO_AGENTS_RELEASE_TAG`. When a promoted image reports `nemo-helix` as
-   `0.0.0`, Fabric uses a stable `X.Y.Z` tag to pin the matching PyPI wheel.
-   This does not change the image's installed metadata or map RC tags to PyPI.
+   unless `helm-version` is set for a stable Helm-only release.
 6. Waits for every selected final artifact to become available at its configured
    publication destination before continuing. The polling job times out after
    four hours and sends a Slack alert after two hours if it is still waiting.

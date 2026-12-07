@@ -66,8 +66,6 @@ spec:
                 name: {{ include "nemo-helix.apiEnvSecretName" . }}
           {{- end }}
           env:
-            - name: NEMO_AGENTS_RELEASE_TAG
-              value: {{ default .Chart.AppVersion .Values.api.image.tag | quote }}
             # garak creates its config, data and cache dirs on import. Keep them on an
             # emptyDir, which fsGroup makes writable for any runAsUser, instead of the
             # image's home directory.
