@@ -10,7 +10,7 @@
  * its affiliates is strictly prohibited.
  */
 
-import { resolveBrowserBaseUrl } from '@nemo/sdk/src/utils/url';
+import { resolveBrowserBaseUrl, trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { featureFlags } from '@studio/constants/featureFlags';
 
 /**
@@ -59,7 +59,7 @@ export const DEFAULT_MODEL = getEnvVar('VITE_DEFAULT_MODEL') ?? '';
 
 // Vars used by OpenTelemetry
 export const TELEMETRY_ENABLED = getEnvVar('VITE_TELEMETRY_ENABLED')?.toLowerCase() === 'true';
-const normalizedBaseUrl = BASE_URL.replace(/\/+$/, '');
+const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
 export const OTEL_PROXY_URL = `${normalizedBaseUrl}/telemetry`;
 export const OTEL_SERVICE_NAME = getEnvVar('VITE_OTEL_SERVICE_NAME');
 
