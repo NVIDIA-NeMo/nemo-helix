@@ -11,9 +11,14 @@ import { useCallback, useEffect, useState, type FC } from 'react';
 interface ResultsPreviewPanelProps {
   readonly workspace: string;
   readonly artifactUrl: string | undefined;
+  readonly isRewrite?: boolean;
 }
 
-export const ResultsPreviewPanel: FC<ResultsPreviewPanelProps> = ({ workspace, artifactUrl }) => {
+export const ResultsPreviewPanel: FC<ResultsPreviewPanelProps> = ({
+  workspace,
+  artifactUrl,
+  isRewrite = false,
+}) => {
   const { rows, textColumn, isLoading, error } = useResultPreview(workspace, artifactUrl);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   useEffect(() => setSelectedIndex(null), [workspace, artifactUrl]);
@@ -33,7 +38,12 @@ export const ResultsPreviewPanel: FC<ResultsPreviewPanelProps> = ({ workspace, a
         <Spinner aria-label="Loading preview" />
       ) : rows.length ? (
         <Stack gap="density-md">
-          <ResultsPreviewTable rows={rows} textColumn={textColumn} onRowClick={selectRow} />
+          <ResultsPreviewTable
+            rows={rows}
+            textColumn={textColumn}
+            isRewrite={isRewrite}
+            onRowClick={selectRow}
+          />
           <Text kind="body/regular/sm">
             Showing the first {rows.length} records. Download the result for the full dataset.
             Select a row to view it in the record preview.
