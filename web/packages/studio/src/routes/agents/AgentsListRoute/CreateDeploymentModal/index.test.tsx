@@ -7,6 +7,7 @@ vi.hoisted(() => {
 
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import { getAgentsListDeploymentsQueryKey } from '@nemo/sdk/generated/agents/agent-deployments';
+import { getAgentsListAgentsQueryKey } from '@nemo/sdk/generated/agents/agents';
 import { getBuildThenDeployRequest } from '@studio/api/agents/buildThenDeploy';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
@@ -107,6 +108,62 @@ describe('CreateDeploymentModal', () => {
         deployment_mode: 'subprocess',
       })
     );
+  });
+
+  describe('when the agent is picked in the modal', () => {
+    const longAgent = `a${'b'.repeat(62)}`;
+
+    const renderPicker = () => {
+      server.use(
+        http.get(`${PLATFORM_BASE_URL}${getAgentsListAgentsQueryKey(':workspace')[0]}`, () =>
+          HttpResponse.json({
+            data: ['foo-bar', 'foo', longAgent].map((name) => ({ name, workspace })),
+          })
+        )
+      );
+      renderRoute(<CreateDeploymentModal open onClose={vi.fn()} workspace={workspace} />);
+    };
+
+    const pickAgent = async (dialog: HTMLElement, name: string) => {
+      const user = userEvent.setup();
+      await user.click(await within(dialog).findByRole('combobox', { name: 'Agent' }));
+      await user.click(await screen.findByRole('option', { name }));
+    };
+
+    const nameInput = (dialog: HTMLElement) =>
+      within(dialog).getByRole<HTMLInputElement>('textbox', { name: /Deployment Name/ });
+
+    it('regenerates the name when a different agent is picked', async () => {
+      renderPicker();
+      const dialog = await getDeploymentDialog();
+      await pickAgent(dialog, 'foo-bar');
+      await waitFor(() => expect(nameInput(dialog).value).toMatch(/^foo-bar-[0-9a-f]{8}$/));
+      await pickAgent(dialog, 'foo');
+      await waitFor(() => expect(nameInput(dialog).value).toMatch(/^foo-[0-9a-f]{8}$/));
+    });
+
+    it('keeps a cleared name empty', async () => {
+      const user = userEvent.setup();
+      renderPicker();
+      const dialog = await getDeploymentDialog();
+      await pickAgent(dialog, 'foo');
+      await waitFor(() => expect(nameInput(dialog).value).toMatch(/^foo-[0-9a-f]{8}$/));
+      await user.type(nameInput(dialog), 'x');
+      await user.clear(nameInput(dialog));
+      expect(within(dialog).getByText('Leave empty to have one generated.')).toBeInTheDocument();
+      expect(nameInput(dialog).value).toBe('');
+    });
+
+    it('keeps the random suffix within the name length limit', async () => {
+      renderPicker();
+      const dialog = await getDeploymentDialog();
+      await pickAgent(dialog, longAgent);
+      await waitFor(() =>
+        expect(nameInput(dialog).value).toMatch(
+          new RegExp(`^${longAgent.slice(0, 54)}-[0-9a-f]{8}$`)
+        )
+      );
+    });
   });
 
   it.each([

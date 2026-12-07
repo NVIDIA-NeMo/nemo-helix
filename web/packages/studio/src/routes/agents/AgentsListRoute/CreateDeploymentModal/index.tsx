@@ -7,7 +7,11 @@ import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSel
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal, type FormModalProps } from '@nemo/common/src/components/FormModal';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
-import { sanitizeEntityName, toValidEntityName } from '@nemo/common/src/utils/entityName';
+import {
+  ENTITY_NAME_MAX_LENGTH,
+  sanitizeEntityName,
+  toValidEntityName,
+} from '@nemo/common/src/utils/entityName';
 import {
   getAgentsListDeploymentsQueryKey,
   useAgentsCreateDeployment,
@@ -25,7 +29,7 @@ import {
   DeploymentTargetFields,
 } from '@studio/components/DeploymentTargetFields';
 import { useQueryClient } from '@tanstack/react-query';
-import { type FC, useEffect, useRef } from 'react';
+import { type FC, useCallback, useEffect, useRef, useState } from 'react';
 import { type SubmitHandler, useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
 import { z } from 'zod';
@@ -55,7 +59,8 @@ const generateDeploymentName = (agent: string) => {
   const suffix = Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) =>
     byte.toString(16).padStart(2, '0')
   ).join('');
-  return `${agent}-${suffix}`;
+  const prefix = agent.slice(0, ENTITY_NAME_MAX_LENGTH - suffix.length - 1).replace(/-+$/, '');
+  return `${prefix}-${suffix}`;
 };
 
 const makeDefaultValues = (agent: string | undefined): DeploymentFormData => ({
@@ -69,9 +74,15 @@ const NameHelp: FC<{ edited: boolean; raw: string; preview: string }> = ({
   raw,
   preview,
 }) => {
-  if (!edited) return <>Generated from the agent name. Edit it to choose your own.</>;
-  if (!raw) return <>Leave empty to have one generated.</>;
-  if (preview === raw) return null;
+  if (!edited) {
+    return <>Generated from the agent name. Edit it to choose your own.</>;
+  }
+  if (!raw) {
+    return <>Leave empty to have one generated.</>;
+  }
+  if (preview === raw) {
+    return null;
+  }
   return (
     <>
       Your deployment will be created as <span className="text-primary">{preview}</span>
@@ -120,16 +131,22 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
     },
   });
 
+  const [initialValues] = useState(() => makeDefaultValues(agentProp));
+  const [generated, setGenerated] = useState({
+    agent: initialValues.agent,
+    name: initialValues.name,
+  });
+
   const {
     control,
     reset: resetForm,
     handleSubmit,
     watch,
     setValue,
-    formState: { errors, isSubmitted, touchedFields, dirtyFields },
+    formState: { errors, isSubmitted, touchedFields },
   } = useForm({
     resolver: zodResolver(deploymentFormSchema),
-    defaultValues: makeDefaultValues(agentProp),
+    defaultValues: initialValues,
     disabled: isPending,
     mode: 'onTouched',
   });
@@ -138,13 +155,17 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   const rawDeploymentName = watch('name');
   const deploymentPreview = rawDeploymentName ? toValidEntityName(rawDeploymentName, '') : '';
   const nameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
-  const nameEdited = Boolean(dirtyFields.name);
+  const nameEdited = rawDeploymentName !== generated.name;
 
   // A generated name follows the chosen agent until the user makes it their own.
   useEffect(() => {
-    if (nameEdited || !selectedAgent || rawDeploymentName.startsWith(`${selectedAgent}-`)) return;
-    setValue('name', generateDeploymentName(selectedAgent));
-  }, [nameEdited, selectedAgent, rawDeploymentName, setValue]);
+    if (nameEdited || !selectedAgent || selectedAgent === generated.agent) {
+      return;
+    }
+    const name = generateDeploymentName(selectedAgent);
+    setGenerated({ agent: selectedAgent, name });
+    setValue('name', name);
+  }, [nameEdited, selectedAgent, generated.agent, setValue]);
 
   const target = useDeploymentTarget(workspace, { enabled: open, agent: selectedAgent });
   const noDeployableMode = !target.canDeploy && !target.isLoading && !target.discoveryError;
@@ -153,17 +174,23 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
     target.resolveImageSource(deploymentMode, watch('imageSource')) === 'build';
 
   // Seeded on the open transition only, so data arriving later does not wipe what the user typed.
+  const seedForm = useCallback(() => {
+    const values = makeDefaultValues(agentProp);
+    setGenerated({ agent: values.agent, name: values.name });
+    resetForm(values);
+  }, [agentProp, resetForm]);
+
   const wasOpen = useRef(open);
   useEffect(() => {
     if (open && !wasOpen.current) {
-      resetForm(makeDefaultValues(agentProp));
+      seedForm();
     }
     wasOpen.current = open;
-  }, [open, agentProp, resetForm]);
+  }, [open, seedForm]);
 
   const resetAndClose = () => {
     resetMutation();
-    resetForm(makeDefaultValues(agentProp));
+    seedForm();
     onClose();
   };
 
