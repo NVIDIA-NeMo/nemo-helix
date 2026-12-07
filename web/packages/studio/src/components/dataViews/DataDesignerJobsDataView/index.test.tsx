@@ -163,7 +163,7 @@ describe('DataDesignerJobsDataView', () => {
 
       const dialog = await openDialog(user);
 
-      expect(within(dialog).getByText(`Cancel ${JOB}`)).toBeInTheDocument();
+      expect(within(dialog).getByText(`Cancel Data Designer job '${JOB}'?`)).toBeInTheDocument();
       expect(counter.posts).toBe(0);
     });
 
@@ -184,27 +184,25 @@ describe('DataDesignerJobsDataView', () => {
       });
       const dialog = await openDialog(user);
 
-      await user.dblClick(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      await user.dblClick(within(dialog).getByRole('button', { name: 'Cancel Data Designer Job' }));
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       expect(counter.posts).toBe(1);
     });
 
-    it('shows a 409 detail in the open dialog and closes after a successful retry', async () => {
-      let n = 0;
+    it('closes and shows a 409 detail as an error toast', async () => {
       const { user, counter } = await setup(HelixJobStatus.pending, () =>
-        ++n === 1
-          ? HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
-          : ok()
+        HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
       );
       const dialog = await openDialog(user);
 
-      await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
-      expect(await within(dialog).findByText('Job is already finishing')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Cancel Job' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Data Designer Job' }));
+      expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+        'Job is already finishing'
+      );
 
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-      expect(counter.posts).toBe(2);
+      expect(counter.posts).toBe(1);
     });
 
     it('shows no Cancel item for a completed job', async () => {

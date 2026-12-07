@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { type ActionMenuItem, ActionsMenu } from '@nemo/common/src/components/ActionsMenu';
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
@@ -159,11 +160,13 @@ export const DataDesignerJobActionsMenu: FC<DataDesignerJobActionsMenuProps> = (
         />
       )}
       {showCancelModal && (
-        <CancelJobModal
+        <CancelConfirmationModal
           open
-          jobName={job.name ?? ''}
+          entity="Data Designer job"
+          id={job.name ?? ''}
+          description={CANCEL_JOB_DESCRIPTION}
+          onCancel={handleCancel}
           onClose={() => setShowCancelModal(false)}
-          onConfirm={handleCancel}
         />
       )}
     </>
