@@ -41,7 +41,7 @@ from nemo_evals.api.task_definitions.harbor import HarborTaskDefinition
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity
 from nemo_evals.image_builds.builder import ImageBuilder, adopt_or_build, published_platform, usable_build
 from nemo_evals.image_builds.models import TERMINAL_BUILD_STATUSES, TERMINAL_IMAGE_STATUSES, BuildImage
-from nemo_evals.image_builds.planning import MAIN_SERVICE, ImagePlanError, TaskArchive, parse_task_config, plan_images
+from nemo_evals.image_builds.planning import MAIN_SERVICE, ImagePlanError, TaskArchive, plan_images
 from nemo_evals.image_builds.runner import apply_builder_image, downloaded_archive, refresh_images
 from nemo_evals.revisions import get_revision
 from nemo_helix_plugin.entities import EntityClient
@@ -142,6 +142,8 @@ async def _submit(
     The build's name comes from the task's plan alone, so a task whose layer another task already built or is
     building uploads nothing: across a taskset, one task per environment does.
     """
+    from nemo_evals.image_builds.task_config import parse_task_config
+
     user = install_user(parse_task_config(definition.config).agent.user, layer.image_user)
     with tempfile.TemporaryDirectory(prefix="nemo-agent-layer-") as scratch:
         context = Path(scratch) / CONTEXT_ROOT

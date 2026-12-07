@@ -21,16 +21,9 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
-from nemo_evals.harbor.agent_setup_egress import (
-    INNER_AGENT_KWARG,
-    SETUP_EGRESS_AGENT,
-    SETUP_HOSTS_KWARG,
-    setup_timeout_multiplier,
-)
 from nemo_evals.harbor.compose.models import ComposeError
 from nemo_evals.harbor.compose.spec import compose_services_kwarg
 from nemo_evals.harbor.remote.profile import resource_defaults
-from nemo_evals.harbor.trial_progress import TrialProgressReporter
 from nemo_evals.intake.mapping import session_id_for
 from nemo_evals.jobs.agent_compiler import _environment_stage_step, _secret_refs, _staged_fileset
 from nemo_evals.jobs.agent_evaluate import AsyncAgentEvalJob
@@ -182,6 +175,8 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
     def _trial_progress_scope(
         self, config: HarborRuntimeConfig, ctx: JobContext, async_client: AsyncNemoClient | None
     ) -> HarborJobScope | None:
+        from nemo_evals.harbor.trial_progress import TrialProgressReporter
+
         run_id = task_job_name(self._task_spec.run_id, self._task_spec.task_index)
         reporter = TrialProgressReporter(
             status_details_writer(ctx, async_client),
@@ -329,6 +324,13 @@ def configure_runtime(
         reason = "a loose agent file (agent_dir)" if config.agent_dir is not None else "it installs nothing"
         logger.info("Agent %s runs setup without the agent setup egress window: %s", agent, reason)
     elif policy.agent_setup_egress:
+        from nemo_evals.harbor.agent_setup_egress import (
+            INNER_AGENT_KWARG,
+            SETUP_EGRESS_AGENT,
+            SETUP_HOSTS_KWARG,
+            setup_timeout_multiplier,
+        )
+
         update["agent_import_path"] = SETUP_EGRESS_AGENT
         update["agent_kwargs"] = {
             **config.agent_kwargs,

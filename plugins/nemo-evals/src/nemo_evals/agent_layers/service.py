@@ -20,7 +20,6 @@ from nemo_evals.agent_layers.runner import AgentLayerBuildSpec
 from nemo_evals.api.task_definitions.harbor import HarborTaskDefinition
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity
 from nemo_evals.harbor.remote.images import PreparedImage
-from nemo_evals.image_builds.planning import parse_task_config
 from nemo_evals.image_builds.service import (
     AuthorizeBuilds,
     BuildJobs,
@@ -117,6 +116,8 @@ class AgentLayerService:
             raise UnsupportedTaskKindError(
                 f"Task {workspace}/{name} is not a Harbor task; only Harbor tasks have images"
             )
+        from nemo_evals.image_builds.task_config import parse_task_config
+
         config = parse_task_config(task_revision.spec.config)
         environment_digest = image_digest(environment.image_ref)
         image_user = environment.runtime_config.user if environment.runtime_config is not None else None

@@ -20,18 +20,13 @@ from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.harbor.compose.models import ComposeError, ComposeTask
 from nemo_evals.harbor.compose.spec import check_compose_task
 from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy, ResourceClass
-from nemo_evals.harbor.remote.sandbox_policy import (
-    compose_resources_violation,
-    task_gpus_violation,
-    task_resources_violation,
-)
+from nemo_evals.harbor.remote.sandbox_policy import compose_resources_violation
 from nemo_evals.image_builds.models import ImageBuild
 from nemo_evals.image_builds.planning import (
     MAIN_SERVICE,
     SERVICE_TYPE_PREFIX,
     VERIFIER_TYPE,
     ImagePlanError,
-    parse_task_config,
 )
 from nemo_evals.image_builds.runner import read_task_archive
 from nemo_evals.image_builds.service import ImageBuildService
@@ -215,6 +210,9 @@ class ImageBuildPreparer:
         """
         if not isinstance(task.spec, ResolvedHarborTaskDefinition):
             return _rejected(code="invalid_task_config", detail=f"task {task.id} is not a Harbor task")
+        from nemo_evals.harbor.remote.resources import task_gpus_violation, task_resources_violation
+        from nemo_evals.image_builds.task_config import parse_task_config
+
         try:
             task_config = parse_task_config(task.spec.config)
             if (refusal := task_gpus_violation(task_config, policy)) is not None:

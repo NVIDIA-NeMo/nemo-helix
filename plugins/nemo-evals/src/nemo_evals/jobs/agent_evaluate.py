@@ -36,11 +36,7 @@ from nemo_agents_plugin.jobs.gateway_proxy import (
 )
 from nemo_evals.api.schemas import TaskRef, TasksetRef
 from nemo_evals.config import get_config
-from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
-from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.harbor.resolution import map_with_limited_concurrency
-from nemo_evals.harbor.trial_credentials import TrialCredentialIssuer, gateway_job_scope
-from nemo_evals.harbor.trial_progress import TrialProgressReporter
 from nemo_evals.jobs.agent_compiler import (
     _compile_agent_eval_cpu_job,
     _secret_refs,
@@ -64,28 +60,20 @@ from nemo_evals.jobs.agent_spec import (
     Target,
     agent_files,
     agent_files_receipt,
-    registered_agent_config,
     validate_task_collection,
 )
 from nemo_evals.jobs.attempt_tasks import discard_frozen_tasks_file, freeze_tasks_in_file, load_attempt_tasks
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
 from nemo_evals.jobs.fileset_tasks import authorize_snapshot_publish, load_task_inputs, publish_snapshot
 from nemo_evals.jobs.gateway_models import (
-    TrialRoute,
     add_gateway_key_placeholder,
     agent_gateway_origin,
-    calls_only_gateway_models,
     check_gateway_model,
-    check_trial_route,
-    closed_book_run,
-    fabric_gateway_key_envs,
-    fabric_gateway_models,
-    fabric_gateway_route,
-    gateway_model_id,
     point_agent_at_gateway_model,
     rebase_registered_agent_config,
     require_closed_book_route,
     sandbox_agent_channel,
+    trial_gateway,
     trust_the_gateway_ca,
 )
 from nemo_evals.jobs.gym_sandbox import (
@@ -170,7 +158,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborJobScope, HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget
-from nhx_evals_sdk.values import AgentBase, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel
+from nhx_evals_sdk.values import AgentBase, Model, RunConfigOnline, RunConfigOnlineModel
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -666,7 +654,7 @@ class _AgentEvalJobBase(NemoJob):
         *,
         configure_harbor: Callable[[HarborRuntimeConfig], HarborRuntimeConfig] | None = None,
         fabric_gateway_origin: str | None = None,
-        trial_issuer: TrialCredentialIssuer | None = None,
+        trial_credentials: Callable[[HarborRuntimeConfig, list[str]], HarborJobScope | None] | None = None,
         trial_progress: Callable[[HarborRuntimeConfig], HarborJobScope | None] | None = None,
         gym_progress: RolloutProgress | None = None,
         fabric_progress: TrialProgressListener | None = None,
@@ -676,8 +664,8 @@ class _AgentEvalJobBase(NemoJob):
         Endpoint targets carry their own request config; a runner is instantiated to its runtime and
         shapes its own request, so it contributes neither a prompt template nor inference params.
         ``configure_harbor`` adjusts a Harbor runner's config last (a Kubernetes task Job selects its
-        sandbox environment there). ``trial_issuer`` issues each trial of a Harbor agent that calls a gateway
-        model its own gateway key. ``trial_progress`` gives the scope that reports a Harbor job's trials as they run;
+        sandbox environment there). ``trial_credentials`` gives the scope that issues each trial of a Harbor agent
+        that calls a gateway model its own gateway key, in each of the variables it's given. ``trial_progress`` gives the scope that reports a Harbor job's trials as they run;
         ``gym_progress`` receives a Gym run's rollouts as they finish, and ``fabric_progress`` a Fabric runner's
         trials.
         """
@@ -745,11 +733,11 @@ class _AgentEvalJobBase(NemoJob):
                     harbor_config.model_copy(update={"agent_kwargs": agent_kwargs}), target, origin
                 )
                 harbor_config = trust_the_gateway_ca(harbor_config, origin)
-            gateway = _trial_gateway(target)
+            gateway = trial_gateway(target)
             # Each scope wraps every Harbor job: one issues trial keys, the other reports trial progress.
             job_scopes = (
-                gateway_job_scope(harbor_config, trial_issuer, gateway[1])
-                if trial_issuer is not None and gateway is not None
+                trial_credentials(harbor_config, gateway[1])
+                if trial_credentials is not None and gateway is not None
                 else None,
                 trial_progress(harbor_config) if trial_progress is not None else None,
             )
@@ -815,7 +803,17 @@ class _AgentEvalJobBase(NemoJob):
             else nullcontext(None)
         )
         run_id = self._run_id() or f"agent-eval-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}"
-        trial_issuer = _trial_credential_issuer(spec, ctx, platform_client, async_client, run_id)
+        trial_issuer = None
+        trial_credentials = None
+        if isinstance(spec.target, HarborRunnerTarget):
+            from nemo_evals.harbor.trial_credentials import gateway_job_scope, trial_credential_issuer
+
+            issuer = trial_issuer = trial_credential_issuer(spec, ctx, platform_client, async_client, run_id)
+            if issuer is not None:
+
+                def trial_credentials(harbor_config: HarborRuntimeConfig, key_envs: list[str]) -> HarborJobScope | None:
+                    return gateway_job_scope(harbor_config, issuer, key_envs)
+
         trial_counter = TrialCounter(status_details_writer(ctx, async_client))
         with proxy as fabric_gateway_origin:
             target, prompt_template, params = self._resolve_target(
@@ -823,7 +821,7 @@ class _AgentEvalJobBase(NemoJob):
                 ctx,
                 configure_harbor=lambda harbor_config: self._configure_harbor_runtime(harbor_config, ctx),
                 fabric_gateway_origin=fabric_gateway_origin,
-                trial_issuer=trial_issuer,
+                trial_credentials=trial_credentials,
                 trial_progress=lambda harbor_config: self._trial_progress_scope(harbor_config, ctx, async_client),
                 gym_progress=(
                     GymTrialCounter(status_details_writer(ctx, async_client), reward_key=spec.target.reward_key)
@@ -961,120 +959,12 @@ class _AgentEvalJobBase(NemoJob):
         self, config: HarborRuntimeConfig, ctx: JobContext, async_client: AsyncNemoClient | None
     ) -> HarborJobScope | None:
         """Hook: a scope that reports the Harbor job's trials as they run, counted by phase."""
+        from nemo_evals.harbor.trial_progress import TrialProgressReporter
+
         reporter = TrialProgressReporter(
             status_details_writer(ctx, async_client), reward_key=config.reward_key, report_trials=False
         )
         return reporter.job_scope()
-
-
-def _trial_credential_issuer(
-    spec: AgentEvalSpec,
-    ctx: JobContext,
-    platform_client: NemoClient | AsyncNemoClient,
-    async_client: AsyncNemoClient | None,
-    run_id: str,
-) -> TrialCredentialIssuer | None:
-    """The issuer of each trial's trial token, for a Harbor agent that calls a gateway model."""
-    gateway = _trial_gateway(spec.target)
-    closed = closed_book_run(spec.target)
-    if async_client is None or gateway is None:
-        if closed:
-            raise ValueError(
-                "closed_book: the agent's model calls don't all go through the Inference Gateway, so the run can't "
-                "be held closed-book"
-            )
-        return None
-    publication = spec.publication.intake if spec.publication is not None else None
-    route = check_trial_route(platform_client, gateway[0])
-    models = _trial_models(spec.target, gateway[0])
-    if models is None:
-        logger.warning(
-            "The agent's config names a gateway model evals can't read, so its trials' model calls aren't limited "
-            "to the models it configures"
-        )
-    routes = {gateway[0].root: route}
-
-    def route_of(model: ModelRef) -> TrialRoute:
-        if model.root not in routes:
-            routes[model.root] = check_trial_route(platform_client, model)
-        return routes[model.root]
-
-    reachable = _with_routed_models(models, route_of) if models is not None else None
-    if closed:
-        _require_closed_book_capable(reachable, route_of)
-    records_calls = (
-        reachable is not None
-        and calls_only_gateway_models(spec.target)
-        and all(route_of(model).records_calls for model in reachable)
-    )
-    return TrialCredentialIssuer(
-        async_client,
-        run_id=run_id,
-        intake_workspace=ctx.workspace,
-        evaluation_name=publication.evaluation_id if publication is not None else None,
-        policy=ModelPolicy(
-            model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
-            models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,
-        ),
-        records_calls=records_calls,
-    )
-
-
-def _with_routed_models(models: list[ModelRef], route_of: Callable[[ModelRef], TrialRoute]) -> list[ModelRef]:
-    """``models``, then every VirtualModel their routers call back through the gateway, through any depth, each once."""
-    reachable = list(models)
-    seen = {model.root for model in reachable}
-    pending = list(reachable)
-    while pending:
-        for routed in route_of(pending.pop(0)).routes_to:
-            if routed not in seen:
-                seen.add(routed)
-                reachable.append(ModelRef(routed))
-                pending.append(ModelRef(routed))
-    return reachable
-
-
-def _require_closed_book_capable(reachable: list[ModelRef] | None, route_of: Callable[[ModelRef], TrialRoute]) -> None:
-    """Refuse a closed-book run whose trials could reach a VirtualModel that can't keep them closed-book.
-
-    Raises:
-        ValueError: The agent's models can't all be named, or one it can reach isn't closed-book capable.
-    """
-    if reachable is None:
-        raise ValueError(
-            "closed_book: the agent's config names a gateway model evals can't read, so the run can't be held "
-            "closed-book"
-        )
-    open_models = [model.root for model in reachable if not route_of(model).closed_book]
-    if open_models:
-        raise ValueError(
-            f"closed_book: {', '.join(open_models)} can't keep trials closed-book; end each one's "
-            f"request_middleware with {CLOSED_BOOK_MIDDLEWARE}"
-        )
-
-
-def _trial_models(target: Target | None, primary: ModelRef) -> list[ModelRef] | None:
-    """Every gateway model a Harbor target's trials call, ``primary`` first; ``None`` when they can't all be named."""
-    if not isinstance(target, HarborRunnerTarget) or not isinstance(target.source, RegisteredAgentSource):
-        return [primary]
-    config = registered_agent_config(target)
-    try:
-        models = fabric_gateway_models(config) if config is not None else []
-    except ValueError:
-        return None
-    return [primary, *(model for model in models if model != primary)]
-
-
-def _trial_gateway(target: Target | None) -> tuple[ModelRef, list[str]] | None:
-    """The gateway model a Harbor target's trials call, and every variable their agent reads a gateway key from."""
-    if not isinstance(target, HarborRunnerTarget):
-        return None
-    if target.gateway_model is not None and target.gateway_agent_env is not None:
-        return target.gateway_model, [target.gateway_agent_env.api_key_env]
-    if isinstance(target.source, RegisteredAgentSource) and (config := registered_agent_config(target)) is not None:
-        route = fabric_gateway_route(config)
-        return (route[0], fabric_gateway_key_envs(config)) if route is not None else None
-    return None
 
 
 def _discard_tasks_file_after_success(

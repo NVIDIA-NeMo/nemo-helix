@@ -15,12 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
 
-from harbor.models.task.config import EnvironmentConfig, TaskConfig, TaskOS
-from harbor.models.task.verifier_mode import resolve_effective_verifier_env_config, task_has_any_separate_verifier
 from nemo_builder_plugin.identity import ImageIdentityError, Platform, normalize_reference, normalize_registry
 from nemo_evals.harbor.compose.models import ComposeBuild, ComposeService, ComposeTask
 from nemo_evals.image_builds.models import BuildImage
-from pydantic import ValidationError
 
 COMPOSE_FILENAMES = ("docker-compose.yaml", "docker-compose.yml")
 _MAX_DOCKERFILE_BYTES = 1024 * 1024
@@ -125,24 +122,6 @@ class TaskArchive:
                 return None
 
 
-def parse_task_config(config: Mapping[str, Any]) -> TaskConfig:
-    """Validate a stored ``task.toml`` and refuse what can't be built at all, before any build starts."""
-    try:
-        task_config = TaskConfig.model_validate(config)
-    except ValidationError as exc:
-        raise ImagePlanError("invalid_task_config", str(exc)) from exc
-    environments = [task_config.environment]
-    if task_config.verifier.environment is not None:
-        environments.append(task_config.verifier.environment)
-    if any(environment.os == TaskOS.WINDOWS for environment in environments):
-        raise ImagePlanError("windows_unsupported", "Windows task environments can't be built")
-    if task_config.steps and task_has_any_separate_verifier(task_config):
-        raise ImagePlanError(
-            "multi_step_separate_verifier_unsupported", "multi-step tasks with a separate verifier can't be built"
-        )
-    return task_config
-
-
 #: Harbor's name for the agent's container, the one service every Docker task has.
 MAIN_SERVICE = "main"
 VERIFIER_TYPE = "verifier"
@@ -162,10 +141,13 @@ def plan_images(config: Mapping[str, Any], archive: TaskArchive, *, allowed_regi
     Each image's type says which container runs it: ``main``, ``verifier`` for a separate verifier, and
     ``service/<name>`` for each compose service, so a service may have any name, ``verifier`` included.
     """
+    from harbor.models.task.verifier_mode import resolve_effective_verifier_env_config
+    from nemo_evals.image_builds.task_config import parse_task_config
+
     task_config = parse_task_config(config)
     compose = _compose_task(archive)
     main_platform = compose.main.platform if compose is not None else None
-    images = [_pinned(_main_image(task_config.environment, archive, compose), MAIN_SERVICE, main_platform)]
+    images = [_pinned(_main_image(task_config.environment.docker_image, archive, compose), MAIN_SERVICE, main_platform)]
     if compose is not None:
         images += [
             _pinned(_service_image(name, service, archive), name, service.platform)
@@ -173,7 +155,7 @@ def plan_images(config: Mapping[str, Any], archive: TaskArchive, *, allowed_regi
         ]
     verifier = resolve_effective_verifier_env_config(task_config, None)
     if verifier is not None:
-        images.append(_verifier_image(verifier, archive))
+        images.append(_verifier_image(verifier.docker_image, archive))
     allowed = {normalize_registry(host) for host in allowed_registries}
     for image in images:
         if image.image is None:
@@ -197,7 +179,7 @@ def _compose_task(archive: TaskArchive) -> ComposeTask | None:
     return archive.compose_task
 
 
-def _main_image(environment: EnvironmentConfig, archive: TaskArchive, compose: ComposeTask | None) -> BuildImage:
+def _main_image(docker_image: str | None, archive: TaskArchive, compose: ComposeTask | None) -> BuildImage:
     """``main`` as Harbor's base compose file makes it, with the task's compose file laid over it.
 
     The base's ``main`` is the task's ``docker_image``, or a build of ``environment/`` with ``Dockerfile``. Over a
@@ -205,9 +187,9 @@ def _main_image(environment: EnvironmentConfig, archive: TaskArchive, compose: C
     without ``force_build``, so Harbor runs the prebuilt image. Over a build, the task's ``main.build`` overrides the
     fields it sets, and its ``main.image`` only names the image built. The parser has already applied all of that.
     """
-    if environment.docker_image:
+    if docker_image:
         replacement = compose.main_image if compose is not None else None
-        return BuildImage(type=MAIN_SERVICE, source="prebuilt", image=str(replacement or environment.docker_image))
+        return BuildImage(type=MAIN_SERVICE, source="prebuilt", image=str(replacement or docker_image))
 
     build = compose.main_build if compose is not None else None
     if build is None:
@@ -245,9 +227,9 @@ def _check_build_options(service: str, build: ComposeBuild) -> None:
         )
 
 
-def _verifier_image(environment: EnvironmentConfig, archive: TaskArchive) -> BuildImage:
-    if environment.docker_image:
-        return BuildImage(type=VERIFIER_TYPE, source="prebuilt", image=environment.docker_image)
+def _verifier_image(docker_image: str | None, archive: TaskArchive) -> BuildImage:
+    if docker_image:
+        return BuildImage(type=VERIFIER_TYPE, source="prebuilt", image=docker_image)
     if archive.has("tests/Dockerfile"):
         return _dockerfile_image(VERIFIER_TYPE, archive, "tests", "Dockerfile")
     raise ImagePlanError(

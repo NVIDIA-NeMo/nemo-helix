@@ -180,7 +180,7 @@ def test_an_agent_given_no_mcp_servers_is_not_asked_what_it_supports(monkeypatch
     def lookup(name: str) -> None:
         raise ImportError(f"the module of {name} was imported")
 
-    monkeypatch.setattr("nemo_evals.jobs.agent_spec.harbor_agent_capabilities", lookup)
+    monkeypatch.setattr("nemo_evals.jobs.harbor_agent_capabilities.harbor_agent_capabilities", lookup)
 
     assert HarborBuiltinAgentSource(name="terminus-2").mcp_servers == []
 
@@ -191,7 +191,7 @@ def test_an_agent_whose_module_cannot_be_imported_is_refused(monkeypatch):
     def lookup(name: str) -> None:
         raise ImportError("No module named 'litellm'")
 
-    monkeypatch.setattr("nemo_evals.jobs.agent_spec.harbor_agent_capabilities", lookup)
+    monkeypatch.setattr("nemo_evals.jobs.harbor_agent_capabilities.harbor_agent_capabilities", lookup)
 
     with pytest.raises(ValidationError, match="'terminus-2' can't be loaded.*No module named 'litellm'"):
         HarborBuiltinAgentSource.model_validate({"name": "terminus-2", **HARBOR_BUILTIN_AGENT_VALUES})

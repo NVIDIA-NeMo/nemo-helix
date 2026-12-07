@@ -18,7 +18,8 @@ from nemo_agents_plugin.config import AgentsConfig, DeploymentsRunnerConfig
 from nemo_agents_plugin.fabric.gateway_models import PLATFORM_IGW_API_KEY_ENV
 from nemo_agents_plugin.runner.deployments_backend import UnreachableGatewayURLError
 from nemo_evals.api.fields import AgentRef
-from nemo_evals.harbor.trial_credentials import TrialCredentialIssuer
+from nemo_evals.harbor import gateway_agent_connection
+from nemo_evals.harbor.trial_credentials import TrialCredentialIssuer, gateway_job_scope
 from nemo_evals.jobs import agent_compiler, gateway_agents, gateway_models
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.agent_spec import (
@@ -469,7 +470,14 @@ def _runtime(
         return config.model_copy(update={"environment": environment})
 
     runtime, _, _ = AgentEvalJob._resolve_target(
-        target, ctx, configure_harbor=to_sandbox if sandboxed else None, trial_issuer=trial_issuer
+        target,
+        ctx,
+        configure_harbor=to_sandbox if sandboxed else None,
+        trial_credentials=(
+            (lambda config, key_envs: gateway_job_scope(config, trial_issuer, key_envs))
+            if trial_issuer is not None
+            else None
+        ),
     )
     assert isinstance(runtime, HarborAgentTaskRunner)
     return runtime
@@ -632,9 +640,11 @@ def test_the_compiled_job_carries_the_placeholder_key(harbor_resolved_task) -> N
 def test_an_agent_whose_connection_names_no_variables_cannot_call_the_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
     """Evals would have nowhere to put the gateway's URL or key, so the agent is refused like one with no connection."""
     agent = SimpleNamespace(MODEL_CONNECTION=ModelConnectionSpec(default_provider="anthropic"))
-    monkeypatch.setattr(gateway_agents, "AgentFactory", SimpleNamespace(get_agent_class=lambda name: agent))
+    monkeypatch.setattr(gateway_agent_connection, "AgentFactory", SimpleNamespace(get_agent_class=lambda name: agent))
     monkeypatch.setitem(
-        gateway_agents.PROVIDERS, "anthropic", ProviderAccess(api_key_envs=(), base_url="https://x", base_url_envs=())
+        gateway_agent_connection.PROVIDERS,
+        "anthropic",
+        ProviderAccess(api_key_envs=(), base_url="https://x", base_url_envs=()),
     )
     gateway_agents.gateway_agent_env.cache_clear()
     try:

@@ -13,10 +13,10 @@ lists every offending key.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from harbor.models.trial.paths import EnvironmentPaths
 from nemo_evals.harbor.compose.images import (
     dockerfile_path,
     parse_build_source,
@@ -37,9 +37,9 @@ from nemo_evals.harbor.compose.models import (
 from nemo_evals.harbor.compose.resolve import (
     COMPOSE_FILENAME,
     ENVIRONMENT_DIR,
-    HARBOR_LOG_DIRECTORIES,
     Interpolator,
     find_compose_file,
+    harbor_log_directories,
     read_env_files,
     resolve_compose,
 )
@@ -95,18 +95,23 @@ _SECURITY_KEYS = frozenset({"user", "read_only", "cap_drop", "security_opt", "tm
 _SERVICE_KEYS = _COMMON_KEYS | _SECURITY_KEYS | {"shm_size", "cpus", "mem_limit", "deploy"}
 _MAIN_KEYS = _COMMON_KEYS | _SECURITY_KEYS | {"cap_add", "cpus", "mem_limit", "deploy", "working_dir"}
 
-# Where Harbor writes in `main`: the log directories `start()` creates, and where it uploads the tests and the
-# solution. A read-only `main` must mount something writable over each.
-_PATHS_HARBOR_WRITES = tuple(
-    str(path)
-    for path in (
-        EnvironmentPaths.agent_dir,
-        EnvironmentPaths.verifier_dir,
-        EnvironmentPaths.artifacts_dir,
-        EnvironmentPaths.tests_dir,
-        EnvironmentPaths.solution_dir,
+
+@cache
+def _paths_harbor_writes() -> tuple[str, ...]:
+    """Where Harbor writes in ``main``: the log directories ``start()`` creates, and where it uploads the tests and
+    the solution. A read-only ``main`` must mount something writable over each."""
+    from harbor.models.trial.paths import EnvironmentPaths
+
+    return tuple(
+        str(path)
+        for path in (
+            EnvironmentPaths.agent_dir,
+            EnvironmentPaths.verifier_dir,
+            EnvironmentPaths.artifacts_dir,
+            EnvironmentPaths.tests_dir,
+            EnvironmentPaths.solution_dir,
+        )
     )
-)
 
 
 def parse_compose(task_dir: Path, *, read_entrypoint: bool = True) -> ComposeTask | None:
@@ -148,7 +153,7 @@ def parse_compose(task_dir: Path, *, read_entrypoint: bool = True) -> ComposeTas
 
     # Volumes are declared once at the top level, so read them before any service mounts one.
     declared_volumes = _declared_volumes(resolved.document, problems)
-    for name in sorted(declared_volumes & {volume for _path, volume in HARBOR_LOG_DIRECTORIES.values()}):
+    for name in sorted(declared_volumes & {volume for _path, volume in harbor_log_directories().values()}):
         problems.invalid(f"volumes.{name}", "this name is reserved for Harbor's log directories")
     _check_networks(resolved.document, {MAIN_SERVICE: resolved.main, **resolved.services}, problems)
     _check_main_network_mode(resolved.main, resolved.services, resolved.no_network_in_every_phase, problems)
@@ -433,7 +438,7 @@ def _check_harbor_paths_writable(main: ComposeMainSettings, workdir: str | None,
     mounts = [(PurePosixPath(mount.mount_path), True) for mount in main.tmpfs]
     mounts += [(PurePosixPath(mount.mount_path), not mount.read_only) for mount in main.volume_mounts]
 
-    paths_written = [*_PATHS_HARBOR_WRITES, *([workdir] if workdir and workdir != "/" else [])]
+    paths_written = [*_paths_harbor_writes(), *([workdir] if workdir and workdir != "/" else [])]
     unwritable_paths = []
     for path in paths_written:
         covering_mounts = [
@@ -584,7 +589,7 @@ def _share_harbor_log_mounts(
     read it. A shared pod volume keeps that. ``main``'s own log mounts need nothing: the sandbox creates the
     directories in it.
 
-    Returns the services, ``main``, and the names of the volumes added, in :data:`HARBOR_LOG_DIRECTORIES` order.
+    Returns the services, ``main``, and the names of the volumes added, in :func:`harbor_log_directories` order.
     """
     shared: set[str] = set()
     for name, directories in log_mounts.items():
@@ -594,13 +599,13 @@ def _share_harbor_log_mounts(
         mounts = [
             ComposeVolumeMount(name=volume, mount_path=path, read_only=read_only)
             for directory, read_only in directories.items()
-            for path, volume in [HARBOR_LOG_DIRECTORIES[directory]]
+            for path, volume in [harbor_log_directories()[directory]]
         ]
         services[name] = service.model_copy(update={"volume_mounts": [*service.volume_mounts, *mounts]})
         shared.update(mount.name for mount in mounts)
 
     # `main` mounts each shared volume read-write, where its own directory would be.
-    added = [(path, volume) for path, volume in HARBOR_LOG_DIRECTORIES.values() if volume in shared]
+    added = [(path, volume) for path, volume in harbor_log_directories().values() if volume in shared]
     main_mounts = [ComposeVolumeMount(name=volume, mount_path=path) for path, volume in added]
     main = main.model_copy(update={"volume_mounts": [*main.volume_mounts, *main_mounts]})
     return services, main, [volume for _path, volume in added]

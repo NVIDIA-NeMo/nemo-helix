@@ -12,9 +12,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
-from harbor.models.task.config import NetworkMode, NetworkPolicy, TaskConfig
-from harbor.models.trial.config import AgentConfig as TrialAgentConfig
-from harbor.trial.network_policy import resolve_agent_phase_policy
 from nemo_agents_plugin.config import AgentsConfig
 from nemo_agents_plugin.fabric.gateway_models import (
     gateway_model,
@@ -264,6 +261,18 @@ def rebase_registered_agent_config(target: HarborRunnerTarget, agent_kwargs: dic
         agent_kwargs["fabric_config"] = rewrite_fabric_config_base_urls(config, origin)
 
 
+def trial_gateway(target: object) -> tuple[ModelRef, list[str]] | None:
+    """The gateway model a Harbor target's trials call, and every variable their agent reads a gateway key from."""
+    if not isinstance(target, HarborRunnerTarget):
+        return None
+    if target.gateway_model is not None and target.gateway_agent_env is not None:
+        return target.gateway_model, [target.gateway_agent_env.api_key_env]
+    if isinstance(target.source, RegisteredAgentSource) and (config := registered_agent_config(target)) is not None:
+        route = fabric_gateway_route(config)
+        return (route[0], fabric_gateway_key_envs(config)) if route is not None else None
+    return None
+
+
 #: Harbor's built-in agents that call no model, so they have no model route to check.
 MODEL_FREE_HARBOR_AGENTS = frozenset({"oracle", "nop"})
 
@@ -407,18 +416,14 @@ def gateway_model_id(model: ModelRef) -> str:
 
 def no_network_task_ids(tasks: Iterable[tuple[str, Mapping[str, Any]]]) -> list[str]:
     """The ids of the tasks among (task id, task.toml config) pairs whose agent runs, in any step, with no network."""
+    from harbor.models.task.config import NetworkMode
+    from nemo_evals.harbor.network_policies import agent_network_policies
+
     return [
         task_id
         for task_id, config in tasks
-        if any(policy.network_mode == NetworkMode.NO_NETWORK for policy in _agent_network_policies(config))
+        if any(policy.network_mode == NetworkMode.NO_NETWORK for policy in agent_network_policies(config))
     ]
-
-
-def _agent_network_policies(config: Mapping[str, Any]) -> list[NetworkPolicy]:
-    """The network policies the agent runs under across a task's steps."""
-    task = TaskConfig.model_validate(config)
-    baseline = task.environment.resolve_baseline()
-    return [resolve_agent_phase_policy(task, TrialAgentConfig(), baseline, step) for step in task.steps or [None]]
 
 
 def check_tasks_reach_the_gateway(
@@ -434,8 +439,11 @@ def check_tasks_reach_the_gateway(
     """
     if not isinstance(target, HarborRunnerTarget) or target.gateway_model is None:
         return
+    from harbor.models.task.config import NetworkMode
+    from nemo_evals.harbor.network_policies import agent_network_policies
+
     restricted = {
-        task_id: [policy for policy in _agent_network_policies(config) if policy.network_mode != NetworkMode.PUBLIC]
+        task_id: [policy for policy in agent_network_policies(config) if policy.network_mode != NetworkMode.PUBLIC]
         for task_id, config in tasks
     }
     if not any(restricted.values()):

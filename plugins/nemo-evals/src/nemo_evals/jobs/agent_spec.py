@@ -29,7 +29,6 @@ from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefin
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.filesets import FilesetRef, is_fileset_glob_pattern
 from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, validate_gateway_env
-from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities
 from nemo_evals.jobs.publication_spec import PublicationSpec
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSource
@@ -379,6 +378,8 @@ class HarborBuiltinAgentSource(BaseModel):
         if not self.mcp_servers and not self.skills:
             return self
         try:
+            from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities
+
             capabilities = harbor_agent_capabilities(self.name)
         except ImportError as error:
             # Raised as it is, this would be a server error rather than a refused run.

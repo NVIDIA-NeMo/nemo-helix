@@ -10,10 +10,6 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Literal
 
-from harbor.agents.factory import AgentFactory
-from harbor.agents.model_connection import PROVIDERS
-from harbor.models.agent.name import AgentName
-
 #: The key a gateway agent gets when its target supplies none. With platform auth off the gateway checks no key, but
 #: Claude Code won't start without one.
 GATEWAY_PLACEHOLDER_KEY = "inference-gateway-no-key"
@@ -41,32 +37,10 @@ class GatewayAgentEnv:
 
 @cache
 def gateway_agent_env(name: str) -> GatewayAgentEnv | None:
-    """How the built-in Harbor agent ``name`` calls a gateway model, or None when it can't.
+    """How the built-in Harbor agent ``name`` calls a gateway model, or None when it can't."""
+    from nemo_evals.harbor.gateway_agent_connection import harbor_gateway_agent_env
 
-    An agent qualifies when it declares a model connection whose provider the gateway speaks. One that takes its
-    provider from the model name is sent ``openai/<name>``, the OpenAI-style route.
-    """
-    try:
-        agent = AgentFactory.get_agent_class(AgentName(name))
-    except ValueError:
-        return None
-    spec = agent.MODEL_CONNECTION
-    if spec is None:
-        return None
-    provider = spec.default_provider or "openai"
-    if provider != "openai" and provider != "anthropic":
-        return None
-    access = PROVIDERS[provider]
-    base_url_envs = (*spec.base_url_envs, *access.base_url_envs)
-    api_key_envs = (*spec.api_key_envs, *access.api_key_envs)
-    if not base_url_envs or not api_key_envs:
-        return None
-    return GatewayAgentEnv(
-        base_url_env=base_url_envs[0],
-        api_key_env=api_key_envs[0],
-        api_style=provider,
-        model_prefix="" if spec.default_provider else f"{provider}/",
-    )
+    return harbor_gateway_agent_env(name)
 
 
 def validate_gateway_env(env: GatewayAgentEnv, env_vars: Mapping[str, str], env_secrets: Mapping[str, object]) -> None:

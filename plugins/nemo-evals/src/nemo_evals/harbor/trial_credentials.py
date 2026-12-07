@@ -28,18 +28,37 @@ from harbor.models.task.task import Task
 from harbor.models.trial.config import TrialConfig
 from harbor.models.trial.result import TrialResult
 from harbor.trial.hooks import TrialHookEvent
+from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.gateway.spans import export_request, trial_root_span
 from nemo_evals.gateway.tokens import TOKEN_LIFETIME_SEC, TrialClaims, unsigned_token
 from nemo_evals.harbor.trial_progress import will_retry
 from nemo_evals.intake.mapping import session_id_for
+from nemo_evals.jobs.agent_spec import (
+    AgentEvalSpec,
+    HarborRunnerTarget,
+    RegisteredAgentSource,
+    Target,
+    registered_agent_config,
+)
+from nemo_evals.jobs.gateway_models import (
+    TrialRoute,
+    calls_only_gateway_models,
+    check_trial_route,
+    closed_book_run,
+    fabric_gateway_models,
+    gateway_model_id,
+    trial_gateway,
+)
 from nemo_helix_plugin.auth.access_keys.client import AsyncAccessKeysClient
 from nemo_helix_plugin.auth.access_keys.types import AccessKeyCreateRequest
-from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.oidc import discover_nhx_config
 from nemo_helix_plugin.client.tls import client_verify_from_env
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
+from nemo_helix_plugin.job_context import JobContext
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborJobScope, HarborRuntimeConfig
+from nhx_evals_sdk.values import ModelRef
 
 logger = logging.getLogger(__name__)
 
@@ -275,3 +294,101 @@ def gateway_job_scope(
     """``issuer``'s job scope for a runner of ``config``, or ``None`` when its agent calls no model."""
     agent = config.agent_import_path or config.agent_name or "oracle"
     return None if agent in MODEL_FREE_AGENTS else issuer.job_scope(api_key_envs)
+
+
+def trial_credential_issuer(
+    spec: AgentEvalSpec,
+    ctx: JobContext,
+    platform_client: NemoClient | AsyncNemoClient,
+    async_client: AsyncNemoClient | None,
+    run_id: str,
+) -> TrialCredentialIssuer | None:
+    """The issuer of each trial's trial token, for a Harbor agent that calls a gateway model."""
+    gateway = trial_gateway(spec.target)
+    closed = closed_book_run(spec.target)
+    if async_client is None or gateway is None:
+        if closed:
+            raise ValueError(
+                "closed_book: the agent's model calls don't all go through the Inference Gateway, so the run can't "
+                "be held closed-book"
+            )
+        return None
+    publication = spec.publication.intake if spec.publication is not None else None
+    route = check_trial_route(platform_client, gateway[0])
+    models = _trial_models(spec.target, gateway[0])
+    if models is None:
+        logger.warning(
+            "The agent's config names a gateway model evals can't read, so its trials' model calls aren't limited "
+            "to the models it configures"
+        )
+    routes = {gateway[0].root: route}
+
+    def route_of(model: ModelRef) -> TrialRoute:
+        if model.root not in routes:
+            routes[model.root] = check_trial_route(platform_client, model)
+        return routes[model.root]
+
+    reachable = _with_routed_models(models, route_of) if models is not None else None
+    if closed:
+        _require_closed_book_capable(reachable, route_of)
+    records_calls = (
+        reachable is not None
+        and calls_only_gateway_models(spec.target)
+        and all(route_of(model).records_calls for model in reachable)
+    )
+    return TrialCredentialIssuer(
+        async_client,
+        run_id=run_id,
+        intake_workspace=ctx.workspace,
+        evaluation_name=publication.evaluation_id if publication is not None else None,
+        policy=ModelPolicy(
+            model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
+            models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,
+        ),
+        records_calls=records_calls,
+    )
+
+
+def _with_routed_models(models: list[ModelRef], route_of: Callable[[ModelRef], TrialRoute]) -> list[ModelRef]:
+    """``models``, then every VirtualModel their routers call back through the gateway, through any depth, each once."""
+    reachable = list(models)
+    seen = {model.root for model in reachable}
+    pending = list(reachable)
+    while pending:
+        for routed in route_of(pending.pop(0)).routes_to:
+            if routed not in seen:
+                seen.add(routed)
+                reachable.append(ModelRef(routed))
+                pending.append(ModelRef(routed))
+    return reachable
+
+
+def _require_closed_book_capable(reachable: list[ModelRef] | None, route_of: Callable[[ModelRef], TrialRoute]) -> None:
+    """Refuse a closed-book run whose trials could reach a VirtualModel that can't keep them closed-book.
+
+    Raises:
+        ValueError: The agent's models can't all be named, or one it can reach isn't closed-book capable.
+    """
+    if reachable is None:
+        raise ValueError(
+            "closed_book: the agent's config names a gateway model evals can't read, so the run can't be held "
+            "closed-book"
+        )
+    open_models = [model.root for model in reachable if not route_of(model).closed_book]
+    if open_models:
+        raise ValueError(
+            f"closed_book: {', '.join(open_models)} can't keep trials closed-book; end each one's "
+            f"request_middleware with {CLOSED_BOOK_MIDDLEWARE}"
+        )
+
+
+def _trial_models(target: Target | None, primary: ModelRef) -> list[ModelRef] | None:
+    """Every gateway model a Harbor target's trials call, ``primary`` first; ``None`` when they can't all be named."""
+    if not isinstance(target, HarborRunnerTarget) or not isinstance(target.source, RegisteredAgentSource):
+        return [primary]
+    config = registered_agent_config(target)
+    try:
+        models = fabric_gateway_models(config) if config is not None else []
+    except ValueError:
+        return None
+    return [primary, *(model for model in models if model != primary)]

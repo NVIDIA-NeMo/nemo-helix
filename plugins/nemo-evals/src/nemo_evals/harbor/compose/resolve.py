@@ -18,14 +18,11 @@ import tomllib
 from collections import ChainMap
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import yaml
-from harbor.environments.docker import COMPOSE_BUILD_PATH, COMPOSE_PREBUILT_PATH
-from harbor.models.task.config import NetworkMode, TaskConfig
-from harbor.models.trial.paths import EnvironmentPaths
-from harbor.utils.env import get_required_host_vars, is_env_template
 from nemo_evals.harbor.compose.models import ComposeError, ComposeProblems
 from nemo_evals.harbor.compose.service_options import parse_depends_on, parse_environment
 from nhx_sandbox.harbor_opensandbox_services import COMPOSE_FILENAMES, MAIN_SERVICE
@@ -50,13 +47,20 @@ _TOP_LEVEL_KEYS = frozenset({"services", "volumes", "networks", "version", "name
 # Compose merges these sequences by appending; every other sequence is replaced.
 _APPENDED_KEYS = frozenset({"expose", "ports", "cap_add", "env_file"})
 
-# Harbor's log directories, which older task templates mount themselves as `${HOST_X_PATH}:${ENV_X_PATH}`: each `X`,
-# the directory it is in every container, and the pod volume that stands in for the host directory Harbor binds.
-HARBOR_LOG_DIRECTORIES = {
-    "VERIFIER_LOGS": (str(EnvironmentPaths.verifier_dir), "harbor-verifier-logs"),
-    "AGENT_LOGS": (str(EnvironmentPaths.agent_dir), "harbor-agent-logs"),
-    "ARTIFACTS": (str(EnvironmentPaths.artifacts_dir), "harbor-artifacts"),
-}
+
+@cache
+def harbor_log_directories() -> dict[str, tuple[str, str]]:
+    """Harbor's log directories, which older task templates mount themselves as ``${HOST_X_PATH}:${ENV_X_PATH}``:
+    each ``X``, the directory it is in every container, and the pod volume that stands in for the host directory
+    Harbor binds."""
+    from harbor.models.trial.paths import EnvironmentPaths
+
+    return {
+        "VERIFIER_LOGS": (str(EnvironmentPaths.verifier_dir), "harbor-verifier-logs"),
+        "AGENT_LOGS": (str(EnvironmentPaths.agent_dir), "harbor-agent-logs"),
+        "ARTIFACTS": (str(EnvironmentPaths.artifacts_dir), "harbor-artifacts"),
+    }
+
 
 # `${HOST_VERIFIER_LOGS_PATH}:${ENV_VERIFIER_LOGS_PATH}`, optionally `:ro` or `:rw`, braces optional; the same
 # directory on both sides.
@@ -88,7 +92,7 @@ class ResolvedCompose:
 
     harbor_log_mounts: dict[str, dict[str, bool]]
     """The Harbor log directories each service mounted itself, taken out of its ``volumes``: by service, each
-    directory's key in :data:`HARBOR_LOG_DIRECTORIES` and whether the mount was read-only."""
+    directory's key in :func:`harbor_log_directories` and whether the mount was read-only."""
 
     task_limits: dict[str, str]
     """``task.toml``'s CPUs and memory as compose would write them on ``main`` (``cpus``, ``mem_limit``); the
@@ -135,6 +139,8 @@ def resolve_compose(
     harbor_log_mounts = _take_harbor_log_mounts(task_document)
 
     # Harbor picks its base file by whether `task.toml` names a prebuilt image.
+    from harbor.environments.docker import COMPOSE_BUILD_PATH, COMPOSE_PREBUILT_PATH
+
     task_environment = _task_environment(task_dir)
     prebuilt = bool(task_environment.get("docker_image"))
     base_path = COMPOSE_PREBUILT_PATH if prebuilt else COMPOSE_BUILD_PATH
@@ -242,6 +248,8 @@ class Interpolator:
         (``CONTEXT_DIR``, ``MAIN_IMAGE_NAME``, ``PREBUILT_IMAGE_NAME``, ``CPUS``, ``MEMORY``, ``ENV_*_PATH``).
         Values in ``.env`` may refer to its earlier lines and to the other two.
         """
+        from harbor.utils.env import get_required_host_vars, is_env_template
+
         # Harbor fills in a `task.toml` value that is all `${VAR}` or `${VAR:-default}` from the host before Compose
         # sees it (`resolve_env_vars`). The host isn't known here, so it takes its default, and without one it's
         # host-only.
@@ -268,7 +276,7 @@ class Interpolator:
         # Harbor's own variables win over anything the task defines. `ENV_*_PATH` name its log directories, which
         # Harbor still defines for older templates; their `HOST_*_PATH` partners name host paths a sandbox doesn't have.
         harbor_variables = {"CONTEXT_DIR": ".", "MAIN_IMAGE_NAME": f"hb__{task_dir.name}"}
-        harbor_variables.update({f"ENV_{key}_PATH": path for key, (path, _volume) in HARBOR_LOG_DIRECTORIES.items()})
+        harbor_variables.update({f"ENV_{key}_PATH": path for key, (path, _volume) in harbor_log_directories().items()})
         if task_environment.get("docker_image"):
             harbor_variables["PREBUILT_IMAGE_NAME"] = str(task_environment["docker_image"])
 
@@ -602,6 +610,8 @@ def _no_network_in_every_phase(task_dir: Path) -> bool:
     Read with Harbor's own model, so the deprecated ``allow_internet = false`` counts too. A ``task.toml`` that
     Harbor can't read counts as networked: the runner refuses it anyway.
     """
+    from harbor.models.task.config import NetworkMode, TaskConfig
+
     task_toml = task_dir / "task.toml"
     try:
         config = TaskConfig.model_validate_toml(read_data_file(task_toml, "task.toml", task_dir))

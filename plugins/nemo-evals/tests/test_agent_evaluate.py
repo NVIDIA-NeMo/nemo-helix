@@ -25,7 +25,8 @@ from nemo_evals.cli import EvaluatorPluginCLI
 from nemo_evals.config import EvaluatorConfig
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
-from nemo_evals.jobs import agent_evaluate, run_outcome
+from nemo_evals.harbor import trial_credentials
+from nemo_evals.jobs import agent_evaluate, gateway_models, run_outcome
 from nemo_evals.jobs.agent_compiler import _environment
 from nemo_evals.jobs.agent_evaluate import (
     AGENT_BUNDLE_DIR,
@@ -811,18 +812,24 @@ def test_agent_eval_job_marks_published_usage_as_superseded_when_the_gateway_rec
 ) -> None:
     mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_FakeEvaluator())
     mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
-    mocker.patch("nemo_evals.jobs.agent_evaluate._trial_credential_issuer", return_value=issuer)
+    mocker.patch("nemo_evals.harbor.trial_credentials.trial_credential_issuer", return_value=issuer)
     publish = mocker.patch(
         "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
         return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="eval-a"),
     )
+    ctx = _job_context(tmp_path)
+    mocker.patch.object(
+        AgentEvalJob,
+        "_resolve_target",
+        return_value=AgentEvalJob._resolve_target(_runner_target("openai/gpt-5.4"), ctx),
+    )
     spec = AgentEvalSpec(
         tasks=[_task_spec()],
-        target=_runner_target("openai/gpt-5.4"),
+        target=HarborRunnerTarget(),
         publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
     )
 
-    AgentEvalJob().run(spec.model_dump(), ctx=_job_context(tmp_path), client=_sync_sdk_with_identity())
+    AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
 
     assert publish.call_args.kwargs["usage_superseded_by_gateway"] is marked
 
@@ -3119,7 +3126,7 @@ def test_a_registered_fabric_agent_on_the_gateway_gets_trial_tokens_in_its_model
         source=RegisteredAgentSource(agent="dev/codex-agent"), agent_kwargs={"fabric_config": config}
     )
 
-    assert agent_evaluate._trial_gateway(target) == (ModelRef("dev/recorded-model"), ["NEMO_AGENTS_IGW_API_KEY"])
+    assert gateway_models.trial_gateway(target) == (ModelRef("dev/recorded-model"), ["NEMO_AGENTS_IGW_API_KEY"])
 
 
 _IGW_WS = "http://h/apis/inference-gateway/v2/workspaces/ws"
@@ -3139,7 +3146,7 @@ def _registered_target(*, closed_book: bool = False, harness_model: dict | None 
 
 
 def _issuer(target: HarborRunnerTarget) -> Any:
-    return agent_evaluate._trial_credential_issuer(
+    return trial_credentials.trial_credential_issuer(
         cast(Any, SimpleNamespace(target=target, publication=None)),
         cast(Any, SimpleNamespace(workspace="evals")),
         MagicMock(),
@@ -3154,7 +3161,7 @@ def test_a_trials_policy_is_closed_exactly_when_the_run_is_labelled_closed_book(
 ) -> None:
     """Closed-book is the run's choice: the same closed-book capable models serve open runs too."""
     monkeypatch.setattr(
-        agent_evaluate, "check_trial_route", lambda _client, model: TrialRoute(closed_book=True, records_calls=True)
+        trial_credentials, "check_trial_route", lambda _client, model: TrialRoute(closed_book=True, records_calls=True)
     )
 
     issuer = _issuer(_registered_target(closed_book=closed_book))
@@ -3169,7 +3176,7 @@ def test_a_closed_book_run_that_can_reach_a_model_that_cant_keep_it_closed_is_re
 ) -> None:
     capable = {"ws/cb": True, "ws/cb-harness": False}
     monkeypatch.setattr(
-        agent_evaluate,
+        trial_credentials,
         "check_trial_route",
         lambda _client, model: TrialRoute(closed_book=capable[model.root], records_calls=True),
     )
@@ -3182,7 +3189,7 @@ def test_a_trial_may_also_call_the_models_its_routers_call_back(monkeypatch: pyt
     """A router behind a listed VirtualModel calls its targets as the trial, so the trial's list must include them."""
     callbacks = {"ws/cb": ("ws/strong", "ws/judge")}
     monkeypatch.setattr(
-        agent_evaluate,
+        trial_credentials,
         "check_trial_route",
         lambda _client, model: TrialRoute(
             closed_book=True, records_calls=True, routes_to=callbacks.get(model.root, ())
@@ -3198,7 +3205,7 @@ def test_a_trial_may_call_what_its_routers_routers_call_back_too(monkeypatch: py
     """The submit check follows routers through any depth; the trial's list must reach as far, or its calls are refused."""
     callbacks = {"ws/cb": ("ws/router",), "ws/router": ("ws/strong", "ws/cb")}
     monkeypatch.setattr(
-        agent_evaluate,
+        trial_credentials,
         "check_trial_route",
         lambda _client, model: TrialRoute(
             closed_book=True, records_calls=True, routes_to=callbacks.get(model.root, ())
@@ -3226,7 +3233,7 @@ def test_a_closed_book_run_whose_trials_cant_get_closed_tokens_is_refused(target
     async_client = None if isinstance(target.source, RegisteredAgentSource) else MagicMock()
 
     with pytest.raises(ValueError, match="can't be held closed-book"):
-        agent_evaluate._trial_credential_issuer(
+        trial_credentials.trial_credential_issuer(
             cast(Any, SimpleNamespace(target=target, publication=None)),
             cast(Any, SimpleNamespace(workspace="evals")),
             MagicMock(),
@@ -3283,7 +3290,7 @@ def test_a_registered_agents_traces_are_superseded_only_when_the_gateway_records
 ) -> None:
     """A superseded trace stops counting usage the gateway reports, so a call the gateway never saw would be lost."""
     monkeypatch.setattr(
-        agent_evaluate,
+        trial_credentials,
         "check_trial_route",
         lambda _client, model: TrialRoute(closed_book=False, records_calls=model.root in recording),
     )
@@ -3297,7 +3304,7 @@ def test_a_registered_agents_traces_are_superseded_only_when_the_gateway_records
         },
     )
 
-    issuer = agent_evaluate._trial_credential_issuer(
+    issuer = trial_credentials.trial_credential_issuer(
         cast(Any, SimpleNamespace(target=target, publication=None)),
         cast(Any, SimpleNamespace(workspace="evals")),
         MagicMock(),
@@ -3313,7 +3320,7 @@ def test_trials_of_an_agent_whose_models_cannot_all_be_named_get_an_open_policy_
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(
-        agent_evaluate,
+        trial_credentials,
         "check_trial_route",
         lambda *_: TrialRoute(closed_book=True, records_calls=True),
     )
@@ -3329,7 +3336,7 @@ def test_trials_of_an_agent_whose_models_cannot_all_be_named_get_an_open_policy_
         },
     )
 
-    issuer = agent_evaluate._trial_credential_issuer(
+    issuer = trial_credentials.trial_credential_issuer(
         cast(Any, SimpleNamespace(target=target, publication=None)),
         cast(Any, SimpleNamespace(workspace="evals")),
         MagicMock(),

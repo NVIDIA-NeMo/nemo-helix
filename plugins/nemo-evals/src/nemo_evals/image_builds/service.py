@@ -24,7 +24,6 @@ from nemo_evals.image_builds.models import (
     build_entity_name,
     build_job_name,
 )
-from nemo_evals.image_builds.planning import parse_task_config
 from nemo_evals.image_builds.runner import JOB_BINDING_TIMEOUT_SECONDS, TaskImageBuildSpec
 from nemo_evals.jobs.task_image_build import task_image_build_job_request
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
@@ -180,6 +179,8 @@ class ImageBuildService:
             raise UnsupportedTaskKindError(
                 f"Task {workspace}/{name} is not a Harbor task; only Harbor tasks have images"
             )
+        from nemo_evals.image_builds.task_config import parse_task_config
+
         parse_task_config(task_revision.spec.config)
 
         first_page = await self._page(head, task_revision.content_hash, 1)

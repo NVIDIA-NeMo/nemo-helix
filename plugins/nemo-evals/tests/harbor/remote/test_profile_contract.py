@@ -12,8 +12,8 @@ from nemo_evals.harbor.remote.profile import (
     SandboxSelection,
     resource_defaults,
 )
-from nemo_evals.harbor.remote.resources import defaulted_resources_notice, task_sandboxes
-from nemo_evals.harbor.remote.sandbox_policy import SandboxPolicyError, resolve_sandbox_policy, task_resources_violation
+from nemo_evals.harbor.remote.resources import defaulted_resources_notice, task_resources_violation, task_sandboxes
+from nemo_evals.harbor.remote.sandbox_policy import SandboxPolicyError, resolve_sandbox_policy
 from pydantic import ValidationError
 
 

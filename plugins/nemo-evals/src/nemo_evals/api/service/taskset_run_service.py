@@ -40,7 +40,6 @@ from nemo_evals.harbor.remote.preparation import (
     prepare_task_images,
 )
 from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy
-from nemo_evals.harbor.remote.resources import defaulted_resources_notice
 from nemo_evals.harbor.remote.sandbox_policy import SandboxPolicyError, resolve_sandbox_policy
 from nemo_evals.image_builds.planning import ImagePlanError
 from nemo_evals.image_builds.service import (
@@ -224,6 +223,8 @@ def _never_run(write: object) -> None:
 
 def _spec_notices(spec: AgentEvalSpec, policy: ResolvedHarborSandboxPolicy) -> list[str]:
     """What the resolved tasks ask for that the run does differently, as submit reports it."""
+    from nemo_evals.harbor.remote.resources import defaulted_resources_notice
+
     configs = [(t.id, t.spec.config) for t in spec.tasks if isinstance(t.spec, ResolvedHarborTaskDefinition)]
     notices = [defaulted_resources_notice(configs, policy), open_book_notice(spec.target, configs)]
     return [notice for notice in notices if notice is not None]

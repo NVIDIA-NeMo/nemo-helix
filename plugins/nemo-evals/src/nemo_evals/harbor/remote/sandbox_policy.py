@@ -5,7 +5,8 @@
 
 The MVP picks a profile by the request's ``execution.sandbox.profile`` name, or the operator's
 ``default_sandbox_profile`` when it names none, and freezes the request's ``execution.sandbox`` resource
-overrides once they pass the profile's ceilings. ``task_resources_violation`` then checks every task:
+overrides once they pass the profile's ceilings.
+:func:`~nemo_evals.harbor.remote.resources.task_resources_violation` then checks every task:
 its agent sandbox (overrides, else task.toml, else the defaults) and a separate verifier (task.toml, else
 the defaults).
 
@@ -17,9 +18,7 @@ the defaults).
 """
 
 from decimal import Decimal
-from typing import Literal
 
-from harbor.models.task.config import TaskConfig
 from nemo_evals.config import HarborSandboxProfileConfig, HarborTaskJobsConfig
 from nemo_evals.harbor.remote.profile import (
     OpenSandboxConnection,
@@ -27,7 +26,6 @@ from nemo_evals.harbor.remote.profile import (
     ResourceOverrides,
     SandboxSelection,
 )
-from nemo_evals.harbor.remote.resources import task_sandboxes
 from nemo_helix_plugin.config import NemoHelixConfig
 from nhx_sandbox.harbor_opensandbox_services import ComposeServices, quantity_value
 
@@ -96,64 +94,6 @@ def _check_overrides(overrides: ResourceOverrides, profile: HarborSandboxProfile
             raise SandboxPolicyError(
                 f"execution.sandbox.{field}={value} exceeds sandbox profile {profile_name!r}'s {name}={limit}"
             )
-
-
-def task_resources_violation(task_config: TaskConfig, policy: ResolvedHarborSandboxPolicy) -> str | None:
-    """Why one of the task's sandboxes would exceed the profile's ceilings, or None."""
-    ceilings = {"cpus": policy.max_cpus, "memory_mb": policy.max_memory_mb, "storage_mb": policy.max_storage_mb}
-    for sandbox in task_sandboxes(task_config, policy):
-        for field, source in sandbox.sources.items():
-            value, limit = getattr(sandbox.config, field), ceilings[field]
-            if limit is not None and value > limit:
-                return (
-                    f"{sandbox.role} sandbox {field}={value} ({source}) exceeds sandbox profile "
-                    f"{policy.profile!r}'s max_{field}={limit}"
-                )
-    return None
-
-
-GpuRefusal = Literal["invalid_task_config", "gpu_unsupported", "gpu_request_exceeds_policy", "unsupported_gpu_type"]
-
-
-def task_gpus_violation(task_config: TaskConfig, policy: ResolvedHarborSandboxPolicy) -> tuple[GpuRefusal, str] | None:
-    """Why the profile can't give one of the task's sandboxes the GPUs it asks for, as a refusal code and detail.
-
-    A separate verifier asks for its own GPUs. A task's ``gpu_types`` lists the types it accepts, so one that
-    names none of the profile's types is refused rather than run on another GPU; one that names none accepts any.
-    A negative count is a malformed task: Harbor accepts any integer, but sandboxes only get GPUs for a positive
-    count, so letting it through would run the task without the GPUs it appears to ask for.
-    """
-    profile_types = {gpu_type.casefold() for gpu_type in policy.gpu_types}
-    for sandbox in task_sandboxes(task_config, policy):
-        gpus = sandbox.config.gpus or 0
-
-        # Checked before the profile's limits, so a negative count is malformed whatever the profile offers.
-        if gpus < 0:
-            return "invalid_task_config", f"{sandbox.role} sandbox gpus={gpus} must not be negative"
-
-        if gpus == 0:
-            continue
-
-        if policy.max_gpus == 0:
-            return "gpu_unsupported", f"sandbox profile {policy.profile!r} has no GPUs (max_gpus=0)"
-
-        if gpus > policy.max_gpus:
-            return (
-                "gpu_request_exceeds_policy",
-                f"{sandbox.role} sandbox gpus={gpus} exceeds sandbox profile {policy.profile!r}'s "
-                f"max_gpus={policy.max_gpus}",
-            )
-
-        accepted = sandbox.config.gpu_types or []
-        if accepted and not profile_types & {gpu_type.casefold() for gpu_type in accepted}:
-            offered = ", ".join(policy.gpu_types) or "none listed"
-            return (
-                "unsupported_gpu_type",
-                f"{sandbox.role} sandbox accepts GPU types {', '.join(accepted)}; sandbox profile "
-                f"{policy.profile!r} has {offered}",
-            )
-
-    return None
 
 
 def compose_resources_violation(services: ComposeServices, policy: ResolvedHarborSandboxPolicy) -> str | None:

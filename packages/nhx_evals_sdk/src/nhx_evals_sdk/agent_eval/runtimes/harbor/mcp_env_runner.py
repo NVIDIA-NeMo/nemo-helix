@@ -23,8 +23,6 @@ from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 from nemo_fabric import FabricConfig, FabricConfigError, RunResult
-from nemo_fabric.integrations.harbor import runner
-from nemo_fabric.integrations.harbor.models import FabricRunPayload
 
 #: The whole value of an env entry that names a variable, as registered-agent resolution writes it.
 MCP_ENV_TEMPLATE: Final = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
@@ -91,20 +89,25 @@ def fill_mcp_env(config: FabricConfig, environ: Mapping[str, str] = os.environ) 
                 server.env[key] = environ[variable]
 
 
-def run_through(runner_module: Any = runner) -> None:
-    """Run ``runner_module.main`` with a ``run`` that fills in the payload's stdio MCP server env first.
+def run_through(runner_module: Any = None) -> None:
+    """Run ``runner_module.main`` (Fabric's Harbor runner by default) with a ``run`` that fills in the payload's
+    stdio MCP server env first.
 
     ``main`` parses the arguments and reports failures as it always does. It looks ``run`` up in its module
     when it calls it, so replacing the module's function is the seam.
     """
-    original = runner_module.run
+    from nemo_fabric.integrations.harbor import runner
+    from nemo_fabric.integrations.harbor.models import FabricRunPayload
+
+    module: Any = runner_module or runner
+    original = module.run
 
     async def run(payload: FabricRunPayload) -> RunResult:
         fill_mcp_env(payload.config)
         return await original(payload)
 
-    runner_module.run = run
-    runner_module.main()
+    module.run = run
+    module.main()
 
 
 if __name__ == "__main__":
