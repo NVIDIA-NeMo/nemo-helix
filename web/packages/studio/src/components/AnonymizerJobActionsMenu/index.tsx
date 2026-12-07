@@ -8,7 +8,7 @@ import {
   type QuickActionItem,
   QuickActionsMenuRoot,
 } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
-import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
+import { CJobCancellableStatuses, CJobDeletableStatuses } from '@nemo/common/src/constants/query';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
 import {
   getAnonymizerListRunJobsQueryKey,
@@ -84,6 +84,7 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   };
 
   const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
+  const isDeletable = job.status != null && CJobDeletableStatuses.includes(job.status);
 
   const actions: QuickActionItem[] = [
     ...(includeViewDetails
@@ -98,22 +99,17 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
           },
         ]
       : []),
-    ...(isCancellable
-      ? [
-          {
-            label: 'Cancel',
-            onSelect: () => setShowCancelModal(true),
-          },
-        ]
-      : []),
   ];
 
   return (
     <>
-      <QuickActionsMenuRoot
-        actions={actions}
-        deleteAction={{ onSelect: () => setShowDeleteModal(true) }}
-      />
+      {(actions.length > 0 || isCancellable || isDeletable) && (
+        <QuickActionsMenuRoot
+          actions={actions}
+          cancelAction={isCancellable ? { onSelect: () => setShowCancelModal(true) } : undefined}
+          deleteAction={isDeletable ? { onSelect: () => setShowDeleteModal(true) } : undefined}
+        />
+      )}
       {showCancelModal && (
         <CancelConfirmationModal
           open
