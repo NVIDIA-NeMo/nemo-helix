@@ -28,6 +28,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
 )
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
@@ -438,6 +439,11 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
     run._db_version = 7
     run._created_at = accepted
     run._updated_at = execution
+    if populated:
+        run.progress = TasksetRunProgress(
+            tasks=1, members={MemberPhase.REGISTERED: 1}, queued=0, task_jobs={}, changed_at=execution
+        )
+    # The stored snapshot is not served yet: a GET of the run still counts its members.
     status = to_status(run)
     assert status.model_dump() == {
         "run_id": "run-123",
@@ -476,9 +482,8 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
 def test_status_schema_covers_every_run_domain_field():
     domain_fields = set(TasksetRunEntity.model_fields) - TasksetRunEntity.__base_fields__
     assert (
-        domain_fields
-        == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by", "progress"}) | _INTERNAL_FIELDS
-    )
+        domain_fields == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by"}) | _INTERNAL_FIELDS
+    )  # ``progress`` is on both: the run stores a snapshot the status does not serve yet
     assert _INTERNAL_FIELDS == {"plan_ref", "plan_fileset_id", "plan_digest", "request_digest"}
 
 

@@ -442,7 +442,8 @@ def to_status(run: TasksetRunEntity) -> TasksetRunStatus:
     Raises:
         ValidationError: A domain field has no corresponding public status field or its value is invalid.
     """
-    data = run.model_dump(exclude=run.__base_fields__ | _INTERNAL_FIELDS, exclude_computed_fields=True)
+    # The run's stored progress snapshot is not served yet: readers still count the run's members themselves.
+    data = run.model_dump(exclude=run.__base_fields__ | _INTERNAL_FIELDS | {"progress"}, exclude_computed_fields=True)
     return TasksetRunStatus.model_validate(
         {**data, "run_id": run.name, "workspace": run.workspace, "created_by": run.created_by}
     )
