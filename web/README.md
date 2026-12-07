@@ -106,7 +106,7 @@ Studio reads its settings (`VITE_*` names) through `readEnv` in `packages/runtim
 - **Served by the Studio FastAPI app** (`pnpm build --mode fastapi`): at startup the service resolves every entry in **`services/studio/src/nhx/studio/env_mappings.py`** (at the NeMo Helix repository root, alongside `web/`) from platform config and writes the results into `index.html` as a `<script type="application/json" id="studio-runtime-config">` block. The built JavaScript is served unmodified. `env_mappings.py` is the full list of settings a deployment can set.
 - **Local development and tests**: values come from the Vite env files below.
 
-Read settings with `readEnv`, never `import.meta.env.VITE_*` directly — a direct read only sees the build env and ignores the deployment.
+Read settings with `readEnv`. `common` and `studio` never use `import.meta.env` at all (ESLint rejects it): a direct read only sees the build env and ignores the deployment. For a value Vite sets at build time, use or add an explicit helper in `@nemo/runtime-config`, such as `readBaseUrl` for `BASE_URL`.
 
 #### Local Development
 

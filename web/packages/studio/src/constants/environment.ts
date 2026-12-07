@@ -10,7 +10,7 @@
  * its affiliates is strictly prohibited.
  */
 
-import { readEnv } from '@nemo/runtime-config';
+import { readBaseUrl, readEnv } from '@nemo/runtime-config';
 import { resolveBrowserBaseUrl, trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { featureFlags } from '@studio/constants/featureFlags';
 
@@ -21,7 +21,7 @@ import { featureFlags } from '@studio/constants/featureFlags';
  */
 const getEnvVar = (envVarKey: string) => readEnv(envVarKey) as string;
 
-export const BASE_URL = import.meta.env.BASE_URL as string;
+export const BASE_URL = readBaseUrl();
 
 // Platform base URL — single endpoint for all microservices
 export const PLATFORM_BASE_URL = resolveBrowserBaseUrl(getEnvVar('VITE_PLATFORM_BASE_URL'));

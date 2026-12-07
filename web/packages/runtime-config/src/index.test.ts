@@ -8,6 +8,7 @@ import {
   RUNTIME_CONFIG_ELEMENT_ID,
   parseRuntimeConfig,
   readAllEnv,
+  readBaseUrl,
   readEnv,
   resetRuntimeConfig,
   setRuntimeConfig,
@@ -81,6 +82,14 @@ describe('readEnv', () => {
     expect(readEnv('VITE_TEST_SETTING')).toBe('first');
     writeRuntimeConfig('{"VITE_TEST_SETTING":"second"}');
     expect(readEnv('VITE_TEST_SETTING')).toBe('first');
+  });
+});
+
+describe('readBaseUrl', () => {
+  it("returns the build's base path, ignoring the runtime config", () => {
+    vi.stubEnv('BASE_URL', '/studio/');
+    writeRuntimeConfig('{"BASE_URL":"/elsewhere/"}');
+    expect(readBaseUrl()).toBe('/studio/');
   });
 });
 

@@ -11,8 +11,11 @@
  * wins; otherwise the value comes from the build env (`import.meta.env`),
  * which is how local development and tests configure the app.
  *
- * Read settings through `readEnv`, never `import.meta.env.VITE_*` directly: a
- * direct read only ever sees the build env, so it ignores the deployment.
+ * This package is the only place that reads `import.meta.env`; lint rejects it
+ * in `common` and `studio`. Read deployment settings with `readEnv`, and add an
+ * explicit helper here (like `readBaseUrl`) for any build-only value Vite sets,
+ * such as `MODE` or `DEV`. A direct read only ever sees the build env, so it
+ * would ignore the deployment.
  *
  * Web workers have no `document`, so they can't read the element. Whatever
  * starts a worker passes `getRuntimeConfig()` in its message, and the worker
@@ -78,6 +81,9 @@ export const readEnv = (key: string): string | undefined => {
   }
   return (import.meta.env as EnvValues)[key];
 };
+
+/** The path the app is served under (Vite's `base`, e.g. `/studio/`). Fixed at build time. */
+export const readBaseUrl = (): string => import.meta.env.BASE_URL;
 
 /** Every setting at once, for code that parses many (such as feature flags). */
 export const readAllEnv = (): EnvValues => ({
