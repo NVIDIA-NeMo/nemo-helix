@@ -147,6 +147,46 @@ async def test_a_record_someone_else_wrote_between_two_of_the_measurements_write
     assert record is not None and record.cycle_finished_at == later
 
 
+async def test_a_record_handed_to_the_measurement_by_its_own_controller_is_still_someone_elses(
+    script, store, entity_store, files_client
+):
+    """The measurement began with no record. A real controller then created one, and the measurement's own
+    reconciler read it and passed it in as the record it knows. That it was handed the record does not make
+    the record its own: the cleanup must leave it."""
+    other = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    theirs, measured = FINISHED + timedelta(seconds=80), FINISHED + timedelta(seconds=100)
+
+    async with script.cycle_record_restored(store):
+        created = await other.record_cycle(None, started_at=theirs, finished_at=theirs, interval_seconds=20.0)
+        await store.record_cycle(created, started_at=measured, finished_at=measured, interval_seconds=20.0)
+
+    record = await store.find_controller()
+    assert record is not None and record.cycle_finished_at == measured
+
+
+async def test_a_record_created_while_the_measurement_makes_its_first_write_is_not_taken_over(
+    script, store, entity_store, files_client, monkeypatch
+):
+    """There was no record, so the measurement's first write may only create one. A record that appears between
+    its check and that write makes the write fail, instead of being updated and then removed as its own."""
+    other = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    theirs, measured = FINISHED + timedelta(seconds=80), FINISHED + timedelta(seconds=100)
+    create = entity_store.create
+
+    async def created_by_someone_else_first(entity):
+        monkeypatch.setattr(entity_store, "create", create)
+        await other.record_cycle(None, started_at=theirs, finished_at=theirs, interval_seconds=20.0)
+        return await create(entity)
+
+    async with script.cycle_record_restored(store):
+        monkeypatch.setattr(entity_store, "create", created_by_someone_else_first)
+        with pytest.raises(NemoEntityConflictError):
+            await store.record_cycle(None, started_at=measured, finished_at=measured, interval_seconds=20.0)
+
+    record = await store.find_controller()
+    assert record is not None and record.cycle_finished_at == theirs
+
+
 async def test_a_record_someone_else_wrote_after_the_measurements_last_write_is_left_alone(
     script, store, entity_store, files_client
 ):

@@ -69,9 +69,8 @@ from nemo_evals.taskset_runs.entities import (
 )
 from nemo_evals.taskset_runs.progress import build_progress, progress_snapshot
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
-from nemo_evals.taskset_runs.store import CONTROLLER_RECORD, TasksetRunStore
+from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
-from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import ConflictError
 from nemo_helix_plugin.client_provider import get_async_nemo_client, get_forwarding_headers
@@ -597,7 +596,7 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
     had just finished a cycle over every open run. Only this store's own writes are undone. When it wrote
     nothing, or someone else has written the record at any time since the block was entered (a controller
     started on the platform meanwhile), the record is theirs and is left as it is: every write this store makes
-    without a known version is checked against the record as it last left it, a write that loses to another
+    with or without a known version, is checked against the record as it last left it, a write that loses to another
     marks the record theirs, and the undo is a versioned write of the very version this store last wrote,
     which gives way to any write that gets there first.
     """
@@ -611,12 +610,14 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
 
     async def recorded(known: TasksetRunControllerEntity | None, **cycle: Any) -> TasksetRunControllerEntity:
         nonlocal last, theirs
-        if known is None and not theirs:
-            # A write with no known version lands on whatever is there. It must be the record as this store
-            # last left it (as found, before its first write): written over anything newer, it would make that
-            # writer's record look like this store's own, and the undo would then remove it.
+        # Every write must land on the record as this store last left it (as found, before its first write),
+        # whether the caller passed the version it knows or left it to be read: a controller reads the record
+        # itself and passes on whatever it found. Written over anything newer, this write would make that
+        # writer's record look like this store's own, and the undo would then remove it.
+        if known is None:
             known = await store.find_controller()
-            theirs = version(known) != version(last if last is not None else before)
+        if version(known) != version(last if last is not None else before):
+            theirs = True
         try:
             written = await record_cycle(known, **cycle)
         except NemoEntityConflictError:
@@ -637,11 +638,10 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
                     found = {name: getattr(before, name) for name in CYCLE_RECORD_FIELDS}
                     await cast(Any, store.entity_client).update(current.model_copy(update=found))
                 else:
-                    await cast(Any, store.entity_client).delete(
-                        TasksetRunControllerEntity,
-                        CONTROLLER_RECORD,
-                        workspace=SYSTEM_WORKSPACE,
-                        expected_db_version=current.db_version,
+                    # By its ID as well as its version: a record deleted and created again under the same name
+                    # is not the one this store wrote.
+                    await cast(Any, store.entity_client).delete_by_id(
+                        TasksetRunControllerEntity, current.id, expected_db_version=current.db_version
                     )
             except NemoEntityConflictError:
                 pass  # someone wrote it between the read and the undo: theirs now
