@@ -17,7 +17,7 @@ def test_importing_jobs_service_does_not_load_heavy_clients(module: str, heavy_m
         [sys.executable, "-I", "-c", f"import sys, {module}; print({heavy_module!r} in sys.modules)"],
         capture_output=True,
         text=True,
-        check=True,
     )
 
+    assert result.returncode == 0, result.stderr
     assert result.stdout.strip().splitlines()[-1] == "False"

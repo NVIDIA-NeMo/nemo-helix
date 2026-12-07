@@ -77,6 +77,9 @@ class _LazyBackendClasses(Mapping[BackendKey, type[JobBackend]]):
         module_path, class_name = self._paths[key].split(":")
         return getattr(importlib.import_module(module_path), class_name)
 
+    def __contains__(self, key: object) -> bool:
+        return key in self._paths
+
     def __iter__(self) -> Iterator[BackendKey]:
         return iter(self._paths)
 
