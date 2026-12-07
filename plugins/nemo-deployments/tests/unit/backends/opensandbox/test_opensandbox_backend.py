@@ -27,9 +27,11 @@ from nemo_deployments_plugin.entities import (
     ContainerPort,
     DeploymentConfig,
     EnvVar,
+    ExecAction,
     HTTPGetAction,
     Probe,
     SecretRef,
+    TCPSocketAction,
     WorkloadIdentitySpec,
 )
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
@@ -84,7 +86,9 @@ def _backend(
     config: DeploymentConfig | None = None,
     **executor: Any,
 ) -> OpenSandboxDeploymentBackend:
-    backend = OpenSandboxDeploymentBackend(MagicMock(), {"domain": osb.base, "gateway_address": osb.base, **executor})
+    backend = OpenSandboxDeploymentBackend(
+        MagicMock(), {"domain": osb.base, "gateway_address": osb.base, "protocol": "http", **executor}
+    )
     backend._entities = MagicMock()
     backend._entities.get = AsyncMock(return_value=config or _config())
 
@@ -482,6 +486,18 @@ async def test_an_unresolved_secret_fails_the_launch(osb: FakeOpenSandbox, monke
             {"container": {"readiness_probe": Probe(httpGet=HTTPGetAction(path="/health", port="metrics"))}},
             "'metrics' does not name a container port",
         ),
+        (
+            {"container": {"readiness_probe": Probe(exec=ExecAction(command=["true"]))}},
+            "supports only an httpGet readinessProbe",
+        ),
+        (
+            {"container": {"readiness_probe": Probe(tcpSocket=TCPSocketAction(port=8000))}},
+            "supports only an httpGet readinessProbe",
+        ),
+        (
+            {"container": {"readiness_probe": Probe(httpGet=HTTPGetAction(port=8000, scheme="HTTPS"))}},
+            "not HTTPS",
+        ),
         ({"workloadIdentity": WorkloadIdentitySpec(enabled=True)}, "orkload"),
     ],
 )
@@ -562,7 +578,7 @@ async def test_volumes_are_unsupported(osb: FakeOpenSandbox, monkeypatch: pytest
 def test_a_missing_api_key_makes_the_backend_unavailable(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPEN_SANDBOX_API_KEY")
     with pytest.raises(MissingBackendDependencyError, match="OPEN_SANDBOX_API_KEY"):
-        OpenSandboxDeploymentBackend(MagicMock(), {"domain": osb.base, "gateway_address": osb.base})
+        OpenSandboxDeploymentBackend(MagicMock(), {"domain": osb.base, "gateway_address": osb.base, "protocol": "http"})
 
 
 def test_the_backend_is_registered() -> None:

@@ -15,11 +15,12 @@ from pydantic import ValidationError
 VALID: dict[str, Any] = {
     "domain": "opensandbox-server.opensandbox-system.svc.cluster.local",
     "gateway_address": "opensandbox-ingress-gateway.opensandbox-system.svc.cluster.local:80",
+    "protocol": "http",
 }
 
 
 def test_service_transport_uses_the_gateway_and_server_addresses() -> None:
-    config = OpenSandboxExecutorConfig(**VALID, protocol="https", api_key_env="OSB_KEY")
+    config = OpenSandboxExecutorConfig.model_validate({**VALID, "protocol": "https", "api_key_env": "OSB_KEY"})
     assert config.service_transport() == OpenSandboxEndpointTransport(
         connect_base="https://opensandbox-ingress-gateway.opensandbox-system.svc.cluster.local:80",
         server_base="https://opensandbox-server.opensandbox-system.svc.cluster.local",
@@ -29,7 +30,7 @@ def test_service_transport_uses_the_gateway_and_server_addresses() -> None:
 
 @pytest.mark.parametrize("address", ["localhost:8080", "10.96.0.12", "osb", "a.b-c.d:1"])
 def test_host_port_forms_are_accepted(address: str) -> None:
-    config = OpenSandboxExecutorConfig(domain=address, gateway_address=address)
+    config = OpenSandboxExecutorConfig(domain=address, gateway_address=address, protocol="http")
     assert (config.domain, config.gateway_address) == (address, address)
 
 
@@ -54,3 +55,9 @@ def test_host_port_forms_are_accepted(address: str) -> None:
 def test_invalid_settings_are_rejected(override: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         OpenSandboxExecutorConfig(**{**VALID, **override})
+
+
+def test_the_protocol_must_be_chosen() -> None:
+    settings = {key: value for key, value in VALID.items() if key != "protocol"}
+    with pytest.raises(ValidationError, match="protocol"):
+        OpenSandboxExecutorConfig(**settings)

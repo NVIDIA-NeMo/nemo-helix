@@ -252,6 +252,7 @@ def test_opensandbox_executor_resolves_to_its_transport(monkeypatch: pytest.Monk
                 config={
                     "domain": "opensandbox-server.opensandbox-system.svc.cluster.local",
                     "gateway_address": GATEWAY.removeprefix("http://"),
+                    "protocol": "http",
                 },
             )
         ]

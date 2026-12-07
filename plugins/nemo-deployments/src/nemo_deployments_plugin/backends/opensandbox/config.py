@@ -39,7 +39,10 @@ class OpenSandboxExecutorConfig(BaseModel):
         description="OpenSandbox ingress gateway as host[:port], with no scheme. Requires header route mode.",
     )
     protocol: Literal["http", "https"] = Field(
-        default="http", description="Scheme for the OpenSandbox server and ingress gateway."
+        description=(
+            "Scheme for the OpenSandbox server and ingress gateway. They carry the API key, agent traffic, "
+            "and the serve command's secrets, so use http only on a network protected another way."
+        ),
     )
     api_key_env: EnvVarName = Field(
         default="OPEN_SANDBOX_API_KEY",

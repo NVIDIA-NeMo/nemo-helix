@@ -32,7 +32,11 @@ from nemo_agents_plugin.runner.deployments_backend import (
 from nemo_deployments_plugin.backends.opensandbox.endpoint import OpenSandboxEndpointTransport
 from nemo_deployments_plugin.config import DeploymentsConfig, ExecutorConfigEntry
 
-OSB = {"domain": "opensandbox-server.opensandbox-system.svc", "gateway_address": "opensandbox-gateway.svc"}
+OSB = {
+    "domain": "opensandbox-server.opensandbox-system.svc",
+    "gateway_address": "opensandbox-gateway.svc",
+    "protocol": "http",
+}
 EGRESS = {"platform_egress": {"host": "nhx-api.nemo.svc.cluster.local", "port": 80}}
 PLATFORM_URL = "http://nhx-api.nemo.svc.cluster.local:80"
 

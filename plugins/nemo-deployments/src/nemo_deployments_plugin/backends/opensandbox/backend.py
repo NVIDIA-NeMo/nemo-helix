@@ -444,7 +444,11 @@ def _unsupported(config: DeploymentConfig, auth_context: AuthContext | None) -> 
         return "containers[0].image is required"
     ports = {port.container_port for port in container.ports}
     probe = container.readiness_probe
+    if probe and (probe.exec_action or probe.tcp_socket):
+        return "The opensandbox backend supports only an httpGet readinessProbe"
     if probe and probe.http_get:
+        if probe.http_get.scheme != "HTTP":
+            return "The opensandbox backend supports only an HTTP readinessProbe.httpGet, not HTTPS"
         probe_port = _resolve_port(probe.http_get.port, container)
         if probe_port is None:
             return f"readinessProbe.httpGet.port '{probe.http_get.port}' does not name a container port"
