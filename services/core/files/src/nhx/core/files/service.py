@@ -72,17 +72,17 @@ class FilesService(Service[FilesConfig]):
         await impl.validate_storage()
 
         mode = self._service_config.retained_bytes_mode
-        if mode != "off":
-            default_storage = self._service_config.default_storage_config
-            storage = storage_impl_factory(default_storage.copy_config("filesets"))
-            job_reporter = None
-            if mode == "per-job":
-                entities = self.dependency_provider.get_service_entity_client(self.name)
-                job_reporter = JobRetainedBytesReporter(
-                    partial(build_job_artifact_inventory, entities, default_storage)
-                )
-            inventory = RetainedBytesInventory(storage, meter=metrics.get_meter(__name__), job_reporter=job_reporter)
-            self._inventory_task = asyncio.create_task(inventory.run())
+        if mode == "off":
+            return
+
+        default_storage = self._service_config.default_storage_config
+        storage = storage_impl_factory(default_storage.copy_config("filesets"))
+        job_reporter = None
+        if mode == "per-job":
+            entities = self.dependency_provider.get_service_entity_client(self.name)
+            job_reporter = JobRetainedBytesReporter(partial(build_job_artifact_inventory, entities, default_storage))
+        inventory = RetainedBytesInventory(storage, meter=metrics.get_meter(__name__), job_reporter=job_reporter)
+        self._inventory_task = asyncio.create_task(inventory.run())
 
     async def on_shutdown(self) -> None:
         """Clean up resources on shutdown."""

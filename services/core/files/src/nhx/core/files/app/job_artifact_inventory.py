@@ -5,7 +5,7 @@
 
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
-from typing import ClassVar, TypeVar
+from typing import ClassVar, Self, TypeVar
 
 from nemo_helix_plugin.jobs.types import job_artifact_base_path
 from nhx.common.entities.client import EntityBase, EntityClient
@@ -61,6 +61,15 @@ class JobArtifactInventory:
             owner = self._dedicated.get((workspace, fileset))
         if owner is not None:
             self._totals[owner] += file.size
+
+    @property
+    def has_shared_scopes(self) -> bool:
+        return bool(self._shared)
+
+    def discard_unverified_shared_samples(self, current: Self | None) -> None:
+        for scope, owner in self._shared.items():
+            if current is None or current._shared.get(scope) != owner:
+                self._totals.pop(owner, None)
 
     def samples(self) -> Iterator[JobArtifactSize]:
         for (workspace, job_id), size in self._totals.items():

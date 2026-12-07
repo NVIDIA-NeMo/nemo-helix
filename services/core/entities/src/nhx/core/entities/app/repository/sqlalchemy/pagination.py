@@ -27,7 +27,10 @@ async def execute_page(
     page: int,
     page_size: int,
 ) -> tuple[Sequence[_Model], int]:
-    """Count all matches and fetch one page from an ordered, unpaginated query."""
+    """Count all matches and fetch one page from an ordered, unpaginated query.
+
+    Each execution carries its own fixed query summary for metrics.
+    """
     count_summary, page_summary = _PAGE_SUMMARIES[model]
     count_query = select(func.count()).select_from(query.order_by(None).subquery())
     count_result = await session.execute(count_query, execution_options={"entities_query_summary": count_summary})

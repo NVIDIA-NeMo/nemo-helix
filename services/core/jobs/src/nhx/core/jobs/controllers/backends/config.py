@@ -201,7 +201,8 @@ def merge_executor_profiles(
             if isinstance(default_executor.config, BaseKubernetesExecutionProfileConfig) and isinstance(
                 custom_executor.config, BaseKubernetesExecutionProfileConfig
             ):
-                # This setting is excluded from serialized profiles but still participates in the server config merge.
+                # The server-only endpoint is excluded from both model dumps, so merge it explicitly.
+                # An omitted value inherits the default. Explicit null disables task I/O export for this profile.
                 config = custom_executor.config
                 if "task_io_otlp_logs_endpoint" not in config.model_fields_set:
                     config = default_executor.config

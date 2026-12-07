@@ -39,14 +39,25 @@ class JobRetainedBytesReporter:
         now = time.monotonic()
         if now < self._next_snapshot or get_otel_event_logger(__name__) is None:
             return None
-        self._next_snapshot = now + _JOB_SNAPSHOT_INTERVAL_SECONDS
         try:
             return await self._load_inventory()
         except Exception as error:
+            self._next_snapshot = now + _JOB_SNAPSHOT_INTERVAL_SECONDS
             logger.warning("Files Job inventory lookup failed", extra={"error_type": type(error).__name__})
             return None
 
-    def publish(self, inventory: JobArtifactInventory, timestamp: int) -> None:
+    async def publish(self, inventory: JobArtifactInventory, timestamp: int) -> None:
+        if inventory.has_shared_scopes:
+            # Shared prefixes are keyed by Job name. Verify that no replacement
+            # took ownership while the storage listing was in progress.
+            current = None
+            try:
+                current = await self._load_inventory()
+            except Exception as error:
+                self._next_snapshot = time.monotonic() + _JOB_SNAPSHOT_INTERVAL_SECONDS
+                logger.warning("Files Job inventory verification failed", extra={"error_type": type(error).__name__})
+            inventory.discard_unverified_shared_samples(current)
+
         otel_logger = get_otel_event_logger(__name__)
         if otel_logger is None:
             return
@@ -119,7 +130,7 @@ class RetainedBytesInventory:
         timestamp = time.time_ns()
         self._snapshot = _InventorySnapshot(size, timestamp / 1_000_000_000)
         if reporter is not None and jobs is not None:
-            reporter.publish(jobs, timestamp)
+            await reporter.publish(jobs, timestamp)
 
     async def run(self) -> None:
         while True:

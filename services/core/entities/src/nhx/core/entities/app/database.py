@@ -114,7 +114,11 @@ def create_async_engine_for_entities(
 
 
 def _observe_database_operations(engine: AsyncEngine) -> None:
-    """Time each driver cursor execution after checkout. An executemany call is one observation."""
+    """Time driver cursor executions after checkout for every caller of this engine.
+
+    An executemany call is one observation. The OpenTelemetry SQLAlchemy
+    instrumentor supplies spans and connection-pool metrics.
+    """
     from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity, DBWorkspace
 
     by_name = select(DBEntity).where(DBEntity.workspace == "", DBEntity.entity_type == "", DBEntity.name == "")

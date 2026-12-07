@@ -53,7 +53,8 @@ type taskIOTracker struct {
 	since         time.Time
 }
 
-// Keep task accounting separate from the authenticated Files log exporter.
+// The launcher can sample at task exit even when the task finishes before
+// the first polling tick. Keep task accounting separate from authenticated Files log export.
 func setupTaskIOTracker(ctx context.Context) (*taskIOTracker, func()) {
 	endpoint := strings.TrimSpace(os.Getenv(taskIOEndpointEnv))
 	task := os.Getenv(NEMO_JOB_TASK_ID_ENV)

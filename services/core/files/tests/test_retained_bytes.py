@@ -292,6 +292,10 @@ async def test_job_snapshots_follow_file_changes_without_affecting_the_aggregate
             yield file
         now += 40
 
+    async def failed_listing() -> AsyncIterator[FileInfo]:
+        yield FileInfo(path=artifact, size=200)
+        raise OSError("Storage temporarily unavailable")
+
     try:
         await _upload(storage, artifact, b"x" * 4)
         await _upload(storage, "workspace/unrelated/result.bin", b"y" * 8)
@@ -308,7 +312,19 @@ async def test_job_snapshots_follow_file_changes_without_affecting_the_aggregate
         assert len(exporter.get_finished_logs()) == 1
 
         now += 1
+        previous = observations(reader)
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "iter_files", failed_listing)
+            await snapshot.refresh()
+        assert observations(reader) == previous
+        assert await asyncio.to_thread(logger_provider.force_flush)
+        assert sum(log.log_record.event_name == JOB_SNAPSHOT_EVENT for log in exporter.get_finished_logs()) == 1
+
+        # The first successful scan after the failure emits the due Job snapshot.
+        now += 60
         await snapshot.refresh()
+        assert await asyncio.to_thread(logger_provider.force_flush)
+        assert sum(log.log_record.event_name == JOB_SNAPSHOT_EVENT for log in exporter.get_finished_logs()) == 2
 
         now += 300
         metadata_available = False
@@ -349,6 +365,80 @@ async def test_job_snapshots_follow_file_changes_without_affecting_the_aggregate
         assert JOB_SNAPSHOT_EVENT not in capsys.readouterr().err
     finally:
         meter_provider.shutdown()
+
+
+@pytest.mark.parametrize("verification_unavailable", [False, True], ids=["replacement", "lookup-failure"])
+@pytest.mark.asyncio
+async def test_job_snapshot_skips_shared_bytes_when_ownership_changes_during_the_scan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    job_log_exporter: tuple[InMemoryLogRecordExporter, list[LoggerProvider]],
+    verification_unavailable: bool,
+) -> None:
+    storage = LocalStorageImpl(LocalStorageConfig(path=str(tmp_path)))
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
+    exporter, (logger_provider,) = job_log_exporter
+    shared_file = "workspace/shared/jobs/reused/result.bin"
+    await _upload(storage, shared_file, b"x" * 5)
+    await _upload(storage, "workspace/dedicated/result.bin", b"d" * 7)
+
+    now = 100.0
+    shared_owner = "retired"
+    metadata_available = True
+    monkeypatch.setattr(retained_bytes, "time", SimpleNamespace(monotonic=lambda: now, time_ns=time.time_ns))
+
+    async def load_jobs() -> JobArtifactInventory:
+        if not metadata_available:
+            raise OSError("Entities temporarily unavailable")
+        return JobArtifactInventory(
+            {("workspace", "dedicated"): ("workspace", "dedicated")},
+            {("workspace", "shared", "jobs/reused"): ("workspace", shared_owner)},
+        )
+
+    iter_files = storage.iter_files
+
+    async def listing_with_replacement() -> AsyncIterator[FileInfo]:
+        nonlocal shared_owner, metadata_available
+        shared_owner = "replacement"
+        metadata_available = not verification_unavailable
+        await _upload(storage, shared_file, b"y" * 19)
+        async for file in iter_files():
+            yield file
+
+    def exported_sizes() -> list[tuple[str, int]]:
+        sizes = []
+        for finished in exporter.get_finished_logs():
+            record = finished.log_record
+            if record.event_name == JOB_SNAPSHOT_EVENT:
+                assert isinstance(record.body, str)
+                body = json.loads(record.body)
+                sizes.append((body["job_id"], body["retained_bytes"]))
+        return sizes
+
+    snapshot = RetainedBytesInventory(
+        storage, meter=provider.get_meter(__name__), job_reporter=JobRetainedBytesReporter(load_jobs)
+    )
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "iter_files", listing_with_replacement)
+            await snapshot.refresh()
+        assert observations(reader)[RETAINED] == 26
+        assert await asyncio.to_thread(logger_provider.force_flush)
+        assert exported_sizes() == [("dedicated", 7)]
+
+        metadata_available = True
+        now += 299
+        await snapshot.refresh()
+        assert await asyncio.to_thread(logger_provider.force_flush)
+        assert exported_sizes() == [("dedicated", 7)]
+
+        now += 1
+        await snapshot.refresh()
+        assert await asyncio.to_thread(logger_provider.force_flush)
+        assert exported_sizes() == [("dedicated", 7), ("dedicated", 7), ("replacement", 19)]
+    finally:
+        provider.shutdown()
 
 
 @pytest.mark.parametrize("job_log_exporter", [("none", True), ("otlp", False)], indirect=True)

@@ -171,7 +171,8 @@ platformConfig:
 
 Helix starts the inventory at startup and waits 60 seconds after each scan finishes before starting
 the next scan. Per-Job snapshots use the next successful scan at least 300 seconds after the previous
-snapshot batch.
+snapshot batch. Helix manages both intervals internally. Failed Job inventory lookups are retried
+after the 300-second interval.
 
 For Prometheus, set `telemetry.OTEL_METRICS_EXPORTER` to `prometheus` and enable
 `api.serviceMonitor.enabled` if you use Prometheus Operator. `nhx_files_retained_bytes` reports the
@@ -180,5 +181,7 @@ When API replicas share storage, use one fresh replica's value for the shared to
 
 Per-Job snapshots use [direct OTLP log export](/documentation/kubernetes-deployment/setup/observability#python-application-logs).
 Look for the latest `nhx.files.job.retained_bytes` event for each Job with a verified managed output
-location. To filter direct OTLP logs by namespace, see
+location. For output locations shared by Jobs with the same name over time, Helix checks ownership
+again after scanning and omits samples it cannot attribute. These bytes still count toward the
+aggregate total. To filter direct OTLP logs by namespace, see
 [Kubernetes resource attributes](/documentation/kubernetes-deployment/setup/observability#kubernetes-resource-attributes).

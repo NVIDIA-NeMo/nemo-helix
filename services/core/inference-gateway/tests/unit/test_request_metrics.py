@@ -270,6 +270,51 @@ async def test_provider_passthrough_observes_utf16_unary_error(observed_metrics)
 
 
 @pytest.mark.parametrize(
+    ("body", "content_encoding", "outcome"),
+    [
+        pytest.param(b'{"status":"failed"}', "gzip", "unobserved", id="compressed-error"),
+        pytest.param(
+            b'{"status":"failed","details":"' + b"x" * (256 * 1024) + b'"}',
+            "identity",
+            "unobserved",
+            id="oversized-error",
+        ),
+        pytest.param(b"{", "identity", "unobserved", id="malformed-json"),
+        pytest.param(b"[]", "identity", "unobserved", id="non-object-json"),
+        pytest.param(
+            b'{"details":"' + b"x" * (256 * 1024 - len(b'{"details":""}')) + b'"}',
+            "identity",
+            "success",
+            id="at-limit",
+        ),
+        pytest.param(b"{}", "identity", "success", id="empty-object"),
+    ],
+)
+async def test_provider_passthrough_classifies_unary_json_by_inspectability(
+    observed_metrics, body, content_encoding, outcome
+):
+    wire_body = gzip.compress(body) if content_encoding == "gzip" else body
+
+    async def upstream():
+        midpoint = len(wire_body) // 2
+        yield wire_body[:midpoint]
+        observed_metrics.clock.return_value = 102.0
+        yield wire_body[midpoint:]
+
+    response = StreamingResponse(
+        upstream(), media_type="application/json", headers={"content-encoding": content_encoding}
+    )
+    transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with client.stream("POST", f"{WORKSPACE_PATH}/provider/private-provider/-/v1/responses") as result:
+            assert result.status_code == 200
+            assert result.headers["content-encoding"] == content_encoding
+            assert b"".join([chunk async for chunk in result.aiter_raw()]) == wire_body
+
+    observed_metrics.assert_request("openai_responses", False, outcome, 2.0 if outcome == "success" else None)
+
+
+@pytest.mark.parametrize(
     ("content_encoding", "outcome", "first_output_s"),
     [("identity", "success", 2.0), ("gzip", "unobserved", None)],
 )
@@ -406,6 +451,32 @@ async def test_provider_passthrough_observes_error_after_fragmented_sse_at_size_
     assert result.status_code == 200
     assert result.content == frame + b"\r\n\r\n" + error
     observed_metrics.assert_request("openai_responses", True, "stream_error", first_output)
+
+
+@pytest.mark.parametrize(
+    ("terminal", "outcome"),
+    [
+        pytest.param(b"event: response.completed\n\n", "incomplete", id="event-only"),
+        pytest.param(b": ping\r\nevent: response.completed\r\n\r\n", "incomplete", id="event-with-comment"),
+        pytest.param(b"event: response.completed\ndata: {}\n\n", "success", id="event-with-data"),
+    ],
+)
+async def test_provider_passthrough_requires_data_to_observe_named_completion(observed_metrics, terminal, outcome):
+    output = b'event: response.output_text.delta\ndata: {"delta":"first"}\n\n'
+
+    async def upstream():
+        observed_metrics.clock.return_value = 101.0
+        yield output
+        yield terminal
+
+    response = StreamingResponse(upstream(), media_type="text/event-stream")
+    transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        result = await client.get(f"{WORKSPACE_PATH}/provider/private-provider/-/v1/responses/private-response")
+
+    assert result.status_code == 200
+    assert result.content == output + terminal
+    observed_metrics.assert_request("openai_responses", True, outcome, first_output_s=1.0)
 
 
 async def test_provider_passthrough_does_not_count_raw_done_as_completion(observed_metrics):

@@ -48,9 +48,9 @@ class ParsedSSEBody(bytes):
         return body
 
 
-def _json_object(data: bytes | bytearray) -> dict[str, Any]:
+def _json_object(data: bytes | bytearray) -> dict[str, Any] | None:
     if data == b"[DONE]":
-        return {}
+        return None
     try:
         payload = _JSON_DECODER.validate_json(data)
     except ValidationError:
@@ -58,8 +58,8 @@ def _json_object(data: bytes | bytearray) -> dict[str, Any]:
         try:
             payload = json.loads(data)
         except (ValueError, RecursionError):
-            return {}
-    return payload if isinstance(payload, dict) else {}
+            return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _sse_boundaries(data: bytes | bytearray, offset: int) -> Iterator[tuple[int, int]]:
@@ -167,16 +167,14 @@ class _SSEFrames:
                     value_start = start + 5
                     if data.startswith(b" ", value_start, boundary_start):
                         value_start += 1
-                    yield "", _json_object(data[value_start:boundary_start])
+                    yield "", _json_object(data[value_start:boundary_start]) or {}
                     start = boundary_end
                     continue
                 lines = data[start:boundary_start].splitlines()
                 if len(lines) == 1:
                     field, _, value = lines[0].partition(b":")
                     if field == b"data":
-                        yield "", _json_object(value.removeprefix(b" "))
-                    elif field == b"event" and (name := value.removeprefix(b" ")):
-                        yield name.decode("ascii", errors="replace"), {}
+                        yield "", _json_object(value.removeprefix(b" ")) or {}
                 elif lines:
                     event = b""
                     fields = []
@@ -188,8 +186,9 @@ class _SSEFrames:
                             event = value.removeprefix(b" ")
                         elif field == b"data":
                             fields.append(value.removeprefix(b" "))
-                    if event or fields:
-                        yield event.decode("ascii", errors="replace"), _json_object(b"\n".join(fields))
+                    # A named SSE block without a data field is never dispatched.
+                    if fields:
+                        yield event.decode("ascii", errors="replace"), _json_object(b"\n".join(fields)) or {}
             else:
                 self.skipped_frame = True
                 self._discarding = False
@@ -249,6 +248,7 @@ class _ResponseObservation:
         self.disconnected = False
         self.first_output: float | None = None
         self._nonempty = False
+        self._is_json = False
         self._frames: _SSEFrames | None = None
         self._json: bytearray | None = None
         self._terminal_event = False
@@ -262,11 +262,12 @@ class _ResponseObservation:
         headers = Headers(raw=message.get("headers", []))
         media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
         self.streaming = media_type == "text/event-stream"
+        self._is_json = media_type == "application/json"
         encoding = headers.get("content-encoding", "identity").strip().lower()
         if 200 <= message["status"] < 300 and encoding in ("", "identity"):
             if self.streaming:
                 self._frames = _SSEFrames()
-            elif media_type == "application/json":
+            elif self._is_json:
                 self._json = bytearray()
 
     def _observe_choices(self, payload: dict[str, Any]) -> bool:
@@ -381,8 +382,12 @@ class _ResponseObservation:
                 else:
                     self._json = None
             if self.completed and self._nonempty:
-                if self._json is not None:
-                    self._observe_payload("", _json_object(self._json))
+                if self._is_json:
+                    payload = _json_object(self._json) if self._json is not None else None
+                    if payload is None:
+                        self._payload_outcome = "unobserved"
+                        return
+                    self._observe_payload("", payload)
                 if self._payload_outcome is None:
                     self.first_output = elapsed
 
