@@ -14,11 +14,15 @@ import {
   getSubtleToolMessage,
   resolveToolName,
 } from '@nemo/common/src/components/AssistantChat/toolCall/helpers';
-import type { FileChangeSummary } from '@nemo/common/src/components/AssistantChat/toolCall/types';
+import type {
+  FileChangeSummary,
+  FileEditText,
+} from '@nemo/common/src/components/AssistantChat/toolCall/types';
 import {
   type AssistantToolArgs,
   toAssistantToolArgs,
 } from '@nemo/common/src/components/AssistantChat/toolParts';
+import { EditDiff } from '@nemo/common/src/components/AssistantChat/work/EditDiff';
 import { WorkCodeSnippet } from '@nemo/common/src/components/AssistantChat/work/WorkCodeSnippet';
 import { formatToolPayload } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { WORK_ICON_SIZE, WorkStep } from '@nemo/common/src/components/AssistantChat/work/WorkStep';
@@ -98,6 +102,28 @@ const getStepIcon = (toolName: string, fileChange: FileChangeSummary | undefined
   return fileChange.action === 'Wrote' ? DocumentNew : Pencil;
 };
 
+/** A side-by-side diff of each edit, numbered when there is more than one. */
+const EditDiffs = ({
+  edits,
+  path,
+}: {
+  readonly edits: readonly FileEditText[];
+  readonly path: string;
+}) => (
+  <>
+    {edits.map((edit, index) => (
+      <EditDiff
+        // Edits have no id and never reorder, so the index is a stable key.
+        key={index}
+        after={edit.after}
+        before={edit.before}
+        path={path}
+        suffix={edits.length > 1 ? ` (${index + 1}/${edits.length})` : ''}
+      />
+    ))}
+  </>
+);
+
 export const ToolCallStep = ({
   args,
   argsText,
@@ -157,15 +183,19 @@ export const ToolCallStep = ({
     >
       {fileChange ? (
         <Stack gap="density-md">
-          <WorkCodeSnippet
-            label={fileChange.path}
-            language={
-              fileChange.action === 'Wrote'
-                ? (getLanguageFromFilePath(fileChange.path) ?? 'text')
-                : 'json'
-            }
-            value={fileChange.reviewContent}
-          />
+          {fileChange.edits ? (
+            <EditDiffs edits={fileChange.edits} path={fileChange.path} />
+          ) : (
+            <WorkCodeSnippet
+              label={fileChange.path}
+              language={
+                fileChange.action === 'Wrote'
+                  ? (getLanguageFromFilePath(fileChange.path) ?? 'text')
+                  : 'json'
+              }
+              value={fileChange.reviewContent}
+            />
+          )}
           {/* A shape-based match can be wrong, so keep its result reachable. */}
           {fileChange.inferred && resultPayload ? (
             <WorkCodeSnippet
