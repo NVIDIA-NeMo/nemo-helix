@@ -696,6 +696,8 @@ jobs:
       - name: Install Helm
         if: matrix.backend == 'kubernetes'
         uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        with:
+          version: v4.2.3 # match mise.toml; v4.3.3 rejects external $refs in upstream ZITADEL chart schema
       - name: Lint Authentik umbrella Helm chart
         if: matrix.provider == 'authentik' && matrix.backend == 'kubernetes'
         shell: bash
