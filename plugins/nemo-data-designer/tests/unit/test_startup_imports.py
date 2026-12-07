@@ -3,35 +3,45 @@
 
 import subprocess
 import sys
+from importlib.metadata import EntryPoint, distribution
 
 import pytest
 
 HEAVY_MODULES = ["data_designer.interface.data_designer", "data_designer_retrieval_sdg.chunking", "nltk"]
 
+PLATFORM_ENTRY_POINTS = [
+    entry_point
+    for entry_point in distribution("nemo-data-designer-plugin").entry_points
+    if entry_point.group.startswith("nemo.")
+]
 
-@pytest.mark.parametrize(
-    "module",
-    [
-        "nemo_data_designer_plugin.functions.preview",
-        "nemo_data_designer_plugin.jobs.create",
-        "nemo_data_designer_plugin.jobs.run",
-        "nemo_data_designer_plugin.sdk.resources",
-    ],
-)
-def test_startup_module_skips_heavy_imports(module: str) -> None:
-    probe = f"import sys, {module}; print(','.join(m for m in {HEAVY_MODULES!r} if m in sys.modules))"
+
+def _loaded_heavy_modules(setup: str) -> str:
+    probe = f"import sys\n{setup}\nprint(','.join(m for m in {HEAVY_MODULES!r} if m in sys.modules))"
     result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ""
+    return result.stdout.strip()
+
+
+def test_plugin_registers_platform_entry_points() -> None:
+    assert {entry_point.group for entry_point in PLATFORM_ENTRY_POINTS} >= {
+        "nemo.services",
+        "nemo.jobs",
+        "nemo.functions",
+        "nemo.sdk",
+    }
+
+
+@pytest.mark.parametrize(
+    "entry_point",
+    PLATFORM_ENTRY_POINTS,
+    ids=lambda entry_point: f"{entry_point.group}:{entry_point.name}",
+)
+def test_loading_entry_point_skips_heavy_imports(entry_point: EntryPoint) -> None:
+    setup = f"from importlib.metadata import EntryPoint\nEntryPoint({entry_point.name!r}, {entry_point.value!r}, {entry_point.group!r}).load()"
+    assert _loaded_heavy_modules(setup) == ""
 
 
 def test_service_routers_skip_heavy_imports() -> None:
-    probe = (
-        "import sys\n"
-        "from nemo_data_designer_plugin.service import DataDesignerService\n"
-        "DataDesignerService().get_routers()\n"
-        f"print(','.join(m for m in {HEAVY_MODULES!r} if m in sys.modules))"
-    )
-    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ""
+    setup = "from nemo_data_designer_plugin.service import DataDesignerService\nDataDesignerService().get_routers()"
+    assert _loaded_heavy_modules(setup) == ""
