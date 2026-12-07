@@ -23,21 +23,36 @@ export const NewEntityView: FC<NewEntityViewProps> = ({
   templates,
   onSelectTemplate,
   onStartFromScratch,
+  slotBanner,
+  disabled,
+  pendingTemplate,
 }) => (
-  <div className="mx-auto grid w-full max-w-[1152px] grid-cols-1 gap-6 lg:grid-cols-[3fr_auto_2fr] lg:gap-8">
-    <Stack gap="density-2xl" className="min-w-0">
-      {intro ? <Intro {...intro} /> : null}
-      <DescribeWithAiHero {...ai} />
-      <TerminalCreateSection
-        entity={entity}
-        cliSnippets={terminal.cliSnippets}
-        agentPrompt={terminal.agentPrompt}
+  <Stack gap="density-xl" className="mx-auto w-full max-w-[1152px]">
+    {slotBanner}
+    <div className="grid w-full grid-cols-1 gap-6 lg:grid-cols-[3fr_auto_2fr] lg:gap-8">
+      <Stack gap="density-2xl" className="min-w-0">
+        {intro ? <Intro {...intro} /> : null}
+        <DescribeWithAiHero {...ai} disabled={disabled} />
+        <TerminalCreateSection
+          entity={entity}
+          cliSnippets={terminal.cliSnippets}
+          agentPrompt={terminal.agentPrompt}
+        />
+        <ScratchSection
+          entity={entity}
+          onStartFromScratch={onStartFromScratch}
+          disabled={disabled}
+        />
+      </Stack>
+
+      <OrDivider />
+
+      <TemplateList
+        templates={templates}
+        onSelectTemplate={onSelectTemplate}
+        disabled={disabled}
+        pendingTemplate={pendingTemplate}
       />
-      <ScratchSection entity={entity} onStartFromScratch={onStartFromScratch} />
-    </Stack>
-
-    <OrDivider />
-
-    <TemplateList templates={templates} onSelectTemplate={onSelectTemplate} />
-  </div>
+    </div>
+  </Stack>
 );

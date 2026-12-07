@@ -9,7 +9,11 @@ import { ADVANCED } from '@studio/components/StartOptions/levels';
 import type { FC } from 'react';
 
 /** The manual path: a panel holding the same card the templates use, handing off to the full form. */
-export const ScratchSection: FC<ScratchSectionProps> = ({ entity, onStartFromScratch }) => (
+export const ScratchSection: FC<ScratchSectionProps> = ({
+  entity,
+  onStartFromScratch,
+  disabled,
+}) => (
   <Panel
     elevation="low"
     density="standard"
@@ -19,6 +23,7 @@ export const ScratchSection: FC<ScratchSectionProps> = ({ entity, onStartFromScr
       name="Open the full form"
       description={`Configure every setting of the ${entity} yourself.`}
       onClick={onStartFromScratch}
+      disabled={disabled}
     />
   </Panel>
 );

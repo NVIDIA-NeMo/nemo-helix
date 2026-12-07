@@ -32,12 +32,14 @@ export const CreatePageLayout = <T extends string>({
     tabs={tabs.map(({ value, label, disabled }) => ({ value, label, disabled }))}
     selectedTab={selectedTab}
     onTabChange={onTabChange}
+    className="pb-0"
+    tabsRootClassName="gap-0"
   >
     {tabs.map((tab) => (
       <TabsContent
         key={tab.value}
         value={tab.value}
-        className="min-h-0 flex-1 overflow-auto p-0 pt-6 [scrollbar-gutter:stable]"
+        className="min-h-0 min-w-0 flex-1 overflow-auto px-0 py-8 [scrollbar-gutter:stable]"
       >
         {tab.content}
       </TabsContent>

@@ -10,6 +10,7 @@ import {
   TabsTrigger,
   Text,
 } from '@nvidia/foundations-react-core';
+import cn from 'classnames';
 import type { ReactNode, Ref } from 'react';
 
 export interface DetailPageTab<T extends string> {
@@ -27,6 +28,10 @@ export interface DetailPageLayoutProps<T extends string> {
   onTabChange: (tab: T) => void;
   slotActions?: ReactNode;
   tabsListRef?: Ref<HTMLDivElement>;
+  /** Added to the page's root, e.g. to drop its bottom padding. */
+  className?: string;
+  /** Added to the tabs root, e.g. `gap-0` to drop the gap it inherits from the page. */
+  tabsRootClassName?: string;
   children: ReactNode;
 }
 
@@ -39,9 +44,11 @@ export const DetailPageLayout = <T extends string>({
   onTabChange,
   slotActions,
   tabsListRef,
+  className,
+  tabsRootClassName,
   children,
 }: DetailPageLayoutProps<T>) => (
-  <Stack className="h-full min-h-0" gap="density-2xl" padding="density-2xl">
+  <Stack className={cn('h-full min-h-0', className)} gap="density-2xl" padding="density-2xl">
     <PageHeader
       className="shrink-0 p-0"
       slotHeading={
@@ -60,7 +67,7 @@ export const DetailPageLayout = <T extends string>({
     />
 
     <TabsRoot
-      className="flex min-h-0 flex-1 flex-col"
+      className={cn('flex min-h-0 flex-1 flex-col', tabsRootClassName)}
       value={selectedTab}
       onValueChange={(value) => {
         const tab = tabs.find((candidate) => candidate.value === value);

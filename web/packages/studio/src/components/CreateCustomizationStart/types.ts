@@ -34,6 +34,8 @@ export interface DescribeWithAiPanelProps {
   workspace: string;
   /** Fired after every run: form values when the draft loads, null when it doesn't. */
   onDraft: (values: CustomizationFormFields | null) => void;
+  /** Fills the goal box, for a prompt already typed on the page that led here. */
+  initialPrompt?: string;
 }
 
 export interface DraftResultProps {

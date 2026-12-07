@@ -67,6 +67,11 @@ const renderRouteUnderTest = () =>
     ],
   });
 
+// The page opens on the create tab; the models table is one tab over.
+const openModelsTab = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(await screen.findByRole('tab', { name: 'Fine-tuned models' }));
+};
+
 const jobLinkHrefs = () =>
   screen.queryAllByRole('link', { name: 'View Job Details' }).map((l) => l.getAttribute('href'));
 
@@ -88,6 +93,7 @@ describe('CustomizationJobListRoute job links', () => {
   it("shows only the adapter's run when an adapter row is opened", async () => {
     const user = userEvent.setup();
     renderRouteUnderTest();
+    await openModelsTab(user);
 
     await user.click(await screen.findByText(adapter.name));
 
@@ -102,6 +108,7 @@ describe('CustomizationJobListRoute job links', () => {
   it("shows the model's own run when a model row is opened", async () => {
     const user = userEvent.setup();
     renderRouteUnderTest();
+    await openModelsTab(user);
 
     await user.click(await screen.findByText(fineTunedBase.name));
 
@@ -123,6 +130,7 @@ describe('CustomizationJobListRoute with the model details flag', () => {
   it('opens the model page instead of the side panel', async () => {
     const user = userEvent.setup();
     renderRouteUnderTest();
+    await openModelsTab(user);
 
     await user.click(await screen.findByText(fineTunedBase.name));
 
@@ -132,6 +140,7 @@ describe('CustomizationJobListRoute with the model details flag', () => {
   it('opens the adapter page for an adapter row', async () => {
     const user = userEvent.setup();
     renderRouteUnderTest();
+    await openModelsTab(user);
 
     await user.click(await screen.findByText(adapter.name));
 

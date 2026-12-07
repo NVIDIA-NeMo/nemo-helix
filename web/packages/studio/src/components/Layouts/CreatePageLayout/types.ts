@@ -30,6 +30,7 @@ export interface TerminalSnippet {
 }
 
 export interface DescribeWithAiHeroProps {
+  readonly disabled?: boolean;
   /** One line under the heading, saying what the prompt is for. */
   readonly description?: string;
   readonly placeholder: string;
@@ -48,12 +49,15 @@ export interface TerminalCreateSectionProps {
 
 export interface ScratchSectionProps {
   readonly entity: string;
+  readonly disabled?: boolean;
   readonly onStartFromScratch: () => void;
 }
 
 export interface TemplateListProps {
   readonly templates: readonly CreateTemplate[];
   readonly onSelectTemplate: (templateId: string) => void;
+  readonly disabled?: boolean;
+  readonly pendingTemplate?: { readonly id: string; readonly label: string };
 }
 
 /** A link shown as a small button under the intro. */
@@ -81,4 +85,10 @@ export interface NewEntityViewProps {
   readonly templates: readonly CreateTemplate[];
   readonly onSelectTemplate: (templateId: string) => void;
   readonly onStartFromScratch: () => void;
+  /** Shown above both columns, e.g. a setup error. */
+  readonly slotBanner?: ReactNode;
+  /** Locks every way in, while one of them is being set up. */
+  readonly disabled?: boolean;
+  /** The template being set up: its card shows `label` and a spinner. */
+  readonly pendingTemplate?: { readonly id: string; readonly label: string };
 }

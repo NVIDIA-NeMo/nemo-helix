@@ -19,6 +19,7 @@ import { type FC, type KeyboardEvent, useState } from 'react';
 
 /** The primary way in: a prompt box, with example prompts that fill it. Presentational only. */
 export const DescribeWithAiHero: FC<DescribeWithAiHeroProps> = ({
+  disabled = false,
   description,
   placeholder,
   examples = [],
@@ -28,7 +29,7 @@ export const DescribeWithAiHero: FC<DescribeWithAiHeroProps> = ({
   const trimmed = prompt.trim();
 
   const submit = () => {
-    if (trimmed) onSubmit(trimmed);
+    if (trimmed && !disabled) onSubmit(trimmed);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -69,7 +70,7 @@ export const DescribeWithAiHero: FC<DescribeWithAiHeroProps> = ({
               </Tag>
             ))}
           </TagGroup>
-          <Button color="brand" disabled={!trimmed} onClick={submit}>
+          <Button color="brand" disabled={disabled || !trimmed} onClick={submit}>
             Continue
           </Button>
         </Flex>

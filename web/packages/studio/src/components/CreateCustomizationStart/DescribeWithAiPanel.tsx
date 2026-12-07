@@ -39,7 +39,11 @@ const NO_ENVIRONMENT = '__none__';
 
 const NO_ENVIRONMENT_OPTION = [{ value: NO_ENVIRONMENT, label: 'None' }];
 
-export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, onDraft }) => {
+export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({
+  workspace,
+  onDraft,
+  initialPrompt,
+}) => {
   const draftingModelSearch = useModelSearch({ workspace });
   const [isBaseModelOpen, setIsBaseModelOpen] = useState(false);
   const baseModelSearch = useModelSearch({
@@ -59,7 +63,7 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
     [onDraft]
   );
   const { form, validation, requestError, isGenerating, retry, generate, clearDraft } =
-    useDescribeWithAi(workspace, handleDraft);
+    useDescribeWithAi(workspace, handleDraft, initialPrompt);
 
   // The form holds the picks; only the base model's entity, which it cannot, is kept aside.
   const [baseModel, setBaseModel] = useState<ModelEntity | null>(null);

@@ -31,7 +31,12 @@ const toSections = (templates: readonly CreateTemplate[]): TemplateSection[] => 
  * "Start with a template": a heading and a flat list of cards, with no panel around them. When
  * templates declare a `group`, each group gets a small heading, as in `StartOptions/TemplateGroups`.
  */
-export const TemplateList: FC<TemplateListProps> = ({ templates, onSelectTemplate }) => (
+export const TemplateList: FC<TemplateListProps> = ({
+  templates,
+  onSelectTemplate,
+  disabled,
+  pendingTemplate,
+}) => (
   <Stack gap="density-lg">
     <Text kind="title/xs" className="shrink-0 font-bold">
       <LevelHeading title="Start with a template" level={INTERMEDIATE} />
@@ -46,6 +51,8 @@ export const TemplateList: FC<TemplateListProps> = ({ templates, onSelectTemplat
               name={template.name}
               description={template.description}
               icon={template.icon}
+              disabled={disabled}
+              pendingLabel={pendingTemplate?.id === template.id ? pendingTemplate.label : undefined}
               onClick={() => onSelectTemplate(template.id)}
             />
           ))}

@@ -79,11 +79,18 @@ interface DescribeWithAiState {
  */
 export const useDescribeWithAi = (
   workspace: string,
-  onDraft: (values: CustomizationFormFields | null) => void
+  onDraft: (values: CustomizationFormFields | null) => void,
+  initialPrompt = ''
 ): DescribeWithAiState => {
   const form = useForm<DescribeWithAiFormValues>({
     resolver: zodResolver(describeWithAiFormSchema),
-    defaultValues: { model: '', baseModel: '', dataset: '', environment: '', prompt: '' },
+    defaultValues: {
+      model: '',
+      baseModel: '',
+      dataset: '',
+      environment: '',
+      prompt: initialPrompt,
+    },
   });
   const [validation, setValidation] = useState<DraftValidation | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
