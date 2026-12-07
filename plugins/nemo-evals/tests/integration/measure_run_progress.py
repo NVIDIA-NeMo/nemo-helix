@@ -76,7 +76,7 @@ from nemo_helix_plugin.client.errors import ConflictError
 from nemo_helix_plugin.client_provider import get_async_nemo_client, get_forwarding_headers
 from nemo_helix_plugin.entities import EntityClientProtocol
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
-from nemo_helix_plugin.entity_client import NemoEntityConflictError
+from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultResponse, HelixJobStatus
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest, HelixJobResponse
@@ -597,8 +597,11 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
     nothing, or someone else has written the record at any time since the block was entered (a controller
     started on the platform meanwhile), the record is theirs and is left as it is: every write this store makes
     with or without a known version, is checked against the record as it last left it, a write that loses to another
-    marks the record theirs, and the undo is a versioned write of the very version this store last wrote,
-    which gives way to any write that gets there first.
+    marks the record theirs for good, and the undo is a versioned write of the very version this store last
+    wrote, by the record's ID, which gives way to any write that gets there first. Where there was no record,
+    this store's first write can only create one, and fails on a record that appeared meanwhile. Once another
+    writer is seen, this store writes nothing more to the record. A record already gone at the undo is left at
+    that, so an error raised inside the block is the one that is reported.
     """
     before = await store.find_controller()
     record_cycle = store.record_cycle
@@ -614,24 +617,41 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
         # whether the caller passed the version it knows or left it to be read: a controller reads the record
         # itself and passes on whatever it found. Written over anything newer, this write would make that
         # writer's record look like this store's own, and the undo would then remove it.
-        if known is None:
+        if known is None and not theirs:
             known = await store.find_controller()
-        if version(known) != version(last if last is not None else before):
-            theirs = True
+        if theirs or version(known) != version(last if last is not None else before):
+            # Another writer owns the record: this store writes nothing more to it, and undoes nothing.
+            theirs, last = True, None
+            raise NemoEntityConflictError("another controller writes the cycle record; the measurement leaves it alone")
+        absent, find_controller = known is None, store.find_controller
+
+        async def nothing_there() -> None:
+            return None
+
         try:
-            written = await record_cycle(known, **cycle)
+            if absent:
+                # No record was there, so this write may only create one. ``record_cycle`` reads again before
+                # it writes and would update a record that appeared in between: it is told there is none, so
+                # it creates, and the create fails on a record that is there after all.
+                store.find_controller = nothing_there  # ty: ignore[invalid-assignment]
+            last = await record_cycle(known, **cycle)
         except NemoEntityConflictError:
-            theirs = True  # someone wrote between two of this store's writes
+            theirs, last = True, None  # someone wrote between two of this store's writes
             raise
-        last = None if theirs else written
-        return written
+        finally:
+            store.find_controller = find_controller  # ty: ignore[invalid-assignment]
+        return last
 
     store.record_cycle = recorded  # ty: ignore[invalid-assignment]
     try:
         yield store
     finally:
         store.record_cycle = record_cycle  # ty: ignore[invalid-assignment]
-        current = await store.find_controller() if last is not None else None
+        try:
+            current = await store.find_controller() if last is not None else None
+        except Exception as exc:  # the block's own error, if any, is the one to report
+            print(f"  !! the cycle record could not be read to undo the measurement's writes: {exc}")
+            current = None
         if last is not None and current is not None and (current.id, current.db_version) == (last.id, last.db_version):
             try:
                 if before is not None:
@@ -643,8 +663,8 @@ async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[Taskse
                     await cast(Any, store.entity_client).delete_by_id(
                         TasksetRunControllerEntity, current.id, expected_db_version=current.db_version
                     )
-            except NemoEntityConflictError:
-                pass  # someone wrote it between the read and the undo: theirs now
+            except (NemoEntityConflictError, NemoEntityNotFoundError):
+                pass  # someone wrote or removed it between the read and the undo: not this store's any more
 
 
 def _span(seconds: Sequence[float]) -> str:

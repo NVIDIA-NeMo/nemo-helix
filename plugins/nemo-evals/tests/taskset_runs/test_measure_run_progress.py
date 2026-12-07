@@ -15,6 +15,7 @@ from types import ModuleType
 
 import pytest
 from nemo_evals.config import RunControllerConfig
+from nemo_evals.taskset_runs.entities import TasksetRunControllerEntity
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
 
@@ -121,10 +122,11 @@ async def test_a_record_someone_else_wrote_before_the_measurements_first_write_i
 
     async with script.cycle_record_restored(store):
         await other.record_cycle(None, started_at=theirs, finished_at=theirs, interval_seconds=20.0)
-        await store.record_cycle(None, started_at=measured, finished_at=measured, interval_seconds=20.0)
+        with pytest.raises(NemoEntityConflictError):  # it is theirs: the measurement does not write to it
+            await store.record_cycle(None, started_at=measured, finished_at=measured, interval_seconds=20.0)
 
     record = await store.find_controller()
-    assert record is not None and record.cycle_finished_at == measured  # neither deleted nor put back
+    assert record is not None and record.cycle_finished_at == theirs  # not written over, deleted or put back
 
 
 async def test_a_record_someone_else_wrote_between_two_of_the_measurements_writes_is_left_alone(
@@ -141,10 +143,11 @@ async def test_a_record_someone_else_wrote_between_two_of_the_measurements_write
         await other.record_cycle(None, started_at=theirs, finished_at=theirs, interval_seconds=20.0)
         with pytest.raises(NemoEntityConflictError):
             await store.record_cycle(mine, started_at=later, finished_at=later, interval_seconds=20.0)
-        await store.record_cycle(None, started_at=later, finished_at=later, interval_seconds=20.0)
+        with pytest.raises(NemoEntityConflictError):  # and from then on it writes nothing more
+            await store.record_cycle(None, started_at=later, finished_at=later, interval_seconds=20.0)
 
     record = await store.find_controller()
-    assert record is not None and record.cycle_finished_at == later
+    assert record is not None and record.cycle_finished_at == theirs
 
 
 async def test_a_record_handed_to_the_measurement_by_its_own_controller_is_still_someone_elses(
@@ -158,10 +161,12 @@ async def test_a_record_handed_to_the_measurement_by_its_own_controller_is_still
 
     async with script.cycle_record_restored(store):
         created = await other.record_cycle(None, started_at=theirs, finished_at=theirs, interval_seconds=20.0)
-        await store.record_cycle(created, started_at=measured, finished_at=measured, interval_seconds=20.0)
+        with pytest.raises(NemoEntityConflictError):
+            await store.record_cycle(created, started_at=measured, finished_at=measured, interval_seconds=20.0)
 
     record = await store.find_controller()
-    assert record is not None and record.cycle_finished_at == measured
+    assert record is not None and (record.id, record.db_version) == (created.id, created.db_version)
+    assert record.cycle_finished_at == theirs
 
 
 async def test_a_record_created_while_the_measurement_makes_its_first_write_is_not_taken_over(
@@ -185,6 +190,60 @@ async def test_a_record_created_while_the_measurement_makes_its_first_write_is_n
 
     record = await store.find_controller()
     assert record is not None and record.cycle_finished_at == theirs
+
+
+async def test_a_record_created_between_the_measurements_two_reads_survives_whole(
+    script, store, entity_store, files_client, monkeypatch
+):
+    """The measurement sees no record. Before its write reads again, a real controller creates one, naming a
+    run that is behind. The measurement's write may only create: it fails, the measurement writes nothing
+    more, and the controller's record is there afterwards with its ID, its times and its stale runs."""
+    other = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    theirs, measured = FINISHED + timedelta(seconds=80), FINISHED + timedelta(seconds=100)
+    behind = {("id-default", "run-behind"): STARTED}
+    find_controller = store.find_controller
+    created: list[TasksetRunControllerEntity] = []
+
+    async def absent_then_created():
+        found = await find_controller()
+        if not created:  # right after the measurement saw nothing
+            created.append(
+                await other.record_cycle(
+                    None, started_at=theirs, finished_at=theirs, interval_seconds=20.0, behind=behind
+                )
+            )
+        return found
+
+    async with script.cycle_record_restored(store):
+        monkeypatch.setattr(store, "find_controller", absent_then_created)
+        with pytest.raises(NemoEntityConflictError):
+            await store.record_cycle(None, started_at=measured, finished_at=measured, interval_seconds=20.0)
+        monkeypatch.setattr(store, "find_controller", find_controller)
+        with pytest.raises(NemoEntityConflictError):  # and it writes nothing more
+            await store.record_cycle(None, started_at=measured, finished_at=measured, interval_seconds=20.0)
+
+    record = await store.find_controller()
+    assert record is not None and (record.id, record.db_version) == (created[0].id, created[0].db_version)
+    assert (record.cycle_started_at, record.cycle_finished_at) == (theirs, theirs)
+    assert record.behind == {"id-default": {"run-behind": STARTED}}
+
+
+async def test_a_record_already_gone_at_the_undo_leaves_the_measurements_own_error(script, store, entity_store):
+    """The measurement wrote the record and then failed. If the record is deleted just as the undo runs, the
+    error that is reported is still the measurement's."""
+    delete_by_id = entity_store.delete_by_id
+
+    async def gone_first(entity_type, entity_id, **kwargs):
+        await delete_by_id(entity_type, entity_id)
+        return await delete_by_id(entity_type, entity_id, **kwargs)
+
+    with pytest.raises(RuntimeError, match="measurement failed"):
+        async with script.cycle_record_restored(store):
+            await store.record_cycle(None, started_at=STARTED, finished_at=FINISHED, interval_seconds=20.0)
+            entity_store.delete_by_id = gone_first
+            raise RuntimeError("measurement failed")
+
+    assert await store.find_controller() is None
 
 
 async def test_a_record_someone_else_wrote_after_the_measurements_last_write_is_left_alone(
