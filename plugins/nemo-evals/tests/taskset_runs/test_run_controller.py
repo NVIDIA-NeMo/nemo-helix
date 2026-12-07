@@ -3227,7 +3227,8 @@ async def test_a_restarted_controller_reports_a_run_it_cant_list_as_unverified(
     for _ in range(2):
         report = await restarted.cycle()
         assert (report.progress_behind, report.progress_unverified) == (0, 1)
-    reads.assert_not_awaited()
+    # Nothing is read for it. The one read is the cycle record, which a new process reads once when it starts.
+    assert [call.args[0] for call in reads.await_args_list] == [TasksetRunControllerEntity]
 
     monkeypatch.setattr(store, "list_all_members", list_members)
     report = await restarted.cycle()
