@@ -3081,6 +3081,99 @@ async def test_a_cycle_that_dies_while_handing_out_slots_leaves_no_snapshot_writ
     assert written == []
 
 
+async def test_counting_the_runs_never_uses_up_the_time_for_writing_their_snapshots(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Counting every open run's members takes time too, and with enough runs more than a pass may spend on
+    writes. The budget is for the writes: a run whose counts changed still gets its write, in every cycle."""
+    elapsed = 0.0
+    monkeypatch.setattr(controller_module, "_monotonic", lambda: elapsed)
+    runs = [await harness.submit(sized(harbor_plan, 1), name=f"run-{n}") for n in range(3)]
+    await harness.cycle()
+    count = controller_module.progress_snapshot
+
+    def slow_count(members, **kwargs):
+        nonlocal elapsed
+        elapsed += 6.0  # three runs: 18 s of counting before the first write
+        return count(members, **kwargs)
+
+    monkeypatch.setattr(controller_module, "progress_snapshot", slow_count)
+    for status in ("pending", "active"):
+        jobs.finish(task(runs[0], 0), status)
+        report = await harness.cycle()
+        assert (report.progress_writes, report.progress_behind) == (1, 0), status
+    assert (await stored_progress(harness, runs[0])).task_jobs == {HelixJobStatus.ACTIVE: 1}
+
+
+async def test_a_granted_run_publishes_its_registrations_while_other_runs_writes_keep_failing(
+    make_harness, store, harbor_plan, jobs, monkeypatch
+):
+    """One write at a time. Three runs' snapshot writes each fail after seven seconds, cycle after cycle, in
+    the pass that runs beside the grants. The run being given slots writes in the pass after them, and must
+    not find the time for it already spent by the other pass: it publishes its registrations all the same."""
+    elapsed = 0.0
+    monkeypatch.setattr(controller_module, "_monotonic", lambda: elapsed)
+    harness = make_harness(settle_concurrency=1, max_creates_per_cycle=2)
+    failing = [await harness.submit(sized(harbor_plan, 1), name=f"run-a{n}") for n in range(3)]
+    for _ in range(3):
+        await harness.cycle()
+    for run in failing:
+        jobs.finish(task(run, 0), "active")
+    real = store.write_progress
+
+    async def fails_after_seven_seconds(run, progress):
+        nonlocal elapsed
+        if run.name not in {r.name for r in failing}:
+            return await real(run, progress)
+        await while_a_call_is_out()
+        elapsed += 7.0
+        raise httpx.ReadTimeout("the snapshot write timed out")
+
+    monkeypatch.setattr(store, "write_progress", fails_after_seven_seconds)
+    granted = await harness.submit(sized(harbor_plan, 6), name="run-b", workspace="other", creator="user:bob")
+    for _ in range(3):
+        jobs.script("create", while_a_call_is_out)  # a create is a call: the early writes are out by then
+        await harness.cycle()
+
+    assert await harness.phases(granted) == ["registered"] * 6
+    assert (await stored_progress(harness, granted)).members == {MemberPhase.REGISTERED: 6}
+    for run in failing:  # their writes never got through
+        assert HelixJobStatus.ACTIVE not in snapshot_of(await harness.run(run)).task_jobs
+
+
+async def test_a_run_left_behind_is_still_reported_when_its_members_cant_be_listed_next_cycle(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Run a's snapshot write fails, so its stored counts are behind. In the next cycle its members can't even
+    be listed: nothing was learned about it, so it is still behind, and the cycle's report must say so."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    assert (await harness.cycle()).progress_behind == 1
+
+    monkeypatch.setattr(store, "list_all_members", AsyncMock(side_effect=RuntimeError("the member list failed")))
+    for _ in range(2):
+        assert (await harness.cycle()).progress_behind == 1
+
+
+async def test_a_run_waiting_for_its_bundle_counts_its_members_once_a_cycle(harness, harbor_plan, jobs, monkeypatch):
+    """Every task has settled and the bundle Job is still running: the run stays open, cycle after cycle. Its
+    final counts are needed by the write that ends it, not by a pass that only waits."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish_all("completed")
+    await harness.cycle()  # the bundle Job is created
+    assert (await harness.run(run)).phase is TasksetRunPhase.RUNNING
+    count = Mock(wraps=controller_module.progress_snapshot)
+    monkeypatch.setattr(controller_module, "progress_snapshot", count)
+
+    report = await harness.cycle()
+
+    assert (await harness.run(run)).phase is TasksetRunPhase.RUNNING and report.progress_writes == 0
+    assert count.call_count <= 1
+
+
 async def test_no_run_gets_two_snapshot_writes_in_a_cycle(harness, store, harbor_plan, jobs, monkeypatch):
     """Granted runs, a run with a create to retry and a run that only changed are each written at most once."""
     cycle = 0
