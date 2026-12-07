@@ -20,7 +20,6 @@ from nemo_evals.intake.mapping import (
 from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_eval_result
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus, TrialError
-from nhx_evals_sdk.inference import GENERATION_REQUEST_KEY
 from nhx_evals_sdk.metrics.protocol import MetricOutput
 from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
@@ -523,9 +522,9 @@ async def test_a_failed_generation_still_publishes_what_was_asked() -> None:
 
 def _online(row: RowScore, generation: dict[str, Any], *judges: dict[str, Any]) -> RowScore:
     """``row`` as an online row that logged its ``generation`` request, then the ``judges``' requests."""
-    logged = [{"request": generation, "response": {}, GENERATION_REQUEST_KEY: True}]
+    logged = [{"request": generation, "response": {}}]
     logged += [{"request": judge, "response": {}} for judge in judges]
-    return row.model_copy(update={"runtime_sec": 1.0, "requests": logged})
+    return row.model_copy(update={"runtime_sec": 1.0, "requests": logged, "generation_request_count": 1})
 
 
 def _inputs(rows: list[RowScore]) -> list[str | None]:
@@ -573,10 +572,9 @@ def test_a_failed_generations_logged_request_is_its_input() -> None:
         "request": {"prompt": "2+2?"},
         "response": None,
         "error": "RuntimeError: boom",
-        GENERATION_REQUEST_KEY: True,
     }
     row = _row(sample={"output_text": None, "response": {}, "inference_error": "boom"}).model_copy(
-        update={"runtime_sec": 1.0, "requests": [failed]}
+        update={"runtime_sec": 1.0, "requests": [failed], "generation_request_count": 1}
     )
     result = _adapt([row])
 
@@ -584,11 +582,11 @@ def test_a_failed_generations_logged_request_is_its_input() -> None:
     assert trial_instruction(result.trials[0], None) == "2+2?"
 
 
-def test_an_untagged_first_request_is_not_the_input() -> None:
-    # An inference function that logs nothing leaves the judge's call first in an online row.
-    row = _row().model_copy(
-        update={"runtime_sec": 1.0, "requests": [{"request": {"prompt": "You are a grader."}, "response": {}}]}
-    )
+def test_a_known_judge_only_rows_request_is_not_its_input() -> None:
+    # An inference function that logs nothing leaves only the judge's call, even one whose response
+    # happens to equal the sample's.
+    judge = {"request": {"prompt": "You are a grader."}, "response": {"choices": []}}
+    row = _row().model_copy(update={"runtime_sec": 1.0, "requests": [judge], "generation_request_count": 0})
     assert _inputs([row]) == [None]
 
 

@@ -501,8 +501,9 @@ def _row_result() -> EvaluationResult:
                 sample={"output_text": "Paris", "response": {}},
                 metrics={"exact_match": [MetricOutput(name="score", value=1.0)]},
                 requests=[
-                    {"request": {"messages": [{"role": "user", "content": "capital of France?"}]}, "generation": True}
+                    {"request": {"messages": [{"role": "user", "content": "capital of France?"}]}, "response": {}}
                 ],
+                generation_request_count=1,
                 runtime_sec=1.0,
             )
         ],

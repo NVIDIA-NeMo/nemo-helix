@@ -26,7 +26,6 @@ from nhx_evals_sdk.agent_eval.trials import (
     TrialError,
     TrialMeasurements,
 )
-from nhx_evals_sdk.inference import GENERATION_REQUEST_KEY
 from nhx_evals_sdk.metrics.protocol import MetricOutput
 from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -178,9 +177,9 @@ async def test_an_agent_row_publishes_its_input_ahead_of_its_output_idempotently
             {
                 "request": {"messages": [{"role": "user", "content": "2+2?"}]},
                 "response": {},
-                GENERATION_REQUEST_KEY: True,
             }
         ],
+        generation_request_count=1,
         runtime_sec=1.0,
     )
     result = row_result_to_agent_eval_result(
@@ -229,9 +228,9 @@ async def test_a_row_trajectory_publishes_as_steps_intake_ingests_with_input_and
             {
                 "request": {"messages": [{"role": "user", "content": "capital of France?"}]},
                 "response": {},
-                GENERATION_REQUEST_KEY: True,
             }
         ],
+        generation_request_count=1,
         runtime_sec=1.0,
     )
     result = row_result_to_agent_eval_result(
@@ -267,9 +266,9 @@ async def test_generated_and_failed_rows_publish_their_input_and_offline_rows_do
             {
                 "request": {"messages": [{"role": "user", "content": "2+2?"}]},
                 "response": {},
-                GENERATION_REQUEST_KEY: True,
             }
         ],
+        generation_request_count=1,
         runtime_sec=1.0,
     )
     failed = RowScore(
@@ -282,9 +281,9 @@ async def test_generated_and_failed_rows_publish_their_input_and_offline_rows_do
                 "request": {"prompt": "3+3?"},
                 "response": None,
                 "error": "RuntimeError: boom",
-                GENERATION_REQUEST_KEY: True,
             }
         ],
+        generation_request_count=1,
         runtime_sec=1.0,
     )
     offline = RowScore(row_index=2, item={"q": "c"}, sample={"output_text": "x"}, metrics={}, requests=[])
@@ -302,19 +301,20 @@ async def test_generated_and_failed_rows_publish_their_input_and_offline_rows_do
     assert published == [
         [("agent", "x")],
         [("user", "2+2?"), ("agent", "4")],
-        [("user", "3+3?"), ("agent", "")],
+        [("user", "3+3?")],
     ]
 
 
 async def test_rows_sharing_a_test_case_publish_their_own_inputs() -> None:
     def row(index: int, value: str, *, generated: bool = True) -> RowScore:
-        logged = {"request": {"prompt": value}, "response": {}, GENERATION_REQUEST_KEY: True}
+        logged = {"request": {"prompt": value}, "response": {}}
         return RowScore(
             row_index=index,
             item={"input": value},
             sample={"output_text": value.upper(), "response": {}},
             metrics={},
             requests=[logged] if generated else [],
+            generation_request_count=1 if generated else 0,
             runtime_sec=1.0 if generated else None,
         )
 

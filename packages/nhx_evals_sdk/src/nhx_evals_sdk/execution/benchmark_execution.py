@@ -49,7 +49,6 @@ from nhx_evals_sdk.inference import (
     make_inference_request,
     new_inference_client,
     requests_log_var,
-    tag_generation_requests,
 )
 from nhx_evals_sdk.metrics.aggregation import (
     add_corpus_scores,
@@ -393,7 +392,6 @@ async def _run_producer_workers(
                 index_queue.task_done()
 
             row_scores[idx].sample = dict(sample)
-            tag_generation_requests(requests_log)
             row_scores[idx].requests.extend(requests_log)
             row_scores[idx].runtime_sec = target_runtime.seconds
 

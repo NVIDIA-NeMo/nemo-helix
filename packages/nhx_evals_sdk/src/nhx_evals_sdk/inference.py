@@ -27,10 +27,6 @@ from nhx_evals_sdk.values.params import InferenceParams
 # We use a context variable to store the requests log for the current request.
 requests_log_var = ContextVar("requests_log")
 
-#: Set on each request-log entry made while generating a row's sample, so a reader can tell the
-#: generation call from the metrics' judge calls logged after it.
-GENERATION_REQUEST_KEY = "generation"
-
 #: Carries why a logged call failed. A failed call's entry has no response.
 REQUEST_ERROR_KEY = "error"
 
@@ -38,12 +34,6 @@ REQUEST_ERROR_KEY = "error"
 def failed_request_log(request: object, error: BaseException) -> dict[str, Any]:
     """The request-log entry for a call that failed: what was asked, and why it got no response."""
     return {"request": request, "response": None, REQUEST_ERROR_KEY: f"{type(error).__name__}: {error}"}
-
-
-def tag_generation_requests(entries: list[dict[str, Any]]) -> None:
-    """Mark request-log entries as the row's generation calls."""
-    for entry in entries:
-        entry[GENERATION_REQUEST_KEY] = True
 
 
 # We use a context variable for the name of the logger to use

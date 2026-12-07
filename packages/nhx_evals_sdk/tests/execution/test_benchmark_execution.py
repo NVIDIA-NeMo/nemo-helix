@@ -665,16 +665,16 @@ class TestEvaluateBenchmarkFailurePolicy:
         assert result.row_scores[0].generation_request_count == 1
         assert all(metric.row_scores[0].generation_request_count == 1 for metric in result.per_metric.values())
         assert result.row_scores[0].requests == [
-            {"phase": "generation", "row": "row-0", inference.GENERATION_REQUEST_KEY: True},
+            {"phase": "generation", "row": "row-0"},
             {"phase": "metric", "metric": "a"},
             {"phase": "metric", "metric": "b"},
         ]
         assert result.metric_result("a").row_scores[0].requests == [
-            {"phase": "generation", "row": "row-0", inference.GENERATION_REQUEST_KEY: True},
+            {"phase": "generation", "row": "row-0"},
             {"phase": "metric", "metric": "a"},
         ]
         assert result.metric_result("b").row_scores[0].requests == [
-            {"phase": "generation", "row": "row-0", inference.GENERATION_REQUEST_KEY: True},
+            {"phase": "generation", "row": "row-0"},
             {"phase": "metric", "metric": "b"},
         ]
 
