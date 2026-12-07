@@ -18,7 +18,6 @@ from typing import (
     Union,
 )
 
-import openai
 from langchain_core.callbacks.manager import (
     AsyncCallbackManagerForLLMRun,
     CallbackManagerForLLMRun,
@@ -53,7 +52,6 @@ from nhx.guardrails.app.utils.context_utils import (
     set_x_model_response_headers_into_context,
 )
 from nhx.guardrails.app.utils.platform_request_headers import headers_for_model_endpoint
-from openai import AsyncOpenAI, OpenAI
 from pydantic import SecretStr
 from pydantic_core import PydanticUndefined
 
@@ -181,6 +179,8 @@ class ChatNIM(FlexibleChatModelBase, BaseRequest):
         if not client_params["api_key"]:
             client_params["api_key"] = "EMPTY"
 
+        from openai import AsyncOpenAI, OpenAI
+
         values["client"] = OpenAI(**client_params)
         values["async_client"] = AsyncOpenAI(**client_params)
 
@@ -237,6 +237,8 @@ class ChatNIM(FlexibleChatModelBase, BaseRequest):
         params.pop("stream", None)
 
         custom_extra_headers = self._outbound_headers()
+
+        import openai
 
         try:
             model = params.pop("model")
@@ -310,6 +312,8 @@ class ChatNIM(FlexibleChatModelBase, BaseRequest):
 
         custom_extra_headers = self._outbound_headers()
 
+        import openai
+
         try:
             model = params.pop("model")
             if self.include_response_headers:
@@ -365,6 +369,8 @@ class ChatNIM(FlexibleChatModelBase, BaseRequest):
         params.pop("stream", None)
 
         custom_extra_headers = self._outbound_headers()
+
+        import openai
 
         try:
             model = params.pop("model")
@@ -430,6 +436,8 @@ class ChatNIM(FlexibleChatModelBase, BaseRequest):
         params = {**params, **kwargs}
 
         custom_extra_headers = self._outbound_headers()
+
+        import openai
 
         try:
             model = params.pop("model")

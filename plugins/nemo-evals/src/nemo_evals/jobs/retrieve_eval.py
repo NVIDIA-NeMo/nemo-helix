@@ -30,7 +30,7 @@ from nemo_evals.jobs.evaluate import (
 )
 from nemo_evals.jobs.metric_resolution import HelixMetricModelResolver
 from nemo_evals.jobs.secret_env import build_task_environment
-from nemo_evals.jobs.utils import job_evaluator, require_platform_client, run_with_isolated_async_client
+from nemo_evals.jobs.utils import require_platform_client, run_with_isolated_async_client
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.job import NemoJob
@@ -43,8 +43,6 @@ from nemo_helix_plugin.jobs.api_factory import (
 )
 from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.models.client import AsyncModelsClient
-from nhx_evals_sdk import Evaluator
-from nhx_evals_sdk.execution.metric_execution import run_sync as run_coro_sync
 from nhx_evals_sdk.metrics.protocol import Metric
 from nhx_evals_sdk.metrics.retrieval import (
     RetrievalMAPMetric,
@@ -233,9 +231,8 @@ class _RetrieveEvalJobBase(NemoJob):
             RetrievalPrecisionMetric(k=cutoffs),
             RetrievalMAPMetric(k=cutoffs),
         ]
-        evaluator = job_evaluator(_secret_refs(spec))
         started_at = datetime.now(UTC)
-        result, baseline_result = _run_pipelines(evaluator, dataset, spec, metrics)
+        result, baseline_result = _run_pipelines(dataset, spec, metrics)
         result_files = EvaluateJob._write_result_files(
             result,
             ctx.storage.persistent,
@@ -274,7 +271,6 @@ class _RetrieveEvalJobBase(NemoJob):
 
 
 def _run_pipelines(
-    evaluator: Evaluator,
     dataset: BeirDataset,
     spec: RetrieveEvalSpec,
     metrics: Sequence[Metric],
@@ -285,6 +281,10 @@ def _run_pipelines(
     hit distinct NIM endpoints, so they run concurrently instead of doubling
     wall time.
     """
+    from nemo_evals.jobs.job_evaluator import job_evaluator
+    from nhx_evals_sdk.execution.metric_execution import run_sync as run_coro_sync
+
+    evaluator = job_evaluator(_secret_refs(spec))
 
     async def _score() -> tuple[BenchmarkEvaluationResult, BenchmarkEvaluationResult | None]:
         target_coro = evaluator.run(metrics=metrics, dataset=dataset, target=spec.target)

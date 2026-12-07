@@ -13,6 +13,7 @@ through the platform. This module is the one place that logic lives.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import os
 import re
 from collections.abc import Callable, Generator, Sequence
@@ -21,6 +22,7 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
+import anyio.to_thread
 from fastapi import HTTPException, status
 from nemo_agents_plugin.jobs.gateway_proxy import platform_auth_proxy
 from nemo_evals.api.schemas import MetricInline
@@ -42,7 +44,6 @@ from nemo_helix_plugin.models.refs import parse_workspace_name_ref, split_adapte
 from nemo_helix_plugin.refs import parse_entity_ref
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient
-from nhx_evals_sdk.execution.metric_execution import run_sync
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithModels
 from nhx_evals_sdk.metrics.resolution import model_ref_fields
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
@@ -322,6 +323,8 @@ async def resolve_metrics_to_inline(
         files_client=files_client,
         authorize=authorize,
     )
+    # The first import of the runtime metric classes takes about half a second; keep it off the event loop.
+    await anyio.to_thread.run_sync(importlib.import_module, "nhx_evals_sdk.metrics.types")
     runtime_metrics = [unbundle_metric(bundle) for bundle in resolved_bundles]
     final_bundles = resolved_bundles
     unresolved = unresolved_model_refs(runtime_metrics)
@@ -371,6 +374,8 @@ def _rebind_models(metric: MetricWithModels, models: dict[str, Model]) -> None:
     ``resolve_models`` is their one hook for being handed a model after that. Each field is parked
     behind a placeholder ref that resolves to its replacement.
     """
+    from nhx_evals_sdk.execution.metric_execution import run_sync
+
     parked: dict[str, Model] = {}
     for field, model in models.items():
         ref = f"{_REBIND_REF_WORKSPACE}/{field}"

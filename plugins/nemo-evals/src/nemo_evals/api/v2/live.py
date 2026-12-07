@@ -20,11 +20,13 @@ pattern exists to avoid:
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractContextManager, ExitStack, asynccontextmanager, nullcontext
 from typing import Any, Self
 
+import anyio.to_thread
 from fastapi import APIRouter, Depends, HTTPException, status
 from nemo_agents_plugin.jobs.gateway_proxy import serve_auth_proxy
 from nemo_evals.api.dependencies import delegated_service_client
@@ -49,9 +51,7 @@ from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entity_client import get_entity_client
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
-from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
 from nhx_evals_sdk.execution.config import resolve_params
-from nhx_evals_sdk.execution.evaluator import Evaluator
 from nhx_evals_sdk.execution.utils import unique_metric_keys
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithModels
 from nhx_evals_sdk.metrics.utils import metric_type_name
@@ -487,6 +487,10 @@ async def _run(
     The backend is constructed per request so its secret resolver carries that caller's
     credentials, and is never shared between callers.
     """
+    await anyio.to_thread.run_sync(importlib.import_module, "nhx_evals_sdk.execution.backends.local.backend")
+    from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
+    from nhx_evals_sdk.execution.evaluator import Evaluator
+
     backend = LocalBackend()
     backend.secret_resolver = secret_resolver
     evaluator = Evaluator(client=backend)
