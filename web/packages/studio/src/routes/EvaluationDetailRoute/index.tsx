@@ -4,6 +4,7 @@
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { pluralize } from '@nemo/common/src/utils/formatters';
 import { useCompassGetInsight } from '@nemo/sdk/generated/compass/compass-insights';
 import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
 import { useGetExperiment } from '@nemo/sdk/generated/platform/experiments';
@@ -130,7 +131,7 @@ export const EvaluationDetailRoute: FC = () => {
         {!!evaluation?.experiments?.length && (
           <Flex align="center" gap="density-sm" className="flex-wrap">
             <Text kind="label/regular/sm" className="text-secondary">
-              {evaluation.experiments.length > 1 ? 'Experiments' : 'Experiment'}
+              {pluralize('Experiment', evaluation.experiments.length)}
             </Text>
             <ExperimentLinks workspace={workspace} experiments={evaluation.experiments} />
           </Flex>

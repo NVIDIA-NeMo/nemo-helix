@@ -10,6 +10,7 @@ import { HelixJobTerminalStatuses } from '@nemo/common/src/constants/query';
 import { useLiveSeconds } from '@nemo/common/src/hooks/useLiveSeconds';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { formatDurationMs, formatTimeInSeconds, utcToLocalDate } from '@nemo/common/src/utils/date';
+import { pluralize } from '@nemo/common/src/utils/formatters';
 import { logger } from '@nemo/common/src/utils/logger';
 import { ChartBar, CloseCircle } from '@nemo/icons/icons';
 import {
@@ -238,7 +239,7 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
           )}
           {!!experiments?.length && (
             <KVPair
-              label={experiments.length > 1 ? 'Experiments' : 'Experiment'}
+              label={pluralize('Experiment', experiments.length)}
               value={<ExperimentLinks workspace={workspace} experiments={experiments} />}
             />
           )}

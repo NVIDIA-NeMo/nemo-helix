@@ -59,7 +59,7 @@ const PUBLISHED_EVALUATION_FIELD = 'spec.publication.intake.evaluation_id';
 const ExperimentCell = ({ workspace, job }: { workspace: string; job: EvaluateJob }) => {
   const experiments = useJobExperiments(workspace, job);
   return experiments.length > 0 ? (
-    <ExperimentLinks workspace={workspace} experiments={experiments} />
+    <ExperimentLinks workspace={workspace} experiments={experiments} maxVisible={1} />
   ) : (
     <Text kind="body/regular/sm">—</Text>
   );

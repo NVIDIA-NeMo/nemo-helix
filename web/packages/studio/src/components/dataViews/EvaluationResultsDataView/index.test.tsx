@@ -171,6 +171,38 @@ describe('EvaluationResultsDataView experiments', () => {
     expect(screen.getByText('—')).toBeInTheDocument();
   });
 
+  it('folds a run in several experiments into one link and a "+N more" chip', async () => {
+    server.use(
+      http.get(JOBS_URL, () =>
+        HttpResponse.json({
+          ...mockJobsPage,
+          data: [{ ...mockJobsPage.data[0], ...publishedTo('eval-a') }],
+        })
+      ),
+      http.get(EVALUATION_URL, () =>
+        HttpResponse.json({
+          id: 'e1',
+          name: 'eval-a',
+          workspace: WORKSPACE,
+          experiment_ids: ['exp-1', 'exp-2', 'exp-3'],
+          experiments: [
+            { id: 'exp-1', name: 'nightly' },
+            { id: 'exp-2', name: 'release' },
+            { id: 'exp-3', name: 'weekly' },
+          ],
+          dataset_name: 'ds',
+        })
+      )
+    );
+
+    renderDataView();
+
+    expect(await screen.findByRole('link', { name: 'nightly' })).toBeInTheDocument();
+    // One link keeps the row one line tall; the other two are named by the chip.
+    expect(screen.queryByRole('link', { name: 'release' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('more-experiments')).toHaveTextContent('+2 more');
+  });
+
   it('filters runs to the evaluations of the chosen experiment', async () => {
     server.use(
       http.get(JOBS_URL, ({ request }) => {
