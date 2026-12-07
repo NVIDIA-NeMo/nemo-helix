@@ -407,6 +407,31 @@ def test_sdk_rejects_unsupported_bearer_sources(source: object) -> None:
         parse_bearer_token_source(source)
 
 
+def test_sdk_discovery_keeps_external_and_workload_exchange_ids_separate() -> None:
+    from nemo_helix_plugin.client.oidc import parse_nhx_config
+
+    endpoint = "https://helix.example.com/apis/auth/token"
+    config = parse_nhx_config(
+        {
+            "auth_enabled": True,
+            "oidc": {
+                "issuer": "https://idp.example.com",
+                "clients": [],
+                "workload_token_exchange_enabled": True,
+                "workload_client_id": "internal",
+                "workload_token_endpoint": endpoint,
+                "token_exchange_client_id": "external",
+                "token_exchange_endpoint": endpoint,
+            },
+        }
+    )
+
+    assert config.workload_token_exchange_enabled
+    assert config.workload_client_id == "internal"
+    assert config.token_exchange_client_id == "external"
+    assert config.token_exchange_endpoint == config.workload_token_endpoint == endpoint
+
+
 class TestOIDCRefreshSettings:
     def test_provider_refresh_uses_public_client_settings(self):
         config = _public_discovery_config(

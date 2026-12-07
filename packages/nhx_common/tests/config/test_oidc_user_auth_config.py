@@ -287,3 +287,16 @@ def test_oidc_profiles_load_from_nested_environment(monkeypatch: pytest.MonkeyPa
     assert config.oidc.server_sessions.encryption_key_env_var == "SESSION_KEY"
     assert config.oidc.workload is not None
     assert config.oidc.workload.client_id == "workload-from-env"
+
+
+@pytest.mark.parametrize("settings", [{}, {"token_exchange": False}, {"token_exchange": True}])
+def test_oidc_external_exchange_is_public_client_opt_in(settings: dict[str, bool]) -> None:
+    config = OIDCConfig.model_validate(
+        {
+            "enabled": True,
+            "issuer": "https://idp.example.com",
+            "audience": "helix-api",
+            "public_client": {"client_id": "public", **settings},
+        }
+    )
+    assert config.token_exchange_client_id == ("public" if settings.get("token_exchange") else None)

@@ -78,6 +78,10 @@ class OIDCPublicClientConfig(BaseSettings):
 
     client_id: str
     server_side_sessions: bool = False
+    token_exchange: bool = Field(
+        default=False,
+        description="Enable exchange of provider access tokens for Helix access tokens using this public client ID.",
+    )
     authorization_endpoint: str | None = None
     token_endpoint: str | None = None
     device_authorization_endpoint: str | None = None
@@ -259,6 +263,17 @@ class OIDCConfig(BaseSettings):
     workload: OIDCWorkloadConfig | None = None
 
     @property
+    def token_exchange_client_id(self) -> str | None:
+        public_client = self.public_client
+        if public_client is not None and public_client.token_exchange:
+            return public_client.client_id
+        return None
+
+    @property
+    def user_token_signing_enabled(self) -> bool:
+        return self.brokered_login_enabled or self.token_exchange_client_id is not None
+
+    @property
     def brokered_login_enabled(self) -> bool:
         return self.confidential_client is not None or (
             self.public_client is not None and self.public_client.server_side_sessions
@@ -351,6 +366,17 @@ class OIDCConfig(BaseSettings):
         }
         if len(prefixes) > 1:
             raise ValueError("auth.oidc public_client and confidential_client must use the same scope_prefix")
+        return self
+
+    @model_validator(mode="after")
+    def validate_token_exchange(self) -> Self:
+        client_id = self.token_exchange_client_id
+        if client_id is None:
+            return self
+        if not self.enabled or not self.issuer.strip():
+            raise ValueError("auth.oidc.public_client.token_exchange requires an enabled OIDC issuer")
+        if self.workload is not None and self.workload.client_id == client_id:
+            raise ValueError("OIDC and workload token exchange require different client_id values")
         return self
 
     @model_validator(mode="after")
@@ -655,6 +681,11 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
 
     @model_validator(mode="after")
     def validate_workload_token_signing_config(self) -> Self:
+        if self.oidc.token_exchange_client_id is not None and not self._normalized_private_key_file(
+            self.token_signing.private_key_file
+        ):
+            raise ValueError("auth.oidc.public_client.token_exchange requires auth.token_signing.private_key_file")
+
         workload = self.oidc.workload
         if workload is None:
             return self
@@ -673,7 +704,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
                 "configured when auth.oidc.workload is configured"
             )
         if (
-            (self.access_keys.enabled or self.oidc.brokered_login_enabled)
+            (self.access_keys.enabled or self.oidc.user_token_signing_enabled)
             and workload_private_key_file
             and platform_private_key_file
             and workload_private_key_file != platform_private_key_file
@@ -682,7 +713,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
             raise ValueError(
                 "auth.oidc.workload.token_key_id must be distinct from auth.token_signing.key_id "
                 "when auth.oidc.workload.token_private_key_file differs from "
-                "auth.token_signing.private_key_file and Scoped Access Keys or brokered OIDC login are enabled"
+                "auth.token_signing.private_key_file and Scoped Access Keys or OIDC user token signing are enabled"
             )
         return self
 

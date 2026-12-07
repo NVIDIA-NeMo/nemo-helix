@@ -217,6 +217,24 @@ Helix services.
 For Intake reader and writer tokens, see
 [Scoped Intake Tokens](/documentation/access-control/deployment/scoped-intake-tokens).
 
+## OIDC Access Token Exchange
+
+Set `auth.oidc.public_client.token_exchange: true` to let external callers
+exchange provider access tokens using the configured public client ID.
+The setting defaults to `false`. Workload identity exchange has a separate
+client ID and can run independently.
+
+Clients read `oidc.token_exchange_client_id` and `oidc.token_exchange_endpoint`
+from `/apis/auth/discovery` and submit an RFC 8693 request. Send the provider
+access token as the subject token with
+`subject_token_type=urn:ietf:params:oauth:token-type:access_token`.
+Helix validates the signed provider access token against the configured API
+audience and issuer. The subject token must carry scopes. The exchange
+preserves those scopes by default. A requested subset must retain every scope
+family present in the provider grant. The issued Helix token expires within five
+minutes and never outlives the provider grant.
+Configure the shared RSA key at `auth.token_signing.private_key_file`.
+
 ## OIDC Workload Identity Exchange
 
 `auth.oidc.workload` configures SDK workload identity token exchange. The

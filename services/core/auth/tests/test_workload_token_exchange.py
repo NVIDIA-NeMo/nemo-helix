@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 import httpx
 import nhx.common.auth.signing_keys as signing_keys_mod
 import pytest
+import respx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi import FastAPI
@@ -35,6 +36,7 @@ from nhx.common.auth.workload_tokens import resolve_workload_access_token
 from nhx.common.config import AuthConfig, Configuration
 from nhx.common.config.base import (
     AccessKeyConfig,
+    OIDCConfidentialClientConfig,
     OIDCConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
@@ -514,6 +516,101 @@ def test_token_exchange_openapi_documents_form_request_and_token_response(client
         "token_type",
         "expires_in",
     ]
+
+
+@pytest.mark.parametrize("with_workload", [False, True])
+def test_external_oidc_exchange_routes_by_client_id(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    workload_signing_key: rsa.RSAPrivateKey,
+    with_workload: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issuer = "https://provider.example.com"
+    jwks_uri = f"{issuer}/jwks"
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=issuer,
+            jwks_uri=jwks_uri,
+            audience="helix-api",
+            public_client=OIDCPublicClientConfig(client_id="public", token_exchange=True),
+            confidential_client=OIDCConfidentialClientConfig(
+                client_id="confidential",
+                client_secret_env_var="TEST_SECRET",
+                login_redirect_uri="https://helix.example.com/apis/auth/v2/login/callback",
+            ),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="TEST_SESSION_KEY"),
+            workload=exchange_config.oidc.workload if with_workload else None,
+        ),
+        token_signing=TokenSigningConfig(private_key_file=_workload(exchange_config).token_private_key_file),
+    )
+    Configuration.set_override(config)
+    provider_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(exchange.time.time())
+    claims = {
+        "iss": issuer,
+        "aud": "helix-api",
+        "sub": "alice",
+        "iat": now,
+        "exp": now + 90,
+        "scp": "platform:read platform:write files:read",
+    }
+    jwt_header = {"kid": "provider-key", "typ": "at+jwt"}
+    token = exchange.jwt.encode(claims, provider_key, algorithm="RS256", headers=jwt_header)
+    form = _exchange_form(token, subject_token_type=exchange.ACCESS_TOKEN_TYPE, scope="platform:read files:read")
+    form["client_id"] = "public"
+
+    async def decode_workload_fixture(*_args: object) -> exchange.DecodedSubjectToken:
+        return _decoded_subject_token({"sub": "internal-workload", "iss": issuer})
+
+    monkeypatch.setattr(exchange.WorkloadTokenExchangeService, "decode_subject_token", decode_workload_fixture)
+    with respx.mock:
+        route = respx.get(jwks_uri).respond(
+            200, json={"keys": [_public_jwk_for_key(provider_key, key_id="provider-key")]}
+        )
+        response = client.post("/token", data=form)
+        confidential = client.post("/token", data={**form, "client_id": "confidential"})
+        too_broad = client.post("/token", data={**form, "scope": "platform:admin"})
+        dropped_family = client.post("/token", data={**form, "scope": "platform:read"})
+        wrong_type = client.post("/token", data={**form, "subject_token_type": exchange.JWT_TOKEN_TYPE})
+        workload_id = client.post("/token", data={**form, "client_id": "nemo-helix-workload"})
+        bad_audience = exchange.jwt.encode(
+            {**claims, "aud": "other"}, provider_key, algorithm="RS256", headers=jwt_header
+        )
+        rejected = client.post("/token", data={**form, "subject_token": bad_audience})
+        assert route.called
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["scope"] == "platform:read files:read"
+    assert 0 < result["expires_in"] <= 90
+    signed = exchange.jwt.decode(
+        result["access_token"], workload_signing_key.public_key(), algorithms=["RS256"], options={"verify_aud": False}
+    )
+    assert signed["sub"] == "alice"
+    assert signed["scope"] == ["platform:read", "files:read"]
+    assert signed["exp"] == claims["exp"]
+    assert too_broad.json()["error"] == dropped_family.json()["error"] == "invalid_scope"
+    assert wrong_type.status_code == rejected.status_code == 400
+    assert workload_id.status_code == (400 if with_workload else 401)
+    assert confidential.status_code == 401
+    assert confidential.json()["error"] == "invalid_client"
+    internal = client.post("/token", data=_exchange_form("workload-proof"))
+    assert internal.status_code == (200 if with_workload else 401)
+    assert client.get("/jwks").status_code == 200
+
+
+def test_external_exchange_rejects_client_id_collision(exchange_config: AuthConfig) -> None:
+    with pytest.raises(ValidationError, match="require different client_id"):
+        OIDCConfig(
+            enabled=True,
+            issuer="https://provider.example.com",
+            audience="helix-api",
+            workload=exchange_config.oidc.workload,
+            public_client=OIDCPublicClientConfig(client_id="nemo-helix-workload", token_exchange=True),
+        )
 
 
 def test_token_exchange_rejects_subject_token_without_subject(
