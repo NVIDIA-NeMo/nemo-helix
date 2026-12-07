@@ -100,9 +100,7 @@ export function CreateDatasetPanel({
 
     const outcome = await submit(
       buildCreateRequest(input, purpose),
-      tab === 'upload'
-        ? draftEntries(draft, { folderAtRoot: purpose === FilesetPurpose.model })
-        : undefined
+      tab === 'upload' ? draftEntries(draft) : undefined
     );
     if (outcome.status === 'conflict') {
       dispatch({ type: 'name-taken', name: draft.name });
