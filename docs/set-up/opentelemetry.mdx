@@ -120,12 +120,19 @@ records by the `k8s.pod.uid` resource attribute and add `k8s.namespace.name` and
 
 #### Inject SDK environment variables with the OpenTelemetry Operator
 
-If your cluster runs the OpenTelemetry Operator, SDK-only injection supplies pod metadata when
-Kubernetes creates the API pod. Helix uses its installed SDK and the exporter settings under
-`telemetry`. [OpenTelemetry SDK-only injection](https://opentelemetry.io/docs/platforms/kubernetes/operator/automatic/#inject-opentelemetry-sdk-environment-variables-only)
+Before enabling SDK-only injection, install the OpenTelemetry Operator and its
+`Instrumentation` CRD. The Operator's mutating admission webhook must be enabled
+and reachable by the Kubernetes API server when it creates API pods.
+[OpenTelemetry Operator installation](https://opentelemetry.io/docs/platforms/kubernetes/operator/)
 
-Create the following `Instrumentation` resource before installing or upgrading the Helm release.
-Replace `helix` with the namespace of your release.
+SDK-only injection supplies pod metadata when Kubernetes creates the API pod. Helix uses its
+installed SDK and the exporter settings under `telemetry`.
+[OpenTelemetry SDK-only injection](https://opentelemetry.io/docs/platforms/kubernetes/operator/automatic/#inject-opentelemetry-sdk-environment-variables-only)
+
+Both Helm examples below reference an existing `Instrumentation` resource. Create the resource
+before installing or upgrading Helix so it is available when Kubernetes creates the API pods.
+If you need a new resource, use the following manifest and replace `helix` with the namespace
+of your release.
 
 ```yaml
 apiVersion: opentelemetry.io/v1alpha1
@@ -138,17 +145,29 @@ spec:
     addK8sUIDAttributes: true
 ```
 
-Enable `api.otelSdkInjection` in your Helm values and reference an existing `Instrumentation`
-resource by name in the release namespace or by `namespace/name` in another namespace.
-SDK-only injection is off by default and works independently of `api.serviceMonitor.enabled`.
-When enabled, the chart sets the `inject-sdk` and `container-names` annotations on the API Pod
-template to select the resource and target the `nhx-api` container.
+Use the resource name for an `Instrumentation` in the release namespace or `namespace/name`
+for one in another namespace. SDK-only injection is opt-in and works independently of
+`api.serviceMonitor.enabled`.
+
+To have the chart set the annotations on the API pod template, enable `api.otelSdkInjection`
+and set `instrumentationRef` in your Helm values.
 
 ```yaml
 api:
   otelSdkInjection:
     enabled: true
     instrumentationRef: helix-api-sdk
+```
+
+To set the same annotations directly, leave `api.otelSdkInjection.enabled` at its default
+of `false` and use `api.podAnnotations`. The `container-names` annotation targets the
+`nhx-api` container.
+
+```yaml
+api:
+  podAnnotations:
+    instrumentation.opentelemetry.io/inject-sdk: "helix-api-sdk"
+    instrumentation.opentelemetry.io/container-names: "nhx-api"
 ```
 
 After the rollout, verify that the SDK resource has the new pod's UID and that the logs show
