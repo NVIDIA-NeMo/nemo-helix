@@ -103,7 +103,7 @@ pnpm test -- --coverage  # coverage report
 
 Studio reads its settings (`VITE_*` names) through `readEnv` in `packages/runtime-config/src/index.ts`. Where the values come from depends on how Studio is running:
 
-- **Served by the Studio FastAPI app** (`pnpm build --mode fastapi`): at startup the service resolves every entry in **`services/studio/src/nhx/studio/env_mappings.py`** (at the NeMo Helix repository root, alongside `web/`) from platform config and writes the results into `index.html` as a `<script type="application/json" id="studio-runtime-config">` block. The built JavaScript is served unmodified. `env_mappings.py` is the full list of settings a deployment can set.
+- **Served by the Studio FastAPI app** (`pnpm build --mode fastapi`): at startup the service resolves every entry in **`services/studio/src/nhx/studio/env_mappings.py`** (at the NeMo Helix repository root, alongside `web/`) from platform config and writes the results into `index.html` as a `<script type="application/json" id="studio-runtime-config">` block. The built JavaScript is served unmodified. `env_mappings.py` is the full list of settings a deployment can set. Entries marked `browser=False` (URLs only the service's Content-Security-Policy uses, the telemetry collector URL) are resolved but kept out of the page, which any visitor can read.
 - **Local development and tests**: values come from the Vite env files below.
 
 Read settings with `readEnv`. `common` and `studio` never use `import.meta.env` at all (ESLint rejects it): a direct read only sees the build env and ignores the deployment. For a value Vite sets at build time, use or add an explicit helper in `@nemo/runtime-config`, such as `readBaseUrl` for `BASE_URL`.
