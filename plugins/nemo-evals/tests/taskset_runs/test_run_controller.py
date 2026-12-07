@@ -3199,6 +3199,90 @@ async def test_counting_other_runs_snapshots_never_keeps_a_planned_grant_waiting
     assert (await harness.run(second)).phase is TasksetRunPhase.RUNNING
 
 
+async def test_counting_other_runs_snapshots_never_keeps_a_running_runs_grant_waiting(
+    make_harness, entity_store, store, harbor_plan, jobs, monkeypatch
+):
+    """Two running runs are each due one more slot, and the second has five seconds left of its execution
+    time. While the first create is out, the other pass must not count three unrelated runs' snapshots, four
+    seconds each: the second run's task would be past its deadline before it was registered."""
+    harness = make_harness()
+    unrelated = [await harness.submit(sized(harbor_plan, 1), name=f"run-a{n}") for n in range(3)]
+    first = await harness.submit(sized(harbor_plan, 2, cap=1), name="run-b", workspace="other", creator="user:bob")
+    second = await harness.submit(sized(harbor_plan, 2, cap=1), name="run-c", workspace="third", creator="user:carol")
+    await harness.cycle()
+    for run in unrelated:
+        jobs.finish(task(run, 0), "active")
+    for run in (first, second):
+        jobs.finish(task(run, 0), "completed")  # frees each run's one slot
+    running = await harness.run(second)
+    await entity_store.update(
+        running.model_copy(update={"execution_deadline_at": harness.clock.now + timedelta(seconds=5)})
+    )
+    count = controller_module.progress_snapshot
+
+    def slow_count(members, **kwargs):
+        harness.clock.now += timedelta(seconds=4)
+        return count(members, **kwargs)
+
+    async def the_create_is_out() -> None:
+        monkeypatch.setattr(controller_module, "progress_snapshot", slow_count)
+        loop = asyncio.get_running_loop()
+        answered = loop.create_future()
+        loop.call_soon(answered.set_result, None)
+        await answered
+
+    jobs.script("create", the_create_is_out)
+    report = await harness.cycle()
+    monkeypatch.setattr(controller_module, "progress_snapshot", count)
+
+    assert report.grants == ["run-b", "run-c"] and report.created == 2
+    assert await harness.phases(second) == ["succeeded", "registered"]
+
+
+async def test_a_run_whose_jobs_client_cant_be_opened_never_holds_back_the_other_runs_snapshots(
+    make_harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Run b is close to its queue timeout, so the other pass waits for its grant before it counts anything.
+    Its Jobs client can't be opened and it is skipped for the cycle: nothing is left to wait for, and run a's
+    changed snapshot is published while run c's creates are still going."""
+    harness = make_harness()
+    changed = await harness.submit(sized(harbor_plan, 1), name="run-a")
+    await harness.cycle()
+    jobs.finish(task(changed, 0), "active")
+    skipped = await harness.submit(
+        sized(harbor_plan, 1),
+        name="run-b",
+        workspace="broken",
+        creator="user:bob",
+        execution_deadline_at=harness.clock.now + timedelta(seconds=30),
+    )
+    healthy = await harness.submit(harbor_plan, name="run-c", workspace="third", creator="user:carol")
+    jobs_for = harness.reconciler._jobs_for
+
+    opened = 0
+
+    def broken_for_b(workspace, run):
+        nonlocal opened
+        opened += workspace == "broken"
+        if workspace == "broken" and opened > 1:  # the settle phase opened it; the grant phase can't
+            raise RuntimeError("the Jobs client could not be opened")
+        return jobs_for(workspace, run)
+
+    monkeypatch.setattr(harness.reconciler, "_jobs_for", broken_for_b)
+    seen: list[TasksetRunEntity] = []
+
+    async def at_the_first_create() -> None:
+        await while_a_call_is_out()
+        seen.append(await harness.run(changed))
+
+    jobs.script("create", at_the_first_create)
+    report = await harness.cycle()
+
+    assert report.created == 2 and await harness.phases(skipped) == ["image_ready"]
+    assert await harness.phases(healthy) == ["registered", "registered"]
+    assert snapshot_of(seen[0]).task_jobs == {HelixJobStatus.ACTIVE: 1}  # published during run c's first create
+
+
 async def test_a_restarted_controller_reports_a_run_it_cant_list_as_unverified(
     entity_store, store, jobs, harbor_plan, monkeypatch
 ):

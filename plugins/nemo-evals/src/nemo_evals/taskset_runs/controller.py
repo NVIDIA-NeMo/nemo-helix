@@ -136,6 +136,10 @@ PROGRESS_WRITE_BUDGET_SECONDS = 10.0
 they are done: a store that times out on each of hundreds of them must not keep the next cycle, and the slots it
 would hand out, waiting for all of them. Past the budget the rest are left for the next cycle, which starts with
 them; a write already out still runs to its own timeout."""
+DEADLINE_GUARD_SECONDS = 120.0
+"""A planned grant of a run whose deadline is nearer than this is attempted before the early snapshot pass counts
+anything. Counting holds the event loop, and a run that close to its queue timeout or the end of its execution
+time must not miss its slot to it. Runs with more time than this are not held up by a few seconds of counting."""
 _monotonic = time.monotonic  # bound here so a test can pace the write budget without patching the shared clock
 CREATE_TIMEOUT_SECONDS = 30.0
 """Client timeout for Job creates (the SDK default is 60 s)."""
@@ -552,8 +556,10 @@ class TasksetRunReconciler:
         self._inherited: set[tuple[str, str]] = set()
         self._inherited_named: dict[str, dict[str, datetime]] = {}
         self._inherited_since: datetime | None = None
-        self._awaiting_start: set[str] = set()  # runs this cycle's grant phase has yet to try to start
-        self._starts_settled = asyncio.Event()  # set once it has tried them all: the early pass counts from then
+        # Planned grants, per run, of runs close to a deadline that this cycle's grant phase has yet to attempt,
+        # and the event set once none is left: the early snapshot pass counts from then.
+        self._urgent_grants: Counter[str] = Counter()
+        self._urgent_settled = asyncio.Event()
         self._left_behind: set[tuple[str, str]] = set()  # runs the last cycle left with a snapshot that may be behind
         # The run each of a cycle's two snapshot passes last began a write for: where its next one starts.
         self._progress_after: dict[bool, tuple[str, str]] = {}
@@ -619,14 +625,15 @@ class TasksetRunReconciler:
         # snapshot write that hangs can't hold up a slot this cycle hands out, least of all for a run whose
         # queue timeout is about to pass. The cycle still ends only when they are done, as it does for the
         # settle phase's own writes.
-        # Counting those snapshots is not I/O: it holds the loop. So that pass waits until every run this cycle
-        # is about to start has had its start attempted: until then a run's queue timeout is still running.
-        self._awaiting_start = {
-            s.run.id for s in ordered if plan is not None and s.run.id in plan.grants and s.run.started_at is None
-        }
-        self._starts_settled = asyncio.Event()
-        if not self._awaiting_start:
-            self._starts_settled.set()
+        # Counting those snapshots is not I/O: it holds the loop. So that pass waits until every planned grant
+        # of a run close to its deadline (its queue timeout, or its execution time once started) has been
+        # attempted: counting must not be what makes such a run miss a slot that was ready for it.
+        guard = self._clock() + timedelta(seconds=DEADLINE_GUARD_SECONDS)
+        deadlines = {s.run.id: _utc(s.run.execution_deadline_at) for s in ordered}
+        self._urgent_grants = Counter(run_id for run_id in (plan.grants if plan else []) if deadlines[run_id] <= guard)
+        self._urgent_settled = asyncio.Event()
+        if not self._urgent_grants:
+            self._urgent_settled.set()
         early = asyncio.ensure_future(
             self._store_progress([s for s in ordered if s.run.id not in granting], report, writes, early=True)
         )
@@ -639,7 +646,7 @@ class TasksetRunReconciler:
                 report.grant_skipped = "shutting down"
             else:
                 await self._hand_out(ordered, plan, report)
-            self._starts_settled.set()  # whatever the grant phase did not reach is not started this cycle
+            self._urgent_settled.set()  # whatever the grant phase did not reach gets nothing this cycle
             # After the grants, so these snapshots count this cycle's create intents and registrations.
             stored = await self._store_progress(
                 [s for s in ordered if s.run.id in granting], report, writes, early=False
@@ -1181,6 +1188,8 @@ class TasksetRunReconciler:
                     if attempts >= budget:
                         break
                     if state.no_grant or member is None:
+                        if not retrying:
+                            self._grant_settled(state.run.id)  # skipped: nothing of it is left to wait for
                         continue
                     if state.run.id not in opened:
                         try:
@@ -1193,17 +1202,22 @@ class TasksetRunReconciler:
                                 "Run %s/%s: opening its Jobs client failed", state.run.workspace, state.run.name
                             )
                             state.no_grant = True
+                            if not retrying:
+                                self._grant_settled(state.run.id)
                             continue
                     if retrying:
                         self._retry_last = _retry_key((state, member))  # before the attempt: an ambiguous one too
                     attempts += 1
-                    if not await self._register(state, member, GuardedRunJobs(opened[state.run.id], breaker), report):
+                    jobs = GuardedRunJobs(opened[state.run.id], breaker)
+                    if not await self._register(state, member, jobs, report, granted=not retrying):
                         break
+                if not retrying:
+                    self._urgent_settled.set()  # the grants are over, or cut short: none is left to protect
                 report.jobs_timeouts += breaker.timeouts
                 report.jobs_reads += breaker.reads
 
     async def _register(
-        self, state: _RunState, member: TasksetRunMemberEntity, jobs: RunJobs, report: CycleReport
+        self, state: _RunState, member: TasksetRunMemberEntity, jobs: RunJobs, report: CycleReport, *, granted: bool
     ) -> bool:
         """Create ``member``'s task Job; False when its drain must end (an ambiguous create).
 
@@ -1214,7 +1228,8 @@ class TasksetRunReconciler:
         now = self._clock()
         if now >= _utc(state.run.execution_deadline_at):  # the queue timeout until it starts, its budget after
             state.no_grant = True
-            self._start_settled(state.run.id)
+            if granted:
+                self._grant_settled(state.run.id)
             return True
         assert state.plan is not None
         try:
@@ -1227,7 +1242,9 @@ class TasksetRunReconciler:
                 if now >= _utc(state.run.execution_deadline_at):
                     state.no_grant = True
                     return True
-            self._start_settled(state.run.id)  # started: its queue timeout no longer runs
+            if granted:
+                self._grant_settled(state.run.id)  # past its deadline checks: the create is all that is left
+                granted = False
             # The state takes the member writes, so each one is in ``state.members`` as soon as it is stored.
             outcome, _ = await register_member(member, state.run, state.plan, jobs, state, now=now, grace=self.grace)
             if outcome is Registration.REGISTERED:
@@ -1237,14 +1254,19 @@ class TasksetRunReconciler:
             state.no_grant = True
             return True
         finally:
-            self._start_settled(state.run.id)
+            if granted:
+                self._grant_settled(state.run.id)
         return outcome is not Registration.AMBIGUOUS
 
-    def _start_settled(self, run_id: str) -> None:
-        """``run_id`` no longer waits to be started this cycle: once no run does, the early snapshot pass may count."""
-        self._awaiting_start.discard(run_id)
-        if not self._awaiting_start:
-            self._starts_settled.set()
+    def _grant_settled(self, run_id: str) -> None:
+        """One planned grant of ``run_id`` is past its deadline checks, or won't be made this cycle.
+
+        Once no grant of a run close to its deadline is left, the early snapshot pass may count.
+        """
+        if self._urgent_grants[run_id] > 0:
+            self._urgent_grants[run_id] -= 1
+        if not +self._urgent_grants:
+            self._urgent_settled.set()
 
     async def _store_progress(
         self, states: list[_RunState], report: CycleReport, writes: asyncio.Semaphore, *, early: bool
@@ -1297,7 +1319,7 @@ class TasksetRunReconciler:
         cycle.
         """
         if early:
-            await self._starts_settled.wait()
+            await self._urgent_settled.wait()
         now = self._clock()
         deadline: float | None = None  # set when the pass begins its first write
 
