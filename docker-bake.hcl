@@ -111,11 +111,6 @@ variable "NHX_PACKAGE_VERSION" {
   default = ""
 }
 
-function "helix_package_version" {
-  params = []
-  result = NHX_PACKAGE_VERSION != "" ? NHX_PACKAGE_VERSION : (length(regexall("^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}$", BAKE_TAG)) > 0 ? BAKE_TAG : "")
-}
-
 # Tag for a published nhx-python-base image. Bake builds that target from
 # NHX_PYTHON_IMAGE (currently python:3.13.18-slim-trixie); this SHA is not
 # wired as a FROM pin. Rebuild the target in CI after changing NHX_PYTHON_IMAGE.
@@ -744,7 +739,8 @@ target "nhx-workspace" {
   }
   args = {
     NHX_BASE            = "nhx-python-base"
-    NHX_PACKAGE_VERSION = helix_package_version()
+    BAKE_TAG            = BAKE_TAG
+    NHX_PACKAGE_VERSION = NHX_PACKAGE_VERSION
     NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   platforms  = get_platforms()
@@ -759,7 +755,8 @@ target "nhx-gpu-workspace" {
   }
   args = {
     NHX_BASE            = "nhx-gpu-base"
-    NHX_PACKAGE_VERSION = helix_package_version()
+    BAKE_TAG            = BAKE_TAG
+    NHX_PACKAGE_VERSION = NHX_PACKAGE_VERSION
     NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   platforms  = get_platforms()

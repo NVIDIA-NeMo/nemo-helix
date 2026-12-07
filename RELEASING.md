@@ -122,11 +122,15 @@ America/Los_Angeles.
    carries that version even outside Helm. Stable registration checks the staged
    API and CPU task images before promotion; a mismatch requires building the
    intended source with the correct package version, not merely retagging it.
+   To reproduce a candidate after tags advance, replay the downstream build
+   request with the original source SHA and explicit `release_version`, rather
+   than rerunning the upstream tag lookup. For direct Bake builds use
+   `NHX_PACKAGE_VERSION=X.Y.Z` with the original source and staging tag.
 5. Packages the Helm chart with the planned chart version. An RC chart uses
    the same base version and timestamp as its wheels and containers:
    `X.Y.Z-rc-YYYYMMDDHHMMSS`. A stable chart uses the stable release version
    unless `helm-version` is set for a stable Helm-only release. The chart passes
-   its **app version** (the image tag, not the chart version) to Fabric packaging
+   the configured image tag (default: **app version**, not chart version) to Fabric packaging
    as `NEMO_AGENTS_RELEASE_TAG`. When a promoted image reports `nemo-helix` as
    `0.0.0`, Fabric uses a stable `X.Y.Z` tag to pin the matching PyPI wheel.
    This does not change the image's installed metadata or map RC tags to PyPI.
