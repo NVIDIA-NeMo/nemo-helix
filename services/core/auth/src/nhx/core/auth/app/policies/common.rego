@@ -423,6 +423,17 @@ selected_subject_permissions_satisfied(workspace) if {
 	not "subject_perms" in object.keys(selected_route_contract)
 } else if {
 	subject_permissions_satisfied(workspace, selected_route_contract.subject_perms)
+	workload_secret_value_permitted(workspace)
+}
+
+# A workload runs its creator's code, so a Secret value read by a workload reaches the
+# creator. That takes secrets.value.read on top of the route's subject permissions. A
+# service principal acting for a user keeps the value to itself, so the route's subject
+# permissions stay sufficient there.
+workload_secret_value_permitted(workspace) if {
+	not verified_delegated_secret_request
+} else if {
+	subject_permissions_satisfied(workspace, ["secrets.value.read"])
 }
 
 ordinary_permissions_satisfied(workspace, permissions) if {

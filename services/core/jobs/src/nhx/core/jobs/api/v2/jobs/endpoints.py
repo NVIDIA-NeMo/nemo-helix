@@ -21,6 +21,7 @@ from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.result_manager import download_from_result_info
 from nemo_helix_plugin.jobs.types import JobControl
 from nemo_helix_plugin.log_utils import sanitize_for_log
+from nemo_helix_plugin.refs import parse_entity_ref
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params, parse_deep_object
@@ -354,6 +355,34 @@ async def require_delegated_create_permission(auth_client: AuthClient, workspace
         )
 
 
+async def require_secret_value_permission(auth_client: AuthClient, job_spec: HelixJobSpec, workspace: str) -> None:
+    """Refuse with 403 a job that takes a secret's value its creator may not receive.
+
+    A ``from_secret`` variable puts the value in the step's environment, where the creator's code
+    can read it. That takes ``secrets.value.read`` in the secret's workspace. ``secrets.read`` alone
+    lets a user reference a secret for the platform to use, not receive it. A reference that cannot be
+    parsed is refused with 422.
+    """
+    try:
+        secret_workspaces = {
+            parse_entity_ref(env_var.from_secret.name, default_workspace=workspace).workspace
+            for step in job_spec.steps
+            for env_var in step.environment or []
+            if env_var.from_secret
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    for secret_workspace in sorted(secret_workspaces):
+        if not await auth_client.has_permissions(secret_workspace, ["secrets.value.read"]):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Passing a secret's value to a job requires the secrets.value.read permission in workspace "
+                    f"'{secret_workspace}'."
+                ),
+            )
+
+
 # Execution Profiles Endpoint
 @router.get("/v2/execution-profiles")
 async def get_execution_profiles() -> list[ExecutionProfileT]:
@@ -384,6 +413,7 @@ async def create_job(
     )
     request = request.model_copy(update={"platform_spec": platform_spec})
     validate_job_spec(request.platform_spec, profiles)
+    await require_secret_value_permission(auth_client, request.platform_spec, workspace)
 
     try:
         return await dispatcher.create_job(
@@ -512,6 +542,7 @@ async def update_job(
             request.platform_spec, configured_subprocess_translation_profiles()
         )
         validate_job_spec(platform_spec, profiles)
+        await require_secret_value_permission(auth_client, platform_spec, workspace)
         request = request.model_copy(update={"platform_spec": platform_spec})
 
     with scoped_app_ctx(JobContext(id=name)):

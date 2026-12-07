@@ -169,8 +169,9 @@ user lacks.
 Internal storage operations check the service actor's storage permission. Access
 to control entities such as role bindings and access keys additionally requires
 the represented user's IAM permission. Secret value access requires both actor
-`secrets.access` and represented-user `secrets.read`. Direct callers retain their
-declared actor requirements. Scopes, caller restrictions and mandatory denials
+`secrets.access` and represented-user `secrets.read`. A job or deployment workload
+runs its creator's code, so a workload reading a value also requires the creator's
+`secrets.value.read`. Direct callers retain their declared actor requirements. Scopes, caller restrictions and mandatory denials
 still apply.
 
 Service code can express independent permission requirements through
