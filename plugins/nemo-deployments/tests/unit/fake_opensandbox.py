@@ -47,9 +47,12 @@ class FakeOpenSandbox:
     initial_state: str = "Running"
     create_delay: float = 0.0
     command_delay: float = 0.0
+    command_reply_dropped: bool = False
     server_status: int | None = None
     patch_status: int | None = None
+    delete_status: int | None = None
     execd_status: int | None = None
+    command_status: int | None = None
     logs_status: int | None = None
     app_status: int = 200
     secure_token_generation: int = 0
@@ -175,6 +178,8 @@ class _Handler(BaseHTTPRequestHandler):
             headers = {INGRESS_HEADER: f"{parts[1]}-{parts[3]}", SECURE_ACCESS_HEADER: state.secure_token(parts[1])}
             return self._send(200, {"endpoint": state.base, "headers": headers})
         if len(parts) == 2 and self.command == "DELETE":
+            if state.delete_status is not None:
+                return self._send(state.delete_status, {"code": "BROKEN", "message": "cannot delete"})
             state.deleted.append(parts[1])
             del state.sandboxes[parts[1]]
             return self._send(204)
@@ -202,11 +207,16 @@ class _Handler(BaseHTTPRequestHandler):
                 state.files.setdefault(sandbox_id, {})[metadata["path"]] = (content, metadata["mode"])
             return self._send(200)
         if rest == ["command"] and self.command == "POST":
+            if state.command_status is not None:
+                return self._send(state.command_status)
             request = json.loads(body)
             command_id = uuid.uuid4().hex
             state.commands[command_id] = FakeCommand(argv=request["argv"], envs=request.get("envs") or {})
             # The command runs even when the caller stops waiting for the reply.
             time.sleep(state.command_delay)
+            if state.command_reply_dropped:
+                self.close_connection = True
+                return None
             now = int(time.time() * 1000)
             events = [
                 {"type": "init", "text": command_id, "timestamp": now},

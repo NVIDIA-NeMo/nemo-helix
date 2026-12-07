@@ -21,6 +21,7 @@ import os
 from ipaddress import ip_address
 from typing import Any
 
+import httpx
 from nemo_deployments_plugin.backends.base import (
     BackendStatusUpdate,
     DeploymentBackend,
@@ -51,12 +52,7 @@ from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFou
 
 _OPENSANDBOX_IMPORT_ERROR: ImportError | None = None
 try:
-    from opensandbox.exceptions import (
-        SandboxApiException,
-        SandboxConnectionException,
-        SandboxException,
-        SandboxTimeoutException,
-    )
+    from opensandbox.exceptions import SandboxApiException, SandboxConnectionException, SandboxException
     from opensandbox.models.execd import RunCommandOpts
     from opensandbox.models.filesystem import WriteEntry
     from opensandbox.models.sandboxes import NetworkPolicy, NetworkRule, SandboxImageSpec, SandboxInfo
@@ -81,7 +77,6 @@ _STARTING_STATES = frozenset({"Pending", "Allocated", "Resuming"})
 _LOG_TAIL_CHARS = 2000
 # Ingress gateway replies meaning the request never reached execd.
 _EXECD_UNREACHABLE_STATUSES = frozenset({502, 503})
-_LAUNCH_TIMED_OUT = "Timed out starting the serve command, which may be running; retrying"
 
 
 class OpenSandboxDeploymentBackend(DeploymentBackend):
@@ -265,19 +260,20 @@ class OpenSandboxDeploymentBackend(DeploymentBackend):
                     for item in resolved.config_files
                 ]
             )
+        except SandboxException as exc:
+            return _not_launched(describe("write config files", exc), exc)
+        try:
             async with asyncio.timeout(run_timeout):
                 execution = await execd.commands.run(
                     [*container.command, *container.args], opts=RunCommandOpts(background=True, envs=envs)
                 )
         except TimeoutError:
-            return BackendStatusUpdate(
-                status="STARTING", status_message=f"{_LAUNCH_TIMED_OUT}: execd sent no reply within {run_timeout:g}s"
-            )
+            return await _replace(client, sandbox_id, f"execd sent no reply within {run_timeout:g}s")
         except SandboxException as exc:
-            retry_message = _launch_retry_message(exc)
-            if retry_message is None:
-                return _failed(describe("start serve command", exc))
-            return BackendStatusUpdate(status="STARTING", status_message=retry_message)
+            message = describe("start serve command", exc)
+            if _may_have_started(exc):
+                return await _replace(client, sandbox_id, message)
+            return _not_launched(message, exc)
         if execution.id is None:
             reason = execution.error.value if execution.error else "execd returned no command id"
             return _failed(f"start serve command failed: {reason}")
@@ -375,18 +371,38 @@ def _lost_message(sandboxes: list[SandboxInfo]) -> str:
     return f"Sandbox is {status.state}: {detail}" if detail else f"Sandbox is {status.state}"
 
 
-def _launch_retry_message(exc: SandboxException) -> str | None:
-    """Status message for a serve command launch to retry, or None when the launch failed for good."""
-    message = describe("start serve command", exc)
+def _may_have_started(exc: SandboxException) -> bool:
+    """Whether a failed serve command launch may have started the command anyway."""
+    if isinstance(exc, SandboxApiException):
+        # The gateway gave up waiting on a request execd may be handling.
+        return exc.status_code == 504
+    # Only a failed connection proves the request never reached execd.
+    return not isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
+def _not_launched(message: str, exc: SandboxException) -> BackendStatusUpdate:
+    """Status after a launch step failed without starting the serve command."""
+    if isinstance(exc, SandboxApiException) and exc.status_code is not None and exc.status_code < 500:
+        return _failed(message)
     if isinstance(exc, SandboxConnectionException) or (
         isinstance(exc, SandboxApiException) and exc.status_code in _EXECD_UNREACHABLE_STATUSES
     ):
-        return f"Waiting for execd: {message}"
-    if isinstance(exc, SandboxTimeoutException) or (isinstance(exc, SandboxApiException) and exc.status_code == 504):
-        return f"{_LAUNCH_TIMED_OUT}: {message}"
-    if isinstance(exc, SandboxApiException) and exc.status_code is not None and exc.status_code < 500:
-        return None
-    return f"execd failed to start the serve command; retrying: {message}"
+        return BackendStatusUpdate(status="STARTING", status_message=f"Waiting for execd: {message}")
+    return BackendStatusUpdate(status="STARTING", status_message=f"{message}; retrying")
+
+
+async def _replace(client: OpenSandboxClient, sandbox_id: str, reason: str) -> BackendStatusUpdate:
+    """Delete a sandbox whose serve command may be running untracked, for drift recovery to replace.
+
+    Launching again in the same sandbox could start a second serve process.
+    """
+    message = f"The serve command may be running untracked; replacing the sandbox: {reason}"
+    try:
+        await client.delete_sandbox(sandbox_id)
+    except SandboxException as exc:
+        detail = describe("delete sandbox", exc)
+        return BackendStatusUpdate(status="UNKNOWN", status_message=f"{message}; {detail}")
+    return BackendStatusUpdate(status="LOST", status_message=message)
 
 
 def _egress_rule(egress: PlatformEgressConfig) -> NetworkRule:

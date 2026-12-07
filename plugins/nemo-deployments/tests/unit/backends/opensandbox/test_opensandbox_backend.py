@@ -348,32 +348,69 @@ async def test_create_fails_after_the_create_timeout(osb: FakeOpenSandbox, monke
 async def test_launch_waits_for_execd(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     backend = _backend(osb, monkeypatch)
     await _create(backend)
-    osb.execd_status = status
+    osb.command_status = status
     read = await _read(backend)
     assert read.status == "STARTING"
     assert read.status_message.startswith(f"Waiting for execd: start serve command failed (HTTP {status})")
     assert osb.commands == {}
-    osb.execd_status = None
+    osb.command_status = None
     assert (await _read(backend)).status_message == "Serve command launched"
 
 
-async def test_a_launch_that_times_out_is_retried(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_launch_that_times_out_replaces_the_sandbox(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
     backend = _backend(osb, monkeypatch, request_timeout_seconds=0.2)
     await _create(backend)
+    (first,) = osb.sandboxes
     osb.command_delay = 0.5
     read = await _read(backend)
     assert (read.status, read.status_message) == (
-        "STARTING",
-        "Timed out starting the serve command, which may be running; retrying: execd sent no reply within 0.2s",
+        "LOST",
+        "The serve command may be running untracked; replacing the sandbox: execd sent no reply within 0.2s",
     )
-    assert len(osb.commands) == 1
+    assert osb.deleted == [first]
+
+    osb.command_delay = 0.0
+    await _create(backend)
+    assert (await _read(backend)).status_message == "Serve command launched"
+    (second,) = osb.sandboxes
+    assert second != first
+    assert len(osb.commands) == 2
+
+
+async def test_a_dropped_launch_reply_replaces_the_sandbox(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _backend(osb, monkeypatch)
+    await _create(backend)
+    osb.command_reply_dropped = True
+    read = await _read(backend)
+    assert (read.status, read.status_message) == (
+        "LOST",
+        "The serve command may be running untracked; replacing the sandbox: "
+        "start serve command failed: RemoteProtocolError",
+    )
+    assert osb.sandboxes == {}
+
+
+async def test_a_launch_that_cannot_be_replaced_is_unknown(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _backend(osb, monkeypatch)
+    await _create(backend)
+    osb.command_status = 504
+    osb.delete_status = 500
+    read = await _read(backend)
+    assert read.status == "UNKNOWN"
+    assert read.status_message.endswith("; delete sandbox failed (HTTP 500): BROKEN: cannot delete")
 
 
 @pytest.mark.parametrize(
     ("status", "expected"),
     [
-        (504, ("STARTING", "Timed out starting the serve command, which may be running; retrying: ")),
-        (500, ("STARTING", "execd failed to start the serve command; retrying: ")),
+        (504, ("LOST", "The serve command may be running untracked; replacing the sandbox: ")),
+        (500, ("STARTING", "start serve command failed (HTTP 500)")),
         (400, ("FAILED", "start serve command failed (HTTP 400)")),
     ],
 )
@@ -382,7 +419,7 @@ async def test_launch_errors_are_retried_unless_execd_rejects_the_command(
 ) -> None:
     backend = _backend(osb, monkeypatch)
     await _create(backend)
-    osb.execd_status = status
+    osb.command_status = status
     read = await _read(backend)
     assert read.status == expected[0]
     assert read.status_message.startswith(expected[1])
