@@ -262,6 +262,20 @@ describe('AnonymizerJobsDataView', () => {
       expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
       expect(screen.queryByRole('menuitem', { name: 'Cancel' })).not.toBeInTheDocument();
     });
+
+    it('shows Delete and no Cancel item for a creation_pending job', async () => {
+      await setup(HelixJobStatus.creation_pending);
+
+      expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: 'Cancel' })).not.toBeInTheDocument();
+    });
+
+    it('shows Cancel and no Delete item for an active job', async () => {
+      await setup(HelixJobStatus.active);
+
+      expect(await screen.findByRole('menuitem', { name: 'Cancel' })).toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
+    });
   });
 
   describe('delete confirmation', () => {

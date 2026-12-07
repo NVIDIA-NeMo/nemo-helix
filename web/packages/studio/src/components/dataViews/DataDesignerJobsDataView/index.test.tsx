@@ -205,12 +205,25 @@ describe('DataDesignerJobsDataView', () => {
       expect(counter.posts).toBe(1);
     });
 
-    it('shows no Cancel item for a completed job', async () => {
-      await setup(HelixJobStatus.completed, ok);
+    it.each([HelixJobStatus.completed, HelixJobStatus.creation_pending])(
+      'shows Delete and no Cancel item for a %s job',
+      async (status) => {
+        await setup(status, ok);
 
-      await screen.findByRole('menuitem', { name: /clone/i });
-      expect(screen.queryByRole('menuitem', { name: 'Cancel' })).not.toBeInTheDocument();
-    });
+        expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Cancel' })).not.toBeInTheDocument();
+      }
+    );
+
+    it.each([HelixJobStatus.active, HelixJobStatus.queued, HelixJobStatus.paused])(
+      'shows Cancel and no Delete item for a %s job',
+      async (status) => {
+        await setup(status, ok);
+
+        expect(await screen.findByRole('menuitem', { name: 'Cancel' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
+      }
+    );
   });
 
   describe('delete confirmation', () => {

@@ -81,7 +81,7 @@ describe('DetailActions', () => {
   it.each([
     HelixJobStatus.cancelled,
     HelixJobStatus.error, // Platform uses 'error' instead of 'failed'
-    HelixJobStatus.paused, // Platform doesn't have 'unknown', using 'paused' instead
+    HelixJobStatus.completed,
   ])('should render nothing when status is %s', (status) => {
     render(
       <TestProviders>
@@ -92,9 +92,24 @@ describe('DetailActions', () => {
         />
       </TestProviders>
     );
-    expect(screen.queryByRole('button', { name: 'Cancel Job' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Cancel Job' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Evaluate' })).not.toBeInTheDocument();
   });
+  it.each([HelixJobStatus.queued, HelixJobStatus.paused])(
+    'should render the cancel item when status is %s',
+    (status) => {
+      render(
+        <TestProviders>
+          <DetailActions
+            status={status}
+            backend={CustomizationBackend.automodel}
+            name={customizationJob1.name}
+          />
+        </TestProviders>
+      );
+      expect(screen.getByRole('menuitem', { name: 'Cancel Job' })).toBeEnabled();
+    }
+  );
 
   describe('save as template', () => {
     const openModal = async () => {
