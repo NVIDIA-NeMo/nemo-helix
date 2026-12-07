@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { getErrorMessage, isServerError } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
@@ -11,6 +11,7 @@ import type { AgentConfig } from '@nemo/common/src/utils/agents';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import { toSentence } from '@nemo/common/src/utils/formatters';
 import { hasModelProvider } from '@nemo/common/src/utils/models';
+import { Refresh } from '@nemo/icons/icons';
 import {
   getAgentsListAgentsQueryKey,
   useAgentsRegisterAgent,
@@ -50,6 +51,7 @@ import { TraceFileImportPanel } from '@studio/components/ImportTracesModal/Trace
 import { TraceImportSkillPrompt } from '@studio/components/ImportTracesModal/TraceImportSkillPrompt';
 import { useTraceFileImport } from '@studio/components/ImportTracesModal/useTraceFileImport';
 import { DEFAULT_MODEL, PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { featureFlags } from '@studio/constants/featureFlags';
 import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
 import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { agentIntegrationPrompt } from '@studio/routes/agents/AgentDetailRoute/overview/codingAgentPrompts';
@@ -60,13 +62,26 @@ import {
   uploadAgentFormSchema,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import {
-  type GitHubAgentSource,
-  agentNameFromSource,
+  type GitAgentSource,
+  formatGitSource,
+  gitStorageConfig,
+  scpPortHint,
+  sshKeySecretDefaults,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/git';
+import {
   formatGitHubSource,
   githubStorageConfig,
   githubTokenSecretDefaults,
-  parseGitHubSource,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/github';
+import { HostKeyConfirmation } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/HostKeyConfirmation';
+import {
+  type RepositorySource,
+  agentNameFromRepository,
+  formatRepositorySource,
+  parseRepositorySource,
+  withRepositoryPath,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/repository';
+import { RepositoryFormatHelp } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/RepositoryFormatHelp';
 import {
   ImportTarget,
   TracedAgentTarget,
@@ -79,6 +94,7 @@ import type {
   UploadAgentFormData,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
 import { useRegisteredAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useRegisteredAgentNames';
+import { useSshHostTrust } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useSshHostTrust';
 import { useTraceAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useTraceAgentNames';
 import {
   agentNameFromConfig,
@@ -159,6 +175,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }
   const [isSecretModalOpen, setSecretModalOpen] = useState(false);
   const [repoBlurred, setRepoBlurred] = useState(false);
+  const [committedSsh, setCommittedSsh] = useState<GitAgentSource | undefined>(undefined);
   const [discoveredAgents, setDiscoveredAgents] = useState<DiscoveredAgents | null>(null);
   const [tracedAgent, setTracedAgent] = useState('');
   const [uploadNeedsModel, setUploadNeedsModel] = useState(false);
@@ -196,9 +213,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
 
   const isPending = isUploading || isImporting;
   const onUploadTab = tab === 'upload';
-  const onGitHubTab = tab === 'github';
+  const onGitTab = tab === 'git';
   const onTracesTab = tab === 'imported-traces';
-  const onCreateTab = onUploadTab || onGitHubTab || onTracesTab;
+  const onCreateTab = onUploadTab || onGitTab || onTracesTab;
 
   const formDefaults = {
     ...UPLOAD_AGENT_FORM_DEFAULTS,
@@ -302,6 +319,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const agentNameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
   const watchedRepoUrl = useWatch({ control, name: 'repoUrl' });
   const watchedSecretKey = useWatch({ control, name: 'secretKey' });
+  const watchedSshKeySecret = useWatch({ control, name: 'sshKeySecret' });
   const watchedDefaultModel = useWatch({ control, name: 'defaultModel' });
   const [deploymentMode, imageSource, image, registry] = useWatch({
     control,
@@ -309,34 +327,45 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   });
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
-  const parsedRepo = useMemo((): { source?: GitHubAgentSource; problem?: string } => {
+  const parsedRepo = useMemo((): { source?: RepositorySource; problem?: string } => {
     if (!watchedRepoUrl?.trim()) return {};
     try {
-      return { source: parseGitHubSource(watchedRepoUrl) };
+      return { source: parseRepositorySource(watchedRepoUrl) };
     } catch (error) {
       return { problem: getErrorMessage(error as Error) };
     }
   }, [watchedRepoUrl]);
   const repoSource = parsedRepo.source;
-  const repoKey = repoSource ? formatGitHubSource(repoSource) : null;
+  const repoKey = repoSource ? formatRepositorySource(repoSource) : null;
   // With a platform default to preselect, the picker shows up front: the agent config is only read on submit.
-  const needsModel = onGitHubTab
+  const needsModel = onGitTab
     ? repoKey !== null && (Boolean(DEFAULT_MODEL) || modelRequiredForRepo === repoKey)
     : uploadNeedsModel;
   // Held back until the field is left, so the message is not a running commentary on typing.
   const repoFieldError = errors.repoUrl?.message ?? (repoBlurred ? parsedRepo.problem : undefined);
+  const isSsh = repoSource?.kind === 'ssh';
+  const secretField = isSsh ? 'sshKeySecret' : 'secretKey';
+  const portHint = isSsh ? scpPortHint(watchedRepoUrl ?? '') : undefined;
+  const liveSsh = repoSource?.kind === 'ssh' ? repoSource.source : undefined;
+  const sshCommitted = Boolean(
+    committedSsh && liveSsh && committedSsh.url === liveSsh.url && committedSsh.ref === liveSsh.ref
+  );
+  const hostTrust = useSshHostTrust(workspace, open ? committedSsh?.url : undefined);
+  const knownHosts = sshCommitted ? hostTrust.knownHosts : '';
 
   const repositoryWithoutPath = repoSource
-    ? formatGitHubSource({ ...repoSource, path: '' })
+    ? formatRepositorySource(withRepositoryPath(repoSource, ''))
     : undefined;
   const agentDirectories =
     discoveredAgents && discoveredAgents.repository === repositoryWithoutPath
       ? discoveredAgents.directories
       : [];
   const chosenDirectory = agentDirectories.find(
-    (directory) => directory.repositoryPath === (repoSource?.path ?? '')
+    (directory) => directory.repositoryPath === (repoSource?.source.path ?? '')
   );
 
+  const hostUntrusted = isSsh && !knownHosts;
+  const repoReady = Boolean(repoSource && (!isSsh || (watchedSshKeySecret && knownHosts)));
   // Derived, not stored: an armed replace targets one fileset, so editing the name
   // disarms it in the same render rather than one render later.
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === agentPreview;
@@ -352,6 +381,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setSelectionError(undefined);
     setReplaceArmedFor(null);
     setRepoBlurred(false);
+    hostTrust.reset();
+    setCommittedSsh(undefined);
     setDiscoveredAgents(null);
     setTracedAgent('');
     traceImport.reset();
@@ -425,20 +456,21 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
 
   const onRepoUrlBlur = () => {
     setRepoBlurred(true);
+    setCommittedSsh(repoSource?.kind === 'ssh' ? repoSource.source : undefined);
     if (!repoSource || watchedName?.trim()) return;
-    setValue('name', agentNameFromSource(repoSource), { shouldValidate: true });
+    setValue('name', agentNameFromRepository(repoSource), { shouldValidate: true });
   };
 
   const chooseAgentPath = (value: string) => {
     if (!repoSource) {
       return;
     }
-    const chosen = { ...repoSource, path: value };
+    const chosen = withRepositoryPath(repoSource, value);
     const name = watchedName?.trim();
-    if (!name || name === agentNameFromSource(repoSource)) {
-      setValue('name', agentNameFromSource(chosen), { shouldValidate: true });
+    if (!name || name === agentNameFromRepository(repoSource)) {
+      setValue('name', agentNameFromRepository(chosen), { shouldValidate: true });
     }
-    setValue('repoUrl', formatGitHubSource(chosen), { shouldValidate: true });
+    setValue('repoUrl', formatRepositorySource(chosen), { shouldValidate: true });
     resetRepoMutation();
   };
 
@@ -495,13 +527,28 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     const defaultModel = needsModel ? formData.defaultModel || undefined : undefined;
     deployAfterCreate.current = deployOnCreate.plan(formData);
     try {
-      if (onGitHubTab) {
-        if (!repoSource) return;
+      if (onGitTab) {
+        if (!repoSource || !repoReady) {
+          return;
+        }
+        const { storage, sourceLabel } =
+          repoSource.kind === 'ssh'
+            ? {
+                storage: gitStorageConfig(repoSource.source, formData.sshKeySecret, knownHosts),
+                sourceLabel: formatGitSource(repoSource.source),
+              }
+            : {
+                storage: githubStorageConfig(
+                  repoSource.source,
+                  formData.secretKey?.trim() || undefined
+                ),
+                sourceLabel: formatGitHubSource(repoSource.source),
+              };
         await createAgentFromRepo({
           workspace,
           name,
-          storage: githubStorageConfig(repoSource, formData.secretKey?.trim() || undefined),
-          sourceLabel: formatGitHubSource(repoSource),
+          storage,
+          sourceLabel,
           configPath: chosenDirectory?.configFile,
           defaultModel,
           replaceOrphanedFileset: replaceOrphan,
@@ -519,13 +566,13 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     } catch (error) {
       // An orphaned fileset is recoverable, so the next submit replaces it.
       setReplaceArmedFor(error instanceof AgentSpecFilesetOrphanError ? name : null);
-      if (error instanceof DefaultModelRequiredError && onGitHubTab) {
+      if (error instanceof DefaultModelRequiredError && onGitTab) {
         setModelRequiredForRepo(repoKey);
       }
       if (error instanceof AgentConfigNotFoundError && repoSource) {
-        const root = repoSource.path;
+        const root = repoSource.source.path;
         setDiscoveredAgents({
-          repository: formatGitHubSource({ ...repoSource, path: '' }),
+          repository: formatRepositorySource(withRepositoryPath(repoSource, '')),
           directories: error.directories.map(({ path, configFile }) => ({
             repositoryPath: root ? `${root}/${path}` : path,
             configFile,
@@ -602,7 +649,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   };
 
   // No fallback argument: getErrorMessage prefers one over a plain Error's own message.
-  const failure = onGitHubTab
+  const failure = onGitTab
     ? repoError
     : onTracesTab
       ? tracedCreateError
@@ -613,6 +660,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       : failure
         ? getErrorMessage(failure) || 'Failed to create agent'
         : undefined;
+
+  const canRetryRepository =
+    isServerError(repoError) || (repoError instanceof Error && isServerError(repoError.cause));
 
   const errorBannerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -633,9 +683,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   // A warning, never a block: the model may be created, or its provider recovered, after registering.
   // Gated on open: a file read that settles after closing must not start lookups behind it.
   const pickedModel =
-    open && (onUploadTab || onGitHubTab) && needsModel
-      ? watchedDefaultModel || undefined
-      : undefined;
+    open && (onUploadTab || onGitTab) && needsModel ? watchedDefaultModel || undefined : undefined;
   // A repository's agent config is only read on submit, so only an upload's own models can be checked here.
   const configToCheck = useMemo((): AgentConfig | undefined => {
     if (!open || !onUploadTab || !uploadConfig) return undefined;
@@ -669,7 +717,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             value={field.value ? { model: field.value } : null}
             onValueChange={({ model }) => field.onChange(model)}
             placeholder="Select a model"
-            disabled={field.disabled}
+            disabled={field.disabled || (onGitTab && hostUntrusted)}
             hideAdapters
             fullWidth
             aria-label="Model"
@@ -711,8 +759,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         disabled={busy || traceImport.isImporting}
         loading={busy || traceImport.isImporting}
         submitDisabled={
-          onGitHubTab
-            ? !repoSource || awaitingDeployModes || awaitingModel
+          onGitTab
+            ? !repoReady || awaitingDeployModes || awaitingModel
             : onTracesTab
               ? hasTraceFiles
                 ? !tracesReady
@@ -739,8 +787,8 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             <TabsTrigger value="upload" disabled={traceImport.isImporting}>
               Register with code upload
             </TabsTrigger>
-            <TabsTrigger value="github" disabled={traceImport.isImporting}>
-              Register from GitHub
+            <TabsTrigger value="git" disabled={traceImport.isImporting}>
+              {featureFlags.gitAgentsEnabled ? 'Register from Git' : 'Register from GitHub'}
             </TabsTrigger>
             <TabsTrigger value="imported-traces" disabled={traceImport.isImporting}>
               Register from traces
@@ -810,34 +858,56 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             </Stack>
           </TabsContent>
 
-          <TabsContent value="github" className="items-stretch p-0 pt-density-lg">
+          <TabsContent value="git" className="items-stretch p-0 pt-density-lg">
             <Stack gap="density-md">
               <ControlledTextInput
                 label="Repository URL"
-                placeholder="https://github.com/owner/repo"
+                placeholder={
+                  featureFlags.gitAgentsEnabled
+                    ? 'github.com/owner/repo or git@host:org/repo.git'
+                    : 'github.com/owner/repo'
+                }
                 disabled={isPending}
                 useControllerProps={{ control, name: 'repoUrl' }}
                 formFieldProps={{
-                  slotInfo:
-                    'github.com/owner/repo, optionally with @branch and #sub/directory. The files are read from GitHub on demand, not copied.',
+                  slotInfo: <RepositoryFormatHelp />,
+                  slotHelp: portHint
+                    ? `${portHint.port} is read as part of the path, so Studio connects on port 22. To use port ${portHint.port}, enter ${portHint.sshUrl}`
+                    : undefined,
                   slotError: repoFieldError,
                   // FormField drops slotError unless the field is also marked failed.
                   status: repoFieldError ? 'error' : undefined,
                 }}
                 attributes={{ Input: { onBlur: onRepoUrlBlur } }}
               />
+              {isSsh && sshCommitted ? (
+                <HostKeyConfirmation
+                  hostKeys={hostTrust.hostKeys}
+                  settled={hostTrust.settled}
+                  trusted={hostTrust.trusted}
+                  onTrustedChange={hostTrust.setTrusted}
+                  host={hostTrust.host}
+                  disabled={isPending}
+                />
+              ) : null}
               <SecretSearchableSelect
+                key={secretField}
                 workspace={workspace}
-                queryEnabled={open && onGitHubTab && Boolean(workspace)}
-                ensureOptionValue={watchedSecretKey || undefined}
-                useControllerProps={{ control, name: 'secretKey' }}
+                queryEnabled={open && onGitTab && Boolean(workspace)}
+                ensureOptionValue={(isSsh ? watchedSshKeySecret : watchedSecretKey) || undefined}
+                useControllerProps={{ control, name: secretField }}
                 onRequestNewSecret={() => setSecretModalOpen(true)}
                 triggerPlaceholder=""
+                disabled={isPending}
                 formFieldProps={{
-                  slotLabel: 'Access token secret',
-                  slotInfo:
-                    "Needed only for a private repository: a workspace secret holding a GitHub personal access token that can read the repository's contents. Choose New Secret to store one.",
-                  slotError: errors.secretKey?.message,
+                  slotLabel: isSsh ? 'SSH private key' : 'Access token secret',
+                  slotHelp: isSsh
+                    ? 'A workspace secret holding an unencrypted private key that can read the repository, such as a deploy key.'
+                    : undefined,
+                  slotInfo: isSsh
+                    ? undefined
+                    : "Needed only for a private repository: a workspace secret holding a GitHub personal access token that can read the repository's contents. Choose New Secret to store one.",
+                  slotError: errors[secretField]?.message,
                 }}
               />
               {agentDirectories.length > 0 ? (
@@ -846,7 +916,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
                     aria-label="Agent directory"
                     value={chosenDirectory?.repositoryPath ?? ''}
                     onValueChange={chooseAgentPath}
-                    disabled={isPending}
+                    disabled={isPending || hostUntrusted}
                     placeholder="Select an agent directory"
                     items={agentDirectories.map(({ repositoryPath }) => ({
                       value: repositoryPath,
@@ -858,6 +928,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
               <ControlledTextInput
                 useControllerProps={{ control, name: 'name' }}
                 label="Name"
+                disabled={isPending || hostUntrusted}
                 formFieldProps={{
                   slotHelp: agentNameError ? undefined : agentPreview ? (
                     <>
@@ -943,13 +1014,31 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             />
           </TabsContent>
         </TabsRoot>
-        {(onUploadTab || onGitHubTab) && modelWarning && (
+        {(onUploadTab || onGitTab) && modelWarning && (
           <Banner kind="inline" status="warning" data-testid="agent-model-warning">
             {modelWarning}
           </Banner>
         )}
         {onCreateTab && errorMessage && (
-          <Banner ref={errorBannerRef} kind="inline" status="error">
+          <Banner
+            ref={errorBannerRef}
+            kind="inline"
+            status="error"
+            slotActions={
+              onGitTab && canRetryRepository ? (
+                <Button
+                  kind="secondary"
+                  size="small"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSubmit(onSubmit)()}
+                >
+                  <Refresh size="14" aria-hidden />
+                  Retry
+                </Button>
+              ) : undefined
+            }
+          >
             {errorMessage}
           </Banner>
         )}
@@ -957,21 +1046,32 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       {isSecretModalOpen ? (
         <CreateSecretModal
           workspace={workspace}
-          instruction="Store a GitHub personal access token so NeMo Helix can read the repository. A fine-grained token limited to that repository, with Contents set to read-only, is enough."
-          initialValues={githubTokenSecretDefaults(repoSource)}
+          instruction={
+            isSsh
+              ? 'Paste an unencrypted SSH private key that can read the repository, such as a deploy key, including its BEGIN and END lines.'
+              : 'Store a GitHub personal access token so NeMo Helix can read the repository. A fine-grained token limited to that repository, with Contents set to read-only, is enough.'
+          }
+          initialValues={
+            repoSource?.kind === 'ssh'
+              ? sshKeySecretDefaults(repoSource.source)
+              : githubTokenSecretDefaults(repoSource?.source)
+          }
+          multilineValue={isSsh}
           valueHelp={
-            <Anchor
-              href={LINK_GITHUB_NEW_FINE_GRAINED_TOKEN}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Create a token on GitHub
-            </Anchor>
+            isSsh ? undefined : (
+              <Anchor
+                href={LINK_GITHUB_NEW_FINE_GRAINED_TOKEN}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Create a token on GitHub
+              </Anchor>
+            )
           }
           open
           onClose={() => setSecretModalOpen(false)}
           onSecretCreated={(secretName) => {
-            setValue('secretKey', secretName, { shouldValidate: true });
+            setValue(secretField, secretName, { shouldValidate: true });
             setSecretModalOpen(false);
           }}
         />
