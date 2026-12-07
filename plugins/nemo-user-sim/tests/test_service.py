@@ -33,10 +33,12 @@ def test_job_routes_are_mounted():
     assert jobs == {"simulate", "export"}
 
 
-def test_studio_bundle_is_built():
-    bundle = get_studio_spec().bundle_path
+def test_studio_spec_points_at_the_bundle():
+    # The bundle is built from web/, not committed, so only where Studio looks for it is checked.
+    spec = get_studio_spec()
 
-    assert bundle is not None and bundle.is_file()
+    assert spec.name == "user-sim"
+    assert spec.bundle_path is not None and spec.bundle_path.parts[-3:] == ("web", "dist", "index.js")
 
 
 def test_probe_catalog_covers_every_probe_a_job_accepts():
