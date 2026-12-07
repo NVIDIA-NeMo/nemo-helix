@@ -42,7 +42,7 @@ export const LocalBuildSteps: FC<LocalBuildStepsProps> = ({ workspace, agentName
       </Text>
       <CodeSnippet language="bash" value={command} />
       <Text className="text-secondary" kind="body/regular/sm">
-        Then enter the tag it printed below, or deploy from the CLI:
+        Then enter the tag it prints as the Container Image above, or deploy from the CLI:
       </Text>
       <CodeSnippet
         language="bash"
