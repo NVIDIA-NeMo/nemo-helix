@@ -37,6 +37,33 @@ Select **Edit** to update the experiment's description, default sort order, and 
 
 If the experiment was created from an Optimizer insight, an **Insight description** card appears with a link back to that insight. See [NeMo Studio Insights](/documentation/studio/insights).
 
+## Compare Selected Evaluations
+
+To compare a few evaluations against a baseline, select 2 to 7 of them in the experiment's table and select **Compare selected**. The **Comparing N evaluations** dialog opens with a **Baseline** selector, which defaults to the oldest selected evaluation, and three sections:
+
+| Section | Shows |
+| ------- | ----- |
+| **Scores** | Each evaluation's mean score per evaluator. |
+| **Change vs baseline** | Each evaluation's relative change from the baseline per metric. Right is better: higher scores, and lower cost, latency, tokens, and duration. |
+| **Per test case** | A paired comparison of each evaluation against the baseline on one evaluator. Pick it with **Evaluator** when there's more than one. |
+
+**Scores** and **Change vs baseline** compare aggregate values, which can differ just because two runs scored different test cases. **Per test case** compares only the test cases both runs scored:
+
+1. Each run's attempts at a test case are averaged into one score per test case. A failed evaluator result scores `0`, and an attempt with no score is left out of the average.
+2. Test cases that only one run scored are dropped, as are sessions without a test case name.
+3. Each shared test case counts as **Better**, **Same**, or **Worse** for the candidate, shown as a bar per candidate.
+4. Under the chart, each candidate's summary gives the mean paired difference, a 95% bootstrap confidence interval for it, `P(better)`, and the number of paired test cases. `P(better)` is the share of bootstrap resamples whose mean difference favors the candidate, not a calibrated probability: with few paired test cases it can reach 100%, for example when the only paired test case favors the candidate.
+
+The interval resamples the paired differences 2,000 times with a fixed seed, so comparing the same two evaluations on the same evaluator gives the same interval as long as their scores don't change. Another evaluator, or scores recorded since, such as from a run still in progress, can give a different interval. With 9 or fewer paired test cases, Studio warns that the interval is a weak estimate. A candidate that shares no scored test cases with the baseline gets an empty bar and the summary **no paired test cases**. When no candidate shares any, the section says **No test cases were scored by both runs** instead of drawing the chart.
+
+The same comparison is available from the CLI, one candidate and one metric at a time:
+
+```shell
+nemo intake evaluations compare BASELINE CANDIDATE --metric evaluators.<name>
+```
+
+`--metric` is required. Besides an evaluator score, it accepts `cost_usd`, `latency_ms`, or `tokens`, where lower is better.
+
 ## Evaluation Drill-Down
 
 Select an evaluation from an experiment's table to open its detail page, which shows aggregate metrics for that evaluation and a table of its test-case runs (sessions).
