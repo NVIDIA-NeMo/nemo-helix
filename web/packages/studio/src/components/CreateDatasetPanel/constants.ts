@@ -4,6 +4,7 @@
 // Tab definitions and user-facing copy for the Create Dataset panel. Section numbers refer to the
 // Linear ASTD-896 'Create Dataset — Form Validation and Behavior' handoff.
 
+import type { FilesetPickerNoun } from '@nemo/common/src/components/FilesetPicker/types';
 import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import type { SourceTab } from '@studio/components/CreateDatasetPanel/parseSource';
 import { getDatasetDetailRoute, getFilesetDetailRoute } from '@studio/routes/utils';
@@ -15,6 +16,8 @@ export type PanelPurpose = typeof FilesetPurpose.dataset | typeof FilesetPurpose
 export interface PanelCopy {
   /** Capitalized, as it appears mid-sentence in the name errors ("A Dataset named …"). */
   noun: string;
+  /** How a fileset picker opening this panel names its options. */
+  pickerNoun: FilesetPickerNoun;
   heading: string;
   submit: string;
   urlPlaceholders: Partial<Record<SourceTab, string>>;
@@ -24,6 +27,7 @@ export interface PanelCopy {
 export const PANEL_COPY: Record<PanelPurpose, PanelCopy> = {
   [FilesetPurpose.dataset]: {
     noun: 'Dataset',
+    pickerNoun: { one: 'dataset', many: 'datasets' },
     heading: 'New Dataset',
     submit: 'Create Dataset',
     urlPlaceholders: {},
@@ -31,6 +35,7 @@ export const PANEL_COPY: Record<PanelPurpose, PanelCopy> = {
   },
   [FilesetPurpose.model]: {
     noun: 'Model Fileset',
+    pickerNoun: { one: 'model fileset', many: 'model filesets' },
     heading: 'New Model Fileset',
     submit: 'Create Model Fileset',
     urlPlaceholders: {

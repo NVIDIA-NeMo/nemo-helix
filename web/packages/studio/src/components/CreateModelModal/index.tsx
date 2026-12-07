@@ -4,6 +4,11 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { getErrorMessage, isConflictError } from '@nemo/common/src/api/common/utils';
 import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
+import {
+  MODEL_CAPABILITY_OPTIONS,
+  MODEL_INPUT_MODALITY_OPTIONS,
+  type ModelFilterOption,
+} from '@nemo/common/src/api/models/modelFilters';
 import { ControlledCombobox } from '@nemo/common/src/components/form/ControlledCombobox';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
@@ -14,8 +19,6 @@ import {
   getModelsListModelsQueryKey,
   useModelsCreateModel,
 } from '@nemo/sdk/generated/platform/models';
-import { ModelCapability } from '@nemo/sdk/generated/platform/schema/ModelCapability';
-import { ModelModality } from '@nemo/sdk/generated/platform/schema/ModelModality';
 import {
   AccordionContent,
   AccordionItem,
@@ -25,6 +28,7 @@ import {
   Stack,
   Text,
 } from '@nvidia/foundations-react-core';
+import { CreatableFilesetPicker } from '@studio/components/CreatableFilesetPicker';
 import {
   buildCreateModelRequest,
   CREATE_MODEL_DEFAULT_VALUES,
@@ -33,7 +37,6 @@ import {
   createModelFormSchema,
 } from '@studio/components/CreateModelModal/schema';
 import { nameTakenMessage } from '@studio/components/form/entityNameCheck';
-import { ModelFilesetPicker } from '@studio/components/ModelFilesetPicker';
 import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
@@ -41,21 +44,11 @@ import { type FC, useState } from 'react';
 import { useController, useForm } from 'react-hook-form';
 import { useNavigate, useSearchParams } from 'react-router';
 
-const CAPABILITY_ITEMS = [
-  { value: ModelCapability.tool_calling, children: 'Tool calling' },
-  { value: ModelCapability.reasoning, children: 'Reasoning' },
-  { value: ModelCapability.structured_output, children: 'Structured output' },
-  { value: ModelCapability.embedding, children: 'Embedding' },
-  { value: ModelCapability.reranking, children: 'Reranking' },
-];
+const toComboboxItems = (options: ModelFilterOption[]) =>
+  options.map(({ value, label }) => ({ value, children: label }));
 
-const MODALITY_ITEMS = [
-  { value: ModelModality.text, children: 'Text' },
-  { value: ModelModality.image, children: 'Image' },
-  { value: ModelModality.audio, children: 'Audio' },
-  { value: ModelModality.video, children: 'Video' },
-  { value: ModelModality.pdf, children: 'PDF' },
-];
+const CAPABILITY_ITEMS = toComboboxItems(MODEL_CAPABILITY_OPTIONS);
+const MODALITY_ITEMS = toComboboxItems(MODEL_INPUT_MODALITY_OPTIONS);
 
 const ADVANCED_SECTION = 'advanced';
 
@@ -71,13 +64,11 @@ export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, wor
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const [advancedOpen, setAdvancedOpen] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const {
     control,
     handleSubmit,
-    reset,
     setError,
     setValue,
     watch,
@@ -92,13 +83,6 @@ export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, wor
   const namePreview = toValidEntityName(watch('name'), '');
 
   const { mutateAsync: createModel } = useModelsCreateModel();
-
-  const handleClose = () => {
-    reset(CREATE_MODEL_DEFAULT_VALUES);
-    setAdvancedOpen('');
-    setSubmitError(null);
-    onClose();
-  };
 
   const onSubmit = async (values: CreateModelFormOutput) => {
     setSubmitError(null);
@@ -123,7 +107,7 @@ export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, wor
     void queryClient.invalidateQueries({ queryKey: getBaseModelsQueryKeyPrefix(workspace) });
     void queryClient.invalidateQueries({ queryKey: getModelsListModelsQueryKey(workspace) });
     toast.success(`Model ${values.name} was created.`);
-    handleClose();
+    onClose();
     navigate(
       getWorkspaceBaseModelsRoute(workspace, {
         model: values.name,
@@ -141,10 +125,11 @@ export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, wor
       loading={isSubmitting}
       errorText={submitError}
       onSubmit={handleSubmit(onSubmit)}
-      onClose={handleClose}
+      onClose={onClose}
     >
       <Stack gap="density-lg">
-        <ModelFilesetPicker
+        <CreatableFilesetPicker
+          purpose="model"
           workspace={workspace}
           label="Model fileset (optional)"
           slotHelp="Weights and config files for this model. The model's architecture is read from them after it is created."
@@ -187,7 +172,7 @@ export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, wor
           rows={3}
           useControllerProps={{ name: 'systemPrompt', control }}
         />
-        <AccordionRoot collapsible value={advancedOpen} onValueChange={setAdvancedOpen}>
+        <AccordionRoot collapsible>
           <AccordionItem value={ADVANCED_SECTION} className="border-b-0">
             <AccordionTrigger>
               <Text kind="label/bold/md">Advanced</Text>

@@ -2,19 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FilesetPicker, type FilesetPickerProps } from '@nemo/common/src/components/FilesetPicker';
-import type { FilesetPickerNoun } from '@nemo/common/src/components/FilesetPicker/types';
 import { getEntityReference } from '@nemo/common/src/namedEntity';
-import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import { CreateDatasetPanel } from '@studio/components/CreateDatasetPanel';
+import { PANEL_COPY, type PanelPurpose } from '@studio/components/CreateDatasetPanel/constants';
 import { type FC, useCallback, useState } from 'react';
 
-const MODEL_FILESET_NOUN: FilesetPickerNoun = { one: 'model fileset', many: 'model filesets' };
+export interface CreatableFilesetPickerProps extends Omit<
+  FilesetPickerProps,
+  'purpose' | 'noun' | 'onRequestNew'
+> {
+  purpose: PanelPurpose;
+}
 
-export type ModelFilesetPickerProps = Omit<FilesetPickerProps, 'purpose' | 'noun' | 'onRequestNew'>;
-
-export const ModelFilesetPicker: FC<ModelFilesetPickerProps> = ({
+/** A fileset picker whose New row opens the creation panel and selects the fileset it creates. */
+export const CreatableFilesetPicker: FC<CreatableFilesetPickerProps> = ({
   workspace,
   onChange,
+  purpose,
   ...props
 }) => {
   const [panelOpen, setPanelOpen] = useState(false);
@@ -26,14 +30,14 @@ export const ModelFilesetPicker: FC<ModelFilesetPickerProps> = ({
         {...props}
         workspace={workspace}
         onChange={onChange}
-        purpose={FilesetPurpose.model}
-        noun={MODEL_FILESET_NOUN}
+        purpose={purpose}
+        noun={PANEL_COPY[purpose].pickerNoun}
         onRequestNew={openPanel}
       />
       <CreateDatasetPanel
         open={panelOpen}
         workspace={workspace}
-        purpose={FilesetPurpose.model}
+        purpose={purpose}
         onClose={() => setPanelOpen(false)}
         onCreated={(fileset) => onChange(getEntityReference(fileset), fileset)}
       />

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
-import { ModelFilesetPicker } from '@studio/components/ModelFilesetPicker';
+import { CreatableFilesetPicker } from '@studio/components/CreatableFilesetPicker';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { server } from '@studio/mocks/node';
 import { render, screen } from '@studio/tests/util/render';
@@ -46,7 +46,8 @@ const page = (data: unknown[]) =>
 function Host({ onChange }: { onChange: (value: string | null) => void }) {
   const [value, setValue] = useState<string | null>(null);
   return (
-    <ModelFilesetPicker
+    <CreatableFilesetPicker
+      purpose="model"
       workspace={WS}
       label="Model fileset"
       value={value}
@@ -58,7 +59,7 @@ function Host({ onChange }: { onChange: (value: string | null) => void }) {
   );
 }
 
-describe('ModelFilesetPicker', () => {
+describe('CreatableFilesetPicker', () => {
   let createBodies: Record<string, unknown>[] = [];
 
   beforeEach(() => {
