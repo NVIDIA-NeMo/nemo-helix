@@ -15,7 +15,10 @@ import {
 import { useAgentsListAgents } from '@nemo/sdk/generated/agents/agents';
 import { Accordion, Block, Stack, Text } from '@nvidia/foundations-react-core';
 import { buildThenDeployNavigation } from '@studio/api/agents/buildThenDeploy';
-import { type DeploymentPlan, deploymentTargetFormSchema } from '@studio/api/agents/deploymentTarget';
+import {
+  type DeploymentPlan,
+  deploymentTargetFormSchema,
+} from '@studio/api/agents/deploymentTarget';
 import { useDeploymentTarget } from '@studio/api/agents/useDeploymentTarget';
 import {
   DeploymentModesError,
@@ -133,10 +136,10 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   useEffect(() => {
     if (open && !wasOpen.current) {
       resetForm(makeDefaultValues(agentProp));
-      setAdvancedOpen(undefined);
+      setAdvancedOpen(subprocessUnavailable ? 'advanced' : undefined);
     }
     wasOpen.current = open;
-  }, [open, agentProp, resetForm]);
+  }, [open, agentProp, resetForm, subprocessUnavailable]);
 
   const resetAndClose = () => {
     resetMutation();

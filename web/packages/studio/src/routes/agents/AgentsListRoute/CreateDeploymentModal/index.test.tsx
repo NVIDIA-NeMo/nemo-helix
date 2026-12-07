@@ -23,6 +23,7 @@ import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { useLocation } from 'react-router';
 
 const workspace = workspace1.workspace;
@@ -251,6 +252,38 @@ describe('CreateDeploymentModal', () => {
 
       const options = await screen.findAllByRole('option');
       expect(options.map((option) => option.textContent)).toEqual(['Kubernetes']);
+    });
+
+    it('keeps the runtime shown when the modal reopens', async () => {
+      const user = userEvent.setup();
+      const Harness = () => {
+        const [open, setOpen] = useState(true);
+        return (
+          <>
+            <button onClick={() => setOpen(true)}>Reopen</button>
+            <CreateDeploymentModal
+              open={open}
+              onClose={() => setOpen(false)}
+              workspace={workspace}
+              agent={agent}
+            />
+          </>
+        );
+      };
+      renderRoute(<Harness />);
+      const dialog = await getDeploymentDialog();
+      await waitFor(() =>
+        expect(within(dialog).getByRole('combobox', { name: 'Runtime' })).toBeVisible()
+      );
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      await user.click(screen.getByRole('button', { name: 'Reopen' }));
+
+      const reopened = await getDeploymentDialog();
+      await waitFor(() =>
+        expect(within(reopened).getByRole('combobox', { name: 'Runtime' })).toBeVisible()
+      );
     });
   });
 
