@@ -11,10 +11,15 @@ import { ENTITY_NAME_MAX_LENGTH, ENTITY_NAME_MIN_LENGTH } from '@nemo/common/src
  */
 export function getDatasetNameError(
   name: string,
-  opts: { taken: boolean; workspace: string }
+  opts: { taken: boolean; workspace: string; noun?: string }
 ): string | undefined {
-  if (opts.taken) return `A Dataset named ${name} already exists in ${opts.workspace}`;
-  if (name === '') return 'Enter a name for this Dataset';
+  const noun = opts.noun ?? 'Dataset';
+  if (opts.taken) {
+    return `A ${noun} named ${name} already exists in ${opts.workspace}`;
+  }
+  if (name === '') {
+    return `Enter a name for this ${noun}`;
+  }
   if (!/^[a-z]/.test(name)) return 'Names must start with a lowercase letter';
   if (name.length < ENTITY_NAME_MIN_LENGTH)
     return `Names must be at least ${ENTITY_NAME_MIN_LENGTH} characters`;

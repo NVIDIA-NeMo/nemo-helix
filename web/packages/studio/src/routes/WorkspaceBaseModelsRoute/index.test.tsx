@@ -300,6 +300,16 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     expect(panel).toHaveAttribute('data-model-name', '');
   });
 
+  it('offers a Create Model action in the header', () => {
+    render(
+      <TestWrapper initialEntry="/workspaces/ws1/base-models">
+        <WorkspaceBaseModelsRoute />
+      </TestWrapper>
+    );
+
+    expect(screen.getByRole('button', { name: 'Create Model' })).toBeInTheDocument();
+  });
+
   it('preserves list query params when opening a model panel from the list', async () => {
     const queryParams = new URLSearchParams({
       s: 'llama',

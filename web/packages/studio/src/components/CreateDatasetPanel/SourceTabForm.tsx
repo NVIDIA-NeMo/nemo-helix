@@ -27,6 +27,8 @@ interface SourceTabFormProps {
   errors: DraftErrors;
   secrets: WorkspaceSecrets;
   dispatch: Dispatch<PanelAction>;
+  /** Overrides the tab's dataset example URL. */
+  urlPlaceholder?: string;
 }
 
 function renderSourceError(
@@ -53,7 +55,14 @@ function renderSourceError(
 }
 
 /** HuggingFace, NGC, GitHub and S3 tabs: source URL, name, source settings, description, advanced. */
-export function SourceTabForm({ tab, draft, errors, secrets, dispatch }: SourceTabFormProps) {
+export function SourceTabForm({
+  tab,
+  draft,
+  errors,
+  secrets,
+  dispatch,
+  urlPlaceholder,
+}: SourceTabFormProps) {
   const config = SOURCE_TABS[tab];
   // A paste event arrives just before the change event that carries the pasted text.
   const pasted = useRef(false);
@@ -64,7 +73,7 @@ export function SourceTabForm({ tab, draft, errors, secrets, dispatch }: SourceT
       <TextField
         label={config.urlLabel}
         value={draft.source}
-        placeholder={config.urlPlaceholder}
+        placeholder={urlPlaceholder ?? config.urlPlaceholder}
         error={renderSourceError(errors.source, dispatch)}
         onPaste={() => {
           pasted.current = true;

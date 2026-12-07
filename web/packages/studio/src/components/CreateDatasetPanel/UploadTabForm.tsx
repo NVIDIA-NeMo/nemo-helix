@@ -19,6 +19,8 @@ interface UploadTabFormProps {
   dispatch: Dispatch<PanelAction>;
   /** A create is in flight: the selection is what it is uploading, so it must not change. */
   locked: boolean;
+  /** What the panel creates, as used in the help text, e.g. "dataset". */
+  noun: string;
 }
 
 /** A folder-selected file keeps its relative path, including the picked top-level folder (spec 10). */
@@ -32,7 +34,7 @@ const droppedFiles = (data: DataTransfer): File[] =>
     .flatMap((item) => item.getAsFile() ?? []);
 
 /** The Upload tab: stage files or a folder, name the dataset, describe it. Nothing uploads until Create. */
-export function UploadTabForm({ draft, errors, dispatch, locked }: UploadTabFormProps) {
+export function UploadTabForm({ draft, errors, dispatch, locked, noun }: UploadTabFormProps) {
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement | null>(null);
   // A stable ref callback, so React does not detach and re-run it on every render.
@@ -67,7 +69,7 @@ export function UploadTabForm({ draft, errors, dispatch, locked }: UploadTabForm
     <Stack gap="density-lg" className="w-full min-w-0">
       <FormField
         slotLabel="Files"
-        slotHelp="Uploaded to platform default storage when you create the dataset."
+        slotHelp={`Uploaded to platform default storage when you create the ${noun}.`}
         slotError={errors.files}
         status={errors.files ? 'error' : undefined}
         labelable={false}

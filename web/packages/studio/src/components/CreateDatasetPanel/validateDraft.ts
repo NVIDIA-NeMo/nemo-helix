@@ -43,6 +43,8 @@ export interface ValidationContext {
   nameTaken: boolean;
   /** The workspace's secret list loaded and is empty. */
   noSecrets: boolean;
+  /** What the name errors call the fileset. Defaults to "Dataset". */
+  noun?: string;
 }
 
 function getSourceError(tab: SourceTab, parsed: ParseResult): SourceError | undefined {
@@ -61,7 +63,11 @@ function getSourceError(tab: SourceTab, parsed: ParseResult): SourceError | unde
 
 export function validateDraft(tab: TabId, draft: Draft, ctx: ValidationContext): DraftErrors {
   const errors: DraftErrors = {
-    name: getDatasetNameError(draft.name, { taken: ctx.nameTaken, workspace: ctx.workspace }),
+    name: getDatasetNameError(draft.name, {
+      taken: ctx.nameTaken,
+      workspace: ctx.workspace,
+      noun: ctx.noun,
+    }),
     secrets: {},
   };
 

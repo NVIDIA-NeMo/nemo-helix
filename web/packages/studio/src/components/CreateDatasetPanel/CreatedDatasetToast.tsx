@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getDatasetDetailRoute } from '@studio/routes/utils';
+import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
+import { PANEL_COPY, type PanelPurpose } from '@studio/components/CreateDatasetPanel/constants';
 import { Link } from 'react-router';
 
 interface CreatedDatasetToastProps {
   workspace: string;
   name: string;
+  purpose?: PanelPurpose;
 }
 
 /**
@@ -14,12 +16,17 @@ interface CreatedDatasetToastProps {
  * applies. A router `Link`: Studio mounts its ToastProvider inside the root layout route, which
  * keeps the toast within the router context and lets the link navigate without a page reload.
  */
-export function CreatedDatasetToast({ workspace, name }: CreatedDatasetToastProps) {
+export function CreatedDatasetToast({
+  workspace,
+  name,
+  purpose = FilesetPurpose.dataset,
+}: CreatedDatasetToastProps) {
+  const { noun, getDetailRoute } = PANEL_COPY[purpose];
   return (
     <span>
-      Dataset <strong>{name}</strong> was created.{' '}
-      <Link className="underline" to={getDatasetDetailRoute(workspace, name)}>
-        View dataset
+      {noun} <strong>{name}</strong> was created.{' '}
+      <Link className="underline" to={getDetailRoute(workspace, name)}>
+        View {noun.toLowerCase()}
       </Link>
     </span>
   );

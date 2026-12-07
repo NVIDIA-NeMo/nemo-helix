@@ -9,6 +9,7 @@ import {
   FilesetPurpose,
   type S3StorageConfigSignatureVersion,
 } from '@nemo/sdk/generated/platform/schema';
+import type { PanelPurpose } from '@studio/components/CreateDatasetPanel/constants';
 import type {
   GithubFields,
   HuggingFaceFields,
@@ -60,11 +61,14 @@ function opt<K extends string>(key: K, value: string | undefined): { [P in K]?: 
 // A blank/whitespace advanced override falls back to the default; with no default it is omitted.
 const adv = (value: string | undefined, fallback?: string) => (value?.trim() ? value : fallback);
 
-export function buildCreateRequest(input: BuildCreateRequestInput): CreateFilesetRequest {
+export function buildCreateRequest(
+  input: BuildCreateRequestInput,
+  purpose: PanelPurpose = FilesetPurpose.dataset
+): CreateFilesetRequest {
   const base = {
     name: input.name,
     description: input.description,
-    purpose: FilesetPurpose.dataset,
+    purpose,
   };
 
   switch (input.tab) {
