@@ -360,6 +360,9 @@ class CycleReport:
     # rather than unavailable. The cycle record names them.
     snapshots_behind: list[tuple[str, str]] = field(default_factory=list)
     behind: list[tuple[str, str]] = field(default_factory=list)  # which ones, as (workspace, run name)
+    # Open runs this cycle learned nothing about (their members couldn't be listed) and that it doesn't know to
+    # be behind: their stored progress may or may not be current. A new process knows none to be behind.
+    progress_unverified: int = 0
     grant_skipped: str | None = None
     grants: list[str] = field(default_factory=list)  # run names in grant order, as allocate() returned them
 
@@ -639,6 +642,7 @@ class TasksetRunReconciler:
         unsettled = {(run.workspace, run.name) for run in runs} - {(s.run.workspace, s.run.name) for s in ordered}
         still_behind = self._left_behind & unsettled
         report.progress_behind += len(still_behind)
+        report.progress_unverified = len(unsettled - still_behind)
         self._left_behind = set(report.behind) | still_behind
         # Which runs are behind is kept up in every cycle whose passes ran, recorded or not: a cycle that can't
         # be recorded (another run's members couldn't be listed) must not make a run's failure look new later.
@@ -1328,6 +1332,9 @@ class TasksetRunReconciler:
                     continue
                 if progress is not None and progress != state.run.progress:
                     due.append((state, progress))
+                # Counting is not I/O: without this the loop would count every run before it could hand out
+                # the next slot of the grant phase running beside this pass.
+                await asyncio.sleep(0)
         # Only runs that need a write, in a fixed order, starting just past the last one a pass began a write
         # for: the runs a pass ran out of time for go first in the next, and are not always the same ones.
         due.sort(key=lambda item: (item[0].run.workspace, item[0].run.name))
@@ -1471,7 +1478,8 @@ class TasksetRunReconciler:
         report.jobs_reads += breaker.reads
         logger.info(
             "Taskset runs: task slots %d/%d, queued tasks %d, open runs %d, oldest queued run waited %s, "
-            "held per creator %s, stuck Jobs %d, created %d, progress writes %d, progress behind %d, cycle %.1fs, "
+            "held per creator %s, stuck Jobs %d, created %d, progress writes %d, progress behind %d, "
+            "progress unverified %d, cycle %.1fs, "
             "Jobs timeouts %d, Jobs reads %d%s",
             report.used,
             report.cap,
@@ -1483,6 +1491,7 @@ class TasksetRunReconciler:
             report.created,
             report.progress_writes,
             report.progress_behind,
+            report.progress_unverified,
             time.monotonic() - started,
             report.jobs_timeouts,
             report.jobs_reads,
