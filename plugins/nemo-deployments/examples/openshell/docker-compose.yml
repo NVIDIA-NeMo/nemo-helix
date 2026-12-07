@@ -70,8 +70,7 @@ services:
     volumes:
       # Docker socket: lets the gateway create and manage sandbox containers.
       # Whoever controls the gateway controls the host (it can create privileged
-      # containers with host mounts), and the gateway runs as root here. Local dev
-      # only; do not expose this gateway beyond host loopback.
+      # containers with host mounts), and the gateway runs as root here.
       - /var/run/docker.sock:/var/run/docker.sock
       # Data dir bind-mounted at the SAME absolute path on host and container so
       # the supervisor binary the gateway extracts is resolvable by the host

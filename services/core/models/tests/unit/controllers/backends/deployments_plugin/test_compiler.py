@@ -842,6 +842,35 @@ def test_shipped_local_yaml_lora_sidecar_command_is_a_valid_executable(config_re
     )
 
 
+def test_lora_scratch_volume_is_writable_for_the_docker_sidecar_only_on_docker() -> None:
+    # The sidecar runs as the non-root nhx-api image user and writes its XDG dir at the scratch volume
+    # root. A new docker volume is root-owned 0755 with no fs_group, so docker needs the init chmod
+    # (as for the weights volume); on k8s the pod securityContext handles ownership.
+    config = DeploymentsPluginConfig()
+    platform = MagicMock()
+    platform.base_url = "http://platform.example:8080"
+    with (
+        patch(
+            "nhx.core.models.controllers.backends.deployments_plugin.compiler.get_qualified_image",
+            return_value="registry/nhx-api:tag",
+        ),
+        patch(
+            "nhx.core.models.controllers.backends.deployments_plugin.compiler.get_platform_config",
+            return_value=platform,
+        ),
+    ):
+        docker = compile_model_deployment(_resolved("vllm", lora=True, runtime=Runtime.DOCKER), config)
+        k8s = compile_model_deployment(_resolved("vllm", lora=True), config)
+
+    assert docker.scratch_volume is not None
+    docker_cfg = docker.scratch_volume.backend_config.docker
+    assert docker_cfg is not None
+    assert docker_cfg.init_chmod == "0777"
+    assert docker_cfg.init_image == _busybox_image(config)
+    assert k8s.scratch_volume is not None
+    assert k8s.scratch_volume.backend_config.docker is None
+
+
 def test_lora_sidecar_rewrites_loopback_nhx_base_url_for_docker() -> None:
     """Docker LoRA sidecars must not keep host loopback as NHX_BASE_URL (jobs/auth-proxy pattern)."""
     config = DeploymentsPluginConfig()
