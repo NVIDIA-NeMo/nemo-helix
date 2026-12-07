@@ -1,0 +1,229 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The sandbox-backend Gym host provider, end to end on the local test backend.
+
+The mailbox has its own tests (``test_gym_host_mailbox.py``). These cover what the provider adds: creating the
+sandbox, copying the job's files in, launching the host, readiness, and cleanup.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+import signal
+import socket
+import sys
+from collections.abc import AsyncGenerator, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from nhx_sandbox.backends.local import LocalProcessBackend
+from nhx_sandbox.core.backend import ExecRequest, ExecResult, SandboxRef
+from nhx_sandbox.core.errors import UnsupportedOperation
+from nhx_sandbox.egress import EgressPolicy
+from sandboxed_gym.config import JOB_ID_METADATA_KEY
+from sandboxed_gym.host import sandbox_backend
+from sandboxed_gym.host.models import (
+    GymHostBootstrapFailed,
+    GymHostEgressRule,
+    GymHostHandle,
+    GymHostSpec,
+    GymHostVolumeMount,
+    open_host,
+)
+from sandboxed_gym.host.provider import get_host_provider
+from sandboxed_gym.host.sandbox_backend import NO_EPISODES_BROKER_URL, SandboxBackendGymHostProvider
+
+FAKE_HOST = Path(__file__).parent / "fixtures" / "fake_gym_host.py"
+SECRET = "not-a-real-key-7f3a"
+
+
+class RecordingBackend(LocalProcessBackend):
+    """The local backend, recording every command, so tests can check what a backend gets to see."""
+
+    def __init__(self, base_dir: Path) -> None:
+        super().__init__(base_dir=base_dir)
+        self.requests: list[ExecRequest] = []
+
+    async def exec(self, ref: SandboxRef, request: ExecRequest) -> ExecResult:
+        """Record the command, then run it."""
+        self.requests.append(request)
+        return await super().exec(ref, request)
+
+
+@pytest.fixture
+def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RecordingBackend:
+    """One recording backend, which the provider gets whatever backend name it asks for."""
+    (tmp_path / "sandboxes").mkdir()
+    shared = RecordingBackend(tmp_path / "sandboxes")
+
+    async def create_backend(name: str, options: Any) -> RecordingBackend:
+        assert name == "local-test"
+        return shared
+
+    monkeypatch.setattr(sandbox_backend, "create_backend", create_backend)
+    return shared
+
+
+@pytest.fixture
+def state_dir(tmp_path: Path) -> Iterator[Path]:
+    """The provider's state directory. The host is killed afterwards, because the local backend never stops one."""
+    state = tmp_path / "in-sandbox" / "state"
+    yield state
+    with contextlib.suppress(OSError, ValueError):
+        os.killpg(int((state / "host.pid").read_text()), signal.SIGKILL)
+
+
+def _free_port() -> int:
+    """A port nothing is listening on."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _spec(tmp_path: Path, **overrides: Any) -> GymHostSpec:
+    """A host spec for the fake host, with a staged environment on the job's storage."""
+    environment = tmp_path / "storage" / "claim" / "jobs" / "env"
+    environment.mkdir(parents=True, exist_ok=True)
+    (environment / "nemo-environment.yaml").write_text("format: native-v1\n")
+
+    sandbox = tmp_path / "in-sandbox"
+    values: dict[str, Any] = {
+        "job_id": "job-1",
+        "runtime_image": "registry.example.com/gym-host@sha256:" + "0" * 64,
+        "environment_mount": GymHostVolumeMount(
+            pvc_claim="claim", sub_path="jobs/env", mount_path=str(sandbox / "environment"), read_only=True
+        ),
+        "workspace_mount": GymHostVolumeMount(
+            pvc_claim="claim", sub_path="jobs/work", mount_path=str(sandbox / "work"), read_only=False
+        ),
+        "bootstrap_env": {
+            "NHX_JOB_ID": "job-1",
+            "NHX_ENVIRONMENT_PATH": str(sandbox / "environment"),
+            "NHX_BROKER_URL": "http://job-broker:8091",
+            "NHX_BROKER_TOKEN": "job-broker-token",
+            "FAKE_SECRET": SECRET,
+        },
+        "egress_allow": (GymHostEgressRule(host="inference.example.com", port=443),),
+        "runtime_http_port": _free_port(),
+        "entrypoint": (sys.executable, "-I", str(FAKE_HOST)),
+    }
+    values.update(overrides)
+    return GymHostSpec(**values)
+
+
+def _provider(tmp_path: Path) -> SandboxBackendGymHostProvider:
+    """A provider on the local test backend, keeping its files under ``tmp_path``."""
+    return SandboxBackendGymHostProvider(
+        backend="local-test",
+        root_dir=str(tmp_path / "storage"),
+        state_dir=str(tmp_path / "in-sandbox" / "state"),
+        python=sys.executable,
+        mailbox_wait_s=2.0,
+    )
+
+
+@contextlib.asynccontextmanager
+async def _running_host(provider: SandboxBackendGymHostProvider, spec: GymHostSpec) -> AsyncGenerator[GymHostHandle]:
+    """Create a host, and destroy it afterwards."""
+    handle = await provider.create_host(spec)
+    try:
+        yield handle
+    finally:
+        await provider.destroy_host(handle)
+
+
+def _post(handle: GymHostHandle, examples: list[dict[str, Any]]) -> dict[str, Any]:
+    """Send a rollout, as the orchestrator does."""
+    body = json.dumps({"examples": examples}).encode()
+    with open_host(handle, handle.rollout_url, method="POST", data=body, timeout=60) as response:
+        return json.loads(response.read())
+
+
+async def test_runs_a_rollout_and_cleans_up(tmp_path: Path, backend: RecordingBackend, state_dir: Path) -> None:
+    provider = _provider(tmp_path)
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        assert handle.health_url.startswith("http://127.0.0.1:")
+        await provider.wait_ready(handle, timeout_s=60)
+
+        reply = await asyncio.to_thread(_post, handle, [{"task": 1}])
+        host_pid = int((state_dir / "host.pid").read_text())
+
+    assert reply["results"] == [{"echo": {"task": 1}}]
+    # The job's environment, copied in from its storage, and the job's secrets.
+    assert reply["environment"] == ["nemo-environment.yaml"]
+    assert reply["secret_sha256"] == hashlib.sha256(SECRET.encode()).hexdigest()
+    assert reply["home"] == f"{state_dir}/home"
+    # The job's broker is out of reach, so the host gets an address that fails at once and says why.
+    assert reply["broker"] == [NO_EPISODES_BROKER_URL, NO_EPISODES_BROKER_URL, "unavailable", "unavailable"]
+    # A backend may log commands; the job's secrets never go in one.
+    for request in backend.requests:
+        assert SECRET not in request.command
+        assert SECRET not in json.dumps(request.env)
+
+    # The sandbox is deleted and the host stopped.
+    assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+    await asyncio.sleep(0.5)
+    with pytest.raises(ProcessLookupError):
+        os.kill(host_pid, 0)
+
+
+async def test_a_host_that_exits_fails_readiness_with_its_output(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    provider = _provider(tmp_path)
+    spec = _spec(tmp_path)
+    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, "FAKE_HOST_MODE": "crash"}})
+    async with _running_host(provider, spec) as handle:
+        with pytest.raises(GymHostBootstrapFailed, match="bootstrap exploded"):
+            await provider.wait_ready(handle, timeout_s=60)
+
+
+async def test_sweeps_a_jobs_sandboxes_from_another_provider(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    owner = _provider(tmp_path)
+    handle = await owner.create_host(_spec(tmp_path))
+    try:
+        # The reaper runs on a fresh provider, which only knows the job id.
+        removed = await _provider(tmp_path).destroy_job_sandboxes("job-1")
+
+        assert len(removed) == 1
+        assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+        assert await _provider(tmp_path).destroy_job_sandboxes("some-other-job") == ()
+    finally:
+        await owner.destroy_host(handle)
+
+
+def test_sends_the_hosts_egress_allowlist_as_its_policy(tmp_path: Path) -> None:
+    sandbox_spec = _provider(tmp_path)._sandbox_spec(_spec(tmp_path))
+
+    assert isinstance(sandbox_spec.egress, EgressPolicy)
+    assert [rule.target for rule in sandbox_spec.egress.rules] == ["inference.example.com"]
+    assert sandbox_spec.labels == {JOB_ID_METADATA_KEY: "job-1"}
+
+
+def test_refuses_open_internet_without_the_platforms_rules(tmp_path: Path) -> None:
+    with pytest.raises(UnsupportedOperation, match="platform_egress"):
+        _provider(tmp_path)._sandbox_spec(_spec(tmp_path, allow_internet=True))
+
+
+def test_sizes_the_sandbox_from_the_hosts_resources(tmp_path: Path) -> None:
+    resources = {"cpu": "1500m", "memory": "8Gi", "ephemeral-storage": "20Gi"}
+
+    sandbox_spec = _provider(tmp_path)._sandbox_spec(_spec(tmp_path, resources=resources))
+
+    assert sandbox_spec.resources.cpu == 1.5
+    assert sandbox_spec.resources.memory_mib == 8192
+    assert sandbox_spec.resources.disk_mib == 20480
+
+
+def test_is_registered_by_name() -> None:
+    provider = get_host_provider("sandbox-backend", {"backend": "some-backend", "platform_egress": True})
+
+    assert isinstance(provider, SandboxBackendGymHostProvider)
