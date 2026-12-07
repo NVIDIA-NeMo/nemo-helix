@@ -4187,6 +4187,102 @@ async def test_a_run_whose_workspace_was_replaced_meanwhile_is_not_recorded_unde
     assert record is not None and record.behind == {}
 
 
+async def test_a_run_reusing_the_name_of_one_in_a_replaced_workspace_gets_its_own_place_and_time(
+    harness, entity_store, store, harbor_plan, jobs, monkeypatch, workspace_ids
+):
+    """Run a has been behind for a while. Its workspace is deleted and another created under the same name,
+    with a run that reuses the name. The new run shares nothing with the old one: when it falls behind it is
+    recorded under its own workspace's ID, from its own first failure."""
+    old = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(old, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    old_failure = harness.clock.now
+    for _ in range(3):
+        await harness.cycle()
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"id-default": {"run-a": old_failure}}
+
+    for member in await harness.members(old):
+        await entity_store.delete(TasksetRunMemberEntity, member.name, workspace=member.workspace, parent=member.parent)
+    await entity_store.delete(TasksetRunEntity, old.name, workspace=old.workspace)
+    workspace_ids["default"] = "id-of-the-replacement"
+    jobs.jobs.clear()
+    new = await harness.submit(harbor_plan, name="run-a")
+    assert new.id != old.id
+    new_failure = harness.clock.now
+    await harness.cycle()  # its start stores its queued tasks; the write of its registrations fails
+
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"id-of-the-replacement": {"run-a": new_failure}}
+
+
+async def test_a_snapshot_stored_late_in_a_long_cycle_is_not_behind_since_the_cycle_began(
+    harness, store, harbor_plan, monkeypatch
+):
+    """Listing the open runs takes 58 seconds. The run then starts, which stores its queued tasks, and the
+    write of its registrations fails. Its stored counts were written two seconds ago, not when the cycle
+    began: it has been behind since then, and is not stale."""
+    await harness.submit(harbor_plan, name="run-a")
+    real = harness.store.list_open_runs
+
+    async def slow():
+        runs = await real()
+        harness.clock.now += timedelta(seconds=58)
+        return runs
+
+    monkeypatch.setattr(harness.store, "list_open_runs", slow)
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    await harness.cycle()
+
+    record = await store.find_controller()
+    assert record is not None and record.cycle_started_at == T0
+    assert record.behind == {"id-default": {"run-a": T0 + timedelta(seconds=58)}}
+    two_seconds_later = T0 + timedelta(seconds=60)
+    assert to_controller_status(record, workspace_id="id-default", now=two_seconds_later).stale_runs == []
+
+
+async def test_workspace_reads_that_finish_in_time_are_kept_when_the_others_run_out_of_it(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Six runs in six workspaces fall behind, and only two workspace reads a cycle come back before the
+    budget for them is spent. Each cycle keeps what it learned and asks only for the rest: the third cycle
+    names all six. Thrown away at every timeout, the reads would never all finish and no cycle would be
+    recorded."""
+    monkeypatch.setattr(controller_module, "PROGRESS_WRITE_BUDGET_SECONDS", 0.05)
+    runs = [
+        await harness.submit(sized(harbor_plan, 1), name=f"run-{n}", workspace=f"space-{n}", creator=f"user:{n}")
+        for n in range(6)
+    ]
+    await harness.cycle()
+    last_recorded = (await store.find_controller()).cycle_finished_at
+    for run in runs:
+        jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    failing_since = harness.clock.now
+    answered: list[str] = []
+    answers = 0
+
+    async def two_a_cycle(name: str) -> str:
+        nonlocal answers
+        if answers == 0:
+            await asyncio.sleep(3600)  # never answers within the budget
+        answers -= 1
+        answered.append(name)
+        return f"id-{name}"
+
+    monkeypatch.setattr(store, "workspace_id", two_a_cycle)
+    for cycle in range(3):
+        answers = 2
+        await harness.cycle()
+        record = await store.find_controller()
+        if cycle < 2:
+            assert record.cycle_finished_at == last_recorded and len(answered) == 2 * (cycle + 1)
+
+    assert sorted(answered) == [f"space-{n}" for n in range(6)]  # each workspace read once
+    assert record.behind == {f"id-space-{n}": {f"run-{n}": failing_since} for n in range(6)}
+
+
 async def test_a_restarted_controller_keeps_the_time_of_runs_the_last_record_could_not_name(
     entity_store, store, jobs, harbor_plan, monkeypatch
 ):

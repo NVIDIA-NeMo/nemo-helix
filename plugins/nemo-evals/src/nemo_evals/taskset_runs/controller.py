@@ -296,6 +296,19 @@ class StuckJob:
 
 
 @dataclass
+class _BehindRun:
+    """An open run whose stored progress snapshot the controller has not been able to bring up to date."""
+
+    name: str
+    since: datetime
+    """The start of the first cycle that left it behind, never before its stored snapshot was written."""
+    placed: bool = False
+    """Whether its workspace's ID has been read and the run found still there; only then is it recorded."""
+    workspace_id: str | None = None
+    """That ID; None once placed means the workspace, or the run in it, is gone: it has no reader."""
+
+
+@dataclass
 class _RunState:
     """One open run through one cycle: what settling learned, and what the grant phase needs to register its tasks."""
 
@@ -362,7 +375,7 @@ class CycleReport:
     progress_behind: int = 0
     # Those of them that show a stored snapshot, as (workspace, run name): the ones whose counts may be stale
     # rather than unavailable. The cycle record names them.
-    snapshots_behind: list[tuple[str, str]] = field(default_factory=list)
+    snapshots_behind: list[str] = field(default_factory=list)  # by run ID
     behind: list[tuple[str, str]] = field(default_factory=list)  # which ones, as (workspace, run name)
     # Open runs this cycle learned nothing about (their members couldn't be listed) and that it doesn't know to
     # be behind: their stored progress may or may not be current. A new process knows none to be behind.
@@ -546,14 +559,15 @@ class TasksetRunReconciler:
         self._stuck_cursor: tuple[str, str] | None = None
         self._retry_last: tuple[str, int] | None = None  # (run id, task index) of the last retried create
         self._cycle_record: TasksetRunControllerEntity | None = None  # as last written; None: read it first
-        # Open runs whose stored snapshot is behind: (workspace, run name) -> since which cycle's start. Kept
-        # here, not derived from the record, so the time survives cycles that record nothing. None until the
-        # first cycle of this process has read what the last one recorded (``_track_behind``).
-        self._behind: dict[tuple[str, str], datetime] | None = None
-        self._behind_workspace: dict[tuple[str, str], str | None] = {}  # its workspace's ID; None: workspace gone
+        # Open runs whose stored snapshot is behind, by run ID: since which cycle's start, and the ID of the
+        # workspace the run was found in. By the run's own ID, not its name: a workspace can be deleted and
+        # another created under its name with a run of the same name, which shares nothing with the first.
+        # Kept here, not derived from the record, so the times survive cycles that record nothing. None until
+        # this process's first cycle (``_track_behind``).
+        self._behind: dict[str, _BehindRun] | None = None
         # What the last process recorded, for runs this one has not yet seen current: their failure may be older
         # than this process. (workspace ID -> run name -> since), and the time to assume for any other of them.
-        self._inherited: set[tuple[str, str]] = set()
+        self._inherited: set[str] = set()
         self._inherited_named: dict[str, dict[str, datetime]] = {}
         self._inherited_since: datetime | None = None
         self._record_read = False  # whether this process has read what the last one recorded
@@ -1327,7 +1341,7 @@ class TasksetRunReconciler:
         def left_behind(state: _RunState) -> None:
             report.progress_behind += 1
             if state.run.progress is not None:  # one that shows nothing yet reads as unavailable, not stale
-                report.snapshots_behind.append((state.run.workspace, state.run.name))
+                report.snapshots_behind.append(state.run.id)
             report.behind.append((state.run.workspace, state.run.name))
 
         def failed(state: _RunState, exc: Exception) -> None:
@@ -1397,24 +1411,25 @@ class TasksetRunReconciler:
 
         Called in every cycle whose snapshot passes ran, whether or not the cycle is recorded, so a run's time
         runs from the first cycle that failed it. What this process saw itself never waits on a read: a run new
-        to the map gets this cycle's start. A run this cycle brought up to date, or one that is no longer open,
-        drops out. A run whose members couldn't be listed this cycle keeps what it had.
+        to the map gets this cycle's start, or the time its stored snapshot was written when that is later (a
+        long cycle can store a snapshot well after it began). A run this cycle brought up to date, or one that
+        is no longer open, drops out. A run whose members couldn't be listed this cycle keeps what it had.
 
         A process has no history of the runs that were open before it started. Until it has seen such a run
         current, the run's failure may be older than the process: it takes the time the last process recorded
         for it, else the earliest time that record can't rule out (since when its unnamed runs had been behind,
-        or its own cycle start). That time is never put before the run was last known current, which is when
-        its stored snapshot was written, or when it was accepted. Until the record has been read, a failure of
-        such a run can't be dated, so the cycle records nothing.
+        or its own cycle start), but never a time before its stored snapshot was written. Until the record has
+        been read, a failure of such a run can't be dated, so the cycle records nothing.
 
-        The record keeps runs by workspace ID, read here once per workspace, all together and within the
-        budget of a snapshot pass. The ID is of the workspace now under that name, which may be a new one: a
-        run is recorded under it only if the run this cycle settled is still there, by its own ID. A run whose
-        workspace is gone, or no longer holds it, has no reader and is not recorded. False when the last
-        record, a workspace or a run can't be read: the cycle then records nothing, as it must not vouch for
-        a run it could not name, and the times are kept.
+        The record keeps runs by workspace ID. For each run new to the map the workspace now under its name is
+        read, once per workspace, and then the run itself: it is recorded under that ID only if the run this
+        cycle settled is still there, by its own ID. A run whose workspace is gone, or no longer holds it, has
+        no reader and is not recorded. These reads share one snapshot pass's budget; the ones that finish in
+        time are kept, and the rest are made again next cycle. False while the last record, or any run's
+        place, is still unknown: the cycle then records nothing, as it must not vouch for a run it could not
+        name.
         """
-        open_runs = {(run.workspace, run.name) for run in runs}
+        open_runs = {run.id for run in runs}
         if self._behind is None:
             self._behind, self._inherited = {}, set(open_runs)
         if not self._record_read:
@@ -1428,17 +1443,21 @@ class TasksetRunReconciler:
                     oldest_unknown = record.more_behind_since or record.cycle_started_at
                     self._inherited_named = record.behind
                     self._inherited_since = min(_utc(oldest_unknown), _utc(record.cycle_started_at))
-        settled = {(state.run.workspace, state.run.name): state.run for state in ordered}
+        settled = {state.run.id: state.run for state in ordered}
         now_behind = set(report.snapshots_behind)
-        behind = {key: since for key, since in self._behind.items() if key in open_runs and key not in settled}
-        for key in now_behind:
-            behind[key] = self._behind.get(key) or started_at
+        behind = {
+            run_id: entry for run_id, entry in self._behind.items() if run_id in open_runs and run_id not in settled
+        }
+        for run_id in now_behind:
+            run = settled[run_id]
+            entry = self._behind.get(run_id) or _BehindRun(run.name, started_at)
+            entry.since = max(entry.since, _snapshot_written(run))
+            behind[run_id] = entry
         self._inherited = (self._inherited & open_runs) - (settled.keys() - now_behind)  # seen current: ours
         self._behind = behind
-        self._behind_workspace = {key: ws for key, ws in self._behind_workspace.items() if key in behind}
 
-        unplaced = {key: settled[key] for key in behind if key not in self._behind_workspace and key in settled}
-        names = sorted({workspace for workspace, _ in unplaced})
+        unplaced = [settled[run_id] for run_id, entry in behind.items() if not entry.placed and run_id in settled]
+        workspaces: dict[str, asyncio.Future[str | None]] = {}
 
         async def workspace_id(name: str) -> str | None:
             try:
@@ -1446,40 +1465,39 @@ class TasksetRunReconciler:
             except NotFoundError:
                 return None
 
-        async def still_there(run: TasksetRunEntity) -> bool:
-            found = await self.store.find(run.workspace, run.name)
-            return found is not None and found.id == run.id
-
-        try:
-            async with asyncio.timeout(PROGRESS_WRITE_BUDGET_SECONDS):
-                found = await asyncio.gather(*(workspace_id(name) for name in names), return_exceptions=True)
-                # After the IDs: a run that is still there now belongs to the workspace the ID was read for,
-                # or to one that replaced it and holds the very same run, which can't be.
-                there = await asyncio.gather(*(still_there(run) for run in unplaced.values()), return_exceptions=True)
-        except TimeoutError:
-            found, there = [TimeoutError("timed out")] * len(names), [TimeoutError("timed out")] * len(unplaced)
-        ids = dict(zip(names, found, strict=True))
-        placed = self._record_read
-        for (key, run), present in zip(unplaced.items(), there, strict=True):
-            workspace = ids[key[0]]
-            if isinstance(workspace, BaseException) or isinstance(present, BaseException):
-                failure = workspace if isinstance(workspace, BaseException) else present
-                logger.warning("Placing run %s/%s failed (%s); it is recorded behind later", *key, failure)
-                placed = False
-                continue
-            if key in self._inherited:
+        async def place(run: TasksetRunEntity) -> None:
+            if run.workspace not in workspaces:  # once per workspace, whoever asks first
+                workspaces[run.workspace] = asyncio.ensure_future(workspace_id(run.workspace))
+            found = await asyncio.shield(workspaces[run.workspace])
+            # After the ID: a run that is still there belongs to the workspace the ID was read for.
+            there = await self.store.find(run.workspace, run.name) if found is not None else None
+            entry = behind[run.id]
+            entry.workspace_id = found if there is not None and there.id == run.id else None
+            if run.id in self._inherited and entry.workspace_id is not None:
                 if not self._record_read:
-                    continue  # its age depends on the record: placed once that has been read
-                named = self._inherited_named.get(workspace or "", {}).get(key[1])
+                    return  # its age depends on the record: placed once that has been read
+                named = self._inherited_named.get(entry.workspace_id, {}).get(run.name)
                 inherited = _utc(named) if named is not None else self._inherited_since
                 if inherited is not None:
-                    # Never before the run was last known current: when its stored snapshot was written.
-                    current_at = run.progress.changed_at if run.progress is not None else None
-                    floor = max(_utc(current_at or run.accepted_at), _utc(run.accepted_at))
-                    behind[key] = min(behind[key], max(inherited, floor))
-                self._inherited.discard(key)
-            self._behind_workspace[key] = workspace if present else None
-        return placed
+                    entry.since = max(min(entry.since, inherited), _snapshot_written(run))
+            self._inherited.discard(run.id)
+            entry.placed = True
+
+        if unplaced:
+            tasks = [asyncio.ensure_future(place(run)) for run in unplaced]
+            _, late = await asyncio.wait(tasks, timeout=PROGRESS_WRITE_BUDGET_SECONDS)
+            for task in [*late, *workspaces.values()]:
+                task.cancel()  # out of time: what finished is kept, the rest is read again next cycle
+            await asyncio.gather(*tasks, *workspaces.values(), return_exceptions=True)
+            for run, task in zip(unplaced, tasks, strict=True):
+                if not task.cancelled() and task.exception() is not None:
+                    logger.warning(
+                        "Placing run %s/%s failed (%s); it is recorded behind later",
+                        run.workspace,
+                        run.name,
+                        task.exception(),
+                    )
+        return self._record_read and all(entry.placed for entry in behind.values())
 
     async def _record_cycle(self, started_at: datetime) -> None:
         """Record that this cycle finished: the one write that says the controller is watching its runs.
@@ -1494,9 +1512,9 @@ class TasksetRunReconciler:
         is only logged; it never fails the cycle.
         """
         behind = {
-            (workspace_id, name): since
-            for (workspace, name), since in (self._behind or {}).items()
-            if (workspace_id := self._behind_workspace.get((workspace, name))) is not None
+            (entry.workspace_id, entry.name): entry.since
+            for entry in (self._behind or {}).values()
+            if entry.workspace_id is not None
         }
         try:
             self._cycle_record = await self.store.record_cycle(
@@ -1657,6 +1675,12 @@ async def finalize_run(
         run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, failed), members=members
     )
     return PassOutcome("bundle_failed", failed, ended)
+
+
+def _snapshot_written(run: TasksetRunEntity) -> datetime:
+    """When ``run`` was last known current: when its stored snapshot was written, else when it was accepted."""
+    written = run.progress.changed_at if run.progress is not None else None
+    return _utc(written or run.accepted_at)
 
 
 def _snapshot_or_stored(
