@@ -132,7 +132,7 @@ DEVELOPMENT_CALLER = "user:development"
 READ_TIMEOUT_SECONDS = 10.0
 """Client timeout for Jobs reads and cancels, Intake, Entity Store and Files: one hung call can't hold a cycle."""
 PROGRESS_WRITE_BUDGET_SECONDS = 10.0
-"""How long one snapshot pass keeps starting progress writes. They are for display, and the cycle ends only when
+"""How long one snapshot pass keeps starting progress writes, from its first. They are for display, and the cycle ends only when
 they are done: a store that times out on each of hundreds of them must not keep the next cycle, and the slots it
 would hand out, waiting for all of them. Past the budget the rest are left for the next cycle, which starts with
 them; a write already out still runs to its own timeout."""
@@ -359,6 +359,7 @@ class CycleReport:
     # Those of them that show a stored snapshot, as (workspace, run name): the ones whose counts may be stale
     # rather than unavailable. The cycle record names them.
     snapshots_behind: list[tuple[str, str]] = field(default_factory=list)
+    behind: list[tuple[str, str]] = field(default_factory=list)  # which ones, as (workspace, run name)
     grant_skipped: str | None = None
     grants: list[str] = field(default_factory=list)  # run names in grant order, as allocate() returned them
 
@@ -548,6 +549,7 @@ class TasksetRunReconciler:
         self._inherited: set[tuple[str, str]] = set()
         self._inherited_named: dict[str, dict[str, datetime]] = {}
         self._inherited_since: datetime | None = None
+        self._left_behind: set[tuple[str, str]] = set()  # runs the last cycle left with a snapshot that may be behind
         # The run each of a cycle's two snapshot passes last began a write for: where its next one starts.
         self._progress_after: dict[bool, tuple[str, str]] = {}
 
@@ -632,6 +634,12 @@ class TasksetRunReconciler:
             early.cancel()  # the cycle is over: nothing of it may still be writing when the next one starts
             raise
         stored = await early and stored
+        # A run left behind stays behind while nothing is learned about it: one whose members couldn't be listed
+        # this cycle was not settled, so its snapshot was not retried either.
+        unsettled = {(run.workspace, run.name) for run in runs} - {(s.run.workspace, s.run.name) for s in ordered}
+        still_behind = self._left_behind & unsettled
+        report.progress_behind += len(still_behind)
+        self._left_behind = set(report.behind) | still_behind
         # Which runs are behind is kept up in every cycle whose passes ran, recorded or not: a cycle that can't
         # be recorded (another run's members couldn't be listed) must not make a run's failure look new later.
         if stored and not self._stop_requested() and await self._track_behind(runs, ordered, report, cycle_started_at):
@@ -1264,12 +1272,13 @@ class TasksetRunReconciler:
         cycle.
         """
         now = self._clock()
-        deadline = _monotonic() + PROGRESS_WRITE_BUDGET_SECONDS
+        deadline: float | None = None  # set when the pass begins its first write
 
         def left_behind(state: _RunState) -> None:
             report.progress_behind += 1
             if state.run.progress is not None:  # one that shows nothing yet reads as unavailable, not stale
                 report.snapshots_behind.append((state.run.workspace, state.run.name))
+            report.behind.append((state.run.workspace, state.run.name))
 
         def failed(state: _RunState, exc: Exception) -> None:
             logger.warning(
@@ -1285,7 +1294,12 @@ class TasksetRunReconciler:
             async with writes:
                 if self._stop_requested():
                     return
-                if _monotonic() >= deadline:
+                nonlocal deadline
+                if deadline is None:
+                    # From the first write, not from the start of the pass: counting the runs, and waiting for
+                    # the other pass's writes, must not use up the time before this pass has written anything.
+                    deadline = _monotonic() + PROGRESS_WRITE_BUDGET_SECONDS
+                elif _monotonic() >= deadline:
                     left_behind(state)  # out of time for display writes: the next pass starts with it
                     return
                 self._progress_after[early] = (state.run.workspace, state.run.name)
@@ -1514,7 +1528,6 @@ async def finalize_run(
     run still ends, and that write removes its stored snapshot (``_final_progress``).
     """
     ending, error = stopped or (TasksetRunPhase.COMPLETED, None)
-    progress = _final_progress(run, members, now)
     succeeded = [m for m in members if m.phase is MemberPhase.SUCCEEDED]
     accepted = [
         AcceptedTaskOutput(task_index=m.task_index, job=m.task_job, bundle_ref=m.bundle_ref)
@@ -1523,13 +1536,13 @@ async def finalize_run(
     ]
     if not accepted:
         phase, why = stopped or (TasksetRunPhase.FAILED, "no task succeeded")
-        ended = await _finish(run, plan, jobs, store, now, phase, ResultState.NONE, error=why, progress=progress)
+        ended = await _finish(run, plan, jobs, store, now, phase, ResultState.NONE, error=why, members=members)
         return PassOutcome(phase.value, why, ended)
     if stopped is not None:
         error = f"{error}; the result covers {len(accepted)} of {len(members)} tasks"
     if now >= _utc(run.finalization_deadline_at):
         return await _miss_finalization(
-            run, plan, accepted, jobs, store, now, ending=ending, error=error, progress=progress
+            run, plan, accepted, jobs, store, now, ending=ending, error=error, members=members
         )
     # Fixed once the members settle, so the bundle request is the same on every pass and adoption still matches.
     finished_at = max(_utc(m.updated_at or run.accepted_at) for m in succeeded)
@@ -1565,12 +1578,12 @@ async def finalize_run(
             existing = await jobs.get_record(run.name)
             if existing is None or existing.job_id != bundle.name:
                 raise
-        ended = await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error, progress=progress)
+        ended = await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error, members=members)
         return PassOutcome(ending.value, bundle_ref, ended)
     # The newest attempt failed and no further attempt is allowed.
     failed = f"bundle Job {bundle.name} ended {_status(bundle)}"
     ended = await _finish(
-        run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, failed), progress=progress
+        run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, failed), members=members
     )
     return PassOutcome("bundle_failed", failed, ended)
 
@@ -1635,10 +1648,11 @@ async def _finish(
     result_state: ResultState,
     *,
     error: str | None = None,
-    progress: _FinalProgress,
+    members: list[TasksetRunMemberEntity],
 ) -> TasksetRunEntity:
-    """End the run: stamp its Intake Evaluation (when it publishes), then write its final state and ``progress``,
-    its final snapshot or the removal of the stored one, in one write. Returns the run as written.
+    """End the run: stamp its Intake Evaluation (when it publishes), then write its final state and its final
+    progress snapshot, counted from ``members`` (or the removal of the stored one), in one write. Returns the run
+    as written.
 
     Stamps first: no pass runs after the final state, so a stamp after it that failed would never be retried.
     A stamp is best effort and never stops the state write.
@@ -1650,13 +1664,15 @@ async def _finish(
     """
     if plan.intake is not None:
         await stamp_run_evaluation(jobs.evaluations, run, plan, phase=phase, result_state=result_state, now=now)
+    # Counted here, by the write that needs it: a pass that only waits for the bundle Job counts nothing.
+    final = _final_progress(run, members, now)
     return await store.set_state(
         run,
         phase=phase,
         result_state=result_state,
         error=error,
-        progress=progress.snapshot,
-        clear_progress=progress.uncounted,
+        progress=final.snapshot,
+        clear_progress=final.uncounted,
     )
 
 
@@ -1670,7 +1686,7 @@ async def _miss_finalization(
     *,
     ending: TasksetRunPhase,
     error: str | None,
-    progress: _FinalProgress,
+    members: list[TasksetRunMemberEntity],
 ) -> PassOutcome:
     """Past the finalization deadline without a saved result: cancel the bundle Job and fail the result.
 
@@ -1683,7 +1699,7 @@ async def _miss_finalization(
     record = await jobs.get_record(run.name)
     if record is not None and record.job_id in names:
         # An earlier pass saved the result, then failed before marking the run done.
-        ended = await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error, progress=progress)
+        ended = await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error, members=members)
         return PassOutcome(ending.value, record.bundle_ref, ended)
     for name in names:
         try:
@@ -1698,7 +1714,7 @@ async def _miss_finalization(
             logger.warning("Run %s: bundle Job %s couldn't be read or cancelled: %s", run.name, name, exc)
     missed = "finalization deadline passed before the result was saved"
     ended = await _finish(
-        run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, missed), progress=progress
+        run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, missed), members=members
     )
     return PassOutcome("finalization_missed", missed, ended)
 

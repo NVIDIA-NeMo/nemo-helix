@@ -3081,6 +3081,99 @@ async def test_a_cycle_that_dies_while_handing_out_slots_leaves_no_snapshot_writ
     assert written == []
 
 
+async def test_counting_the_runs_never_uses_up_the_time_for_writing_their_snapshots(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Counting every open run's members takes time too, and with enough runs more than a pass may spend on
+    writes. The budget is for the writes: a run whose counts changed still gets its write, in every cycle."""
+    elapsed = 0.0
+    monkeypatch.setattr(controller_module, "_monotonic", lambda: elapsed)
+    runs = [await harness.submit(sized(harbor_plan, 1), name=f"run-{n}") for n in range(3)]
+    await harness.cycle()
+    count = controller_module.progress_snapshot
+
+    def slow_count(members, **kwargs):
+        nonlocal elapsed
+        elapsed += 6.0  # three runs: 18 s of counting before the first write
+        return count(members, **kwargs)
+
+    monkeypatch.setattr(controller_module, "progress_snapshot", slow_count)
+    for status in ("pending", "active"):
+        jobs.finish(task(runs[0], 0), status)
+        report = await harness.cycle()
+        assert (report.progress_writes, report.progress_behind) == (1, 0), status
+    assert (await stored_progress(harness, runs[0])).task_jobs == {HelixJobStatus.ACTIVE: 1}
+
+
+async def test_a_granted_run_publishes_its_registrations_while_other_runs_writes_keep_failing(
+    make_harness, store, harbor_plan, jobs, monkeypatch
+):
+    """One write at a time. Three runs' snapshot writes each fail after seven seconds, cycle after cycle, in
+    the pass that runs beside the grants. The run being given slots writes in the pass after them, and must
+    not find the time for it already spent by the other pass: it publishes its registrations all the same."""
+    elapsed = 0.0
+    monkeypatch.setattr(controller_module, "_monotonic", lambda: elapsed)
+    harness = make_harness(settle_concurrency=1, max_creates_per_cycle=2)
+    failing = [await harness.submit(sized(harbor_plan, 1), name=f"run-a{n}") for n in range(3)]
+    for _ in range(3):
+        await harness.cycle()
+    for run in failing:
+        jobs.finish(task(run, 0), "active")
+    real = store.write_progress
+
+    async def fails_after_seven_seconds(run, progress):
+        nonlocal elapsed
+        if run.name not in {r.name for r in failing}:
+            return await real(run, progress)
+        await while_a_call_is_out()
+        elapsed += 7.0
+        raise httpx.ReadTimeout("the snapshot write timed out")
+
+    monkeypatch.setattr(store, "write_progress", fails_after_seven_seconds)
+    granted = await harness.submit(sized(harbor_plan, 6), name="run-b", workspace="other", creator="user:bob")
+    for _ in range(3):
+        jobs.script("create", while_a_call_is_out)  # a create is a call: the early writes are out by then
+        await harness.cycle()
+
+    assert await harness.phases(granted) == ["registered"] * 6
+    assert (await stored_progress(harness, granted)).members == {MemberPhase.REGISTERED: 6}
+    for run in failing:  # their writes never got through
+        assert HelixJobStatus.ACTIVE not in snapshot_of(await harness.run(run)).task_jobs
+
+
+async def test_a_run_left_behind_is_still_reported_when_its_members_cant_be_listed_next_cycle(
+    harness, store, harbor_plan, jobs, monkeypatch
+):
+    """Run a's snapshot write fails, so its stored counts are behind. In the next cycle its members can't even
+    be listed: nothing was learned about it, so it is still behind, and the cycle's report must say so."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    assert (await harness.cycle()).progress_behind == 1
+
+    monkeypatch.setattr(store, "list_all_members", AsyncMock(side_effect=RuntimeError("the member list failed")))
+    for _ in range(2):
+        assert (await harness.cycle()).progress_behind == 1
+
+
+async def test_a_run_waiting_for_its_bundle_counts_its_members_once_a_cycle(harness, harbor_plan, jobs, monkeypatch):
+    """Every task has settled and the bundle Job is still running: the run stays open, cycle after cycle. Its
+    final counts are needed by the write that ends it, not by a pass that only waits."""
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish_all("completed")
+    await harness.cycle()  # the bundle Job is created
+    assert (await harness.run(run)).phase is TasksetRunPhase.RUNNING
+    count = Mock(wraps=controller_module.progress_snapshot)
+    monkeypatch.setattr(controller_module, "progress_snapshot", count)
+
+    report = await harness.cycle()
+
+    assert (await harness.run(run)).phase is TasksetRunPhase.RUNNING and report.progress_writes == 0
+    assert count.call_count <= 1
+
+
 async def test_no_run_gets_two_snapshot_writes_in_a_cycle(harness, store, harbor_plan, jobs, monkeypatch):
     """Granted runs, a run with a create to retry and a run that only changed are each written at most once."""
     cycle = 0
@@ -3803,6 +3896,55 @@ async def test_progress_writes_that_time_out_never_hold_a_cycle_past_their_budge
     # Each pass starts with the runs the one before it left out: every run gets its turn before any gets two.
     assert attempted[:12] == [f"run-b{n:02d}" for n in range(4, 12)] + [f"run-b{n:02d}" for n in range(4)]
     assert not {run.name for run in unchanged} & set(passes[0] + passes[-1])
+
+
+async def test_a_restarted_controller_keeps_the_time_the_last_record_names_for_a_run(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    """Run a has been behind through five recorded cycles when the controller restarts. The record names it
+    since the first of them, well before the last recorded cycle began: that is still its time, so it stays in
+    the stale runs instead of dropping out for three intervals after every restart."""
+    harness = Harness(entity_store, store, jobs, config())
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    failing_since = harness.clock.now
+    for _ in range(5):
+        await harness.cycle()
+
+    restarted = Harness(entity_store, store, jobs, config())
+    restarted.plans, restarted.clock.now = harness.plans, harness.clock.now
+    await restarted.cycle()
+
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"id-default": {"run-a": failing_since}}
+    assert record.cycle_started_at > failing_since + 3 * CYCLE  # not the fallback: the record's own start is later
+    status = to_controller_status(record, workspace_id="id-default", now=restarted.clock.now)
+    assert status.stale_runs == ["run-a"]
+
+
+async def test_a_run_a_restarted_controller_has_seen_current_starts_its_own_clock(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    """Only a failure whose age the new process can't know is dated from the last record. Once it has seen a
+    run current, a later failure of that run is dated from the cycle that failed it, however old the record."""
+    harness = Harness(entity_store, store, jobs, config())
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+
+    restarted = Harness(entity_store, store, jobs, config())
+    restarted.plans, restarted.clock.now = harness.plans, harness.clock.now
+    await restarted.cycle()  # run a is current
+    restarted.clock.now += timedelta(hours=1)
+    jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    first_failure = restarted.clock.now
+    await restarted.cycle()
+
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"id-default": {"run-a": first_failure}}
+    assert to_controller_status(record, workspace_id="id-default", now=restarted.clock.now).stale_runs == []
 
 
 async def test_a_restarted_controller_keeps_the_time_of_runs_the_last_record_could_not_name(
