@@ -3184,7 +3184,10 @@ async def test_counting_other_runs_snapshots_never_keeps_a_planned_grant_waiting
 
     async def the_create_is_out() -> None:
         monkeypatch.setattr(controller_module, "progress_snapshot", slow_count)
-        await asyncio.sleep(0)  # the loop runs whatever else is ready: the other pass
+        loop = asyncio.get_running_loop()
+        answered = loop.create_future()
+        loop.call_soon(answered.set_result, None)
+        await answered  # the loop runs whatever else is ready, more than once, before the create returns
 
     jobs.script("create", the_create_is_out)
     report = await harness.cycle()
@@ -3227,7 +3230,8 @@ async def test_a_restarted_controller_reports_a_run_it_cant_list_as_unverified(
     for _ in range(2):
         report = await restarted.cycle()
         assert (report.progress_behind, report.progress_unverified) == (0, 1)
-    reads.assert_not_awaited()
+    # Nothing is read for it. The one read is the cycle record, which a new process reads once when it starts.
+    assert [call.args[0] for call in reads.await_args_list] == [TasksetRunControllerEntity]
 
     monkeypatch.setattr(store, "list_all_members", list_members)
     report = await restarted.cycle()
