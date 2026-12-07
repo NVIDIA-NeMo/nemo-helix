@@ -9580,6 +9580,7 @@ nemo anonymizer [OPTIONS] COMMAND [ARGS]...
 *Jobs:*
 
 * `list-jobs`: List this plugin's jobs, newest first.
+* `evaluate`: Run LLM-as-judge evaluation on a completed anonymizer run
 * `run`: Anonymize a dataset of records
 
 #### nemo anonymizer validate
@@ -9646,12 +9647,12 @@ nemo anonymizer preview [OPTIONS]
 
 Function Spec flags are generated from the PreviewRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 #### nemo anonymizer list-jobs
 
-List this plugin's jobs, newest first. Job types: run.
+List this plugin's jobs, newest first. Job types: evaluate, run.
 
 **Usage:**
 
@@ -9661,7 +9662,7 @@ nemo anonymizer list-jobs [OPTIONS]
 
 **Options:**
 
-* `--type, -t TYPE`: Only list jobs of this type, one of: run. Repeat for several. Default: all.
+* `--type, -t TYPE`: Only list jobs of this type, one of: evaluate, run. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
 
@@ -9687,6 +9688,65 @@ nemo anonymizer list-jobs [OPTIONS]
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
 * `--page-size <INTEGER RANGE>`: Page size.
 * `--all-pages`: Fetch all pages.
+
+#### nemo anonymizer evaluate
+
+Run LLM-as-judge evaluation on a completed anonymizer run
+
+**Usage:**
+
+```shell
+nemo anonymizer evaluate [OPTIONS] [COMMAND] [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Job Spec:**
+
+* `--job`: Name of a completed anonymizer run job in this workspace whose result is evaluated.
+* `--config.compute-detection-validity`: Override `config.compute_detection_validity` in the spec.
+
+**Spec Source:**
+
+* `--spec`: Spec as a JSON string. [default: \{}]
+* `--spec-file <PATH>`: Path to a YAML or JSON spec file (used as base; per-flag values override).
+
+**Submission:**
+
+* `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
+* `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
+* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
+* `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+Job Spec flags are generated from the EvaluateRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
+
+Some spec fields cannot be represented as CLI flags: `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+​
+
+**Commands:**
+
+* `explain`: Show input/output schemas.
+
+##### nemo anonymizer evaluate explain
+
+Show input/output schemas.
+
+**Usage:**
+
+```shell
+nemo anonymizer evaluate explain [OPTIONS]
+```
+
+**Options:**
+
+* `--profile`: Annotate the bundle with this profile.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
 
 #### nemo anonymizer run
 
@@ -9735,7 +9795,7 @@ nemo anonymizer run [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the AnonymizerRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**

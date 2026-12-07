@@ -12,7 +12,7 @@ import logging
 import tarfile
 import time
 from pathlib import Path
-from typing import Awaitable, Callable, TypeVar
+from typing import Awaitable, Callable, Literal, TypeVar
 
 import httpx
 from nemo_anonymizer_plugin.sdk import http
@@ -33,6 +33,7 @@ CHECK_PROGRESS_LOG_MSG = (
 WAIT_INTERVAL_SECONDS = 1
 MAX_CONSECUTIVE_POLL_ERRORS = 5
 ARTIFACTS_RESULT_NAME = "artifacts"
+AnonymizerJobCollection = Literal["run", "evaluate"]
 TERMINAL_INCOMPLETE_STATUSES = {"cancelled", "cancelling", "error"}
 
 T = TypeVar("T")
@@ -54,8 +55,8 @@ class _JobDetails(_JobIdentity):
 _JOB_JSON = TypeAdapter(dict[str, JsonValue])
 
 
-def _job_url(platform: http.HelixClient, workspace: str | None, path: str) -> str:
-    return http.url(platform, workspace, f"/jobs/run{path}")
+def _job_url(platform: http.HelixClient, workspace: str | None, collection: AnonymizerJobCollection, path: str) -> str:
+    return http.url(platform, workspace, f"/jobs/{collection}{path}")
 
 
 def _job_path(job_id: str, suffix: str = "") -> str:
@@ -75,10 +76,18 @@ def _raise_for_status(resp: httpx.Response) -> None:
 
 @with_logging
 class AnonymizerJobResource:
-    def __init__(self, *, platform: NemoClient, workspace: str | None, job_id: str):
+    def __init__(
+        self,
+        *,
+        platform: NemoClient,
+        workspace: str | None,
+        job_id: str,
+        collection: AnonymizerJobCollection = "run",
+    ):
         self._job_id = _JobIdentity(id=job_id).id
         self._platform = platform
         self._workspace = workspace
+        self._collection: AnonymizerJobCollection = collection
         self._consecutive_poll_errors = 0
 
     def _validate_job_id(self, job_id: str) -> None:
@@ -90,7 +99,7 @@ class AnonymizerJobResource:
 
     def get_job(self) -> dict[str, JsonValue]:
         resp = self._client().get(
-            _job_url(self._platform, self._workspace, _job_path(self._job_id)),
+            _job_url(self._platform, self._workspace, self._collection, _job_path(self._job_id)),
             headers=http.headers(self._platform),
         )
         _raise_for_status(resp)
@@ -100,7 +109,7 @@ class AnonymizerJobResource:
 
     def get_job_status(self) -> HelixJobStatus | None:
         resp = self._client().get(
-            _job_url(self._platform, self._workspace, _job_path(self._job_id, "/status")),
+            _job_url(self._platform, self._workspace, self._collection, _job_path(self._job_id, "/status")),
             headers=http.headers(self._platform),
         )
         _raise_for_status(resp)
@@ -127,7 +136,7 @@ class AnonymizerJobResource:
         while True:
             params = {"page_cursor": page_cursor} if page_cursor else None
             resp = self._client().get(
-                _job_url(self._platform, self._workspace, _job_path(self._job_id, "/logs")),
+                _job_url(self._platform, self._workspace, self._collection, _job_path(self._job_id, "/logs")),
                 headers=http.headers(self._platform),
                 params=params,
             )
@@ -154,6 +163,7 @@ class AnonymizerJobResource:
             _job_url(
                 self._platform,
                 self._workspace,
+                self._collection,
                 _job_path(self._job_id, f"/results/{http.path_segment(ARTIFACTS_RESULT_NAME)}/download"),
             ),
             headers=http.headers(self._platform),
@@ -168,7 +178,7 @@ class AnonymizerJobResource:
 
     def _check_if_result_available(self, result_name: str) -> _JobDetails:
         resp = self._client().get(
-            _job_url(self._platform, self._workspace, _job_path(self._job_id, "/status")),
+            _job_url(self._platform, self._workspace, self._collection, _job_path(self._job_id, "/status")),
             headers=http.headers(self._platform),
         )
         _raise_for_status(resp)
@@ -194,10 +204,18 @@ class AnonymizerJobResource:
 
 @with_logging
 class AsyncAnonymizerJobResource:
-    def __init__(self, *, platform: AsyncNemoClient, workspace: str | None, job_id: str):
+    def __init__(
+        self,
+        *,
+        platform: AsyncNemoClient,
+        workspace: str | None,
+        job_id: str,
+        collection: AnonymizerJobCollection = "run",
+    ):
         self._job_id = _JobIdentity(id=job_id).id
         self._platform = platform
         self._workspace = workspace
+        self._collection: AnonymizerJobCollection = collection
         self._consecutive_poll_errors = 0
 
     def _validate_job_id(self, job_id: str) -> None:
@@ -209,7 +227,7 @@ class AsyncAnonymizerJobResource:
 
     async def get_job(self) -> dict[str, JsonValue]:
         resp = await self._client().get(
-            _job_url(self._platform, self._workspace, _job_path(self._job_id)),
+            _job_url(self._platform, self._workspace, self._collection, _job_path(self._job_id)),
             headers=http.headers(self._platform),
         )
         _raise_for_status(resp)
@@ -219,7 +237,7 @@ class AsyncAnonymizerJobResource:
 
     async def get_job_status(self) -> HelixJobStatus | None:
         resp = await self._client().get(
-            _job_url(self._platform, self._workspace, _job_path(self._job_id, "/status")),
+            _job_url(self._platform, self._workspace, self._collection, _job_path(self._job_id, "/status")),
             headers=http.headers(self._platform),
         )
         _raise_for_status(resp)
@@ -248,6 +266,7 @@ class AsyncAnonymizerJobResource:
             _job_url(
                 self._platform,
                 self._workspace,
+                self._collection,
                 _job_path(self._job_id, f"/results/{http.path_segment(ARTIFACTS_RESULT_NAME)}/download"),
             ),
             headers=http.headers(self._platform),
@@ -261,7 +280,7 @@ class AsyncAnonymizerJobResource:
 
     async def _check_if_result_available(self, result_name: str) -> _JobDetails:
         resp = await self._client().get(
-            _job_url(self._platform, self._workspace, _job_path(self._job_id, "/status")),
+            _job_url(self._platform, self._workspace, self._collection, _job_path(self._job_id, "/status")),
             headers=http.headers(self._platform),
         )
         _raise_for_status(resp)

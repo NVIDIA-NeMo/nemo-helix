@@ -121,7 +121,7 @@ class RunJob(NemoJob):
                         ),
                     ),
                     config=spec.model_dump(),
-                    environment=_make_env_vars(),
+                    environment=make_task_env_vars(),
                 )
             ],
         )
@@ -140,7 +140,7 @@ class RunJob(NemoJob):
         return {"exit_code": run_step_config(step_config, ctx=ctx, sdk=sdk)}
 
 
-def _make_env_vars() -> list[EnvironmentVariable]:
+def make_task_env_vars() -> list[EnvironmentVariable]:
     return [
         EnvironmentVariable(
             name=PERSISTENT_JOB_STORAGE_PATH_ENVVAR,

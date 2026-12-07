@@ -30,6 +30,7 @@ anonymizer = "nemo_anonymizer_plugin.sdk.resources:anonymizer_sdk_resources"
 
 [project.entry-points."nemo.jobs"]
 "anonymizer.run" = "nemo_anonymizer_plugin.jobs.run:RunJob"
+"anonymizer.evaluate" = "nemo_anonymizer_plugin.jobs.evaluate:EvaluateJob"
 
 [project.entry-points."nemo.functions"]
 "anonymizer.preview" = "nemo_anonymizer_plugin.functions.preview:PreviewFunction"

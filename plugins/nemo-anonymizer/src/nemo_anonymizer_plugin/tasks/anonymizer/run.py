@@ -9,10 +9,12 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 from anonymizer.engine.constants import COL_REPLACEMENT_APPLICATION
 from anonymizer.interface.anonymizer import Anonymizer
+from anonymizer.interface.results import AnonymizerResult
 from data_designer.config.models import ModelProvider as DDModelProvider
 from data_designer_nemo.model_provider import (
     get_nhx_provider,
@@ -90,7 +92,7 @@ def _run_with_step_config(
     request = step_config.request
     if not step_config.model_configs_yaml:
         raise RuntimeError("Remote anonymizer task requires resolved model_configs.")
-    dd_providers = _resolve_provider_endpoints(service_sdk, step_config, workspace)
+    dd_providers = resolve_provider_endpoints(service_sdk, step_config.dd_model_providers, workspace)
     prepared_input = prepare_anonymizer_input(
         request.data,
         sdk=service_sdk,
@@ -128,14 +130,32 @@ def _run_with_step_config(
             stop_gliner_runtime()
 
     artifacts_dir = storage_path / "artifacts"
+    write_result_artifacts(
+        result,
+        artifacts_dir,
+        original_text_column=_get_original_text_column(result.trace_dataframe, request.data.text_column),
+    )
+    ctx.results.save(ARTIFACTS_RESULT_NAME, artifacts_dir)
+
+    logger.info(
+        "Anonymizer task complete (records=%d, failures=%d)",
+        len(result.dataframe),
+        len(result.failed_records or []),
+    )
+    return 0
+
+
+def write_result_artifacts(
+    result: AnonymizerResult,
+    artifacts_dir: Path,
+    *,
+    original_text_column: str,
+) -> None:
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     result.dataframe.to_parquet(artifacts_dir / "dataset.parquet", index=False)
     _encode_skipped_span_label_counts(result.trace_dataframe).to_parquet(artifacts_dir / "trace.parquet", index=False)
     with open(artifacts_dir / "metadata.json", "w", encoding="utf-8") as f:
-        json.dump(
-            {"original_text_column": _get_original_text_column(result.trace_dataframe, request.data.text_column)},
-            f,
-        )
+        json.dump({"original_text_column": original_text_column}, f)
     if result.failed_records:
         with open(artifacts_dir / "failed_records.json", "w", encoding="utf-8") as f:
             json.dump(
@@ -151,19 +171,10 @@ def _run_with_step_config(
                 indent=2,
             )
 
-    ctx.results.save(ARTIFACTS_RESULT_NAME, artifacts_dir)
 
-    logger.info(
-        "Anonymizer task complete (records=%d, failures=%d)",
-        len(result.dataframe),
-        len(result.failed_records or []),
-    )
-    return 0
-
-
-def _resolve_provider_endpoints(
+def resolve_provider_endpoints(
     sdk: NemoClient,
-    step_config: AnonymizerStepConfig,
+    dd_model_providers: list[dict[str, Any]],
     workspace: str,
 ) -> list[DDModelProvider] | None:
     """Re-resolve provider endpoints in the task environment.
@@ -171,11 +182,11 @@ def _resolve_provider_endpoints(
     The ``ModelProvider.endpoint`` URL captured at API time may resolve to a
     different in-cluster URL inside the task pod (matches what DD does).
     """
-    if not step_config.dd_model_providers:
+    if not dd_model_providers:
         return None
     models = client_from_platform(sdk, ModelsClient)
     refreshed: list[DDModelProvider] = []
-    for raw in step_config.dd_model_providers:
+    for raw in dd_model_providers:
         provider = DDModelProvider.model_validate(raw)
         provider_workspace, provider_name = parse_provider_reference(provider.name, workspace)
         nhx_provider = get_nhx_provider(sdk, provider_workspace, provider_name)

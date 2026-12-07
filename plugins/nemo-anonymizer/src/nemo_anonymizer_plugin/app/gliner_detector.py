@@ -27,6 +27,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+from data_designer.config.models import ModelProvider as DDModelProvider
 from huggingface_hub import snapshot_download
 from huggingface_hub.file_download import repo_folder_name
 from nemo_anonymizer_plugin.app.errors import AnonymizerInternalError
@@ -51,6 +52,8 @@ _FILES_HF_ENDPOINT_SUFFIX = "/apis/files/v2/hf"
 #: Service principal used for the pull-through download (mirrors the model
 #: weight-puller's ``service:models`` convention).
 _GLINER_HF_TOKEN = "service:anonymizer"
+
+_UNSERVED_DETECTOR_ENDPOINT = "http://127.0.0.1:9/v1"
 
 #: Serializes concurrent first-use cache prewarm + align (the preview path runs
 #: ``prewarm_gliner_cache`` off-thread, so two cold previews can race the align).
@@ -416,6 +419,25 @@ def caller_supplied_entity_detector(selected_models: object | None) -> bool:
     """
     detection = getattr(selected_models, "detection", None)
     return bool(detection) and bool(detection.get("entity_detector"))
+
+
+def with_unserved_gliner_detector(
+    *,
+    model_configs_yaml: str,
+    dd_providers: list[DDModelProvider] | None,
+    selected_models: object | None,
+) -> tuple[str, list[DDModelProvider] | None]:
+    # evaluate() checks every detection alias but never calls the detector; Data Designer builds clients lazily.
+    if caller_supplied_entity_detector(selected_models):
+        return model_configs_yaml, dd_providers
+    from anonymizer.notebooks._model_config import build_notebook_model_configuration
+
+    configuration = build_notebook_model_configuration(
+        model_configs=model_configs_yaml,
+        model_providers=dd_providers,
+        endpoint=_UNSERVED_DETECTOR_ENDPOINT,
+    )
+    return configuration.model_configs, configuration.model_providers
 
 
 def stop_gliner_runtime() -> None:

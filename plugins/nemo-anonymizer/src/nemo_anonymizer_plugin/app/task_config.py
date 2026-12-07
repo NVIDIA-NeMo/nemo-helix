@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 import data_designer.config as dd
-from anonymizer.config.anonymizer_config import AnonymizerConfig
+from anonymizer.config.anonymizer_config import AnonymizerConfig, EvaluateConfig
 from anonymizer.config.replace_strategies import Annotate, Hash, Redact, ReplaceMethodBase, Substitute
 from nemo_anonymizer_plugin.app.input import AnonymizerInputSpec
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides
@@ -75,6 +75,46 @@ class AnonymizerStepConfig(BaseModel):
     # the Inference Gateway URL with the right auth headers. The task will pass
     # these to ``Anonymizer(model_providers=...)``.
     dd_model_providers: list[dict[str, Any]]
+
+
+class EvaluateRequest(BaseModel):
+    """User-facing request to judge a completed ``anonymizer.run`` job's result."""
+
+    model_config = {"json_schema_mode_override": "validation"}
+
+    job: str = Field(
+        min_length=1,
+        description="Name of a completed anonymizer run job in this workspace whose result is evaluated.",
+    )
+    config: EvaluateConfig = Field(default_factory=EvaluateConfig)
+    model_configs: list[dd.ModelConfig] | None = Field(
+        default=None,
+        description="Model pool for the judges. Defaults to the run job's model_configs.",
+    )
+    selected_models: SelectedModelsOverrides | None = Field(
+        default=None,
+        description="Role->alias overrides, including the evaluate judge roles. Defaults to the run job's.",
+    )
+
+
+class EvaluateStepConfig(BaseModel):
+    """Internal carrier passed to the task container for ``anonymizer.evaluate``."""
+
+    model_config = {"json_schema_mode_override": "validation"}
+
+    request: EvaluateRequest
+    source_request: AnonymizerRequest
+    model_configs_yaml: str
+    dd_model_providers: list[dict[str, Any]]
+
+
+def resolve_evaluate_models(
+    request: EvaluateRequest,
+    source_request: AnonymizerRequest,
+) -> tuple[list[dd.ModelConfig] | None, SelectedModelsOverrides | None]:
+    model_configs = request.model_configs or source_request.model_configs
+    selected_models = request.selected_models or source_request.selected_models
+    return model_configs, selected_models
 
 
 def _serialize_replace_method(replace: ReplaceMethodBase) -> dict:
