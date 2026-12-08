@@ -15,9 +15,10 @@ controller does the rest, in cycles of two phases:
   creates, which already hold a slot.
 
 Each cycle stores a progress snapshot (:func:`progress_snapshot`) on every open run whose members changed: the
-counts the API serves, taken from the members the cycle already holds, so readers never count members
-themselves. A run the grant phase won't touch gets its snapshot as soon as the settle phase is over; a run that
-is granted slots, or has creates to retry, gets it after the grant phase, so it counts those registrations. A
+run's counts, taken from the members the cycle already holds. The run API serves them as stored, so readers
+never count members themselves. A run the grant phase won't touch gets its snapshot as soon as the settle
+phase is over; a run that is granted slots, or has creates to retry, gets it after the grant phase, so it
+counts those registrations. A
 run's first slot writes its queued tasks with its start, and its final snapshot is written with its terminal
 phase, each in that one write.
 
@@ -645,7 +646,8 @@ class TasksetRunReconciler:
         # attempted: counting must not be what makes such a run miss a slot that was ready for it.
         guard = self._clock() + timedelta(seconds=DEADLINE_GUARD_SECONDS)
         deadlines = {s.run.id: _utc(s.run.execution_deadline_at) for s in ordered}
-        self._urgent_grants = Counter(run_id for run_id in (plan.grants if plan else []) if deadlines[run_id] <= guard)
+        planned = [*plan.grants, *(state.run.id for state, _ in plan.pending)] if plan else []  # grants, then retries
+        self._urgent_grants = Counter(run_id for run_id in planned if deadlines[run_id] <= guard)
         self._urgent_settled = asyncio.Event()
         if not self._urgent_grants:
             self._urgent_settled.set()
@@ -668,6 +670,7 @@ class TasksetRunReconciler:
             )
         except BaseException:
             early.cancel()  # the cycle is over: nothing of it may still be writing when the next one starts
+            await asyncio.gather(early, return_exceptions=True)  # and its cancellation is done before it ends
             raise
         stored = await early and stored
         # A run left behind stays behind while nothing is learned about it: one whose members couldn't be listed
@@ -1203,8 +1206,7 @@ class TasksetRunReconciler:
                     if attempts >= budget:
                         break
                     if state.no_grant or member is None:
-                        if not retrying:
-                            self._grant_settled(state.run.id)  # skipped: nothing of it is left to wait for
+                        self._grant_settled(state.run.id)  # skipped: nothing of it is left to wait for
                         continue
                     if state.run.id not in opened:
                         try:
@@ -1217,22 +1219,19 @@ class TasksetRunReconciler:
                                 "Run %s/%s: opening its Jobs client failed", state.run.workspace, state.run.name
                             )
                             state.no_grant = True
-                            if not retrying:
-                                self._grant_settled(state.run.id)
+                            self._grant_settled(state.run.id)
                             continue
                     if retrying:
                         self._retry_last = _retry_key((state, member))  # before the attempt: an ambiguous one too
                     attempts += 1
                     jobs = GuardedRunJobs(opened[state.run.id], breaker)
-                    if not await self._register(state, member, jobs, report, granted=not retrying):
+                    if not await self._register(state, member, jobs, report):
                         break
-                if not retrying:
-                    self._urgent_settled.set()  # the grants are over, or cut short: none is left to protect
                 report.jobs_timeouts += breaker.timeouts
                 report.jobs_reads += breaker.reads
 
     async def _register(
-        self, state: _RunState, member: TasksetRunMemberEntity, jobs: RunJobs, report: CycleReport, *, granted: bool
+        self, state: _RunState, member: TasksetRunMemberEntity, jobs: RunJobs, report: CycleReport
     ) -> bool:
         """Create ``member``'s task Job; False when its drain must end (an ambiguous create).
 
@@ -1243,23 +1242,26 @@ class TasksetRunReconciler:
         now = self._clock()
         if now >= _utc(state.run.execution_deadline_at):  # the queue timeout until it starts, its budget after
             state.no_grant = True
-            if granted:
-                self._grant_settled(state.run.id)
+            self._grant_settled(state.run.id)
             return True
         assert state.plan is not None
+        settled = False
         try:
             if state.run.started_at is None:
                 # The start write carries the members as stored now, before the first intent: the run's queued
                 # tasks show at once, not when the cycle's creates are over.
                 queued = _snapshot_or_stored(state.run, state.members, now)
+                now = self._clock()  # counting takes time too: the queue timeout may have passed meanwhile
+                if now >= _utc(state.run.execution_deadline_at):
+                    state.no_grant = True
+                    return True
                 state.run = await self.store.start(state.run, now=now, progress=queued)
                 now = self._clock()  # a slow write must not send a Job already past the deadline it just set
                 if now >= _utc(state.run.execution_deadline_at):
                     state.no_grant = True
                     return True
-            if granted:
-                self._grant_settled(state.run.id)  # past its deadline checks: the create is all that is left
-                granted = False
+            self._grant_settled(state.run.id)  # past its deadline checks: the create is all that is left
+            settled = True
             # The state takes the member writes, so each one is in ``state.members`` as soon as it is stored.
             outcome, _ = await register_member(member, state.run, state.plan, jobs, state, now=now, grace=self.grace)
             if outcome is Registration.REGISTERED:
@@ -1269,12 +1271,12 @@ class TasksetRunReconciler:
             state.no_grant = True
             return True
         finally:
-            if granted:
+            if not settled:
                 self._grant_settled(state.run.id)
         return outcome is not Registration.AMBIGUOUS
 
     def _grant_settled(self, run_id: str) -> None:
-        """One planned grant of ``run_id`` is past its deadline checks, or won't be made this cycle.
+        """One planned grant or retry of ``run_id`` is past its deadline checks, or won't be made this cycle.
 
         Once no grant of a run close to its deadline is left, the early snapshot pass may count.
         """
