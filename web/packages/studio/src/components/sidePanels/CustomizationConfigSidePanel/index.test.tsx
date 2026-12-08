@@ -4,7 +4,11 @@
 import { CustomizationConfigSidePanel } from '@studio/components/sidePanels/CustomizationConfigSidePanel';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
-import { customizationJob1, customizationJob2 } from '@studio/mocks/customizer/customization-jobs';
+import {
+  customizationJob1,
+  customizationJob2,
+  grpoCustomizationJob,
+} from '@studio/mocks/customizer/customization-jobs';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
 import { getWorkspaceCustomizationJobDetailsRoute } from '@studio/routes/utils';
@@ -93,6 +97,15 @@ describe('CustomizationConfigSidePanel', () => {
     expect(
       screen.getByText(job.spec.training.lora!.target_modules!.join(', '))
     ).toBeInTheDocument();
+  });
+
+  it('should render the RL training type from training.type', async () => {
+    server.use(http.get(GENERIC_JOB_URL, () => HttpResponse.json(grpoCustomizationJob)));
+
+    renderPanel();
+
+    expect(await screen.findByText('Training Type')).toBeInTheDocument();
+    expect(screen.getByText(getFormattedTrainingType('grpo'))).toBeInTheDocument();
   });
 
   it('should render error state when error', async () => {

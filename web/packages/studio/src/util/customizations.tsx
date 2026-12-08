@@ -112,6 +112,18 @@ export const getBaseModel = (customizationJob?: CustomizationJob): string => {
   return '';
 };
 
+/** RL jobs discriminate on `training.type`; the other backends use `training.training_type`. */
+export const getTrainingType = (customizationJob?: CustomizationJob): string | undefined => {
+  if (!customizationJob) {
+    return undefined;
+  }
+  if (isRlJob(customizationJob)) {
+    return customizationJob.spec.training.type;
+  }
+  const { training } = customizationJob.spec;
+  return training && 'training_type' in training ? training.training_type : undefined;
+};
+
 export const getFinetuningType = (customizationJob?: CustomizationJob): string => {
   if (!customizationJob) {
     return '';
