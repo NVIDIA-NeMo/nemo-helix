@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import pytest
 from nemo_anonymizer_plugin.functions._preview_progress import PROGRESS_IDLE_SECONDS, PreviewProgress
 from nemo_anonymizer_plugin.functions.preview import LogFrame
 
@@ -44,6 +45,25 @@ def test_idle_frame_reports_stage_elapsed_and_models() -> None:
     assert frame.elapsed_seconds == 5 + int(PROGRESS_IDLE_SECONDS)
     assert frame.model_calls_completed == 0
     assert "nvidia/lightning (nvidia-build)" in frame.message
+
+
+@pytest.mark.parametrize(
+    ("calls", "expected"),
+    [(0, "0 model calls finished"), (1, "1 model call finished"), (2, "2 model calls finished")],
+)
+def test_waiting_message_counts_calls_in_plain_english(calls: int, expected: str) -> None:
+    clock = FakeClock()
+    progress = _progress(clock)
+    progress.record_sent(LogFrame(level="info", message="Running entity detection"))
+    for _ in range(calls):
+        progress.model_call_finished("model-1")
+    progress.next_frame()
+
+    clock.now += PROGRESS_IDLE_SECONDS
+    frame = progress.next_frame()
+
+    assert frame is not None
+    assert expected in frame.message
 
 
 def test_sending_a_frame_resets_idle_timer() -> None:

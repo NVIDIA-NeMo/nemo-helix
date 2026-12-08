@@ -103,7 +103,9 @@ class PreviewProgress:
         if self._stage is None or self._stage == PREPARING_MODELS_STAGE:
             return "Still preparing models."
         models = ", ".join(sorted(set(self._model_labels.values()))) or "the model"
-        return f"Waiting for a response from {models}. {self._model_calls_completed} model call(s) finished so far."
+        count = self._model_calls_completed
+        noun = "call" if count == 1 else "calls"
+        return f"Waiting for a response from {models}. {count} model {noun} finished so far."
 
     def _frame(self, *, event: ProgressEvent, model: str | None, message: str) -> ProgressFrame:
         return ProgressFrame(
