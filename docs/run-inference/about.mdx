@@ -34,7 +34,14 @@ Models service manages model entities and model providers.
 
 ## Model Providers
 
-Model providers connect the platform to external inference APIs such as [NVIDIA Build](https://build.nvidia.com/) or OpenAI. The workflow is:
+Model providers connect the platform to external inference APIs. Use `generic_http` for
+[NVIDIA Build](https://build.nvidia.com/), OpenAI, Anthropic, or self-hosted HTTP endpoints.
+Use the [Amazon Bedrock providers](/documentation/models-and-inference/amazon-bedrock) for
+gateway-owned AWS credentials and request signing; those providers do not need a Helix API-key secret.
+See [Configure Model Providers](/documentation/models-and-inference/configure-model-providers)
+for connection shapes, safe partial updates, and request-path rules.
+
+For an HTTP provider that requires an API key, the workflow is:
 
 1. **Store the API key** as a [secret](/documentation/get-started/core-concepts/manage-secrets) in the platform
 2. **Create a model provider** pointing to the external API with the secret reference
@@ -255,7 +262,11 @@ Inference Gateway is a Layer 7 reverse proxy providing unified access to all inf
 | Provider | `/apis/inference-gateway/v2/workspaces/{ws}/provider/{name}/-/*` | Route to specific provider (A/B testing) |
 | OpenAI | `/apis/inference-gateway/v2/workspaces/{ws}/openai/-/*` | OpenAI SDK compatibility (model in body) |
 
-All patterns use `/-/` as a separator. Everything after `/-/` is forwarded to the backend unchanged.
+All patterns use `/-/` as a separator. The suffix identifies the requested upstream operation;
+the gateway joins it to the configured endpoint and applies any selected provider path prefix.
+Body/header overrides and middleware may also change the request. This is not API translation:
+use the operation and payload supported by the upstream model. See
+[path and query handling](/documentation/models-and-inference/configure-model-providers#gateway-paths-and-query-parameters).
 
 ### Path Examples
 
@@ -334,18 +345,29 @@ with an error like this:
 Function tools with reasoning_effort are not supported for <model> in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.
 ```
 
-set `reasoning_effort` in the affected provider's default request body. Replace
-`<provider_name>` and `<workspace>` with the provider and workspace used for
-the request:
+set `reasoning_effort` in the affected provider's default request body. Use PATCH so
+this change does not replace the connection or clear unrelated settings. This example
+retains the other default body fields; replace `my-provider` and `default` as needed:
 
-```bash
-nemo inference providers update <provider_name> \
-  --workspace <workspace> \
-  --default-extra-body '{"reasoning_effort":"none"}'
+```python
+from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.models.client import ModelsClient
+from nemo_helix_plugin.models.types import PatchModelProviderRequest
+
+client = NemoClient.from_config()
+models_client = ModelsClient.from_client(client)
+provider = models_client.get_provider(name="my-provider", workspace="default").data()
+models_client.patch_provider(
+    name=provider.name,
+    workspace=provider.workspace,
+    body=PatchModelProviderRequest(
+        default_extra_body={**(provider.default_extra_body or {}), "reasoning_effort": "none"}
+    ),
+)
 ```
 
 Provider requirements differ. Configure only the parameters required by the
-provider and model you use; `--default-extra-body` applies them to requests
+provider and model you use; `default_extra_body` applies them to requests
 routed through that provider and can be overridden by an individual request.
 For function-tool requests to Chat Completions, any per-request
 `reasoning_effort` override must remain `"none"`; another value causes the
