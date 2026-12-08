@@ -30,7 +30,7 @@ interface ResultsPreviewTableProps {
   readonly rows: readonly DataFileRow[];
   readonly textColumn: string | undefined;
   readonly isRewrite?: boolean;
-  readonly onRowClick: (row: DataFileRow, indexInAllRows: number) => void;
+  readonly onRowClick: (visibleRows: readonly DataFileRow[], index: number) => void;
 }
 
 const cellText = (value: unknown): string =>
@@ -46,7 +46,6 @@ const replacementCount = (row: DataFileRow): number =>
 
 interface PreviewRow {
   readonly source: DataFileRow;
-  readonly index: number;
   readonly text: string;
   readonly count: number;
   readonly metrics: RewriteMetrics;
@@ -74,9 +73,8 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
 
     const previewRows = useMemo<PreviewRow[]>(
       () =>
-        rows.map((source, index) => ({
+        rows.map((source) => ({
           source,
-          index,
           text: describeRow(source, textColumn),
           count: replacementCount(source),
           metrics: readRewriteMetrics(source),
@@ -110,6 +108,12 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
       }
       return [...filteredRows].sort((a, b) => comparePreviewRows(a, b, sort.id, sort.desc));
     }, [filteredRows, sortingState]);
+
+    const visibleSources = useMemo(() => sortedRows.map((row) => row.source), [sortedRows]);
+    const selectRow = useCallback(
+      (row: PreviewRow) => onRowClick(visibleSources, sortedRows.indexOf(row)),
+      [onRowClick, visibleSources, sortedRows]
+    );
 
     const pageRows = useMemo(
       () => sortedRows.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize),
@@ -158,21 +162,13 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
           size: 100,
           enableResizing: false,
           cell: ({ row }) => (
-            <Button
-              kind="tertiary"
-              onClick={() => onRowClick(row.original.source, row.original.index)}
-            >
+            <Button kind="tertiary" onClick={() => selectRow(row.original)}>
               Details
             </Button>
           ),
         }),
       ],
-      [onRowClick, isRewrite]
-    );
-
-    const handleRowClick = useCallback(
-      (row: PreviewRow) => onRowClick(row.source, row.index),
-      [onRowClick]
+      [selectRow, isRewrite]
     );
 
     return (
@@ -180,7 +176,7 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
         <StudioDataView<PreviewRow>
           dataViewState={dataViewState}
           makeColumns={makeColumns}
-          onRowClick={handleRowClick}
+          onRowClick={selectRow}
           toolbarSlotStart={
             isRewrite ? (
               <Flex gap="density-sm" wrap="wrap">
