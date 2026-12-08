@@ -106,8 +106,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
     ) : (
       content
     );
-  // Outside the keyed provider, so switching workspaces doesn't remount the palette and drop
-  // its session-only settings (the single-key opt-out and remaps when storage is blocked).
+  // Outside the keyed provider, so switching workspaces doesn't remount the palette.
   // It adds no grid cells of its own: its dialogs portal out of the layout.
   const layout = COMMAND_PALETTE_ENABLED ? (
     <CommandPaletteRoot workspaceNav={!hideSideNav}>{withAssistant}</CommandPaletteRoot>

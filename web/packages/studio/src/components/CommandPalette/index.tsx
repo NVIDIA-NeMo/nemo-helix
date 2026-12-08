@@ -9,17 +9,11 @@ import type { FC, ReactNode } from 'react';
 
 interface Props {
   children: ReactNode;
-  /**
-   * Offer the current workspace's pages. Pass false whenever the side nav is hidden (access still
-   * being checked, or denied), so the palette never lists what the nav does not.
-   */
+  /** Offer the workspace's pages. False while the side nav is hidden. */
   workspaceNav?: boolean;
 }
 
-/**
- * Mounts the command registry, the global shortcut listener, the palette, and the shortcuts sheet.
- * Must sit inside the router and the plugin provider.
- */
+/** Must sit inside the router and the plugin provider. */
 export const CommandPaletteRoot: FC<Props> = ({ children, workspaceNav = true }) => (
   <CommandRegistry>
     {children}

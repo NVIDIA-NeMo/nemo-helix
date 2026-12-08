@@ -14,18 +14,17 @@ import {
 } from '@studio/components/CommandPalette/shortcuts';
 import type { FC } from 'react';
 
-/** Top-bar button that opens the palette and teaches its shortcut. */
 export const CommandPaletteTrigger: FC = () => {
   const actions = useCommandRegistryActions();
   const { isMac } = useCommandRegistryState();
 
   return (
-    <Tooltip slotContent="Search pages and actions" side="bottom">
+    <Tooltip slotContent="Search or jump to anything" side="bottom">
       <Button
         kind="secondary"
         color="neutral"
         size="small"
-        aria-label="Open command palette"
+        aria-label="Search or jump to anything"
         aria-keyshortcuts={ariaKeyShortcut(OPEN_PALETTE_SHORTCUT, isMac)}
         onClick={() => actions?.setPaletteOpen(true)}
       >

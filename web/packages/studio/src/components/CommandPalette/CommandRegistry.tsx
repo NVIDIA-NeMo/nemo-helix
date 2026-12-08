@@ -20,7 +20,6 @@ import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { SINGLE_KEY_SHORTCUTS_KEY } from '@studio/util/localStorage';
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -39,10 +38,17 @@ const match = (
   let exact: StudioCommand | undefined;
   let isPrefix = false;
   for (const { command, steps } of candidates) {
-    if (steps.length < sequence.length) continue;
-    if (!sequence.every((step, i) => steps[i] === step)) continue;
-    if (steps.length === sequence.length) exact ??= command;
-    else isPrefix = true;
+    if (steps.length < sequence.length) {
+      continue;
+    }
+    if (!sequence.every((step, i) => steps[i] === step)) {
+      continue;
+    }
+    if (steps.length === sequence.length) {
+      exact ??= command;
+    } else {
+      isPrefix = true;
+    }
   }
   return { exact, isPrefix };
 };
@@ -53,21 +59,11 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [storedSingleKey = true, setStoredSingleKey] = useLocalStorage<boolean>(
+  const [storedSingleKey = true, setSingleKeyShortcutsEnabled] = useLocalStorage<boolean>(
     SINGLE_KEY_SHORTCUTS_KEY,
     true
   );
-  // Held in memory too: if storage is blocked, the write is dropped, and the opt-out must still
-  // work for this session (WCAG 2.1.4). Storage only carries the choice to the next visit.
-  const [sessionSingleKey, setSessionSingleKey] = useState<boolean>();
-  const singleKeyShortcutsEnabled = sessionSingleKey ?? storedSingleKey !== false;
-  const setSingleKeyShortcutsEnabled = useCallback(
-    (enabled: boolean) => {
-      setSessionSingleKey(enabled);
-      setStoredSingleKey(enabled);
-    },
-    [setStoredSingleKey]
-  );
+  const singleKeyShortcutsEnabled = storedSingleKey !== false;
   const isMac = useMemo(isMacPlatform, []);
 
   const commands = useMemo(() => [...sources.values()].flat(), [sources]);
@@ -77,7 +73,9 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
       register: (sourceId, next) => setSources((prev) => new Map(prev).set(sourceId, next)),
       unregister: (sourceId) =>
         setSources((prev) => {
-          if (!prev.has(sourceId)) return prev;
+          if (!prev.has(sourceId)) {
+            return prev;
+          }
           const next = new Map(prev);
           next.delete(sourceId);
           return next;
@@ -88,7 +86,6 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
     []
   );
 
-  // The listener is installed once and reads the latest shortcuts through a ref.
   const shortcutsRef = useRef<{ command: StudioCommand; steps: string[] }[]>([]);
   const shortcuts = useMemo(
     () =>
@@ -99,8 +96,7 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
       ),
     [commands, singleKeyShortcutsEnabled, isMac]
   );
-  // Written after commit, never during render: a render React discards must not change what the
-  // keyboard does.
+  // After commit, so a discarded render can't change what the keyboard does.
   useLayoutEffect(() => {
     shortcutsRef.current = shortcuts;
   }, [shortcuts]);
@@ -113,17 +109,20 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
       clearTimeout(timer);
     };
 
-    // Bubble phase, so a focused widget that handles a key itself can preventDefault first.
+    // Bubble phase, so a focused widget can claim a key first.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat) return;
+      if (event.repeat) {
+        return;
+      }
       if (event.defaultPrevented || event.isComposing) {
-        // Another handler (or an IME) used this key, so it breaks any sequence in progress:
-        // `g`, then a key a grid handles, then `d` must not reach the dashboard.
+        // A key used elsewhere breaks any sequence in progress.
         resetPending();
         return;
       }
       const step = eventToStep(event);
-      if (!step) return;
+      if (!step) {
+        return;
+      }
 
       const target = event.target instanceof Element ? event.target : null;
       const guarded = target !== null && (isEditableTarget(target) || isInsideDialog(target));
@@ -133,7 +132,7 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
 
       let sequence = [...pending, step];
       let result = match(candidates, sequence);
-      // A key that breaks a sequence may still start (or be) a shortcut of its own.
+      // A key that breaks a sequence may still start one of its own.
       if (!result.exact && !result.isPrefix && pending.length > 0) {
         sequence = [step];
         result = match(candidates, sequence);

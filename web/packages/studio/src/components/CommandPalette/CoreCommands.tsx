@@ -15,10 +15,10 @@ import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import type { NavInputItem, NavItem } from '@studio/components/Layouts/NavigationDrawer/types';
 import { isGroup } from '@studio/components/Layouts/NavigationDrawer/utils';
 import { useRecentWorkspaces } from '@studio/components/WorkspaceDropdown/useRecentWorkspaces';
+import { useSwitchWorkspace } from '@studio/components/WorkspaceDropdown/useSwitchWorkspace';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import { LINK_DOCS_STUDIO } from '@studio/constants/links';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
-import { getWorkspaceDetailsDefaultRoute } from '@studio/routes/utils';
 import { useWorkspaceNavItems } from '@studio/routes/WorkspaceLayout/useWorkspaceNavItems';
 import { useMemo, type FC } from 'react';
 import { useNavigate } from 'react-router';
@@ -31,7 +31,7 @@ interface NavTarget {
   href: string;
 }
 
-/** Every linkable nav row, parents and children alike, with the group it sits under. */
+/** Every linkable nav row, with the group it sits under. */
 const flattenNav = (items: NavInputItem[]): NavTarget[] =>
   items.flatMap((entry) => {
     const group = isGroup(entry) ? entry.group : undefined;
@@ -68,13 +68,9 @@ const WorkspaceNavCommands: FC<{ workspace: string }> = ({ workspace }) => {
   return null;
 };
 
-/**
- * "Switch to" commands for recent workspaces. History alone is not enough: it can hold a workspace
- * that was deleted or is no longer accessible, so only names the API still lists are offered, as
- * in the workspace dropdown (whose query this shares).
- */
+/** "Switch to" commands for recent workspaces that still exist. */
 const WorkspaceSwitchCommands: FC<{ workspace: string | undefined }> = ({ workspace }) => {
-  const navigate = useNavigate();
+  const switchWorkspace = useSwitchWorkspace();
   const { recentWorkspaces } = useRecentWorkspaces();
   const { data } = useEntitiesListWorkspaces(
     { page: 1, page_size: DEFAULT_LARGE_PAGE_SIZE },
@@ -90,9 +86,9 @@ const WorkspaceSwitchCommands: FC<{ workspace: string | undefined }> = ({ worksp
         title: `Switch to ${name}`,
         section: 'Workspaces',
         keywords: ['workspace', 'change'],
-        perform: () => navigate(getWorkspaceDetailsDefaultRoute(name)),
+        perform: () => switchWorkspace(name),
       }));
-  }, [recentWorkspaces, data, workspace, navigate]);
+  }, [recentWorkspaces, data, workspace, switchWorkspace]);
 
   useRegisterCommands(commands);
   return null;
@@ -105,11 +101,10 @@ const HelpCommands: FC = () => {
     () => [
       {
         id: 'palette.toggle',
-        title: 'Open command palette',
+        title: 'Search or jump to anything',
         section: 'Help',
         shortcut: OPEN_PALETTE_SHORTCUT,
         global: true,
-        // Choosing it from the palette would close the palette and then reopen it.
         hidden: true,
         perform: () => actions?.setPaletteOpen((open) => !open),
       },
@@ -136,17 +131,16 @@ const HelpCommands: FC = () => {
   return null;
 };
 
-/**
- * Commands that exist on every page. Page-level components add their own with
- * `useRegisterCommands` (the sidebar toggle and theme switch do this).
- */
+/** Commands on every page. Pages add their own with `useRegisterCommands`. */
 export const CoreCommands: FC<{ workspaceNav: boolean }> = ({ workspaceNav }) => {
   const workspace = useWorkspaceFromPathIfExists();
   return (
     <>
       <HelpCommands />
       <WorkspaceSwitchCommands workspace={workspace} />
-      {workspace && workspaceNav && <WorkspaceNavCommands key={workspace} workspace={workspace} />}
+      {workspace && workspaceNav ? (
+        <WorkspaceNavCommands key={workspace} workspace={workspace} />
+      ) : null}
     </>
   );
 };

@@ -144,24 +144,20 @@ describe('CommandPaletteRoot', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('turns single-key shortcuts off for the session even when storage rejects the write', async () => {
-    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
-      throw new DOMException('Blocked', 'SecurityError');
-    });
+  it('switches workspace on the same page and records it as recent', async () => {
+    window.localStorage.setItem(
+      WORKSPACE_DROPDOWN_RECENT_KEY,
+      JSON.stringify([WORKSPACE, 'other-workspace'])
+    );
     renderPalette();
     await screen.findByTestId(LOCATION_DISPLAY_TEST_ID);
     press({ key: 'k', ctrlKey: true });
-    fireEvent.click(await screen.findByRole('option', { name: /Keyboard shortcuts/ }));
-    fireEvent.click(await screen.findByRole('switch', { name: 'Single-key shortcuts' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('shortcut-test.chord')).toHaveAttribute('data-off', 'true')
-    );
-    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Keyboard shortcuts' }), {
-      key: 'Escape',
-    });
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    press({ key: 'x' });
-    expect(perform).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('option', { name: /Switch to other-workspace/ }));
+    await waitFor(() => expect(location()).toBe('/workspaces/other-workspace/jobs'));
+    expect(JSON.parse(window.localStorage.getItem(WORKSPACE_DROPDOWN_RECENT_KEY) ?? '[]')).toEqual([
+      'other-workspace',
+      WORKSPACE,
+    ]);
   });
 
   it('honors the single-key opt-out', async () => {
@@ -206,7 +202,7 @@ describe('CommandPaletteRoot', () => {
 
     const option = await screen.findByRole('option', { name: /Do the thing/ });
     // The opener is shortcut-only, so it stays out of its own list.
-    expect(screen.queryByRole('option', { name: /Open command palette/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Search or jump to anything/ })).not.toBeInTheDocument();
     fireEvent.click(option);
     expect(perform).toHaveBeenCalledTimes(1);
     await waitFor(() =>

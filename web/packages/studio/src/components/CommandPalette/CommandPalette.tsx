@@ -23,7 +23,7 @@ export const CommandPalette: FC = () => {
         items: commands
           .filter((command) => command.section === section && !command.hidden)
           .map((command) => {
-            // A shortcut the user turned off is not advertised, so the hint never lies.
+            // Don't advertise a shortcut the user turned off.
             const shortcut =
               command.shortcut && isShortcutActive(command.shortcut, singleKeyShortcutsEnabled)
                 ? command.shortcut
@@ -47,8 +47,8 @@ export const CommandPalette: FC = () => {
 
   return (
     <Command
-      aria-label="Command palette"
-      placeholder="Search pages and actions…"
+      aria-label="Search"
+      placeholder="Search or jump to anything…"
       emptyStateMessage="No matching commands"
       open={paletteOpen}
       onOpenChange={(open) => actions?.setPaletteOpen(open)}

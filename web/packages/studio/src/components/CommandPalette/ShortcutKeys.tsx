@@ -10,7 +10,6 @@ interface Props {
   isMac: boolean;
 }
 
-/** Keycaps for a shortcut: one cap per key for a chord, one cap per step for a sequence. */
 export const ShortcutKeys: FC<Props> = ({ shortcut, isMac }) => {
   if (shortcut.length === 1) {
     return <Kbd size="small" items={stepLabels(shortcut[0], isMac)} />;

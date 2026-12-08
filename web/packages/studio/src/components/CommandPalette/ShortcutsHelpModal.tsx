@@ -11,7 +11,6 @@ import { isShortcutActive } from '@studio/components/CommandPalette/shortcuts';
 import { COMMAND_SECTIONS } from '@studio/components/CommandPalette/types';
 import type { FC } from 'react';
 
-/** Every shortcut currently registered, grouped like the palette, plus the single-key opt-out. */
 export const ShortcutsHelpModal: FC = () => {
   const { commands, helpOpen, isMac, singleKeyShortcutsEnabled, setSingleKeyShortcutsEnabled } =
     useCommandRegistryState();
@@ -36,7 +35,9 @@ export const ShortcutsHelpModal: FC = () => {
                 {section}
               </Text>
               {sectionCommands.map((command) => {
-                if (!command.shortcut) return null;
+                if (!command.shortcut) {
+                  return null;
+                }
                 const off = !isShortcutActive(command.shortcut, singleKeyShortcutsEnabled);
                 return (
                   <Flex
@@ -54,7 +55,7 @@ export const ShortcutsHelpModal: FC = () => {
                     <span className={off ? 'opacity-40 line-through' : undefined}>
                       <ShortcutKeys shortcut={command.shortcut} isMac={isMac} />
                       {/* The dimming is visual only; screen readers hear this instead. */}
-                      {off && <span className="sr-only"> (off)</span>}
+                      {off ? <span className="sr-only"> (off)</span> : null}
                     </span>
                   </Flex>
                 );

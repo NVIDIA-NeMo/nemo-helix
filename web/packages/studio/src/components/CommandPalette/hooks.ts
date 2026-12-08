@@ -9,24 +9,25 @@ import {
 import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import { useContext, useEffect, useId } from 'react';
 
-/** Registry actions, or null when the palette is off (no provider mounted). */
+/** Null when the palette is off. */
 export const useCommandRegistryActions = () => useContext(ActionsContext);
 
 export const useCommandRegistryState = (): CommandRegistryState => {
   const state = useContext(StateContext);
-  if (!state) throw new Error('useCommandRegistryState must be used inside CommandRegistry');
+  if (!state) {
+    throw new Error('useCommandRegistryState must be used inside CommandRegistry');
+  }
   return state;
 };
 
-/**
- * Contribute commands for as long as the calling component is mounted. Memoize the array: a new
- * array re-registers. A no-op without a provider, so callers need not check the feature flag.
- */
+/** Registers commands while mounted. Memoize the array; a no-op when the palette is off. */
 export const useRegisterCommands = (commands: readonly StudioCommand[]) => {
   const actions = useContext(ActionsContext);
   const sourceId = useId();
   useEffect(() => {
-    if (!actions) return;
+    if (!actions) {
+      return;
+    }
     actions.register(sourceId, commands);
     return () => actions.unregister(sourceId);
   }, [actions, sourceId, commands]);

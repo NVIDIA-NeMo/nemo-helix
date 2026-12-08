@@ -161,9 +161,13 @@ export const useWorkspaceNavItems = (workspace: string): NavInputItem[] => {
     }
 
     const merged: NavInputItem[] = items.map((entry) => {
-      if (!isGroup(entry) || entry.group === undefined) return entry;
+      if (!isGroup(entry) || entry.group === undefined) {
+        return entry;
+      }
       const extra = pending.get(entry.group);
-      if (!extra) return entry;
+      if (!extra) {
+        return entry;
+      }
       pending.delete(entry.group);
       return { ...entry, items: [...entry.items, ...extra] };
     });

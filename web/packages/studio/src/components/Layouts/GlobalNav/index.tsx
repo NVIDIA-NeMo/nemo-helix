@@ -109,7 +109,7 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
         }
         slotEnd={
           <Flex gap="density-md" align="center">
-            {COMMAND_PALETTE_ENABLED && <CommandPaletteTrigger />}
+            {COMMAND_PALETTE_ENABLED ? <CommandPaletteTrigger /> : null}
             <Suspense>
               <WelcomeTour />
             </Suspense>

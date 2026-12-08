@@ -87,8 +87,8 @@ describe('PageLayout command palette', () => {
     mocks.workspace = 'first';
     const { rerender } = render(<PageLayout />);
 
-    // The assistant provider is keyed by workspace; the palette must sit outside it, or its
-    // session-only settings are lost on every switch.
+    // The assistant provider is keyed by workspace; the palette must sit outside it, or it
+    // remounts on every switch.
     mocks.workspace = 'second';
     rerender(<PageLayout />);
 
