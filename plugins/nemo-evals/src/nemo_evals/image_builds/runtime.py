@@ -10,6 +10,7 @@ acting for its submitter.
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Awaitable
 
 from nemo_evals.entities import TaskRevisionEntity
 from nemo_evals.image_builds.models import BuildImage, TaskImageBuildEntity
@@ -18,6 +19,7 @@ from nemo_evals.job_records import RecordProgress, RuntimeRecords
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.endpoint import get, put
 from nemo_helix_plugin.client.method import method
+from nemo_helix_plugin.client.response import NemoResponse
 from pydantic import BaseModel
 
 JOB_BUILD_PATH = "/job-runtime/tasks/{task}/revisions/{revision_digest}/image-builds/{attempt}"
@@ -54,7 +56,7 @@ class _RuntimeClient(AsyncNemoClient):
     save = method(_save)
 
 
-class RuntimeBuildRecords(RuntimeRecords[TaskImageBuildEntity]):
+class RuntimeBuildRecords(RuntimeRecords[TaskImageBuildEntity, TaskImageBuildProgress]):
     """The record of one task-image build Job, through the Evals job-runtime routes."""
 
     def __init__(self, client: AsyncNemoClient, spec: TaskImageBuildSpec) -> None:
@@ -67,5 +69,7 @@ class RuntimeBuildRecords(RuntimeRecords[TaskImageBuildEntity]):
 
     async def save(self, build: TaskImageBuildEntity) -> TaskImageBuildEntity:
         """Write ``build``'s progress at the version last acknowledged; raises ``RecordConflictError`` on 409."""
-        progress = TaskImageBuildProgress.of(self.acknowledged, build)
-        return await self._write(self._client.save(**self._path, body=progress))
+        return await self._write(TaskImageBuildProgress.of(self.acknowledged, build))
+
+    def _send(self, progress: TaskImageBuildProgress) -> Awaitable[NemoResponse[TaskImageBuildEntity]]:
+        return self._client.save(**self._path, body=progress)

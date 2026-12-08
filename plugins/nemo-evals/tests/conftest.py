@@ -853,6 +853,21 @@ def modify_revision(entity_store) -> Callable[[str], Awaitable[None]]:
     return modify
 
 
+class _LosingTransport(httpx.AsyncBaseTransport):
+    """Serves every request, then drops the responses of the writes ``runtime.lost_responses`` names."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, runtime: JobRuntime) -> None:
+        self._inner = inner
+        self._runtime = runtime
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self._inner.handle_async_request(request)
+        if request.method == "PUT" and self._runtime.puts in self._runtime.lost_responses:
+            await response.aclose()
+            raise httpx.ReadError("response lost", request=request)
+        return response
+
+
 class JobRuntime:
     """The Evals job-runtime routes over an in-memory store, and the client a build Job calls them with."""
 
@@ -876,12 +891,16 @@ class JobRuntime:
         app.dependency_overrides[get_entity_client] = lambda: entity_store
         #: Every request a Job sent, as ``(method, path)``.
         self.requests: list[tuple[str, str]] = []
+        #: Writes, by their 1-based number, that commit but whose response never reaches the Job.
+        self.lost_responses: set[int] = set()
 
         async def record(request: httpx.Request) -> None:
             self.requests.append((request.method, request.url.path))
 
         self.http = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://evals.test", event_hooks={"request": [record]}
+            transport=_LosingTransport(httpx.ASGITransport(app=app), self),
+            base_url="http://evals.test",
+            event_hooks={"request": [record]},
         )
         self.client = AsyncNemoClient(
             base_url="http://evals.test", http_client=self.http, retry=RetryPolicy(max_retries=0)

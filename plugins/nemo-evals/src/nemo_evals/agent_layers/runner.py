@@ -118,6 +118,11 @@ async def run_agent_layer_build(
     except Exception as exc:
         logger.exception("Agent layer %s of %s raised", layer.name, layer.task)
         try:
+            # A write whose response was lost may have committed: settle it first, so the failure is written at the
+            # version stored and an ending it already recorded is kept.
+            await records.resend_unconfirmed()
+            if records.acknowledged.status in TERMINAL_BUILD_STATUSES:
+                return records.acknowledged
             # At the version last stored: refused if anyone has written or ended the record since.
             return await _fail(records, records.acknowledged.model_copy(deep=True), f"agent-layer error: {exc}")
         except RecordConflictError:

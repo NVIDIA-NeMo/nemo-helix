@@ -248,6 +248,9 @@ class _RefusingRecords:
     async def save(self, build: TaskImageBuildEntity) -> TaskImageBuildEntity:
         return await self._records.save(build)
 
+    async def resend_unconfirmed(self) -> None:
+        await self._records.resend_unconfirmed()
+
 
 @pytest.mark.parametrize("response", ["pending-then-bound", "pending-timeout", "unrelated-conflict", "forbidden"])
 async def test_worker_retries_only_binding_pending_reads(
@@ -744,6 +747,36 @@ async def test_a_worker_that_loses_the_race_stops_without_failing_the_build(
     record = await stored(spec)
     assert (record.status, record.error) == ("running", "newer")
     assert job_runtime.puts == 2  # running, then the refused failure write
+
+
+async def test_a_ready_write_whose_response_was_lost_keeps_the_build_ready(
+    job_runtime, entity_store, store_task, archive, stored
+) -> None:
+    """The ready write commits but its response is lost: the Job sends it again and reports the stored ending."""
+    spec = await _start(entity_store, store_task, config={})
+    job_runtime.lost_responses = {3}
+
+    build = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}))
+
+    assert build.status == "ready"
+    assert (await stored(spec)).status == "ready"
+    # running, the images' progress, the ready write whose response was lost, then the same write again
+    assert job_runtime.puts == 4
+
+
+async def test_a_progress_write_whose_response_was_lost_is_settled_before_the_failure(
+    job_runtime, entity_store, store_task, archive, stored
+) -> None:
+    """The running write commits but its response is lost: the failure is written after it, not refused by it."""
+    spec = await _start(entity_store, store_task, config={})
+    job_runtime.lost_responses = {1}
+
+    build = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}))
+
+    assert build.status == "failed"
+    assert (build.error or "").startswith("task-builder error: ")
+    assert (await stored(spec)).status == "failed"
+    assert job_runtime.puts == 3  # the running write, the same write again, then the failure
 
 
 async def test_an_error_while_polling_fails_the_build_the_worker_still_owns(

@@ -9,6 +9,9 @@ immutable ID and the version it last saw:
 - a write to another record, a newer version or a record already ``ready`` or ``failed`` is refused (409), and the
   Job stops without writing again;
 - a write that already committed, sent again after its response was lost, returns the stored record (200).
+
+A write whose every response was lost is sent once more before any other write, so the Job's next write starts from
+what the server stored rather than refusing itself.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 RecordT = TypeVar("RecordT", bound=EntityBase)
 LoadedT = TypeVar("LoadedT", covariant=True)
+ProgressT = TypeVar("ProgressT", bound="RecordProgress")
 
 _IDENTITY = frozenset({"id", "db_version"})
 
@@ -70,7 +74,8 @@ class JobRecords(Protocol[RecordT, LoadedT]):
     """Where one build Job reads its record, and what it builds from, and records its progress.
 
     ``save`` writes at the version last read or written and raises ``RecordConflictError`` when the record has changed,
-    ended or been replaced since; ``acknowledged`` is the record as last stored.
+    ended or been replaced since; ``acknowledged`` is the record as last stored. ``resend_unconfirmed`` sends again a
+    write whose outcome is unknown, so ``acknowledged`` reflects it before the Job writes anything else.
     """
 
     @property
@@ -80,8 +85,10 @@ class JobRecords(Protocol[RecordT, LoadedT]):
 
     async def save(self, record: RecordT, /) -> RecordT: ...
 
+    async def resend_unconfirmed(self) -> None: ...
 
-class RuntimeRecords(Generic[RecordT]):
+
+class RuntimeRecords(Generic[RecordT, ProgressT]):
     """A Job's record as the server last acknowledged it, kept apart from the changes the Job proposes.
 
     Each read or write hands back a copy, so a refused write can't leave the Job reporting a state that was never
@@ -89,14 +96,31 @@ class RuntimeRecords(Generic[RecordT]):
     """
 
     acknowledged: RecordT
+    #: A write sent without an answer: its response was lost, so it may or may not have committed.
+    _unconfirmed: ProgressT | None = None
 
     def _acknowledge(self, record: RecordT) -> RecordT:
         self.acknowledged = record
         return record.model_copy(deep=True)
 
-    async def _write(self, response: Awaitable[NemoResponse[RecordT]]) -> RecordT:
+    def _send(self, progress: ProgressT) -> Awaitable[NemoResponse[RecordT]]:
+        raise NotImplementedError
+
+    async def _write(self, progress: ProgressT) -> RecordT:
+        self._unconfirmed = progress
         try:
-            record = (await response).data()
+            record = (await self._send(progress)).data()
         except ConflictError as e:
+            self._unconfirmed = None
             raise RecordConflictError(str(e)) from e
+        self._unconfirmed = None
         return self._acknowledge(record)
+
+    async def resend_unconfirmed(self) -> None:
+        """Send again the write whose response was lost, so ``acknowledged`` is what the server stored.
+
+        The server returns the stored record if the write had committed, and commits it otherwise; either way the Job
+        meant it. A record changed by another writer since is refused (``RecordConflictError``), as any write is.
+        """
+        if self._unconfirmed is not None:
+            await self._write(self._unconfirmed)

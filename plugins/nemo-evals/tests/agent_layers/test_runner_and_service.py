@@ -739,6 +739,21 @@ async def test_a_layer_whose_revision_cant_be_read_is_failed_so_no_run_waits_for
     assert job_runtime.puts == 1
 
 
+async def test_a_ready_write_whose_response_was_lost_keeps_the_layer_ready(
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path, stored
+) -> None:
+    """The ready write commits but its response is lost: the Job sends it again and reports the stored ending."""
+    _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Sort.\n"})
+    spec, _ = await _requested(entity_store, store_task)
+    job_runtime.lost_responses = {2}
+
+    layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
+
+    assert layer.status == "ready"
+    assert (await stored(spec)).status == "ready"
+    assert job_runtime.puts == 3  # running, the ready write whose response was lost, then the same write again
+
+
 async def test_an_error_while_polling_fails_the_layer_the_worker_still_owns(
     job_runtime, entity_store, store_task, monkeypatch, tmp_path, stored
 ) -> None:

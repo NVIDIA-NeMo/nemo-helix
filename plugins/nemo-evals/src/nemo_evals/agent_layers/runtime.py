@@ -10,6 +10,7 @@ acting for its submitter.
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Awaitable
 
 from nemo_evals.agent_layers.models import AgentLayerEntity
 from nemo_evals.agent_layers.runner import AgentLayerBuildSpec
@@ -19,6 +20,7 @@ from nemo_evals.job_records import RecordProgress, RuntimeRecords
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.endpoint import get, put
 from nemo_helix_plugin.client.method import method
+from nemo_helix_plugin.client.response import NemoResponse
 from pydantic import BaseModel
 
 JOB_LAYER_PATH = "/job-runtime/tasks/{task}/revisions/{revision_digest}/agent-layers/{agent_key}/{attempt}"
@@ -56,7 +58,7 @@ class _RuntimeClient(AsyncNemoClient):
     save = method(_save)
 
 
-class RuntimeLayerRecords(RuntimeRecords[AgentLayerEntity]):
+class RuntimeLayerRecords(RuntimeRecords[AgentLayerEntity, AgentLayerProgress]):
     """The record of one agent-layer Job, through the Evals job-runtime routes."""
 
     def __init__(self, client: AsyncNemoClient, spec: AgentLayerBuildSpec) -> None:
@@ -69,5 +71,7 @@ class RuntimeLayerRecords(RuntimeRecords[AgentLayerEntity]):
 
     async def save(self, layer: AgentLayerEntity) -> AgentLayerEntity:
         """Write ``layer``'s progress at the version last acknowledged; raises ``RecordConflictError`` on 409."""
-        progress = AgentLayerProgress.of(self.acknowledged, layer)
-        return await self._write(self._client.save(**self._path, body=progress))
+        return await self._write(AgentLayerProgress.of(self.acknowledged, layer))
+
+    def _send(self, progress: AgentLayerProgress) -> Awaitable[NemoResponse[AgentLayerEntity]]:
+        return self._client.save(**self._path, body=progress)
