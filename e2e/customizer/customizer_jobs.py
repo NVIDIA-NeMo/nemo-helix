@@ -7,11 +7,9 @@ import json
 import logging
 import os
 import re
-import shutil
-import subprocess
 import time
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 
 import httpx
@@ -40,13 +38,16 @@ from pydantic import BaseModel
 
 from e2e.customizer.customization_helpers import _format_status, unique_name
 
+if TYPE_CHECKING:
+    from kubernetes.client import CoreV1Api, V1Pod
+
 logger = logging.getLogger(__name__)
 
 MODEL_FREE_NIM_IMAGE = os.environ.get("E2E_MODEL_FREE_NIM_IMAGE", "nvcr.io/nim/nvidia/vllm-model-free-nim")
 MODEL_FREE_NIM_TAG = os.environ.get("E2E_MODEL_FREE_NIM_TAG", "latest")
 
 _DOCKER_LOG_TAIL_LINES = 300
-_KUBECTL_TIMEOUT_SECONDS = 60
+_K8S_TIMEOUT_SECONDS = 60
 _MODEL_STORE_MOUNT_PATH = "/model-store"
 _MODEL_STORE_LISTING_LINES = 200
 _SENSITIVE_ASSIGNMENT_RE = re.compile(
@@ -150,8 +151,16 @@ def _collect_substrate_logs(workspace: str, deployment_name: str) -> None:
 
     Docker containers are read through the Docker SDK. Any substrate with no Docker
     container (the Kubernetes backend, or no reachable Docker daemon) falls back to
-    ``kubectl`` so a crash-looping server pod still leaves its logs behind.
+    the Kubernetes client so a crash-looping server pod still leaves its logs behind.
     """
+    try:
+        _save_substrate_logs(workspace, deployment_name)
+    except Exception:
+        # Even mkdir/write failures must not skip teardown or mask the readiness failure.
+        logger.warning("Could not save substrate diagnostics for %s", deployment_name, exc_info=True)
+
+
+def _save_substrate_logs(workspace: str, deployment_name: str) -> None:
     log_dir = Path(os.environ.get("JOB_LOGS_DIR", "docker/customizer-logs"))
     log_dir.mkdir(parents=True, exist_ok=True)
 
@@ -161,7 +170,7 @@ def _collect_substrate_logs(workspace: str, deployment_name: str) -> None:
 
         client = docker.from_env()
     except Exception as exc:
-        logger.warning("Docker unavailable; trying kubectl for substrate logs: %s", exc)
+        logger.warning("Docker unavailable; trying Kubernetes for substrate logs: %s", exc)
     else:
         try:
             for substrate_name in list(missing):
@@ -195,85 +204,75 @@ def _substrate_filters(workspace: str, substrate_name: str) -> dict[str, list[st
     }
 
 
-def _run_kubectl(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=_KUBECTL_TIMEOUT_SECONDS)
-
-
 def _collect_substrate_k8s_logs(workspace: str, substrate_name: str, log_dir: Path) -> bool:
-    """Write describe output and current/previous container logs for a substrate's pods.
-
-    Returns True when at least one pod matched. Best effort: a missing ``kubectl`` or a
-    failed call must never mask the deployment failure being diagnosed.
-    """
-    if shutil.which("kubectl") is None:
-        return False
+    """Read pod status, events and logs via the runner's current kubeconfig."""
     selector = ",".join(_substrate_filters(workspace, substrate_name)["label"])
     try:
-        listing = _run_kubectl(["get", "pods", "--all-namespaces", "-l", selector, "-o", "json"])
-        if listing.returncode != 0:
-            logger.warning("kubectl get pods failed for %s: %s", substrate_name, listing.stderr.strip())
-            return False
-        pods = json.loads(listing.stdout).get("items", [])
+        from kubernetes import client, config
+
+        with config.new_client_from_config() as api_client:
+            api = client.CoreV1Api(api_client)
+            pods = api.list_pod_for_all_namespaces(label_selector=selector, _request_timeout=_K8S_TIMEOUT_SECONDS).items
+            for pod in pods:
+                try:
+                    _save_pod_diagnostics(api, pod, log_dir)
+                except Exception:
+                    logger.warning("Could not save diagnostics for pod %s", pod.metadata.name, exc_info=True)
+            return bool(pods)
     except Exception as exc:
-        logger.warning("Could not list pods for %s: %s", substrate_name, exc)
+        logger.warning("Could not collect Kubernetes diagnostics for %s: %s", substrate_name, exc)
         return False
 
-    for pod in pods:
-        namespace = pod["metadata"]["namespace"]
-        pod_name = pod["metadata"]["name"]
-        spec = pod.get("spec", {})
-        containers = [c["name"] for c in spec.get("initContainers", []) + spec.get("containers", [])]
-        stem = _safe_filename(pod_name)
-        try:
-            describe = _run_kubectl(["describe", "pod", pod_name, "-n", namespace])
-            (log_dir / f"k8s-describe-{stem}.txt").write_text(
-                _redact_sensitive_values(describe.stdout + describe.stderr)
+
+def _save_pod_diagnostics(api: "CoreV1Api", pod: "V1Pod", log_dir: Path) -> None:
+    namespace, name = pod.metadata.namespace, pod.metadata.name
+    stem = _safe_filename(name)
+    # Don't dump the pod spec: container env can hold literal credentials.
+    status = json.dumps(pod.status.to_dict(), indent=2, default=str)
+    try:
+        events = api.list_namespaced_event(
+            namespace, field_selector=f"involvedObject.uid={pod.metadata.uid}", _request_timeout=_K8S_TIMEOUT_SECONDS
+        )
+        status += "\n" + "\n".join(f"{event.reason}: {event.message}" for event in events.items)
+    except Exception as exc:
+        status += f"\nCould not list pod events: {exc}"
+    (log_dir / f"k8s-describe-{stem}.txt").write_text(_redact_sensitive_values(status))
+    for container in (pod.spec.init_containers or []) + pod.spec.containers:
+        for previous in (False, True):
+            try:
+                text = api.read_namespaced_pod_log(
+                    name,
+                    namespace,
+                    container=container.name,
+                    previous=previous,
+                    timestamps=True,
+                    tail_lines=_DOCKER_LOG_TAIL_LINES,
+                    _request_timeout=_K8S_TIMEOUT_SECONDS,
+                )
+            except Exception as exc:
+                text = f"Could not read pod logs: {exc}\n"
+            suffix = "-previous" if previous else ""
+            (log_dir / f"k8s-logs-{stem}-{_safe_filename(container.name)}{suffix}.txt").write_text(
+                _redact_sensitive_values(text)
             )
-        except Exception as exc:
-            logger.warning("Could not describe pod %s: %s", pod_name, exc)
-        for container in containers:
-            # --previous holds the crashed attempt, which is the one that explains a CrashLoopBackOff.
-            for suffix, extra in (("", []), ("-previous", ["--previous"])):
-                try:
-                    result = _run_kubectl(
-                        [
-                            "logs",
-                            pod_name,
-                            "-n",
-                            namespace,
-                            "-c",
-                            container,
-                            "--timestamps",
-                            f"--tail={_DOCKER_LOG_TAIL_LINES}",
-                            *extra,
-                        ]
-                    )
-                    text = result.stdout if result.returncode == 0 else f"kubectl logs failed: {result.stderr}"
-                except Exception as exc:
-                    text = f"kubectl logs failed: {exc}\n"
-                name = f"k8s-logs-{stem}-{_safe_filename(container)}{suffix}.txt"
-                (log_dir / name).write_text(_redact_sensitive_values(text))
-        _write_model_store_listing(pod, log_dir / f"k8s-model-store-{stem}.txt")
-    return bool(pods)
+    _write_model_store_listing(api, pod, log_dir / f"k8s-model-store-{stem}.txt")
 
 
-def _model_store_claim_name(pod: dict[str, Any]) -> str | None:
+def _model_store_claim_name(pod: "V1Pod") -> str | None:
     """Return the PVC a pod mounts at the model store, if any."""
-    spec = pod.get("spec", {})
     volume_names = {
-        mount["name"]
-        for container in spec.get("containers", [])
-        for mount in container.get("volumeMounts", [])
-        if mount.get("mountPath") == _MODEL_STORE_MOUNT_PATH
+        mount.name
+        for container in pod.spec.containers
+        for mount in container.volume_mounts or []
+        if mount.mount_path == _MODEL_STORE_MOUNT_PATH
     }
-    for volume in spec.get("volumes", []):
-        claim = volume.get("persistentVolumeClaim")
-        if claim and volume.get("name") in volume_names:
-            return claim.get("claimName")
+    for volume in pod.spec.volumes or []:
+        if volume.persistent_volume_claim and volume.name in volume_names:
+            return volume.persistent_volume_claim.claim_name
     return None
 
 
-def _write_model_store_listing(pod: dict[str, Any], path: Path) -> None:
+def _write_model_store_listing(api: "CoreV1Api", pod: "V1Pod", path: Path) -> None:
     """List what the weight puller left on the model store.
 
     A weights puller can exit 0 while leaving no model behind, and its pod is deleted
@@ -283,9 +282,17 @@ def _write_model_store_listing(pod: dict[str, Any], path: Path) -> None:
     claim = _model_store_claim_name(pod)
     if claim is None:
         return
-    namespace = pod["metadata"]["namespace"]
-    overrides = {
+    from kubernetes.client.exceptions import ApiException
+
+    namespace = pod.metadata.namespace
+    name = unique_name("model-store-ls")
+    manifest = {
+        "metadata": {"name": name},
         "spec": {
+            **({"nodeName": pod.spec.node_name} if pod.spec.node_name else {}),
+            "tolerations": pod.spec.tolerations or [],
+            "automountServiceAccountToken": False,
+            "activeDeadlineSeconds": _K8S_TIMEOUT_SECONDS,
             "restartPolicy": "Never",
             "volumes": [{"name": "model-store", "persistentVolumeClaim": {"claimName": claim, "readOnly": True}}],
             "containers": [
@@ -302,26 +309,30 @@ def _write_model_store_listing(pod: dict[str, Any], path: Path) -> None:
                     ],
                 }
             ],
-        }
+        },
     }
+    text = ""
     try:
-        result = _run_kubectl(
-            [
-                "run",
-                f"model-store-ls-{_safe_filename(pod['metadata']['name'])[-20:].lower()}",
-                "-n",
-                namespace,
-                "--rm",
-                "-i",
-                "--restart=Never",
-                "--image=docker.io/library/busybox:latest",
-                f"--overrides={json.dumps(overrides)}",
-            ]
-        )
-        text = result.stdout if result.returncode == 0 else f"model store listing failed: {result.stderr}"
+        api.create_namespaced_pod(namespace, manifest, _request_timeout=_K8S_TIMEOUT_SECONDS)
+        deadline = time.monotonic() + _K8S_TIMEOUT_SECONDS
+        while (remaining := deadline - time.monotonic()) > 0:
+            phase = api.read_namespaced_pod_status(name, namespace, _request_timeout=remaining).status.phase
+            if phase in {"Succeeded", "Failed"}:
+                text = api.read_namespaced_pod_log(name, namespace, _request_timeout=_K8S_TIMEOUT_SECONDS)
+                break
+            time.sleep(min(1, remaining))
+        else:
+            raise TimeoutError(f"{name} did not finish within {_K8S_TIMEOUT_SECONDS}s")
     except Exception as exc:
         text = f"model store listing failed: {exc}\n"
-    path.write_text(f"PVC {claim} mounted at {_MODEL_STORE_MOUNT_PATH}:\n{text}")
+    finally:
+        # Creation can time out after the API server accepted it. Always delete by our unique name.
+        try:
+            api.delete_namespaced_pod(name, namespace, grace_period_seconds=0, _request_timeout=_K8S_TIMEOUT_SECONDS)
+        except Exception as exc:
+            if not isinstance(exc, ApiException) or exc.status != 404:
+                text += f"\nFailed to delete inspection pod {name}: {exc}"
+    path.write_text(_redact_sensitive_values(f"PVC {claim} mounted at {_MODEL_STORE_MOUNT_PATH}:\n{text}"))
 
 
 def _write_container_diagnostics(log_dir: Path, container: Any, substrate_name: str) -> None:
