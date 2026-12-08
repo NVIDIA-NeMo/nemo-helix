@@ -144,12 +144,14 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
     () =>
       commands.flatMap((command): Bound[] => {
         const { shortcut } = command;
-        if (!shortcut || !isShortcutActive(shortcut, singleKeyShortcutsEnabled)) return [];
+        if (!shortcut || !isShortcutActive(shortcut, singleKeyShortcutsEnabled)) {
+          return [];
+        }
         return [
           {
             command,
             steps: shortcut.map((step) => normalizeStep(step, isMac)),
-            // A user may remap a global command onto a plain key; it then must not eat typing.
+            // A global command remapped onto a plain key must not eat typing.
             global: !!command.global && !isSingleKeyShortcut(shortcut),
           },
         ];

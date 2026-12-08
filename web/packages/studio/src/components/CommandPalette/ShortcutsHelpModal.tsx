@@ -30,7 +30,6 @@ import { useState, type FC, type ReactNode } from 'react';
 interface RowProps {
   command: ResolvedCommand;
   isMac: boolean;
-  /** The shortcut is set but single-key shortcuts are turned off. */
   off: boolean;
   recording: boolean;
   recordedSteps: string[];
@@ -41,20 +40,18 @@ interface RowProps {
 }
 
 interface ActionSlotProps {
-  /** Tooltip text, a single verb. The accessible name adds what it acts on. */
+  /** A single verb. */
   label: string;
-  /** What the shortcut does, read after "<label> shortcut", e.g. "for Collapse sidebar". */
+  /** Read after "<label> shortcut", e.g. "for Collapse sidebar". */
   target: string;
   icon: ReactNode;
-  /** Leave unset to keep the slot empty. */
   onClick?: () => void;
 }
 
 const ActionSlot: FC<ActionSlotProps> = ({ label, target, icon, onClick }) => (
   <span className="inline-flex w-8 justify-center">
-    {onClick && (
-      // Portaled out of the modal: WebKit offsets an anchored tooltip by the modal's position.
-      // The longer delay keeps labels out of the way of people who already know the icons.
+    {onClick ? (
+      // Portaled: WebKit offsets a tooltip anchored inside a modal.
       <Tooltip slotContent={label} side="top" portal openDelayDuration={800}>
         <Button
           kind="tertiary"
@@ -65,7 +62,7 @@ const ActionSlot: FC<ActionSlotProps> = ({ label, target, icon, onClick }) => (
           {icon}
         </Button>
       </Tooltip>
-    )}
+    ) : null}
   </span>
 );
 
@@ -80,7 +77,6 @@ const ShortcutRow: FC<RowProps> = ({
   onClear,
   onReset,
 }) => {
-  // Titles that are only a noun (a page, this sheet) get a phrase saying what the shortcut does.
   const target =
     command.id === SHOW_SHORTCUTS_COMMAND_ID
       ? 'to show keyboard shortcuts'
@@ -104,7 +100,7 @@ const ShortcutRow: FC<RowProps> = ({
         <span className={off ? 'opacity-40 line-through' : undefined}>
           <ShortcutKeys shortcut={command.shortcut} isMac={isMac} />
           {/* The dimming is visual only; screen readers hear this instead. */}
-          {off && <span className="sr-only"> (off)</span>}
+          {off ? <span className="sr-only"> (off)</span> : null}
         </span>
       );
     }
@@ -162,11 +158,6 @@ const ShortcutRow: FC<RowProps> = ({
   );
 };
 
-/**
- * Every registered command and its shortcut, grouped like the palette. Users can record a new
- * shortcut for any command, clear one, or go back to the default, and can turn off single-key
- * shortcuts entirely (WCAG 2.1.4).
- */
 export const ShortcutsHelpModal: FC = () => {
   const {
     commands,
@@ -195,7 +186,7 @@ export const ShortcutsHelpModal: FC = () => {
     setShortcutOverride(id, shortcut);
   });
 
-  // Registration order, so a row stays put when its shortcut is changed or cleared.
+  // Registration order, so a row stays put when its shortcut changes.
   const sections = COMMAND_SECTIONS.map((section) => ({
     section,
     commands: commands.filter((c) => c.section === section),
@@ -214,16 +205,18 @@ export const ShortcutsHelpModal: FC = () => {
       open={helpOpen}
       onOpenChange={onOpenChange}
       onEscapeKeyDown={(event) => {
-        if (recorder.recordingId) event.preventDefault();
+        if (recorder.recordingId) {
+          event.preventDefault();
+        }
       }}
       slotHeading="Keyboard shortcuts"
     >
       <Stack gap="density-xl">
-        {conflict && (
+        {conflict ? (
           <Banner kind="inline" status="warning">
             {conflict}
           </Banner>
-        )}
+        ) : null}
         {sections.map(({ section, commands: sectionCommands }) => (
           <Stack key={section} gap="density-sm" asChild>
             <section aria-label={section}>
@@ -265,11 +258,11 @@ export const ShortcutsHelpModal: FC = () => {
               speech input or trigger them by accident.
             </Text>
           </Stack>
-          {Object.keys(shortcutOverrides).length > 0 && (
+          {Object.keys(shortcutOverrides).length > 0 ? (
             <Button kind="tertiary" size="small" onClick={resetAllShortcuts}>
               Reset all shortcuts
             </Button>
-          )}
+          ) : null}
         </Flex>
       </Stack>
     </Modal>

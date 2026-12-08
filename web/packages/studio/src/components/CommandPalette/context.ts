@@ -17,7 +17,6 @@ export interface CommandRegistryActions {
 }
 
 export interface CommandRegistryState {
-  /** Every registered command, with user shortcut overrides applied. */
   commands: readonly ResolvedCommand[];
   paletteOpen: boolean;
   helpOpen: boolean;

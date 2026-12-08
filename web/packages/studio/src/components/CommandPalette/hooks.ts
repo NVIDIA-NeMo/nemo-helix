@@ -24,8 +24,7 @@ export const useCommandRegistryState = (): CommandRegistryState => {
 export const useRegisterCommands = (commands: readonly StudioCommand[]) => {
   const actions = useContext(ActionsContext);
   const sourceId = useId();
-  // Updated in place, not unregistered and re-added, so a source whose commands change (the
-  // theme toggle's title) keeps its position in the palette and the shortcuts sheet.
+  // Updated in place, so a source keeps its position when its commands change.
   useEffect(() => {
     actions?.register(sourceId, commands);
   }, [actions, sourceId, commands]);

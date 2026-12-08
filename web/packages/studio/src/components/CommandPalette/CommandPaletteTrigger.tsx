@@ -34,7 +34,7 @@ export const CommandPaletteTrigger: FC = () => {
       >
         <MagnifyingGlass />
         <span className="hidden md:inline">Search</span>
-        {shortcut && <ShortcutKeys shortcut={shortcut} isMac={isMac} />}
+        {shortcut ? <ShortcutKeys shortcut={shortcut} isMac={isMac} /> : null}
       </Button>
     </Tooltip>
   );
