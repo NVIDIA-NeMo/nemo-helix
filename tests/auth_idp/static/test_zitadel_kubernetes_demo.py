@@ -76,7 +76,11 @@ def test_zitadel_manifest_declares_kubernetes_only_runtime() -> None:
     [runtime] = manifest["test_runtimes"]
     assert runtime["backend"] == "kubernetes"
     assert "device_flow" in runtime["capabilities"]
-    assert "kubernetes_token_review" in runtime["capabilities"]
+    assert "kubernetes_managed_workload_exchange" in runtime["capabilities"]
+    assert "managed_workload_job_obo" in runtime["capabilities"]
+    assert "managed_workload_deployment_obo" in runtime["capabilities"]
+    assert "workload_subject_token" not in runtime["capabilities"]
+    assert "workload_token_exchange" not in runtime["capabilities"]
 
 
 def test_zitadel_readme_documents_kubernetes_runner() -> None:

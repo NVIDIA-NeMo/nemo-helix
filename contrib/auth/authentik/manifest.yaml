@@ -96,4 +96,4 @@ test_runtimes:
       - managed_workload_deployment_obo
       - device_flow
       - confidential_oidc
-      - kubernetes_token_review
+      - kubernetes_managed_workload_exchange

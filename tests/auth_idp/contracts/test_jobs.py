@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.constants import DEFAULT_JOB_STORAGE_PATH, PERSISTENT_JOB_STORAGE_PATH_ENVVAR
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
@@ -19,13 +18,14 @@ pytestmark = [
 
 
 @pytest.fixture(autouse=True)
-def grant_docker_job_actor_role(auth_idp_case, auth_idp_runtime, auth_idp_workspace):
-    if auth_idp_case.backend == "compose":
-        # Docker jobs have a distinct actor, not the submitting provider identity.
+def grant_managed_job_actor_role(auth_idp_runtime, auth_idp_workspace):
+    # Managed jobs execute as a distinct backend actor (Docker job group or
+    # Kubernetes namespace ServiceAccount group), not the submitting identity.
+    for principal in auth_idp_runtime.managed_job_actor_principals(auth_idp_workspace):
         grant_workspace_role(
             auth_idp_runtime.e2e_setup_client(),
             workspace=auth_idp_workspace,
-            principal=docker_job_workload_group(auth_idp_workspace),
+            principal=principal,
             roles=["JobRunner"],
         )
 
