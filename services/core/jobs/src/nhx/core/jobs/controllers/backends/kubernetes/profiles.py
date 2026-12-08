@@ -80,6 +80,11 @@ class BaseKubernetesExecutionProfileConfig(PluginBaseKubernetesExecutionProfileC
 class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
     """Configuration for Kubernetes execution environment."""
 
+    queue: str | None = Field(default=None, description="KAI Scheduler queue, set as the `kai.scheduler/queue` label.")
+    enable_multi_node_networking: bool = Field(
+        default=False, description="Set the annotations that trigger multi-node networking injection (Kyverno)."
+    )
+
 
 class KubernetesJobExecutionProfile(BaseExecutionProfile):
     """

@@ -208,7 +208,7 @@ For multi-node GPU jobs on EKS, also configure EFA networking as described in [M
 
 The chart does not install these. Install them before the workloads that need them:
 
-- [Volcano](/documentation/kubernetes-deployment/setup/helm/volcano), required for multi-node scheduling
+- [Volcano](/documentation/kubernetes-deployment/setup/helm/volcano) or [KAI Scheduler](/documentation/kubernetes-deployment/setup/helm/kai-scheduler) (Kubernetes 1.28+), one of the two is required for multi-node scheduling
 - [Kyverno](/documentation/kubernetes-deployment/setup/helm/multinode-networking), required for multi-node NCCL device injection
 - [OpenSandbox](/documentation/kubernetes-deployment/setup/helm/open-sandbox) required for sandboxed GRPO; [Kata](/documentation/kubernetes-deployment/setup/helm/opensandbox-kata) for VM-isolated sandboxes. To lock down the sandbox's cluster access, see [Secure Sandboxed GRPO](/documentation/kubernetes-deployment/setup/helm/sandboxed-grpo).
 

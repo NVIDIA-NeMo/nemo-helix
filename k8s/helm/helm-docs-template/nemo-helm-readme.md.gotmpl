@@ -185,13 +185,28 @@ ClusterPolicies that Kyverno must apply. Enable exactly one cloud provider
 under `multinodeNetworking`.
 How-to: https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/multinode-networking
 
-## Volcano
+## Multi-node scheduler
+
+A deployment uses one scheduler for multi-node jobs. `scheduling.scheduler` is
+the only setting: `volcano` (default), `kai`, or `none` when you run no
+multi-node jobs. Install the scheduler before the chart. `rbac.volcanoEnabled`
+is deprecated but still honored: `false` means `scheduling.scheduler: none`.
+Prefer `scheduling.scheduler`, and do not set both.
+
+### Volcano
 
 The chart does not install Volcano. Multi-node `volcano_job` workloads need it.
-`rbac.volcanoEnabled` defaults to true so the core controller can manage Volcano
-CRs. Skip Volcano and set `rbac.volcanoEnabled: false` if you are not running
-those jobs.
+The core controller gets Volcano RBAC only when `scheduling.scheduler` is
+`volcano`.
 How-to: https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/volcano
+
+### KAI Scheduler
+
+The chart does not install KAI Scheduler or create its queues. Set
+`scheduling.scheduler: kai` and, if you use another queue,
+`scheduling.kai.queue`. Multi-node jobs run as indexed Kubernetes Jobs. KAI
+needs Kubernetes 1.28 or later.
+How-to: https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/kai-scheduler
 
 ## OpenSandbox
 

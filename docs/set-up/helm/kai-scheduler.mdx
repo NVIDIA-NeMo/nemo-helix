@@ -1,0 +1,179 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+title: "KAI Scheduler"
+description: "Install KAI Scheduler as the cluster scheduler for NeMo Helix jobs."
+---
+<a id="install-kai-scheduler"></a>
+
+The NeMo Helix Helm chart does **not** install [KAI Scheduler](https://github.com/NVIDIA/KAI-Scheduler). KAI is **optional**. It is an alternative to [Volcano](/documentation/kubernetes-deployment/setup/helm/volcano). A deployment uses one of the two, not both.
+
+## Choosing a scheduler
+
+- Use **Volcano** (default) on Kubernetes older than 1.28, or when you do not need multi-node autoscaling.
+- Use **KAI** on 1.28 or later when multi-node jobs must trigger node autoscaling. See [Autoscaling](#autoscaling).
+- Use **none** when you do not run multi-node jobs.
+
+## Requirements
+
+- Kubernetes **1.28 or later**. KAI does not declare a hard minimum, but 1.28 is the oldest version its releases are validated on. Use Volcano on older clusters.
+- [Helm](https://helm.sh/docs/intro/install) 3.
+- [NVIDIA GPU Operator](https://github.com/NVIDIA/gpu-operator) to schedule GPU workloads.
+- Cluster-admin access. The install creates CRDs and cluster-scoped webhooks.
+
+## Install
+
+Pin KAI to **v0.18.9** (an LTS release):
+
+```sh
+helm upgrade -i kai-scheduler \
+  oci://ghcr.io/kai-scheduler/kai-scheduler/kai-scheduler \
+  -n kai-scheduler --create-namespace \
+  --version v0.18.9 --wait --timeout 5m
+
+kubectl wait --for=condition=Ready pod --all -n kai-scheduler --timeout=300s
+```
+
+`helm --wait` returns as soon as the KAI operator is up. The operator then starts the scheduler, binder, admission and other components, so the `kubectl wait` is required. Expect about 2 minutes in total.
+
+Install KAI before the platform chart. Do not run workloads in the `kai-scheduler` namespace.
+
+## Verify
+
+```sh
+kubectl get pods -n kai-scheduler
+kubectl get queues.scheduling.run.ai
+```
+
+All pods must be `Running`. A fresh install creates the queues `default-parent-queue` and `default-queue`. Jobs use `default-queue`.
+
+Check that KAI schedules a pod. Run it in a workload namespace, not `kai-scheduler`:
+
+```sh
+kubectl create namespace kai-test
+kubectl apply -n kai-test -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kai-smoke
+  labels:
+    kai.scheduler/queue: default-queue
+spec:
+  schedulerName: kai-scheduler
+  restartPolicy: Never
+  containers:
+    - name: main
+      image: busybox
+      command: ["echo", "scheduled by kai"]
+EOF
+kubectl wait -n kai-test --for=jsonpath='{.status.phase}'=Succeeded pod/kai-smoke --timeout=120s
+kubectl delete namespace kai-test
+```
+
+## Enable KAI in the platform chart
+
+Select KAI when you install the platform chart:
+
+```yaml
+scheduling:
+  scheduler: kai   # volcano (default) | kai | none
+  kai:
+    queue: default-queue
+    schedulerName: kai-scheduler
+    waitForCapacitySeconds: 3600
+```
+
+With `scheduler: kai` the chart:
+
+- Sets `schedulerName` and the queue label (`kai.scheduler/queue`) on every Kubernetes Job the platform creates.
+- Runs multi-node (`gpu_distributed`) jobs as an indexed Kubernetes Job with a headless Service.
+- Omits the Volcano RBAC.
+
+The older `rbac.volcanoEnabled: false` still works and means `scheduler: none`.
+
+A deployment uses one scheduler. Switch only when no multi-node jobs are running, because a job started under Volcano is not tracked after the switch.
+
+### Multi-node jobs
+
+All pods of a multi-node job are scheduled together. If the cluster cannot fit the whole group, no pod starts.
+
+Multi-node NCCL injection still requires [Kyverno](/documentation/kubernetes-deployment/setup/helm/multinode-networking).
+
+Ranks connect to each other directly, so the job pod network policy must allow pod-to-pod traffic inside the namespace. If `networkPolicies.jobs.enabled` is true (default), add:
+
+```yaml
+networkPolicies:
+  jobs:
+    extraEgress:
+      - to:
+          - podSelector:
+              matchLabels:
+                app: nemo-job
+                nhx.nvidia.com/managed_by: jobs-controller
+```
+
+### Autoscaling
+
+When a group does not fit, KAI marks its pods `Unschedulable`. A node autoscaler (Cluster Autoscaler, Karpenter) reads that condition and adds nodes. Volcano does not report this, so multi-node jobs on Volcano never trigger scale-up.
+
+While the group waits for nodes, the step stays `pending`, and `status_details.waiting_for_capacity` is `true` with KAI's reason in `status_details.scheduling_message`. The step fails after `waitForCapacitySeconds` (default 3600). Set it to cover your node start-up time. Set `scheduling.kai.waitForCapacitySeconds: null` to use the regular pending timeout, `ttl_seconds_before_active`, instead.
+
+## Multiple deployments in one cluster
+
+KAI queues are cluster-scoped, so deployments in different namespaces can share one KAI install:
+
+- **Shared queue:** leave every deployment on `default-queue`. They compete in one queue.
+- **Separate queues:** give each deployment its own queue.
+
+To use separate queues, a cluster admin creates one leaf queue per deployment. The Helm chart does not create queues. Only leaf queues can schedule jobs, so give each queue a `parentQueue`. This example has no quota or limit, like `default-queue`. Set `quota` and `limit` to reserve or cap resources. See the [KAI queue docs](https://github.com/NVIDIA/KAI-Scheduler/blob/main/docs/queues/README.md).
+
+```yaml
+apiVersion: scheduling.run.ai/v2
+kind: Queue
+metadata:
+  name: team-a
+spec:
+  parentQueue: default-parent-queue
+  resources:
+    cpu: {quota: 0, limit: -1, overQuotaWeight: 1}
+    gpu: {quota: 0, limit: -1, overQuotaWeight: 1}
+    memory: {quota: 0, limit: -1, overQuotaWeight: 1}
+```
+
+Then set `scheduling.kai.queue: team-a` in that deployment's chart values. A job that names a queue that does not exist stays `Pending` with `QueueDoesNotExist`.
+
+## Upgrade
+
+Re-run the install command with the new `--version`, then repeat the `kubectl wait` and the smoke test.
+
+## Uninstall
+
+Delete workloads that use `kai-scheduler` first, or their pods stay `Pending`. Then:
+
+```sh
+helm uninstall kai-scheduler -n kai-scheduler
+kubectl delete namespace kai-scheduler kai-resource-reservation
+kubectl delete crd \
+  bindrequests.scheduling.run.ai podgroups.scheduling.run.ai queues.scheduling.run.ai \
+  configs.kai.scheduler schedulingshards.kai.scheduler topologies.kai.scheduler
+```
+
+`helm uninstall` leaves the CRDs and the `kai-resource-reservation` namespace behind. Deleting the CRDs also deletes any remaining queues and PodGroups.
+
+## Troubleshooting
+
+### Pod stays Pending
+
+Read the pod events. KAI reports the reason as an `Unschedulable` event and in the pod's `PodScheduled` condition:
+
+```sh
+kubectl describe pod <pod> -n <namespace>
+kubectl get podgroups.scheduling.run.ai -n <namespace>
+```
+
+Common messages:
+
+- `QueueDoesNotExist: Queue '<name>' does not exist.` The queue label names a queue that is not in `kubectl get queues.scheduling.run.ai`.
+- `Resources were found for 0 pods while N are required for gang scheduling.` The cluster cannot fit the whole group. A node autoscaler reads this same `Unschedulable` condition to add nodes.
+- No events at all. The pod is missing `schedulerName: kai-scheduler`, or KAI is not running. Check `kubectl get pods -n kai-scheduler`.

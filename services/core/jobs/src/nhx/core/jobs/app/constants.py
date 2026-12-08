@@ -39,6 +39,14 @@ KUBE_JOB_SELECTOR_LABELS = {
 JOB_MULTINODE_NETWORKING_ANNOTATION = "nhx.nvidia.com/enable-multi-node-networking"
 JOB_NUM_NODES_ANNOTATION = "nhx.nvidia.com/num-nodes"
 
+# Multi-node jobs on the kubernetes_job backend: an indexed Job, for example under KAI Scheduler.
+MULTI_NODE_MASTER_PORT = 23456  # the port Volcano's pytorch plugin is also given
+JOB_COMPLETION_INDEX_KEY = "batch.kubernetes.io/job-completion-index"  # pod label (1.28+) and annotation
+JOB_NAME_LABEL = "batch.kubernetes.io/job-name"
+KAI_QUEUE_LABEL = "kai.scheduler/queue"  # KAI ignores other keys such as kai.scheduler/queue-name
+KAI_BATCH_MIN_MEMBER_ANNOTATION = "kai.scheduler/batch-min-member"  # PodGroup gang size; defaults to 1 for a Job
+KAI_POD_GROUP_API_VERSION = "scheduling.run.ai/v2alpha2"
+
 PAUSE_REQUESTED_AT = "pause_requested_at"
 RESUMED_AT = "resumed_at"
 STOPPED_AT = "stopped_at"

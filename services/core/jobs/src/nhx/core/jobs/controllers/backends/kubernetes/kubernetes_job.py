@@ -14,24 +14,39 @@ from nhx.common.auth import get_workload_delegation_audience
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.constants import (
     JOB_ATTEMPT_ID_LABEL,
+    JOB_COMPLETION_INDEX_KEY,
     JOB_EXECUTION_BACKEND_LABEL,
     JOB_EXECUTION_PROFILE_LABEL,
     JOB_ID_LABEL,
     JOB_MANAGED_BY_JOBS_CONTROLLER,
     JOB_MANAGED_BY_LABEL,
+    JOB_MULTINODE_NETWORKING_ANNOTATION,
+    JOB_NAME_LABEL,
+    JOB_NUM_NODES_ANNOTATION,
     JOB_STEP_NAME_LABEL,
     JOB_TYPE_JOB,
     JOB_TYPE_LABEL,
     JOB_UID_LABEL,
     JOB_USES_PERSISTENT_STORAGE_LABEL,
     JOB_WORKSPACE_ID_LABEL,
+    KAI_BATCH_MIN_MEMBER_ANNOTATION,
+    KAI_POD_GROUP_API_VERSION,
+    KAI_QUEUE_LABEL,
     KUBE_JOB_SELECTOR_LABELS,
+    MULTI_NODE_MASTER_PORT,
+    NEMO_JOB_TASK_CONTAINER_NAME,
 )
-from nhx.core.jobs.app.lifecycle import describe_paused_exit, image_digest_updates, pause_deadline_exceeded
+from nhx.core.jobs.app.lifecycle import (
+    configured_pause_deadline_seconds,
+    describe_paused_exit,
+    image_digest_updates,
+    pause_deadline_exceeded,
+)
 from nhx.core.jobs.app.providers import (
     ComputeResources,
     ContainerSpec,
     CPUExecutionProvider,
+    DistributedGPUExecutionProvider,
     ExecutionProviderT,
     GPUExecutionProvider,
 )
@@ -45,6 +60,7 @@ from nhx.core.jobs.controllers.backends.base import (
 from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
     UNSTARTED_PAUSE_MESSAGE,
+    PodStatus,
     adopt_step_network_policy,
     aggregate_pod_statuses_for_job_step,
     build_event_field_selector,
@@ -201,10 +217,19 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         step: HelixJobStepWithContext,
         num_gpus=None,
         executor_resources: ComputeResources | None = None,
+        num_nodes: int = 1,
     ) -> JobUpdate:
-        """Schedule a job as a Kubernetes Job."""
+        """Schedule a job as a Kubernetes Job.
+
+        With ``num_nodes > 1`` the Job is an indexed Job with one pod per node, plus a headless
+        Service so the pods can reach the leader (index 0) by name.
+        """
 
         job_name = name_for_step(step)
+        multi_node = num_nodes > 1
+        # Pod hostnames are <job name>-<index>, and a hostname is a DNS label.
+        if multi_node and len(f"{job_name}-{num_nodes - 1}") > 63:
+            raise ValueError(f"Job name '{job_name}' is too long for a {num_nodes}-node job")
 
         # A paused step normally has no Kubernetes Job: the Job is deleted when the step
         # reaches paused, so resume creates a new one.
@@ -254,6 +279,8 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         # Peers are admitted by this, not the job name (see build_step_network_policy).
         if step.job_id:
             common_labels[JOB_UID_LABEL] = step.job_id
+        if self._execution_profile_config.queue:
+            common_labels[KAI_QUEUE_LABEL] = self._execution_profile_config.queue
         pod_template = create_pod_template_spec(
             step,
             self.namespace,
@@ -281,6 +308,46 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         )
         job_metadata.name = job_name
 
+        if multi_node:
+            # One pod per node, indexed 0..n-1 (0 is the leader). backoff_limit=0 makes a failed pod fail
+            # the Job, and the Job controller then stops the other pods.
+            job_spec.completions = num_nodes
+            job_spec.parallelism = num_nodes
+            job_spec.completion_mode = "Indexed"
+            job_metadata.annotations = {
+                **(job_metadata.annotations or {}),
+                JOB_NUM_NODES_ANNOTATION: str(num_nodes),
+                # KAI gangs a batch/v1 Job at size 1 unless told otherwise. Other schedulers ignore this.
+                KAI_BATCH_MIN_MEMBER_ANNOTATION: str(num_nodes),
+            }
+
+            pod_spec = pod_template.spec
+            pod_spec.subdomain = job_name  # the headless Service, so <job>-<index>.<job> resolves
+            pod_annotations = {**(pod_template.metadata.annotations or {}), JOB_NUM_NODES_ANNOTATION: str(num_nodes)}
+            if self._execution_profile_config.enable_multi_node_networking:
+                pod_annotations[JOB_MULTINODE_NETWORKING_ANNOTATION] = "true"
+            pod_template.metadata.annotations = pod_annotations
+            rendezvous_env = [
+                client.V1EnvVar(
+                    name="RANK",
+                    value_from=client.V1EnvVarSource(
+                        field_ref=client.V1ObjectFieldSelector(
+                            field_path=f"metadata.annotations['{JOB_COMPLETION_INDEX_KEY}']"
+                        )
+                    ),
+                ),
+                client.V1EnvVar(name="WORLD_SIZE", value=str(num_nodes)),
+                client.V1EnvVar(name="MASTER_ADDR", value=f"{job_name}-0.{job_name}.{self.namespace}.svc"),
+                client.V1EnvVar(name="MASTER_PORT", value=str(MULTI_NODE_MASTER_PORT)),
+            ]
+            for container in pod_spec.containers:
+                if container.name == NEMO_JOB_TASK_CONTAINER_NAME:
+                    container.env = [*(container.env or []), *rendezvous_env]
+            # A rank that exits 75 to pause makes the Job controller stop its siblings. Give them the pause
+            # deadline plus a margin to finish saving before SIGKILL.
+            if (pause_deadline := configured_pause_deadline_seconds(step)) > 0:
+                pod_spec.termination_grace_period_seconds = pause_deadline + 15
+
         # Create job object
         k8s_job = client.V1Job(
             api_version="batch/v1",
@@ -304,6 +371,33 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                 )
             raise
         logger.info("Scheduled job step with Kubernetes job", extra={"job_name": job_name, "namespace": self.namespace})
+        if multi_node:
+            # The Service lets ranks reach the leader by name. It is owned by the Job, so deleting the Job
+            # deletes it, and it publishes not-ready addresses so workers can resolve a leader that is
+            # still starting.
+            service = client.V1Service(
+                metadata=client.V1ObjectMeta(
+                    name=job_name,
+                    labels=common_labels,
+                    owner_references=[
+                        client.V1OwnerReference(
+                            api_version="batch/v1", kind="Job", name=job_name, uid=created.metadata.uid
+                        )
+                    ],
+                ),
+                spec=client.V1ServiceSpec(
+                    cluster_ip="None",
+                    publish_not_ready_addresses=True,
+                    selector={JOB_NAME_LABEL: job_name},
+                    ports=[client.V1ServicePort(name="rendezvous", port=MULTI_NODE_MASTER_PORT)],
+                ),
+            )
+            try:
+                self._core_v1.create_namespaced_service(namespace=self.namespace, body=service)
+            except Exception:
+                # Without its Service the ranks cannot find the leader. Delete the Job so a retry starts clean.
+                self.terminate_job(created)
+                raise
         adopt_step_configmap(
             self._core_v1,
             self.namespace,
@@ -323,6 +417,29 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             status=HelixJobStatus.PENDING,
             status_details={"message": "Job scheduled with Kubernetes Job backend"},
         )
+
+    def get_kai_pod_group_events(self, job: V1Job) -> list[KubernetesEventDetails]:
+        """Get events of the KAI PodGroup that gangs the Job's pods (named ``pg-<job>-<uid>``)."""
+        try:
+            events = self._core_v1.list_namespaced_event(
+                namespace=self.namespace,
+                field_selector=build_event_field_selector(kind="PodGroup", api_version=KAI_POD_GROUP_API_VERSION),
+            )
+        except ApiException:
+            logger.exception("Failed to get events for KAI PodGroups")
+            return []
+        return [
+            {
+                "type": event.type,
+                "reason": event.reason,
+                "message": event.message,
+                "first_timestamp": str(event.first_timestamp),
+                "last_timestamp": str(event.last_timestamp),
+                "count": event.count,
+            }
+            for event in events.items
+            if event.involved_object.name.startswith(f"pg-{job.metadata.name}-")
+        ]
 
     def _sync(self, step: HelixJobStepWithContext) -> JobUpdate:
         """Sync job status from Kubernetes."""
@@ -356,15 +473,16 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         elif step.status == HelixJobStatus.PENDING:
             if k8s_job is not None and (result := self.enforce_image_pull_ttl(step, k8s_job)):
                 return result
-            if k8s_job is not None and (
-                result := self.enforce_sync_ttl(
+            if k8s_job is not None:
+                ttl_seconds, capacity_message = self._pending_ttl(step)
+                if result := self.enforce_sync_ttl(
                     step,
-                    self._execution_profile_config.ttl_seconds_before_active,
+                    ttl_seconds,
                     k8s_job,
                     before_active=True,
-                )
-            ):
-                return result
+                    capacity_message=capacity_message,
+                ):
+                    return result
             return self.sync_pending(step, k8s_job)
         elif step.status == HelixJobStatus.CANCELLING:
             return self.sync_terminate_job(step, k8s_job)
@@ -410,12 +528,19 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
 
     def create_step_update(self, step: HelixJobStepWithContext, job: V1Job) -> JobUpdate:
         status, status_details = map_kubernetes_job_status_to_step_status(job, self._core_v1, step)
+        multi_node = _job_num_nodes(job) > 1
         error_message: str | None = None
         if status == HelixJobStatus.ERROR:
             error_message = _status_details_message(status_details, "Job encountered an error")
         status_details["events"] = self.get_kube_job_events(job)
+        if multi_node and status == HelixJobStatus.PENDING and self._execution_profile_config.scheduler_name:
+            status_details["events"].extend(self.get_kai_pod_group_events(job))
         status_details.update(image_digest_updates(step.status_details, _task_image_id(self._core_v1, job, step)))
         task_has_error = update_all_tasks(self._nemo_client, self._core_v1, self.namespace, step)
+        if multi_node and status == HelixJobStatus.COMPLETED and not _kubernetes_job_has_finished(job):
+            # The leader finished but workers that wait on it keep the Job open. Delete it after
+            # update_all_tasks so each worker's last state is recorded.
+            self.terminate_job(job)
         teardown_lifecycle_statuses = {
             HelixJobStatus.PAUSING,
             HelixJobStatus.PAUSED,
@@ -484,6 +609,23 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             error_details={"message": message},
         )
 
+    def _pending_ttl(self, step: HelixJobStepWithContext) -> tuple[int, str | None]:
+        """The time a pending step may take to start, and the scheduler's message when it waits for capacity.
+
+        A step with a pending pod may be waiting for a node autoscaler, so once ``ttl_seconds_before_active`` is
+        spent it gets ``ttl_seconds_waiting_for_capacity`` when that is longer. Image pulls that fail have their
+        own budget (``ttl_seconds_image_pull``).
+        """
+        config = self._execution_profile_config
+        base = config.ttl_seconds_before_active
+        extended = config.ttl_seconds_waiting_for_capacity
+        if extended is None or extended <= base or not self.check_step_ttl_before_active(step, base):
+            return base, None
+        pods = list_pod_status(self._core_v1, self.namespace, common_labels_for_step(step))
+        if not any(pod.phase == "Pending" for pod in pods):
+            return base, None
+        return extended, next((pod.unschedulable_message for pod in pods if pod.unschedulable_message), None)
+
     def enforce_sync_ttl(
         self,
         step: HelixJobStepWithContext,
@@ -491,6 +633,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         k8s_job: V1Job,
         *,
         before_active: bool = False,
+        capacity_message: str | None = None,
     ) -> JobUpdate | None:
         ttl_exceeded = (
             self.check_step_ttl_before_active(step, ttl_seconds)
@@ -514,8 +657,11 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             return None
         self.terminate_job(k8s_job)
         status = HelixJobStatus.ERROR
-        status_details = {"message": f"Job timed out after reaching max TTL of {ttl_seconds} seconds"}
-        error_details = {"message": f"Job timed out after reaching max TTL of {ttl_seconds} seconds"}
+        message = f"Job timed out after reaching max TTL of {ttl_seconds} seconds"
+        if capacity_message:
+            message = f"Job timed out after {ttl_seconds} seconds waiting for cluster capacity: {capacity_message}"
+        status_details = {"message": message}
+        error_details = {"message": message}
         status_details["events"] = self.get_kube_job_events(k8s_job)
         update_all_tasks(self._nemo_client, self._core_v1, self.namespace, step)
         return JobUpdate(status=status, status_details=status_details, error_details=error_details)
@@ -846,6 +992,40 @@ class GPUKubernetesJobBackend(KubernetesJobBackend[GPUExecutionProvider]):
         return self._sync(step)
 
 
+class DistributedGPUKubernetesJobBackend(KubernetesJobBackend[DistributedGPUExecutionProvider]):
+    """Kubernetes job backend for multi-node GPU execution.
+
+    A multi-node step runs as an indexed Job with one pod per node. The scheduler named in the profile
+    (for example KAI Scheduler) gangs the pods.
+    """
+
+    def schedule(
+        self,
+        executor_config: DistributedGPUExecutionProvider,
+        step: HelixJobStepWithContext,
+    ) -> JobUpdate:
+        resources = executor_config.resources
+        return self.schedule_job(
+            container=executor_config.container,
+            step=step,
+            num_gpus=(resources and resources.num_gpus) or self._execution_profile_config.num_gpus or 1,
+            executor_resources=resources,
+            num_nodes=(resources and resources.num_nodes) or 1,
+        )
+
+    def sync(
+        self,
+        step: HelixJobStepWithContext,
+    ) -> JobUpdate:
+        return self._sync(step)
+
+
+def _job_num_nodes(job: V1Job) -> int:
+    """Number of pods of an indexed multi-node Job; 1 for any other Job."""
+    spec = job.spec
+    return spec.completions if spec and spec.completion_mode == "Indexed" else 1
+
+
 def _status_details_message(status_details: KubernetesStatusDetails, default: str) -> str:
     message = status_details.get("message")
     if isinstance(message, str):
@@ -965,6 +1145,18 @@ def map_kubernetes_job_status_to_step_status(
 
     if errored_pods:
         return HelixJobStatus.ERROR, {"message": "Job has errored pods, check tasks for error details"}
+
+    if (num_nodes := _job_num_nodes(job)) > 1:
+        if any(pod.index == 0 and pod.phase == "Succeeded" for pod in pods):
+            # Workers that wait on the leader would keep the Job open, so the step completes now.
+            return HelixJobStatus.COMPLETED, {"message": "Leader pod completed; stopping the remaining pods"}
+        started = sum(pod.phase in ("Running", "Succeeded") for pod in pods)
+        if is_active and started < num_nodes:
+            # Active only once every node runs (or has finished); the rest are still starting.
+            return HelixJobStatus.PENDING, _pending_details(
+                f"Job is pending with {started}/{num_nodes} pods running", pods
+            )
+
     if is_active:
         return HelixJobStatus.ACTIVE, {"message": f"Job is active with {len(running_pods)}/{len(pods)} running pods"}
     # In some cases after resuming from suspension, the job status may not reflect active pods immediately.
@@ -972,7 +1164,9 @@ def map_kubernetes_job_status_to_step_status(
     # If the pods are pending, the job is  pending.
     # If there are no pods yet, the job is pending.
     if pending_pods:
-        return HelixJobStatus.PENDING, {"message": f"Job is pending with {len(pending_pods)}/{len(pods)} pending pods"}
+        return HelixJobStatus.PENDING, _pending_details(
+            f"Job is pending with {len(pending_pods)}/{len(pods)} pending pods", pods
+        )
 
     if not pods:
         logger.warning(
@@ -1011,6 +1205,15 @@ def map_kubernetes_job_status_to_step_status(
             },
         )
     return mapped_status, details
+
+
+def _pending_details(message: str, pods: list[PodStatus]) -> KubernetesStatusDetails:
+    """Status details for a pending step; a gang that does not fit is marked Unschedulable, which a node autoscaler acts on."""
+    details: KubernetesStatusDetails = {"message": message}
+    if unschedulable := next((pod.unschedulable_message for pod in pods if pod.unschedulable_message), None):
+        details["waiting_for_capacity"] = True
+        details["scheduling_message"] = unschedulable
+    return details
 
 
 def _pods_for_job(core_v1: client.CoreV1Api, job: V1Job, step: HelixJobStepWithContext) -> list:

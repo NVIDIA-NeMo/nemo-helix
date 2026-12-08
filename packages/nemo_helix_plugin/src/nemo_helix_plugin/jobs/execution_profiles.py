@@ -397,6 +397,14 @@ class BaseKubernetesExecutionProfileConfig(JobExecutionProfileConfig):
         description="The scheduler name to use for the pod spec. When non-empty, this value is applied to the pod's schedulerName field, enabling custom schedulers such as KAI Scheduler. Empty string omits schedulerName so the cluster default scheduler is used.",
     )
 
+    ttl_seconds_waiting_for_capacity: int | None = Field(
+        default=None,
+        ge=1,
+        description="Seconds a Kubernetes Job step may stay pending while it waits for cluster capacity, for example "
+        "for a node autoscaler to add nodes. Replaces `ttl_seconds_before_active` for a step with a pending pod when "
+        "longer. Unset keeps `ttl_seconds_before_active`.",
+    )
+
     launcher_image: str = Field(
         default="nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest",
         description="Container image that contains the jobs-launcher binary.",
@@ -409,6 +417,11 @@ class BaseKubernetesExecutionProfileConfig(JobExecutionProfileConfig):
 
 class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
     """Configuration for Kubernetes execution environment."""
+
+    queue: str | None = Field(default=None, description="KAI Scheduler queue, set as the `kai.scheduler/queue` label.")
+    enable_multi_node_networking: bool = Field(
+        default=False, description="Set the annotations that trigger multi-node networking injection (Kyverno)."
+    )
 
 
 class KubernetesJobExecutionProfile(BaseExecutionProfile):

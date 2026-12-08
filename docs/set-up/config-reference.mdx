@@ -397,6 +397,8 @@ jobs:
       num_gpus: 1
       # The scheduler name to use for the pod spec. When non-empty, this value is applied to the pod's schedulerName field, enabling custom schedulers such as KAI Scheduler. Empty string omits schedulerName so the cluster default scheduler is used. | default: ''
       scheduler_name: ''
+      # Seconds a Kubernetes Job step may stay pending while it waits for cluster capacity, for example for a node autoscaler to add nodes. Replaces `ttl_seconds_before_active` for a step with a pending pod when longer. Unset keeps `ttl_seconds_before_active`.
+      ttl_seconds_waiting_for_capacity:
       # Container image that contains the jobs-launcher binary. | default: 'nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest'
       launcher_image: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
       # Kubernetes workload identity configuration.
@@ -405,6 +407,10 @@ jobs:
         token_expiration_seconds: 600
         # Audience for the projected service account token. Defaults to auth.oidc.workload.client_id, then 'nemo-helix'.
         token_audience:
+      # KAI Scheduler queue, set as the `kai.scheduler/queue` label.
+      queue:
+      # Set the annotations that trigger multi-node networking injection (Kyverno). | default: False
+      enable_multi_node_networking: false
     # Default Volcano execution profile configuration
     volcano_job:
       # default: 1800
@@ -483,6 +489,8 @@ jobs:
       num_gpus: 1
       # The scheduler name to use for the Volcano job. | default: 'volcano'
       scheduler_name: volcano
+      # Seconds a Kubernetes Job step may stay pending while it waits for cluster capacity, for example for a node autoscaler to add nodes. Replaces `ttl_seconds_before_active` for a step with a pending pod when longer. Unset keeps `ttl_seconds_before_active`.
+      ttl_seconds_waiting_for_capacity:
       # Container image that contains the jobs-launcher binary. | default: 'nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest'
       launcher_image: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
       # Kubernetes workload identity configuration.
@@ -521,6 +529,8 @@ jobs:
       working_directory: /tmp/nhx-subprocess-jobs
       # How long to wait after SIGTERM before force killing the process group. | default: 10
       graceful_shutdown_timeout_seconds: 10
+  # Scheduler for the default multi-node (gpu_distributed) profile: Volcano Jobs, or an indexed Kubernetes Job scheduled by KAI Scheduler. 'kai' needs 'executor_defaults.kubernetes_job.scheduler_name'. | default: 'volcano' | values: 'volcano' | 'kai'
+  distributed_scheduler: volcano
   # Interval in seconds for the job reconciler to run | default: 2
   reconcile_interval_seconds: 2
   # Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and delegation grant sweep). Set to 0 to run on every reconcile tick. | default: 30
