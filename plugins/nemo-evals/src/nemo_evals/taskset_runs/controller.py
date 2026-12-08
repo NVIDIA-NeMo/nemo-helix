@@ -1577,21 +1577,35 @@ class TasksetRunReconciler:
     async def _missed_by_the_listing(self, listed: set[str]) -> set[str]:
         """The runs known to be behind that the open-run listing did not return but that are still open.
 
-        Read one by one, and only for runs that are behind and missing: usually none. A run that can't be read
-        counts as still open, so its time is kept and the cycle is not recorded on a guess.
+        Read only for runs that are behind and missing: usually none. After a wide failure it can be many, so
+        the reads run ``settle_concurrency`` at a time and share one snapshot pass's budget: they can't hold
+        the next cycle. A run that can't be read, or isn't read in time, counts as still open: its time is
+        kept, it is read again next cycle, and this cycle is not recorded on a guess.
         """
         missing = {run_id: entry for run_id, entry in (self._behind or {}).items() if run_id not in listed}
+        if not missing:
+            return set()
+        reads = asyncio.Semaphore(self.config.settle_concurrency)
 
         async def still_open(run_id: str, entry: _BehindRun) -> bool:
-            try:
-                found = await self.store.find(entry.workspace, entry.name)
-            except Exception as exc:
-                logger.warning("Reading run %s/%s failed (%s); it is kept as behind", entry.workspace, entry.name, exc)
-                return True
+            async with reads:
+                try:
+                    found = await self.store.find(entry.workspace, entry.name)
+                except Exception as exc:
+                    logger.warning(
+                        "Reading run %s/%s failed (%s); it is kept as behind", entry.workspace, entry.name, exc
+                    )
+                    return True
             return found is not None and found.id == run_id and found.phase not in TERMINAL_RUN_PHASES
 
-        answers = await asyncio.gather(*(still_open(run_id, entry) for run_id, entry in missing.items()))
-        return {run_id for run_id, open_ in zip(missing, answers, strict=True) if open_}
+        tasks = [asyncio.ensure_future(still_open(run_id, entry)) for run_id, entry in missing.items()]
+        _, late = await asyncio.wait(tasks, timeout=PROGRESS_WRITE_BUDGET_SECONDS)
+        for task in late:
+            task.cancel()  # out of time: not read, so not known to have ended
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if late:
+            logger.warning("%d runs that are behind were not read in time; they are kept as behind", len(late))
+        return {run_id for run_id, task in zip(missing, tasks, strict=True) if task.cancelled() or task.result()}
 
     async def _record_cycle(self, started_at: datetime) -> None:
         """Record that this cycle finished: the one write that says the controller is watching its runs.
