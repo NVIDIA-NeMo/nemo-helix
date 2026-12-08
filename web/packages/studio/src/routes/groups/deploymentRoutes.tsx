@@ -45,5 +45,6 @@ export const getDeploymentSideNavItems = (workspace: string) => [
     slotIcon: <NavIcon className={iconColorClass} />,
     slotLabel: 'Deployments',
     href: getWorkspaceDeploymentsRoute(workspace),
+    prefetch: DeploymentsListRoute.preload,
   },
 ];

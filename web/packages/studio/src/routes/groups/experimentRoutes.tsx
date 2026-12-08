@@ -64,6 +64,7 @@ export const getExperimentSideNavItems = (workspace: string) =>
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Experiments',
           href: getExperimentRoute(workspace),
+          prefetch: ExperimentRoute.preload,
         },
       ]
     : [];

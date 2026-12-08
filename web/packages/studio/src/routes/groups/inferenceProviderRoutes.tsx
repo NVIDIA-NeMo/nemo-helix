@@ -31,5 +31,6 @@ export const getInferenceProviderSideNavItems = (workspace: string) => [
     slotIcon: <InferenceProvidersIcon className={iconColorClass} />,
     slotLabel: 'Inference Providers',
     href: getWorkspaceInferenceProvidersRoute(workspace),
+    prefetch: InferenceProvidersListRoute.preload,
   },
 ];

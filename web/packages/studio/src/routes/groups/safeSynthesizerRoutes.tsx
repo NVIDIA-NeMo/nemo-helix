@@ -62,5 +62,6 @@ export const getSafeSynthesizerSideNavItems = (workspace: string) => [
     slotIcon: <NavIcon className={iconColorClass} />,
     slotLabel: 'Safe Synthesizer',
     href: getWorkspaceSafeSynthesizerRoute(workspace),
+    prefetch: SafeSynthesizerListRoute.preload,
   },
 ];

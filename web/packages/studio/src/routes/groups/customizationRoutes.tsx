@@ -85,6 +85,7 @@ export const getCustomizationSideNavItems = (workspace: string) =>
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Fine-tuning',
           href: getWorkspaceCustomizationJobListRoute(workspace),
+          prefetch: CustomizationJobListRoute.preload,
         },
       ]
     : [];

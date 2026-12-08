@@ -53,14 +53,16 @@ export const anonymizerRoutes: RouteObject[] = gateAnonymizerRoutes([
 
 const NavIcon = ENTITY_ICONS.anonymizerJobs;
 
+// AnonymizerListRoute exists exactly when ANONYMIZER_ENABLED is on.
 export const getAnonymizerSideNavItems = (workspace: string) =>
-  ANONYMIZER_ENABLED
+  AnonymizerListRoute
     ? [
         {
           id: 'anonymizer',
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Anonymizer',
           href: getWorkspaceAnonymizerRoute(workspace),
+          prefetch: AnonymizerListRoute.preload,
         },
       ]
     : [];

@@ -29,5 +29,6 @@ export const getSettingsSideNavItems = (workspace: string) => [
     slotIcon: <Cog className={iconColorClass} />,
     slotLabel: 'Settings',
     href: getWorkspaceSettingsRoute(workspace),
+    prefetch: WorkspaceSettingsRoute.preload,
   },
 ];
