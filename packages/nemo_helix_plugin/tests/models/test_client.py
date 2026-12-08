@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.errors import ConflictError, NemoHTTPError, NotFoundError
+from nemo_helix_plugin.models import client as models_client_module
 from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
 from nemo_helix_plugin.models.client import AsyncModelsClient, ModelsClient, UnroutableModelError
 from nemo_helix_plugin.models.refs import split_adapter_ref
@@ -21,9 +24,36 @@ from nemo_helix_plugin.models.types import (
     ModelDeployment,
     ModelEntity,
     ModelProvider,
+    UpdateModelProviderStatusRequest,
 )
 
 BASE = "http://test:8000"
+
+
+@pytest.fixture(autouse=True)
+def polling_clock(monkeypatch, time_machine):
+    """Advance only the client polling clock; never freeze the event loop's clock."""
+    time_machine.move_to("2026-01-01T00:00:00Z", tick=False)
+    elapsed = 0.0
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        time_machine.shift(seconds)
+
+    async def async_sleep(seconds):
+        sleep(seconds)
+
+    monkeypatch.setattr(
+        models_client_module,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: elapsed,
+            time=lambda: elapsed,
+            sleep=sleep,
+        ),
+    )
+    monkeypatch.setattr(models_client_module, "asyncio", SimpleNamespace(sleep=async_sleep))
 
 
 def _model_json(name: str = "llama", workspace: str = "default", **extra: object) -> dict:
@@ -546,6 +576,37 @@ def test_wait_for_provider_status_not_found_returns_false() -> None:
     client = ModelsClient(base_url=BASE, workspace="default", http_client=http)
 
     assert client.wait_for_provider_status("my-provider", "READY", poll_interval=0.0) is False
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.asyncio
+async def test_provider_poll_timeout_uses_controlled_elapsed_time(asynchronous):
+    response = httpx.Response(200, request=httpx.Request("GET", BASE), json=_provider_json("PENDING"))
+    if asynchronous:
+        http = AsyncMock(spec=httpx.AsyncClient)
+        http.request.return_value = response
+        client = AsyncModelsClient(base_url=BASE, workspace="default", http_client=http)
+        assert await client.wait_for_provider_status("my-provider", timeout=5, poll_interval=2) is False
+    else:
+        http = MagicMock(spec=httpx.Client)
+        http.request.return_value = response
+        client = ModelsClient(base_url=BASE, workspace="default", http_client=http)
+        assert client.wait_for_provider_status("my-provider", timeout=5, poll_interval=2) is False
+    assert http.request.call_count == 3
+    assert models_client_module.time.time() == 6
+
+
+def test_update_provider_status_sends_discovery_revision() -> None:
+    http = MagicMock(spec=httpx.Client)
+    http.request.return_value = httpx.Response(
+        200, request=httpx.Request("PATCH", BASE), json=_provider_json("ERROR", db_version=8)
+    )
+    client = ModelsClient(base_url=BASE, workspace="default", http_client=http)
+    provider = client.update_provider_status(
+        name="my-provider", body=UpdateModelProviderStatusRequest(status="ERROR", expected_db_version=7)
+    ).data()
+    assert provider.db_version == 8
+    assert json.loads(http.request.call_args.kwargs["content"]) == {"status": "ERROR", "expected_db_version": 7}
 
 
 def test_wait_for_provider_status_timeout() -> None:
