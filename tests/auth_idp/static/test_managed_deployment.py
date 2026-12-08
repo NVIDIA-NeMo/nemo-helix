@@ -9,6 +9,7 @@ import re
 import ssl
 import subprocess
 from fnmatch import fnmatchcase
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -157,15 +158,27 @@ def test_managed_proxy_discovers_exchanges_and_forwards_through_private_ca(
 
 @pytest.mark.parametrize("denied_status", [200, 401, 403])
 def test_deployment_probe_requires_creator_scoped_rbac(httpserver: HTTPServer, denied_status: int) -> None:
+    secret_name = "probe-secret"
+    secret_value = "test-secret-value"
+    secret_digest = sha256(secret_value.encode()).hexdigest()
+    proxy_url = httpserver.url_for("").rstrip("/")
+
     httpserver.expect_request("/healthz").respond_with_json({"status": "ok"})
     httpserver.expect_request("/apis/auth/authenticate").respond_with_json(
-        {"principal": "service:workload", "on_behalf_of": "creator"}
+        {"principal": "service:workload", "on_behalf_of": "creator", "token_kind": "workload_access_token"}
     )
     httpserver.expect_request("/apis/entities/v2/workspaces/allowed").respond_with_json({"name": "allowed"})
     httpserver.expect_request("/apis/entities/v2/workspaces/denied").respond_with_data(status=denied_status)
     if denied_status == 403:
-        run_probe(httpserver.url_for("").rstrip("/"), "allowed", "denied", "creator")
+        httpserver.expect_request(
+            f"/apis/secrets/v2/workspaces/allowed/secrets/{secret_name}/access"
+        ).respond_with_json({"value": secret_value})
+        httpserver.expect_request(f"/apis/secrets/v2/workspaces/denied/secrets/{secret_name}/access").respond_with_data(
+            status=403
+        )
+        run_probe(proxy_url, "allowed", "denied", "creator", secret_name, secret_digest)
     else:
-        with pytest.raises(AssertionError):
-            run_probe(httpserver.url_for("").rstrip("/"), "allowed", "denied", "creator")
+        message = "Unbound workspace access succeeded" if denied_status == 200 else "Expected RBAC denial"
+        with pytest.raises(AssertionError, match=message):
+            run_probe(proxy_url, "allowed", "denied", "creator", secret_name, secret_digest)
     httpserver.check_assertions()

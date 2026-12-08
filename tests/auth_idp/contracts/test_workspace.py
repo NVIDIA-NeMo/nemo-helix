@@ -3,12 +3,11 @@
 
 import httpx
 import pytest
-from nemo_helix_ext.auth.helpers import select_advertised_client
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nhx.testing import grant_workspace_role
 
-from tests.auth_idp.common import discover_runtime_nhx_config, jwt_claims, require_capability, runtime_tls_config
+from tests.auth_idp.common import interactive_user_access_token, jwt_claims, require_capability, runtime_tls_config
 from tests.auth_idp.runtime_contract import AuthIdpCase, AuthIdpRuntime, TokenSet
 
 pytestmark = [
@@ -35,28 +34,6 @@ def _workload_platform_token_for_workspace_rbac(
 ) -> TokenSet:
     require_capability(auth_idp_case, "workload_provider_token")
     return auth_idp_runtime.workload_platform_token()
-
-
-def _interactive_user_access_token(auth_idp_case: AuthIdpCase, auth_idp_runtime: AuthIdpRuntime) -> str:
-    require_capability(auth_idp_case, "device_flow")
-
-    oidc = discover_runtime_nhx_config(auth_idp_runtime)
-    public_client = select_advertised_client(oidc, "public")
-    assert public_client.device_authorization_endpoint
-    assert public_client.token_endpoint
-    tls_config = runtime_tls_config(auth_idp_runtime)
-    token_response = auth_idp_runtime.authenticate_device_flow(
-        device_authorization_endpoint=public_client.device_authorization_endpoint,
-        token_endpoint=public_client.token_endpoint,
-        client_id=public_client.client_id,
-        scope=public_client.default_scopes,
-        username=auth_idp_case.provider.interactive_user_username,
-        password=auth_idp_case.provider.interactive_user_password,
-        tls_config=tls_config,
-    )
-    access_token = token_response.get("access_token")
-    assert isinstance(access_token, str)
-    return access_token
 
 
 def test_provider_workload_identity_is_denied_before_binding(
@@ -117,7 +94,7 @@ def test_provider_interactive_user_is_allowed_by_email_alias_binding(
     require_capability(auth_idp_case, "workspace_rbac")
     require_capability(auth_idp_case, "interactive_email_alias")
 
-    access_token = _interactive_user_access_token(auth_idp_case, auth_idp_runtime)
+    access_token = interactive_user_access_token(auth_idp_case, auth_idp_runtime)
     token_claims = jwt_claims(access_token)
     email = token_claims.get("email")
     assert isinstance(email, str)
