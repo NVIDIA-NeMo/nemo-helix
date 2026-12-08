@@ -13,6 +13,8 @@
 #
 # Usage:
 #   ./e2e/customizer/publish_assets_to_s3.sh
+#   # Only the named manifest datasets and models (s3_folder), e.g. new assets:
+#   PUBLISH_ONLY=gsm8k,qwen3-0.6b-base ./e2e/customizer/publish_assets_to_s3.sh
 #
 # Layout produced in the bucket:
 #   s3://<bucket>/assets_manifest.json
@@ -30,6 +32,9 @@
 #   MODEL_STAGING_DIR    Persistent dir for downloaded snapshots (enables re-use)
 #   HF_TOKEN             Hugging Face token for gated repos
 #   DRY_RUN              Set to "true" to print aws uploads without writing
+#   PUBLISH_ONLY         Comma-separated manifest dataset keys and model s3_folders to publish;
+#                        only those are generated, downloaded and uploaded, and the manifest is
+#                        not uploaded. An unknown name fails before anything is written.
 #
 # Prerequisites: aws CLI (configured with write access to the bucket) and uv.
 
@@ -46,6 +51,7 @@ MANIFEST_READER="${CUSTOMIZER_DIR}/assets_manifest.py"
 
 S3_ENDPOINT_URL="${S3_ENDPOINT_URL:-}"
 DRY_RUN="${DRY_RUN:-false}"
+PUBLISH_ONLY="${PUBLISH_ONLY:-}"
 
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -81,6 +87,10 @@ if [ -z "${S3_BUCKET}" ] || [ -z "${DATASET_SRC_DIR}" ]; then
     log_error "Failed to read publish settings from manifest"
     exit 1
 fi
+
+# The selection, resolved up front so an unknown PUBLISH_ONLY name fails before any download or upload.
+DATASET_FORMATS="$(uv run python "${MANIFEST_READER}" dataset-formats "${PUBLISH_ONLY}")"
+MODELS="$(uv run python "${MANIFEST_READER}" models "${PUBLISH_ONLY}")"
 
 # Build shared aws-cli args (endpoint override for S3-compatible stores).
 AWS_ARGS=()
@@ -139,18 +149,30 @@ log_info "Target bucket: s3://${S3_BUCKET}"
 # --------------------------------------------------------------------------- #
 # Datasets (sources + sizes from manifest)
 # --------------------------------------------------------------------------- #
-log_info "Generating customizer datasets via ${GENERATOR}..."
-uv run --with datasets python "${GENERATOR}"
+if [ -z "${PUBLISH_ONLY}" ]; then
+    log_info "Generating customizer datasets via ${GENERATOR}..."
+    uv run --with datasets python "${GENERATOR}"
 
-if [ ! -d "${DATASET_SRC_DIR}" ]; then
-    log_error "Dataset directory not found: ${DATASET_SRC_DIR}"
-    exit 1
+    if [ ! -d "${DATASET_SRC_DIR}" ]; then
+        log_error "Dataset directory not found: ${DATASET_SRC_DIR}"
+        exit 1
+    fi
+
+    # grpo_math_env is not uploaded: CI builds it from the platform checkout (generate_grpo_assets.py
+    # --env-only) so its wheels match the NeMo-RL pin the training image is built from.
+    s3_upload_dir "${DATASET_SRC_DIR}/" "s3://${S3_BUCKET}/datasets/" \
+        --exclude "*" --include "*.jsonl" --include "*.tsv"
+elif [ -n "${DATASET_FORMATS}" ]; then
+    # Datasets this generator does not build (mined or GRPO data) must already be in DATASET_SRC_DIR.
+    read -r -a selected_datasets <<< "$(cut -f1 <<< "${DATASET_FORMATS}" | sort -u | xargs)"
+    log_info "Generating ${selected_datasets[*]} via ${GENERATOR}..."
+    uv run --with datasets python "${GENERATOR}" --only "${selected_datasets[@]}"
+
+    while IFS=$'\t' read -r _ format; do
+        s3_upload_dir "${DATASET_SRC_DIR}/${format}/" "s3://${S3_BUCKET}/datasets/${format}/" \
+            --exclude "*" --include "*.jsonl" --include "*.tsv"
+    done <<< "${DATASET_FORMATS}"
 fi
-
-# grpo_math_env is not uploaded: CI builds it from the platform checkout (generate_grpo_assets.py
-# --env-only) so its wheels match the NeMo-RL pin the training image is built from.
-s3_upload_dir "${DATASET_SRC_DIR}/" "s3://${S3_BUCKET}/datasets/" \
-    --exclude "*" --include "*.jsonl" --include "*.tsv"
 
 # --------------------------------------------------------------------------- #
 # Models (list from manifest)
@@ -164,11 +186,15 @@ while IFS=$'\t' read -r s3_folder hf_repo; do
 
     s3_upload_dir "${local_dir}/" "s3://${S3_BUCKET}/models/${s3_folder}/" \
         --exclude ".cache/*" --exclude ".gitattributes"
-done < <(uv run python "${MANIFEST_READER}" models)
+done <<< "${MODELS}"
 
 # --------------------------------------------------------------------------- #
 # Manifest (for CI / staging scripts)
 # --------------------------------------------------------------------------- #
-s3_upload_file "${MANIFEST}" "s3://${S3_BUCKET}/assets_manifest.json"
+if [ -z "${PUBLISH_ONLY}" ]; then
+    s3_upload_file "${MANIFEST}" "s3://${S3_BUCKET}/assets_manifest.json"
+else
+    log_info "PUBLISH_ONLY is set: assets_manifest.json is not uploaded"
+fi
 
 log_info "Done."

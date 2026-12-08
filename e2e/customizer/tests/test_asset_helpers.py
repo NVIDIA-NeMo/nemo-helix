@@ -14,9 +14,12 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from nhx_evals_sdk.metrics.number_check import _parse_number_answer
 
 from e2e.customizer import customizer_jobs, mine_embedding_data, stage_assets
-from e2e.customizer.assets_manifest import load, local_only_formats, repo_root
+from e2e.customizer.assets_manifest import load, local_only_formats, repo_root, select
+from e2e.customizer.customizer_eval import assert_chat_row
+from e2e.customizer.generate_customizer_data import convert_gsm8k_to_chat
 from e2e.customizer.generate_grpo_assets import (
     ADAPTER_ENV_FORMAT,
     ADAPTER_SMOKE_FORMAT,
@@ -180,6 +183,41 @@ def test_fixtures_only_stage_assets_the_manifest_publishes() -> None:
         published_formats | local_only_formats(manifest)
     )
     assert synced["sync_model"] and synced["sync_model"] <= published_models
+
+
+@pytest.mark.parametrize(
+    ("names", "datasets", "models"),
+    [
+        ("", None, None),  # empty selects everything
+        ("gsm8k, qwen3-0.6b-base", ["gsm8k"], ["qwen3-0.6b-base"]),
+        ("qwen3-0.6b-base", [], ["qwen3-0.6b-base"]),
+    ],
+)
+def test_publish_selection(names: str, datasets: list[str] | None, models: list[str] | None) -> None:
+    manifest = load()
+    selected_datasets, selected_models = select(names, manifest)
+    assert selected_datasets == (list(manifest["datasets"]) if datasets is None else datasets)
+    folders = [model["s3_folder"] for model in selected_models]
+    assert folders == ([model["s3_folder"] for model in manifest["models"]] if models is None else models)
+
+
+def test_publish_selection_rejects_unknown_names() -> None:
+    with pytest.raises(ValueError, match="gsm8kk"):
+        select("gsm8kk,qwen3-0.6b-base")
+
+
+def test_gsm8k_chat_row_ends_with_the_number_the_metric_compares() -> None:
+    row = convert_gsm8k_to_chat(
+        {
+            "question": "Natalia sold 48 clips in April and half as many in May. How many in total?",
+            "answer": "In May she sold 48/2 = <<48/2=24>>24 clips.\nIn total 48+24 = <<48+24=72>>72.\n#### 1,072",
+        }
+    )
+    assert [m["role"] for m in row["messages"]] == ["system", "user", "assistant"]
+    answer = row["messages"][-1]["content"]
+    assert answer == "In May she sold 48/2 = 24 clips.\nIn total 48+24 = 72.\n#### 1072"
+    assert _parse_number_answer(answer) == 1072
+    assert_chat_row(row)
 
 
 def test_prefetch_covers_every_fixture_that_syncs_from_s3() -> None:

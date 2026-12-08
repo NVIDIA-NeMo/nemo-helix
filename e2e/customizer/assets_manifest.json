@@ -32,6 +32,19 @@
         "e2e/customizer/tests/test_smoke.py::test_unsloth_sft_smoke"
       ]
     },
+    "gsm8k": {
+      "hf_dataset": "openai/gsm8k",
+      "hf_config": "main",
+      "outputs": {
+        "gsm8k_chat": {
+          "training": "training.jsonl",
+          "validation": "validation.jsonl"
+        }
+      },
+      "tests": [
+        "e2e/customizer/tests/test_automodel.py::test_automodel_sft_gsm8k_uplift"
+      ]
+    },
     "helpsteer3": {
       "hf_dataset": "nvidia/HelpSteer3",
       "hf_config": "preference",
