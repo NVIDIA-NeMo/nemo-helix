@@ -15,7 +15,7 @@ import type {
   LoadFilePreview,
 } from '@nemo/common/src/components/FilesetPicker/types';
 import { Add } from '@nemo/icons/icons';
-import { Button, Text } from '@nvidia/foundations-react-core';
+import { Button, Flex, Text } from '@nvidia/foundations-react-core';
 import { useQuery } from '@tanstack/react-query';
 import { type FC, type ReactNode, useState } from 'react';
 
@@ -116,14 +116,14 @@ export const FilesetFileSummaryView: FC<FilesetFileSummaryViewProps> = ({
   return (
     <>
       {listing.isRefetchError ? (
-        <div className="flex items-center gap-2 pb-2">
+        <Flex align="center" gap="density-sm" className="pb-2">
           <Text kind="label/regular/md" className="text-secondary" role="alert">
             Couldn't refresh the files in {filesetName}.
           </Text>
           <Button kind="tertiary" size="tiny" onClick={() => void listing.refetch()}>
             Retry
           </Button>
-        </div>
+        </Flex>
       ) : null}
       <div className="overflow-hidden rounded-md border border-base bg-surface-sunken">
         {sections.map((section) => {

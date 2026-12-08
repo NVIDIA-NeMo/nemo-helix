@@ -48,9 +48,6 @@ const listed = (path: string): FilesetFileOutput => ({
   file_url: path,
 });
 
-const UPLOAD_FAILED_MESSAGE =
-  'Upload failed. Check that the file is readable and its destination is available, then retry.';
-
 const downloadFile = vi.fn<DownloadFilesetFile>().mockResolvedValue(new Blob(['{}\n']));
 
 const renderSummary = ({
@@ -164,11 +161,7 @@ describe('FilesetSectionUploader', () => {
 
     await userEvent.upload(await openUpload('training'), new File(['{}'], 'a.jsonl'));
 
-    expect(
-      await screen.findByText(
-        'Upload failed. Check that the file is readable and its destination is available, then retry.'
-      )
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Disk full')).toBeInTheDocument();
     expect(screen.getByLabelText('Choose files for training')).toBeInTheDocument();
   });
 
@@ -214,7 +207,7 @@ describe('FilesetSectionUploader', () => {
       new File(['{}'], 'slow.jsonl'),
       new File(['{}'], 'flaky.jsonl'),
     ]);
-    await screen.findByText(UPLOAD_FAILED_MESSAGE);
+    await screen.findByText('Bad gateway');
     for (const retry of screen.getAllByRole('button', { name: 'Retry upload' })) {
       await userEvent.click(retry);
     }
@@ -237,6 +230,66 @@ describe('FilesetSectionUploader', () => {
 
     expect(await screen.findByText('train/a.jsonl')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Upload training files' })).toBeEnabled();
+  });
+
+  it('keeps Cancel on a running upload while a failed refresh blocks new picks', async () => {
+    const { listFilesetFiles } = renderSummary({
+      files: [],
+      uploadFile: async (_workspace, _name, path) => {
+        if (path === 'train/slow.jsonl') {
+          return new Promise(() => {});
+        }
+        return listed(path);
+      },
+    });
+    expect(await screen.findByText('No training found')).toBeInTheDocument();
+    listFilesetFiles.mockRejectedValue(new Error('Service unavailable'));
+
+    await userEvent.upload(await openUpload('training'), [
+      new File(['{}'], 'slow.jsonl'),
+      new File(['{}'], 'fast.jsonl'),
+    ]);
+
+    expect(await screen.findByText("Couldn't refresh the files in chat.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel upload' })).toBeInTheDocument();
+  });
+
+  it('keeps each card until the listing has its file when uploads finish together', async () => {
+    const finishUpload = new Map<string, () => void>();
+    const { listFilesetFiles } = renderSummary({
+      files: [],
+      uploadFile: (_workspace, _name, path) =>
+        new Promise((resolve) => {
+          finishUpload.set(path, () => resolve(listed(path)));
+        }),
+    });
+    expect(await screen.findByText('No training found')).toBeInTheDocument();
+    let releaseListing = () => {};
+    listFilesetFiles.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseListing = () =>
+            resolve({ data: [listed('train/a.jsonl'), listed('train/b.jsonl')] });
+        })
+    );
+
+    await userEvent.upload(await openUpload('training'), [
+      new File(['{}'], 'a.jsonl'),
+      new File(['{}'], 'b.jsonl'),
+    ]);
+    await waitFor(() => expect(finishUpload.size).toBe(2));
+    finishUpload.get('train/a.jsonl')?.();
+    await waitFor(() => expect(listFilesetFiles).toHaveBeenCalledTimes(2));
+    finishUpload.get('train/b.jsonl')?.();
+    // The second upload's refresh restarts the first one's; the first card must still wait for it.
+    await waitFor(() => expect(listFilesetFiles).toHaveBeenCalledTimes(3));
+    expect(screen.getByText('a.jsonl')).toBeInTheDocument();
+    expect(screen.queryByText('train/a.jsonl')).not.toBeInTheDocument();
+
+    releaseListing();
+
+    expect(await screen.findByText('train/a.jsonl')).toBeInTheDocument();
+    expect(screen.getByText('train/b.jsonl')).toBeInTheDocument();
   });
 
   it('keeps the listed files when a refresh after an upload fails', async () => {

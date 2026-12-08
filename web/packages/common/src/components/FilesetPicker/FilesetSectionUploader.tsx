@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import {
   getFilesetFileContentQueryKey,
   getFilesetFilesQueryKey,
@@ -9,9 +10,8 @@ import {
 import type { FilesetFileSectionUpload } from '@nemo/common/src/components/FilesetPicker/types';
 import { isAcceptedFileType } from '@nemo/common/src/utils/file';
 import { Close } from '@nemo/icons/icons';
-import { Button, type FileUploadItem, Text, Upload } from '@nvidia/foundations-react-core';
+import { Button, type FileUploadItem, Stack, Text, Upload } from '@nvidia/foundations-react-core';
 import { useQueryClient } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
 import { type FC, useEffect, useRef, useState } from 'react';
 
 export interface FilesetSectionUploaderProps {
@@ -31,16 +31,6 @@ const isUploading = (item: FileUploadItem) => item.status === 'uploading';
 const UPLOAD_FAILED =
   'Upload failed. Check that the file is readable and its destination is available, then retry.';
 
-function uploadErrorMessage(error: unknown): string {
-  if (error instanceof AxiosError) {
-    const detail: unknown = error.response?.data?.detail;
-    if (typeof detail === 'string' && detail.trim()) {
-      return detail;
-    }
-  }
-  return UPLOAD_FAILED;
-}
-
 export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   workspace,
   filesetName,
@@ -59,8 +49,7 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   const onUploadingChangeRef = useRef(onUploadingChange);
   onUploadingChangeRef.current = onUploadingChange;
 
-  // Unmounting (closing, switching filesets) has no event handler, so cancel running uploads here
-  // and release the parent's uploading lock, which the aborted uploads won't report.
+  // On unmount, cancel running uploads and release the parent's lock they would no longer report.
   useEffect(() => {
     const controllers = controllersRef.current;
     return () => {
@@ -137,7 +126,8 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
       if (controller.signal.aborted) {
         return;
       }
-      const errorMessage = uploadErrorMessage(error);
+      const errorMessage =
+        error instanceof Error ? getErrorMessage(error, UPLOAD_FAILED) : UPLOAD_FAILED;
       updateItems((current) =>
         current.map((queued) => {
           if (queued.id !== item.id) {
@@ -195,10 +185,9 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
   const extensions = upload.acceptedFileExtensions;
 
   return (
-    <div className="flex flex-col gap-2 px-2 py-3">
+    <Stack gap="density-sm" className="px-2 py-3">
       <Upload
         multiple
-        disabled={disabled}
         listKind="card"
         showPreview
         accept={extensions?.join(',')}
@@ -218,7 +207,10 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
           }
         }}
         slotAnchor="Choose files"
-        attributes={{ UploadInputElement: { 'aria-label': `Choose files for ${filesLabel}` } }}
+        // Upload's own `disabled` also hides each card's Cancel and Remove, so disable only the input.
+        attributes={{
+          UploadInputElement: { 'aria-label': `Choose files for ${filesLabel}`, disabled },
+        }}
         renderInput={(trigger) => {
           if (uploading) {
             return null;
@@ -244,6 +236,6 @@ export const FilesetSectionUploader: FC<FilesetSectionUploaderProps> = ({
           <Text kind="body/regular/sm">Accepts {extensions.join(' or ')}</Text>
         ) : null}
       </Upload>
-    </div>
+    </Stack>
   );
 };
