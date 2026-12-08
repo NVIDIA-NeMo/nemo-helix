@@ -551,6 +551,67 @@ jobs:
           junit-report: report-kubernetes-builder-e2e.xml
           services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
+  kind-kai-e2e:
+    name: Kind KAI Scheduler e2e
+    needs: [eligibility, build-api-images, build-task-images]
+    if: needs.build-api-images.outputs.publish_images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-kind-kai
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Setup Kind cluster with KAI Scheduler and NeMo Helix
+        uses: ./.github/actions/setup-kind-cluster
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          image-registry: ${{ needs.build-api-images.outputs.image_registry }}
+          image-tag: ${{ needs.build-api-images.outputs.image_tag }}
+          kind-image-pull-token: ${{ github.token }}
+          kind-image-pull-user: ${{ github.actor }}
+          kind-worker-nodes: "2"
+          install-kai-scheduler: "true"
+          helm-extra-args: -f e2e/k8s/values/kai-scheduler.yaml
+
+      - name: Run KAI Scheduler e2e tests
+        shell: bash
+        env:
+          _TYPER_FORCE_DISABLE_TERMINAL: "1"
+          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
+          NHX_E2E_KUBE_CONTEXT: kind-${{ env.KIND_CLUSTER_NAME }}
+          NHX_E2E_KUBE_NAMESPACE: nemo-helix
+        run: |
+          set -euo pipefail
+          test -n "${NHX_E2E_CLUSTER_URL}"
+          export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
+          uv run --frozen pytest \
+            e2e/test_jobs_kai_scheduler.py \
+            -v \
+            --feature kai-scheduler \
+            --run-e2e \
+            --no-cov \
+            --junitxml=report-kubernetes-kai-e2e.xml
+
+          # A skipped test here means a marker or feature selected the wrong tests, so it fails the job.
+          uv run --no-cache .github/scripts/check_junit_no_skips.py \
+            report-kubernetes-kai-e2e.xml --label "KAI Scheduler e2e"
+
+      - name: Finalize Kind KAI e2e
+        if: always()
+        uses: ./.github/actions/finalize-kind-e2e
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          artifact-name: kind-kai-e2e-kubernetes-artifacts
+          junit-report: report-kubernetes-kai-e2e.xml
+          services-log-dir: ${{ runner.temp }}/e2e-services-logs
+
   kind-network-policy-smoke:
     name: Kind NetworkPolicy smoke
     needs: [eligibility, build-api-images, build-task-images]
@@ -900,6 +961,7 @@ jobs:
       - kind-gym-sandbox-e2e
       - kind-customizer-auth-e2e
       - kind-builder-e2e
+      - kind-kai-e2e
       - kind-network-policy-smoke
       - python-auth-idp-e2e-test
       - python-e2e-test

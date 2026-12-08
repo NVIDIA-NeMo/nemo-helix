@@ -21,6 +21,8 @@ CLOUD_PROVIDER_KIND_CONTAINER="cloud-provider-kind-${KIND_CLUSTER_NAME}"
 CLOUD_PROVIDER_KIND_IMAGE="registry.k8s.io/cloud-provider-kind/cloud-controller-manager:${CLOUD_PROVIDER_KIND_VERSION}"
 KIND_ENABLE_GATEWAY="${KIND_ENABLE_GATEWAY:-true}"
 KIND_ENABLE_NETWORK_POLICIES="${KIND_ENABLE_NETWORK_POLICIES:-false}"
+# Worker nodes next to the control plane, so a multi-node job's pods land on different nodes.
+KIND_WORKER_NODES="${KIND_WORKER_NODES:-0}"
 CALICO_VERSION="${CALICO_VERSION:-v3.32.1}"
 CALICO_MANIFEST_URL="${CALICO_MANIFEST_URL:-https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml}"
 CALICO_IMAGE_REGISTRY="${CALICO_IMAGE_REGISTRY:-docker.io/calico}"
@@ -85,21 +87,24 @@ install_network_policy_provider() {
 
 if ! kind get clusters 2>/dev/null | grep -Fxq "${KIND_CLUSTER_NAME}"; then
     log_info "Creating kind cluster ${KIND_CLUSTER_NAME}..."
-    if [ "${KIND_ENABLE_NETWORK_POLICIES}" = "true" ]; then
+    if [ "${KIND_ENABLE_NETWORK_POLICIES}" = "true" ] || [ "${KIND_WORKER_NODES}" -gt 0 ]; then
         kind_config="$(mktemp)"
         trap 'rm -f "${kind_config}"' EXIT
-        cat > "${kind_config}" <<EOF
-kind: Cluster
-apiVersion: kind.x-k8s.io/v1alpha4
-networking:
-  disableDefaultCNI: true
-  podSubnet: ${KIND_NETWORK_POLICY_POD_SUBNET}
-nodes:
-  - role: control-plane
-    image: ${KIND_NODE_IMAGE}
-EOF
+        {
+            echo "kind: Cluster"
+            echo "apiVersion: kind.x-k8s.io/v1alpha4"
+            if [ "${KIND_ENABLE_NETWORK_POLICIES}" = "true" ]; then
+                printf 'networking:\n  disableDefaultCNI: true\n  podSubnet: %s\n' "${KIND_NETWORK_POLICY_POD_SUBNET}"
+            fi
+            printf 'nodes:\n  - role: control-plane\n    image: %s\n' "${KIND_NODE_IMAGE}"
+            for _ in $(seq 1 "${KIND_WORKER_NODES}"); do
+                printf '  - role: worker\n    image: %s\n' "${KIND_NODE_IMAGE}"
+            done
+        } > "${kind_config}"
         kind create cluster --name "${KIND_CLUSTER_NAME}" --config "${kind_config}"
-        install_network_policy_provider
+        if [ "${KIND_ENABLE_NETWORK_POLICIES}" = "true" ]; then
+            install_network_policy_provider
+        fi
     else
         kind create cluster --name "${KIND_CLUSTER_NAME}" --image "${KIND_NODE_IMAGE}"
     fi

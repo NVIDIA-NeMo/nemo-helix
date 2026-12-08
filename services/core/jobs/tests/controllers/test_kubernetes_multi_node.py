@@ -70,10 +70,10 @@ def kai_backend(mock_nemo_client, kube, mock_platform_config):
     return _backend(mock_nemo_client, kube, mock_platform_config, **KAI_CONFIG)
 
 
-def _provider(num_nodes: int = NODES) -> DistributedGPUExecutionProvider:
+def _provider(num_nodes: int = NODES, num_gpus: int = 8) -> DistributedGPUExecutionProvider:
     return DistributedGPUExecutionProvider(
         container=ContainerSpec(image="trainer:1", command=["python", "train.py"]),
-        resources=ComputeResources(num_nodes=num_nodes, num_gpus=8),
+        resources=ComputeResources(num_nodes=num_nodes, num_gpus=num_gpus),
     )
 
 
@@ -101,6 +101,15 @@ def test_single_node_step_is_a_plain_job(kai_backend, test_step_pending):
 
     assert _created_job(kai_backend).spec.completion_mode is None
     kai_backend._core_v1.create_namespaced_service.assert_not_called()
+
+
+def test_a_job_that_asks_for_no_gpus_gets_none(kai_backend, test_step_pending):
+    kai_backend.schedule(_provider(num_gpus=0), test_step_pending)
+
+    task = next(
+        c for c in _created_job(kai_backend).spec.template.spec.containers if c.name == NEMO_JOB_TASK_CONTAINER_NAME
+    )
+    assert int(task.resources.limits.get("nvidia.com/gpu", 0)) == 0
 
 
 def test_job_name_must_leave_room_for_the_pod_index(kai_backend, test_step_pending):

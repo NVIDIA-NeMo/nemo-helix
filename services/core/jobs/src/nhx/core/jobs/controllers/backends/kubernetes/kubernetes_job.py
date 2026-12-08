@@ -1005,10 +1005,16 @@ class DistributedGPUKubernetesJobBackend(KubernetesJobBackend[DistributedGPUExec
         step: HelixJobStepWithContext,
     ) -> JobUpdate:
         resources = executor_config.resources
+        if resources is not None and resources.num_gpus is not None:
+            num_gpus = resources.num_gpus
+        elif self._execution_profile_config.num_gpus is not None:
+            num_gpus = self._execution_profile_config.num_gpus
+        else:
+            num_gpus = 1
         return self.schedule_job(
             container=executor_config.container,
             step=step,
-            num_gpus=(resources and resources.num_gpus) or self._execution_profile_config.num_gpus or 1,
+            num_gpus=num_gpus,
             executor_resources=resources,
             num_nodes=(resources and resources.num_nodes) or 1,
         )
