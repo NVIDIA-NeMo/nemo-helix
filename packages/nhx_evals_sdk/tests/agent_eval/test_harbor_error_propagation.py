@@ -62,8 +62,7 @@ async def test_a_real_harbor_timeout_lands_in_the_summary_error_rollup(tmp_path:
 
     [trial] = result.trials
     assert trial.task_id == _ERROR_TASK_NAME
-    # Errored but still scoreable: FAILED would short-circuit the metric entirely.
-    assert trial.status is AgentEvalTrialStatus.PARTIAL
+    assert trial.status is AgentEvalTrialStatus.COMPLETED
     assert trial.error is not None
     assert trial.error.type == "AgentTimeoutError"
     assert trial.error.message is not None and "timed out" in trial.error.message
@@ -72,3 +71,5 @@ async def test_a_real_harbor_timeout_lands_in_the_summary_error_rollup(tmp_path:
     # already carries Harbor's exception_stats shape, keyed by trial id.
     assert result.summary.error_trial_ids == {"AgentTimeoutError": [trial.id]}
     assert result.summary.error_count == 1
+    reward = result.summary.score("harbor_reward.reward")
+    assert (reward.count, reward.mean) == (1, 0.0)

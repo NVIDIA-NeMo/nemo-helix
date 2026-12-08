@@ -216,6 +216,59 @@ async def test_an_error_is_retrying_until_harbor_stops_retrying_it(job: Job, har
     assert (timed_out.phase, timed_out.attempts, timed_out.reward) == (TrialPhase.ERRORED, 1, 0.0)
 
 
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("verifier_reward", [None, 0.6])
+async def test_settled_timeout_counts_as_completed_and_contributes_to_mean(
+    job: Job, harbor: Harbor, resumed: bool, verifier_reward: float | None
+) -> None:
+    reports = Reports()
+    success, timeout = job._remaining_trial_configs
+    if resumed:
+        job._existing_trial_results = [
+            _result(trial_name=success.trial_name, reward=1.0),
+            _result(trial_name=timeout.trial_name, error="AgentTimeoutError", reward=verifier_reward),
+        ]
+        job._remaining_trial_configs = []
+
+    async with _reporter(reports).job_scope()(job):
+        if not resumed:
+            await harbor.run(success, reward=1.0)
+            await harbor.run(timeout, error="AgentTimeoutError", reward=verifier_reward)
+
+    expected_reward = verifier_reward if verifier_reward is not None else 0.0
+    _, timed_out = reports.last()
+    assert (timed_out.phase, timed_out.reward, timed_out.error_type) == (
+        TrialPhase.ERRORED,
+        expected_reward,
+        "AgentTimeoutError",
+    )
+    assert reports.published[-1][TRIAL_COUNTS_STATUS_KEY] == {
+        "total": 2,
+        "completed": 2,
+        "phases": {"succeeded": 1, "errored": 1},
+        "rewarded": 2,
+        "reward": (1.0 + expected_reward) / 2,
+        "errors": {"AgentTimeoutError": 1},
+    }
+
+
+async def test_retried_timeout_contributes_only_its_final_reward(job: Job, harbor: Harbor) -> None:
+    reports = Reports()
+    trial, _ = job._remaining_trial_configs
+    job.config.retry = RetryConfig(max_retries=1, exclude_exceptions=[])
+
+    async with _reporter(reports).job_scope()(job):
+        await harbor.run(trial, error="AgentTimeoutError", reward=0.6)
+        assert reports.last()[0].phase is TrialPhase.RETRYING
+        assert reports.published[-1][TRIAL_COUNTS_STATUS_KEY]["rewarded"] == 0
+        assert reports.published[-1][TRIAL_COUNTS_STATUS_KEY]["completed"] == 0
+
+        await harbor.run(trial, reward=1.0)
+        assert reports.published[-1][TRIAL_COUNTS_STATUS_KEY]["reward"] == 1.0
+        assert reports.published[-1][TRIAL_COUNTS_STATUS_KEY]["completed"] == 1
+        assert reports.published[-1][TRIAL_COUNTS_STATUS_KEY]["errors"] == {}
+
+
 async def test_a_trial_whose_sandbox_stopped_reports_the_error_type_its_final_result_has(
     job: Job, harbor: Harbor, tmp_path: Path
 ) -> None:
@@ -377,6 +430,7 @@ async def test_a_job_with_many_trials_reports_their_counts_without_the_list(job:
     assert published[0][TRIAL_COUNTS_STATUS_KEY]["phases"] == {"pending": 2}
     assert published[-2][TRIAL_COUNTS_STATUS_KEY] == {
         "total": 2,
+        "completed": 1,
         "phases": {"succeeded": 1, "starting": 1},
         "rewarded": 1,
         "reward": 1.0,

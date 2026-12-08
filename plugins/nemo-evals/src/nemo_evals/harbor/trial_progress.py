@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,8 +35,9 @@ from nemo_evals.taskset_runs.trials import (
     TrialProgress,
     count_trials,
 )
+from nhx_evals_sdk.agent_eval.reward_keys import finite_reward
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborJobScope
-from nhx_evals_sdk.agent_eval.runtimes.harbor.trial_adapter import with_sandbox_terminations
+from nhx_evals_sdk.agent_eval.runtimes.harbor.trial_adapter import AGENT_TIMEOUT_ERROR_TYPE, with_sandbox_terminations
 from nhx_evals_sdk.agent_eval.trials import UNKNOWN_ERROR_TYPE, TrialError
 
 logger = logging.getLogger(__name__)
@@ -82,20 +82,22 @@ def reported_error(result: TrialResult) -> TrialError | None:
 
 
 def trial_reward(result: TrialResult, reward_key: str) -> float | None:
-    """The attempt's primary reward: the verifier's ``reward_key`` and nothing else.
-
-    A missing key is no reward, even when the verifier emitted one differently named: the final evaluation
-    selects the primary reward the same way, and a live score that final results then lack would mislead.
-    """
+    """Read the attempt's configured primary verifier reward."""
     verifier = result.verifier_result
     rewards = verifier.rewards if verifier is not None else None
-    if not rewards:
-        return None
+    return finite_reward(rewards.get(reward_key)) if rewards else None
 
-    value = rewards.get(reward_key)
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+
+def _progress_reward(
+    result: TrialResult, reward_key: str, phase: TrialPhase, reported: TrialError | None
+) -> float | None:
+    reward = trial_reward(result, reward_key)
+    if reported is None or reported.type != AGENT_TIMEOUT_ERROR_TYPE:
+        return reward
+    if phase is not TrialPhase.ERRORED:
         return None
-    return float(value)
+    # Match the final Harbor metric once the timed-out trial has settled.
+    return reward if reward is not None else 0.0
 
 
 class TrialProgressReporter:
@@ -208,7 +210,7 @@ class TrialProgressReporter:
             attempts=1,
             started_at=result.started_at,
             finished_at=result.finished_at,
-            reward=trial_reward(result, self._reward_key),
+            reward=_progress_reward(result, self._reward_key, phase, reported),
             error_type=reported.type if reported is not None else None,
             error=reported.message[:MAX_ERROR_CHARS] if reported is not None and reported.message else None,
         )
@@ -246,7 +248,7 @@ class TrialProgressReporter:
             update={
                 "phase": phase,
                 "finished_at": (event.result.finished_at or event.timestamp) if settled else None,
-                "reward": trial_reward(event.result, self._reward_key),
+                "reward": _progress_reward(event.result, self._reward_key, phase, reported),
                 "error_type": reported.type if reported is not None else None,
                 "error": reported.message[:MAX_ERROR_CHARS] if reported is not None and reported.message else None,
             }

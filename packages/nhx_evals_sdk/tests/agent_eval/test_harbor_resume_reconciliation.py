@@ -290,7 +290,7 @@ async def test_errored_stamped_job_is_served_without_invoking_harbor(
 
     assert calls == [], "a stamp hit with Harbor-valid errored coverage must be served directly"
     assert [trial.id for trial in trials] == ["t__aaa"]
-    assert trials[0].status == AgentEvalTrialStatus.PARTIAL
+    assert trials[0].status == AgentEvalTrialStatus.COMPLETED
     assert trials[0].error is not None
     assert trials[0].error.type == "AgentTimeoutError"
     assert trials[0].metadata["reward"] == 0.8
@@ -388,7 +388,7 @@ def test_harbor_result_validity_is_shared_by_loader_cache_and_adaptation(tmp_pat
         assert trials[0].status is AgentEvalTrialStatus.PARTIAL
         assert trials[0].metadata["reward"] == 0.8
     elif case == "valid-timeout-without-primary":
-        assert trials[0].status is AgentEvalTrialStatus.PARTIAL
+        assert trials[0].status is AgentEvalTrialStatus.COMPLETED
         assert trials[0].metadata["reward"] is None
 
 

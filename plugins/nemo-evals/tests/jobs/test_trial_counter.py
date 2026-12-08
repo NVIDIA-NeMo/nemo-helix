@@ -43,7 +43,14 @@ async def test_planned_rollouts_start_pending() -> None:
     reports = Reports()
     await GymTrialCounter(reports, reward_key="reward").planned(6)
 
-    assert (await reports.last()) == {"total": 6, "phases": {"pending": 6}, "rewarded": 0, "reward": None, "errors": {}}
+    assert (await reports.last()) == {
+        "total": 6,
+        "completed": 0,
+        "phases": {"pending": 6},
+        "rewarded": 0,
+        "reward": None,
+        "errors": {},
+    }
 
 
 async def test_finished_rollouts_count_as_succeeded_or_errored_with_their_reward() -> None:
@@ -56,6 +63,7 @@ async def test_finished_rollouts_count_as_succeeded_or_errored_with_their_reward
 
     assert (await reports.last()) == {
         "total": 4,
+        "completed": 3,
         "phases": {"succeeded": 2, "errored": 1, "pending": 1},
         "rewarded": 2,
         "reward": 0.5,
@@ -237,6 +245,7 @@ async def test_a_runner_trial_fails_when_it_reports_an_error_or_failed_status_li
 
     assert await reports.last() == {
         "total": 4,
+        "completed": 3,
         "phases": {"succeeded": 1, "errored": 2, "pending": 1},
         "rewarded": 0,
         "reward": None,
