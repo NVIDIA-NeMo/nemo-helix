@@ -26,7 +26,7 @@ import time_machine
 from nemo_deployments_plugin.backends.openshell.credential_driver.owned import OwnedCredentials
 from nemo_deployments_plugin.backends.openshell.credential_driver.registry import BindingRegistry, ProviderOwner
 from nemo_deployments_plugin.backends.openshell.credential_driver.server import read_private_file, running_server
-from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver
+from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver, UnsupportedOwnerKind
 from nemo_deployments_plugin.backends.openshell.credential_driver.sidecar import (
     CredentialInitializationError,
     check_ready,
@@ -171,6 +171,8 @@ async def test_driver_rejects_mismatched_auth_mode_before_secret_access(harness:
         ("job-provider", "API_TOKEN"),
         ("sandbox-ssh-different-owner", "SSH_HOST_PRIVATE_KEY"),
         ("sandbox-ssh-provider-uuid", "API_TOKEN"),
+        ("workspace-secret-different-owner", "value"),
+        ("workspace-secret-provider-uuid", "API_TOKEN"),
     ],
 )
 async def test_invalid_registration_or_internal_owner_never_stores_a_value(
@@ -191,6 +193,107 @@ async def test_invalid_registration_or_internal_owner_never_stores_a_value(
                 "value": "invalid-registration-must-not-become-a-stored-secret",
             },
         )
+    assert not harness.calls
+
+
+@pytest.mark.asyncio
+async def test_workspace_secret_owner_is_rejected_without_storing_or_reading(harness: Harness) -> None:
+    driver = CredentialDriver(
+        harness.registry,
+        harness.client,
+        owned=OwnedCredentials(harness.registry, harness.client, "openshell-internal"),
+    )
+    owner = {
+        **harness.owner.model_dump(),
+        "provider": "workspace-secret-provider-uuid",
+        "credential_key": "value",
+    }
+    with pytest.raises(UnsupportedOwnerKind, match="workspace secrets are not supported"):
+        await driver._dispatch("StoreCredential", {**owner, "value": "workspace-secret-value-must-not-be-stored"})
+    with pytest.raises(UnsupportedOwnerKind, match="workspace secrets are not supported"):
+        await driver._dispatch(
+            "ResolveCredentials",
+            {"credentials": [{**owner, "request_id": "read", "handle": {"driver": "nemo", "handle": "owned-v1-x"}}]},
+        )
+    assert not harness.calls
+    assert harness.registry.pending_owned() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "request_data", "code", "details", "owner_kind"),
+    [
+        (
+            "StoreCredential",
+            {"provider": "workspace-secret-provider-uuid", "credential_key": "value"},
+            "FAILED_PRECONDITION",
+            "OpenShell workspace secrets are not supported by the NeMo credential driver",
+            "workspace-secret",
+        ),
+        (
+            "StoreCredential",
+            {},
+            "PERMISSION_DENIED",
+            "Credential binding request denied: Invalid or expired registration ticket.",
+            "provider",
+        ),
+        (
+            "StoreCredential",
+            {"workspace": ""},
+            "PERMISSION_DENIED",
+            "Credential binding request denied: Invalid credential request: workspace (missing).",
+            "provider",
+        ),
+        (
+            "ResolveCredentials",
+            {"provider": "sandbox-ssh-other", "credential_key": "SSH_HOST_PRIVATE_KEY"},
+            "PERMISSION_DENIED",
+            "Credential binding request denied: Invalid internal credential owner.",
+            "sandbox-ssh",
+        ),
+    ],
+)
+async def test_rpc_failures_log_and_return_safe_reasons(
+    harness: Harness,
+    socket_directory: Path,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+    request_data: dict,
+    code: str,
+    details: str,
+    owner_kind: str,
+) -> None:
+    grpc = pytest.importorskip("grpc")
+    from nemo_deployments_plugin.backends.openshell.credential_driver import wire
+    from openshell._proto import credential_driver_pb2_grpc
+
+    owner = {**harness.owner.model_dump(), **request_data}
+    sensitive = "sensitive-ticket-or-value-must-not-be-logged"
+    if method == "StoreCredential":
+        data = {**owner, "value": sensitive}
+    else:
+        data = {"credentials": [{**owner, "request_id": "read", "handle": {"driver": "nemo", "handle": sensitive}}]}
+    driver = CredentialDriver(
+        harness.registry,
+        harness.client,
+        owned=OwnedCredentials(harness.registry, harness.client, "openshell-internal"),
+    )
+    path = socket_directory / "driver.sock"
+    caplog.set_level("WARNING", logger="nemo_deployments_plugin.backends.openshell.credential_driver.service")
+    async with running_server(driver, path), grpc.aio.insecure_channel(f"unix:{path}") as channel:
+        request_name, _ = wire.METHODS[method]
+        rpc = getattr(credential_driver_pb2_grpc.CredentialDriverStub(channel), method)
+        with pytest.raises(grpc.aio.AioRpcError) as error:
+            await rpc(wire.message(request_name, data), timeout=5)
+    assert error.value.code() == getattr(grpc.StatusCode, code)
+    assert details in error.value.details()
+    assert sensitive not in error.value.details()
+    [record] = [r for r in caplog.records if r.name.endswith("credential_driver.service")]
+    assert record.levelname == "WARNING"
+    message = record.getMessage()
+    assert f"Credential driver {method} failed with {code} for owner kind {owner_kind}:" in message
+    assert details.removeprefix("Credential binding request denied: ") in message
+    assert sensitive not in message
     assert not harness.calls
 
 
