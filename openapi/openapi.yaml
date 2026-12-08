@@ -16238,15 +16238,17 @@ components:
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
         type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
           title: Type
           description: Whether this Experiment groups evaluations of models or of
             agents. Display and filter hint only. Omit on update to preserve the existing
             value; set null to clear it.
-          nullable: true
-          type: string
-          enum:
-          - model
-          - agent
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.
@@ -16317,14 +16319,16 @@ components:
           title: Summary
           type: string
         type:
-          title: Type
-          description: Whether this Experiment groups evaluations of models or of
-            agents; null when not set.
-          nullable: true
-          type: string
+          type:
+          - string
+          - 'null'
           enum:
           - model
           - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents; null when not set.
         metadata:
           title: Metadata
           additionalProperties:
@@ -16428,15 +16432,17 @@ components:
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
         type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
           title: Type
           description: Whether this Experiment groups evaluations of models or of
             agents. Display and filter hint only. Omit on update to preserve the existing
             value; set null to clear it.
-          nullable: true
-          type: string
-          enum:
-          - model
-          - agent
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.

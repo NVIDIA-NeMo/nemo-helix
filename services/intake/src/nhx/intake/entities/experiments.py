@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from nhx.common.entities.client import EntityBase
-from pydantic import AnyUrl, BaseModel, Field, field_validator, model_validator
+from pydantic import AnyUrl, BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
 
 def _stringify_metadata(value: Any) -> Any:
@@ -35,6 +35,13 @@ def _stringify_metadata(value: Any) -> Any:
 
 
 ExperimentType = Literal["model", "agent"]
+# The shared OpenAPI normalizer collapses nullable anyOf unions into a plain enum, which then
+# rejects the null that untyped Experiments return and that an update uses to clear the type.
+# Spell the nullable enum out so generated clients match the real responses and requests.
+NullableExperimentType = Annotated[
+    ExperimentType | None,
+    WithJsonSchema({"type": ["string", "null"], "enum": ["model", "agent", None]}),
+]
 """What an Experiment's Evaluations are of: a model or an agent. A hint for display and filtering, not a constraint."""
 
 
