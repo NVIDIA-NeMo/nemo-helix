@@ -21,3 +21,10 @@ Set it only when every model call the trace reports went through a gateway model
 the gateway's spans report, Intake then stops adding this trace's usage to the session. The trace keeps its own totals,
 and a metric the gateway doesn't report still counts from it.
 """
+
+EVAL_SESSION_ATTRIBUTE = "nemo.eval.session_id"
+"""The eval's session id for one row, ``<run id>:<trial id>``, on the root span of the agent trace that row produced.
+
+An agent run by a dataset eval carries it in its ATIF ``agent.extra``; Intake copies it onto the root span so the eval
+can find that row's trace and score it, instead of publishing a trace of its own.
+"""

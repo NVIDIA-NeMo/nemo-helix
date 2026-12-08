@@ -107,8 +107,20 @@ class AtifIngestRequest(BaseModel):
         evaluation or test-case name, the normalized objects must be identical,
         including a name present on only one side. A null or empty copy on either
         side is ignored.
+
+        NeMo Relay writes its configured ATIF ``extra`` onto ``agent.extra``, so an
+        ``agent.extra.evaluation_context`` is honored too, under the same rule.
         """
         from_extra = _evaluation_context_from_extra(self.extra)
+        from_agent = _evaluation_context_from_extra(self.agent.extra)
+        if from_extra is not None and from_agent is not None and from_extra.model_dump() != from_agent.model_dump():
+            raise ValueError(
+                "extra.evaluation_context "
+                f"({from_extra.evaluation_name!r}, {from_extra.test_case_name!r}) "
+                "and agent.extra.evaluation_context "
+                f"({from_agent.evaluation_name!r}, {from_agent.test_case_name!r}) must match"
+            )
+        from_extra = from_extra or from_agent
         top_level = (
             self.evaluation_context
             if self.evaluation_context is not None and self.evaluation_context.has_values()

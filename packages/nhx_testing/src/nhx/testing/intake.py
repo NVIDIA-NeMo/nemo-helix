@@ -4,8 +4,8 @@
 """An in-memory Intake service for unit tests.
 
 Answers the Intake calls evaluation publishing makes — ATIF and OTLP ingest, evaluator results,
-trace lookup by session, and evaluation get/patch — and records each request, behind a real
-:class:`AsyncIntakeClient`::
+trace lookup by session or by eval session id, and evaluation get/patch — and records each request,
+behind a real :class:`AsyncIntakeClient`::
 
     intake = InMemoryIntakeService()
     await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
@@ -27,6 +27,7 @@ from urllib.parse import unquote
 
 import httpx
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 from nemo_helix_plugin.intake.types import EvaluationResponse, EvaluatorResult, IngestResponse, Trace
 from nhx.testing.client import mock_async_nemo_client
 
@@ -59,6 +60,10 @@ class InMemoryIntakeService:
         self.evaluator_result_requests: list[dict[str, Any]] = []
         #: Session ids whose traces were looked up, in order.
         self.trace_lookups: list[str] = []
+        #: Eval session ids whose agent traces were looked up, in order.
+        self.agent_trace_lookups: list[str] = []
+        #: Agent traces added by :meth:`add_agent_trace`.
+        self.agent_traces: list[dict[str, Any]] = []
         #: Evaluations fetched, as ``{"name": ..., "workspace": ...}``.
         self.evaluation_lookups: list[dict[str, str]] = []
         #: Evaluation patches, as ``{"name": ..., **patch_body}``.
@@ -90,6 +95,34 @@ class InMemoryIntakeService:
         self.patch_failure: Failure | None = None
         #: Metadata returned on the evaluation; a successful patch carrying ``metadata`` replaces it.
         self.evaluation_metadata: dict[str, str] = {}
+
+    def add_agent_trace(
+        self,
+        *,
+        eval_session_id: str,
+        evaluation_name: str,
+        session_id: str,
+        workspace: str = "default",
+        started_at: datetime = _NOW,
+    ) -> str:
+        """Store a trace an agent exported, tagged with ``eval_session_id``; return its root span id."""
+        root_span_id = f"agent-span:{session_id}"
+        self.agent_traces.append(
+            {
+                "workspace": workspace,
+                "evaluation_name": evaluation_name,
+                "eval_session_id": eval_session_id,
+                "trace": Trace(
+                    id=f"trace-{session_id}",
+                    root_span_id=root_span_id,
+                    session_id=session_id,
+                    workspace=workspace,
+                    started_at=started_at,
+                    status="OK",
+                ),
+            }
+        )
+        return root_span_id
 
     def client(self, *, workspace: str | None = "default") -> AsyncIntakeClient:
         """Return a real async Intake client backed by this service."""
@@ -142,7 +175,20 @@ class InMemoryIntakeService:
         return httpx.Response(200, json=result.model_dump(mode="json"))
 
     def _traces(self, request: httpx.Request, workspace: str) -> httpx.Response:
-        session_id = json.loads(request.url.params["filter"])["session_id"]
+        trace_filter = json.loads(request.url.params["filter"])
+        eval_session_id = trace_filter.get("attributes", {}).get(EVAL_SESSION_ATTRIBUTE)
+        if eval_session_id is not None:
+            self.agent_trace_lookups.append(eval_session_id)
+            matches = [
+                entry["trace"]
+                for entry in self.agent_traces
+                if (entry["workspace"], entry["evaluation_name"], entry["eval_session_id"])
+                == (workspace, trace_filter.get("evaluation_name"), eval_session_id)
+            ]
+            if request.url.params.get("sort") == "-started_at":
+                matches.sort(key=lambda trace: trace.started_at, reverse=True)
+            return _trace_page([trace.model_dump(mode="json") for trace in matches])
+        session_id = trace_filter["session_id"]
         self.trace_lookups.append(session_id)
         traces = []
         if self.root_span_prefix is not None and (workspace, session_id) in self.ingested_sessions:
@@ -157,14 +203,7 @@ class InMemoryIntakeService:
                 }
             )
             traces.append(trace.model_dump(mode="json"))
-        pagination = {
-            "page": 1,
-            "page_size": len(traces) or 1,
-            "current_page_size": len(traces),
-            "total_pages": 1,
-            "total_results": len(traces),
-        }
-        return httpx.Response(200, json={"data": traces, "pagination": pagination})
+        return _trace_page(traces)
 
     def _evaluation(self, request: httpx.Request, workspace: str, name: str) -> httpx.Response:
         if request.method == "GET":
@@ -191,6 +230,17 @@ class InMemoryIntakeService:
             metadata=dict(self.evaluation_metadata),
         )
         return httpx.Response(200, json=evaluation.model_dump(mode="json"))
+
+
+def _trace_page(traces: list[dict[str, Any]]) -> httpx.Response:
+    pagination = {
+        "page": 1,
+        "page_size": len(traces) or 1,
+        "current_page_size": len(traces),
+        "total_pages": 1,
+        "total_results": len(traces),
+    }
+    return httpx.Response(200, json={"data": traces, "pagination": pagination})
 
 
 def _fail(failure: Failure, detail: str) -> httpx.Response:

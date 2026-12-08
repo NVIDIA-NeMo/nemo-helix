@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from logging import getLogger
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,24 @@ from nhx_evals_sdk.values.retrieval import Retrieval
 from nhx_evals_sdk.values.targets import EvalTarget
 
 log = getLogger(__name__)
+
+RowHeaders = Callable[[Sequence[Mapping[str, Any]]], Sequence[Mapping[str, str]]]
+"""Builds each row's extra agent request headers from all dataset rows, in order."""
+
+
+def _row_headers(factory: RowHeaders | None, rows: list[dict[str, Any]]) -> list[dict[str, str]] | None:
+    """Run ``factory`` over the rows; any failure costs the headers, never the run."""
+    if factory is None:
+        return None
+    try:
+        headers = [dict(row) for row in factory(rows)]
+    except Exception:
+        log.warning("Building per-row request headers failed; sending none.", exc_info=True)
+        return None
+    if len(headers) != len(rows):
+        log.warning("Per-row request headers cover %d of %d rows; sending none.", len(headers), len(rows))
+        return None
+    return headers
 
 
 def _prepare_rows(
@@ -81,6 +99,7 @@ class LocalBackend:
         """
         self.secret_resolver: SecretResolver = LocalSecretResolver()
         self.model_resolver = LocalModelResolver()
+        self.row_headers: RowHeaders | None = None
 
     async def _evaluate_one(
         self,
@@ -203,6 +222,7 @@ class LocalBackend:
                 aggregate_fields=aggregate_fields,
                 preprocess_hooks=preprocess_hooks,
                 postprocess_hooks=postprocess_hooks,
+                row_headers=_row_headers(self.row_headers, rows),
             )
 
     async def _evaluate_dataset_in_session(
@@ -217,6 +237,7 @@ class LocalBackend:
         aggregate_fields: tuple[AggregateFieldName, ...] | None,
         preprocess_hooks: Sequence[PreprocessRequest] | None,
         postprocess_hooks: Sequence[PostprocessResponse] | None,
+        row_headers: list[dict[str, str]] | None = None,
     ) -> BenchmarkEvaluationResult:
         prepared_metrics = [
             await prepare_metric_for_execution(
@@ -258,4 +279,5 @@ class LocalBackend:
             postprocess_hooks=merged_postprocess_hooks,
             aggregate_fields=aggregate_fields,
             logger=log,
+            row_headers=row_headers,
         )

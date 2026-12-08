@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -54,6 +54,7 @@ from nemo_evals.jobs.publication_spec import (
 )
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.hybrid import HybridMetricBundlePackager
+from nemo_helix_plugin.agents.eval_headers import EVAL_SESSION_HEADER, EVAL_WORKSPACE_HEADER, EVALUATION_HEADER
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
@@ -63,11 +64,14 @@ from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, 
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput
+from nhx_evals_sdk.enums import AgentFormat
+from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
 from nhx_evals_sdk.execution.metric_execution import run_sync
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 from nhx_evals_sdk.metrics.protocol import MetricOutput
-from nhx_evals_sdk.values import Model, RunConfigOnline, RunConfigOnlineModel
+from nhx_evals_sdk.values import GenericAgent, Model, RunConfigOnline, RunConfigOnlineModel
 from nhx_evals_sdk.values.agents import NemoAgentToolkitAgent
+from nhx_evals_sdk.values.dataset_schemas import FieldMapping
 from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult  # noqa: F401
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -907,3 +911,135 @@ def test_evaluate_job_forwards_the_otlp_request_budget(
     )
 
     assert forwarded.call_args.kwargs["max_otlp_request_bytes"] == 2_097_152
+
+
+# --- the agent's own trace ---------------------------------------------------
+
+
+def _agent_row_spec(dataset: list[dict[str, Any]], **intake: Any) -> EvaluateSpec:
+    return EvaluateSpec(
+        metrics=[_INLINE_METRIC],
+        dataset=dataset,
+        target=GenericAgent(
+            url="http://agent.test/v1/chat/completions",
+            name="triage",
+            format=AgentFormat.GENERIC,
+            body={"messages": [{"role": "user", "content": "{{question}}"}]},
+            response_path="$.choices[0].message.content",
+        ),
+        params=RunConfigOnline(),
+        prompt_template={"question": "{{item.question}}"},
+        field_mapping=FieldMapping(input="question"),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1", **intake)),
+    )
+
+
+def _tagging_agent(service: InMemoryIntakeService, headers: list[httpx.Headers]) -> Callable[..., httpx.Response]:
+    """An agent that, like a Fabric agent exporting to Intake, tags its trace with the eval headers it gets."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        headers.append(request.headers)
+        if EVAL_SESSION_HEADER in request.headers:
+            service.add_agent_trace(
+                eval_session_id=request.headers[EVAL_SESSION_HEADER],
+                evaluation_name=request.headers[EVALUATION_HEADER],
+                session_id=f"agent-session-{len(headers)}",
+                workspace=request.headers[EVAL_WORKSPACE_HEADER],
+            )
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "4"}}]})
+
+    return answer
+
+
+@pytest.fixture
+def agent_and_intake() -> Iterator[tuple[InMemoryIntakeService, list[httpx.Headers]]]:
+    service = InMemoryIntakeService()
+    headers: list[httpx.Headers] = []
+    with respx.mock(assert_all_called=False) as router:
+        router.route(host=urlsplit(INTAKE_TEST_BASE_URL).hostname).mock(side_effect=service)
+        router.route(host="agent.test").mock(side_effect=_tagging_agent(service, headers))
+        yield service, headers
+
+
+@pytest.mark.parametrize("test_case_id_field", [None, "qid"])
+def test_each_agent_row_is_scored_on_the_trace_the_agent_tagged_for_it(
+    tmp_path: Path,
+    agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
+    test_case_id_field: str | None,
+) -> None:
+    # The real SDK path, field mapping and a repeated row included: the session id the agent is sent
+    # must be the one publishing later computes for that row, or every row silently falls back.
+    service, headers = agent_and_intake
+    dataset = [{"question": "2+2?", "qid": "q-1"}, {"question": "3+3?", "qid": "q-2"}]
+    if test_case_id_field is None:
+        dataset.append(dict(dataset[0]))
+    ctx = _job_context(tmp_path, job_id="job-1")
+
+    result = AsyncEvaluateJob().run(
+        _agent_row_spec(dataset, test_case_id_field=test_case_id_field).model_dump(),
+        ctx=ctx,
+        async_client=service.client(),
+    )
+
+    assert len(headers) == len(dataset)
+    assert {(h[EVALUATION_HEADER], h[EVAL_WORKSPACE_HEADER]) for h in headers} == {("eval-1", "default")}
+    assert len({h[EVAL_SESSION_HEADER] for h in headers}) == len(dataset)
+    assert service.atif_requests == []
+    assert result["publication"]["agent_trace_count"] == len(dataset)
+    assert {row["session_id"] for row in service.evaluator_result_requests} == {
+        f"agent-session-{n}" for n in range(1, len(dataset) + 1)
+    }
+    metadata = json.loads((ctx.storage.persistent / "artifacts" / "run-metadata.json").read_text())
+    assert metadata["eval_headers_sent"] is True
+
+
+def test_rows_sent_to_a_model_carry_no_eval_headers(
+    tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
+) -> None:
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
+    build = mocker.spy(LocalBackend, "__init__")
+    ctx = _job_context(tmp_path, job_id="job-1")
+
+    result = AsyncEvaluateJob().run(_evaluate_spec().model_dump(), ctx=ctx, async_client=intake.client())
+
+    backend = build.call_args.args[0]
+    assert backend.row_headers is None
+    assert "agent_trace_count" not in result["publication"]
+    assert intake.agent_trace_lookups == []
+
+
+@pytest.mark.parametrize(("job_id", "publish"), [(None, True), ("job-1", False)])
+def test_agent_rows_carry_no_eval_headers_without_a_job_id_and_a_publication(
+    tmp_path: Path,
+    agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
+    job_id: str | None,
+    publish: bool,
+) -> None:
+    service, headers = agent_and_intake
+    spec = _agent_row_spec([{"question": "2+2?"}], required=False)
+    if not publish:
+        spec.publication = None
+
+    AsyncEvaluateJob().run(spec.model_dump(), ctx=_job_context(tmp_path, job_id=job_id), async_client=service.client())
+
+    assert len(headers) == 1
+    assert EVAL_SESSION_HEADER not in headers[0]
+
+
+def test_a_repeated_test_case_id_sends_no_eval_headers(
+    tmp_path: Path, agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]]
+) -> None:
+    service, headers = agent_and_intake
+    spec = _agent_row_spec(
+        [{"question": "2+2?", "qid": "q-1"}, {"question": "3+3?", "qid": "q-1"}],
+        test_case_id_field="qid",
+        required=False,
+    )
+    ctx = _job_context(tmp_path, job_id="job-1")
+
+    result = AsyncEvaluateJob().run(spec.model_dump(), ctx=ctx, async_client=service.client())
+
+    assert [EVAL_SESSION_HEADER in h for h in headers] == [False, False]
+    assert "share test case id" in result["publication"]["error"]
+    metadata = json.loads((ctx.storage.persistent / "artifacts" / "run-metadata.json").read_text())
+    assert metadata["eval_headers_sent"] is False

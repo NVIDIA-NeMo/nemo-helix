@@ -32,7 +32,7 @@ from nemo_evals.jobs.metric_resolution import (
     to_runtime_bundle,
     unresolved_model_refs,
 )
-from nemo_evals.jobs.publication import publish_row_eval_result
+from nemo_evals.jobs.publication import EvalRowHeaders, publish_row_eval_result
 from nemo_evals.jobs.publication_spec import RowPublicationSpec
 from nemo_evals.jobs.result_persistence import persist_evaluate_result
 from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY, RunOutcome, report_run_outcome, row_eval_outcome
@@ -111,6 +111,7 @@ class EvaluationRunResult:
     artifact_url: str
     output: dict[str, object]
     outcome: RunOutcome
+    eval_headers_sent: bool = False
 
 
 def _resolve_run_dataset(
@@ -318,7 +319,12 @@ class _EvaluateJobBase(NemoJob):
 
     @staticmethod
     def _write_result_files(
-        result: EvaluationArtifactResult, persistent_dir: Path, *, run_id: str | None, started_at: datetime
+        result: EvaluationArtifactResult,
+        persistent_dir: Path,
+        *,
+        run_id: str | None,
+        started_at: datetime,
+        eval_headers_sent: bool = False,
     ) -> EvaluationResultFiles:
         """Write full, aggregate, row-level and run-metadata evaluator artifacts."""
         result_payload = result.model_dump(mode="json")
@@ -337,12 +343,11 @@ class _EvaluateJobBase(NemoJob):
         # `EvaluationResult` has nowhere to carry timings, so the run identity Intake publishes
         # under is written beside the scores. A re-publish must reuse these: `session_id` is
         # `{run_id}:{trial id}` and the span key includes `start_time`, so minting either afresh
-        # writes a second trajectory instead of replacing the first.
+        # writes a second trajectory instead of replacing the first. `eval_headers_sent` tells a
+        # re-publish to look for the agent's own traces first, as the first publish did.
         run_metadata_path = artifacts_dir / RUN_METADATA_FILE_NAME
-        run_metadata_path.write_text(
-            json.dumps({"run_id": run_id, "started_at": started_at.isoformat()}, indent=2),
-            encoding="utf-8",
-        )
+        run_metadata = {"run_id": run_id, "started_at": started_at.isoformat(), "eval_headers_sent": eval_headers_sent}
+        run_metadata_path.write_text(json.dumps(run_metadata, indent=2), encoding="utf-8")
 
         return EvaluationResultFiles(
             full_result=full_result_path,
@@ -417,7 +422,13 @@ class _EvaluateJobBase(NemoJob):
         # nowhere to put it. Publication needs a start time that is a function of the run, not of
         # when it was published, or re-ingest duplicates spans instead of replacing them.
         started_at = datetime.now(UTC)
-        evaluator = job_evaluator(evaluate_secret_refs(spec))
+        publication = spec.publication.intake if spec.publication is not None else None
+        row_headers = (
+            EvalRowHeaders(run_id=ctx.job_id, spec=publication, workspace=ctx.workspace)
+            if isinstance(spec.target, AgentBase) and ctx.job_id and publication is not None
+            else None
+        )
+        evaluator = job_evaluator(evaluate_secret_refs(spec), row_headers=row_headers)
         params = resolve_params(spec.params, spec.target)
         metrics = [unbundle_metric(to_runtime_bundle(metric)) for metric in spec.metrics]
         require_resolved_model_refs(metrics, subject="EvaluateSpec")
@@ -461,8 +472,13 @@ class _EvaluateJobBase(NemoJob):
                     prompt_template=None,
                 )
         report_row_evaluation_usage(result, ctx.usage)
+        eval_headers_sent = row_headers is not None and row_headers.sent
         result_files = self._write_result_files(
-            result, ctx.storage.persistent, run_id=ctx.job_id, started_at=started_at
+            result,
+            ctx.storage.persistent,
+            run_id=ctx.job_id,
+            started_at=started_at,
+            eval_headers_sent=eval_headers_sent,
         )
         artifact = ctx.results.save(DEFAULT_RESULT_NAME, result_files.full_result)
         ctx.results.save(AGGREGATE_SCORES_RESULT_NAME, result_files.aggregate_scores)
@@ -487,6 +503,7 @@ class _EvaluateJobBase(NemoJob):
             artifact_url=artifact.artifact_url,
             output=output,
             outcome=outcome,
+            eval_headers_sent=eval_headers_sent,
         )
 
     @staticmethod
@@ -527,6 +544,7 @@ class _EvaluateJobBase(NemoJob):
         started_at: datetime,
         intake: AsyncIntakeClient | None,
         output: dict[str, object],
+        eval_headers_sent: bool = False,
     ) -> None:
         """Publish the result if the spec requested it, mutating ``output`` with the outcome."""
 
@@ -543,6 +561,7 @@ class _EvaluateJobBase(NemoJob):
                 started_at=started_at,
                 workspace=ctx.workspace,
                 intake=intake,
+                eval_headers_sent=eval_headers_sent,
             )
             output["publication"] = outcome.model_dump(exclude_none=True)
 
@@ -571,6 +590,7 @@ class _EvaluateJobBase(NemoJob):
                 started_at=run.started_at,
                 intake=AsyncIntakeClient.from_client(async_client),
                 output=run.output,
+                eval_headers_sent=run.eval_headers_sent,
             )
         return run.output
 
@@ -616,5 +636,6 @@ class AsyncEvaluateJob(_EvaluateJobBase):
             started_at=run.started_at,
             intake=AsyncIntakeClient.from_client(async_client),
             output=run.output,
+            eval_headers_sent=run.eval_headers_sent,
         )
         return run.output

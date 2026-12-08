@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from nemo_helix_plugin.intake.span_attributes import USAGE_SUPERSEDED_ATTRIBUTE
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE, USAGE_SUPERSEDED_ATTRIBUTE
 from nhx.intake.config import DEFAULT_ATIF_MAX_SUBAGENT_DEPTH, MAX_ATIF_MAX_SUBAGENT_DEPTH
 from nhx.intake.spans.domain import (
     NEMO_STEP_ID_ATTRIBUTE,
@@ -310,6 +310,9 @@ def _trajectory_to_span(
         usage_superseded_by_gateway=_usage_superseded((trajectory.extra or {}).get(USAGE_SUPERSEDED_ATTRIBUTE)),
         raw_attributes=raw_attributes,
     )
+    eval_session_id = (trajectory.agent.extra or {}).get(EVAL_SESSION_ATTRIBUTE)
+    if include_evaluation_context and isinstance(eval_session_id, str) and eval_session_id:
+        attribute_bags.string[EVAL_SESSION_ATTRIBUTE] = eval_session_id
     trajectory_started_at = _trajectory_started_at(trajectory, ingested_at)
     # ATIF has no standard trajectory-level outcome field. Intake recognizes the
     # root ``extra.error`` convention; tool failures remain on their TOOL spans.
@@ -868,21 +871,36 @@ def _trajectory_has_step_cost_metrics(trajectory: AtifTrajectory) -> bool:
     )
 
 
+def _sole_delegate(trajectory: AtifTrajectory) -> AtifTrajectory | None:
+    """Return the one embedded subagent a trajectory hands its whole turn to, if it does.
+
+    Some harnesses (DeepAgents through Relay) wrap the run in a root that only delegates: it has no
+    user step and a single embedded subagent that holds the request and the answer.
+    """
+    subagents = trajectory.subagent_trajectories or []
+    if len(subagents) != 1 or any(step.source == "user" for step in trajectory.steps):
+        return None
+    return subagents[0]
+
+
 def _trajectory_input(trajectory: AtifTrajectory) -> str | None:
-    """Return the first user message from a trajectory."""
+    """Return the first user message from a trajectory, or from the subagent it delegates to."""
     for step in trajectory.steps:
         if step.source == "user":
             return _string_or_json(step.message)
-    return None
+    delegate = _sole_delegate(trajectory)
+    return _trajectory_input(delegate) if delegate is not None else None
 
 
 def _trajectory_output(trajectory: AtifTrajectory) -> str | None:
-    """Return the last agent response from a trajectory, when available."""
+    """Return the last agent response from a trajectory, or from the subagent it delegates to."""
     for step in reversed(trajectory.steps):
         if isinstance(step, AtifStepAgent):
             if step.message != "":
                 return _string_or_json(step.message)
-            return _step_output(step)
+            delegate = _sole_delegate(trajectory)
+            delegated = _trajectory_output(delegate) if delegate is not None else None
+            return delegated if delegated is not None else _step_output(step)
     return None
 
 

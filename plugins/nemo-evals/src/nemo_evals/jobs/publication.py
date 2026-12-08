@@ -20,13 +20,22 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
 
+from nemo_evals.intake.mapping import session_id_for
 from nemo_evals.intake.publish import PublishError, PublishReport, publish_to_intake
-from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_eval_result
+from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_eval_result, trial_identities
 from nemo_evals.jobs.agent_spec import Target, target_agent_identity
 from nemo_evals.jobs.publication_spec import IntakePublicationSpec, RowIntakePublicationSpec
 from nemo_evals.jobs.utils import run_with_isolated_async_client
+from nemo_helix_plugin.agents.eval_headers import (
+    EVAL_SESSION_HEADER,
+    EVAL_TEST_CASE_HEADER,
+    EVAL_WORKSPACE_HEADER,
+    EVALUATION_HEADER,
+)
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.intake.types import EvaluationPatchRequest, EvaluationResponse
@@ -64,6 +73,11 @@ class PublicationOutcome(BaseModel):
     evaluation_id: str = Field(description="Evaluation the results were published under.")
     trial_count: int = Field(default=0, description="Trials actually published (partial on failure).")
     evaluator_result_count: int = Field(default=0, description="Evaluator-result rows written.")
+    agent_trace_count: int | None = Field(
+        default=None,
+        description="Trials scored on the agent's own trace; the rest got a trace published by the eval. "
+        "Absent when the agent was not asked to tag its traces.",
+    )
     skipped: list[str] = Field(
         default_factory=list,
         description="Score outputs Intake cannot represent, as 'trial_id: name (reason)'.",
@@ -92,6 +106,7 @@ def _completed(evaluation_id: str, report: PublishReport) -> PublicationOutcome:
         evaluation_id=evaluation_id,
         trial_count=report.trial_count,
         evaluator_result_count=report.evaluator_result_count,
+        agent_trace_count=report.agent_trace_count,
         skipped=_skipped_lines(report),
     )
 
@@ -102,6 +117,7 @@ def _failed(evaluation_id: str, error: str, report: PublishReport | None) -> Pub
         evaluation_id=evaluation_id,
         trial_count=report.trial_count if report is not None else 0,
         evaluator_result_count=report.evaluator_result_count if report is not None else 0,
+        agent_trace_count=report.agent_trace_count if report is not None else None,
         skipped=_skipped_lines(report) if report is not None else [],
         error=error,
     )
@@ -155,6 +171,7 @@ async def _publish(
     model_name: str | None,
     record_durations: bool = True,
     usage_superseded_by_gateway: bool = False,
+    find_agent_traces: bool = False,
 ) -> PublishReport:
     """Check the Evaluation exists, publish under it, then record how long both took (``record_durations``)."""
     # Measured before the publish so the two durations stay disjoint — for a result that carries only
@@ -176,6 +193,7 @@ async def _publish(
         model_name=model_name,
         max_otlp_request_bytes=spec.max_otlp_request_bytes,
         usage_superseded_by_gateway=usage_superseded_by_gateway,
+        find_agent_traces=find_agent_traces,
     )
     publish_duration_sec = time.monotonic() - publish_started
     if not record_durations:
@@ -210,6 +228,7 @@ def publish_agent_eval_result(
     intake: AsyncIntakeClient | None,
     record_durations: bool = True,
     usage_superseded_by_gateway: bool = False,
+    find_agent_traces: bool = False,
 ) -> PublicationOutcome:
     """Publish a finished run to Intake and describe what happened.
 
@@ -222,6 +241,8 @@ def publish_agent_eval_result(
 
     ``usage_superseded_by_gateway`` says the Inference Gateway recorded the run's model calls in each trial's
     session, so each published trace is marked for Intake to count the gateway's usage instead of its own.
+
+    ``find_agent_traces`` says the agent was sent each trial's eval session id; see ``publish_to_intake``.
     """
     derived_agent_name, model_name = target_agent_identity(target)
     # Spec validation guarantees one of these is set (see `_require_resolvable_publication_identity`).
@@ -259,6 +280,7 @@ def publish_agent_eval_result(
                 model_name=model_name,
                 record_durations=record_durations,
                 usage_superseded_by_gateway=usage_superseded_by_gateway,
+                find_agent_traces=find_agent_traces,
             ),
         )
     except PublishError as error:
@@ -296,6 +318,7 @@ def publish_row_eval_result(
     started_at: datetime,
     workspace: str,
     intake: AsyncIntakeClient | None,
+    eval_headers_sent: bool = False,
 ) -> PublicationOutcome:
     """Publish a finished dataset-driven run to Intake and describe what happened.
 
@@ -306,6 +329,9 @@ def publish_row_eval_result(
     ``run_id`` is the job id and may be ``None`` for in-process calls. Unlike agent eval, whose
     result always carries a generated run id, a row result has none, so there is nothing stable to key
     published sessions on and the run cannot be published.
+
+    ``eval_headers_sent`` says each row's request told the agent its eval session id (see
+    :class:`EvalRowHeaders`), so the agent's own traces are looked for before publishing any.
     """
     if run_id is None:
         error = "No job id to publish under; a dataset-driven evaluation takes its run identity from the job."
@@ -329,4 +355,40 @@ def publish_row_eval_result(
         logger.warning("Publication to Intake failed for evaluation %r: %s", spec.evaluation_id, error)
         return outcome
 
-    return publish_agent_eval_result(adapted, spec=spec, target=target, workspace=workspace, intake=intake)
+    return publish_agent_eval_result(
+        adapted,
+        spec=spec,
+        target=target,
+        workspace=workspace,
+        intake=intake,
+        find_agent_traces=eval_headers_sent,
+    )
+
+
+class EvalRowHeaders:
+    """Request headers that tell the agent which eval session each dataset row is.
+
+    The SDK calls this once with every row as evaluated. A Fabric agent that exports to this
+    workspace's Intake tags its trace with them, and publishing then scores that trace instead of
+    publishing one of its own. ``sent`` records whether the headers were made.
+    """
+
+    def __init__(self, *, run_id: str, spec: RowIntakePublicationSpec, workspace: str) -> None:
+        self.run_id = run_id
+        self.spec = spec
+        self.workspace = workspace
+        self.sent = False
+
+    def __call__(self, items: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
+        """Return one header mapping per row; a :class:`RowIdentityError` means no headers are sent."""
+        identities = trial_identities(items, self.spec.test_case_id_field)
+        self.sent = True
+        return [
+            {
+                EVAL_SESSION_HEADER: session_id_for(self.run_id, trial_id),
+                EVALUATION_HEADER: self.spec.evaluation_id,
+                EVAL_TEST_CASE_HEADER: task_id,
+                EVAL_WORKSPACE_HEADER: self.workspace,
+            }
+            for task_id, trial_id in identities
+        ]
