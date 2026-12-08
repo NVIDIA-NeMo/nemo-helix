@@ -138,7 +138,7 @@ a profile the config adds doesn't inherit executor_defaults.
     {{- with $stepConfig.env }}
     env:
       {{- range $name, $value := . }}
-      {{- /* calculatedConfig runs the config through tpl: escape {{ so the value reaches Jobs as written. */}}
+      {{- /* calculatedConfig runs the config through tpl: escape {{ so the value reaches Jobs as written, as volumes do. */}}
       {{ $name | quote }}: {{ toString $value | replace "{{" "{{`{{`}}" | quote }}
       {{- end }}
     {{- end }}
@@ -146,10 +146,10 @@ a profile the config adds doesn't inherit executor_defaults.
       pvc_name: {{ include "nemo-helix.builder.workVolume" $ | quote }}
       volume_permissions_image: {{ $.Values.core.storage.volumePermissionsImage | quote }}
       {{- with $stepConfig.additionalVolumes }}
-      additional_volumes: {{ toJson . }}
+      additional_volumes: {{ toJson . | replace "{{" "{{`{{`}}" }}
       {{- end }}
       {{- with $stepConfig.additionalVolumeMounts }}
-      additional_volume_mounts: {{ toJson . }}
+      additional_volume_mounts: {{ toJson . | replace "{{" "{{`{{`}}" }}
       {{- end }}
     pod_security_context: {{ $.Values.podSecurityContext | toJson }}
 {{- end }}

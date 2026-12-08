@@ -177,6 +177,25 @@ def test_step_env_values_are_not_templates() -> None:
     assert {profiles[name].config.env["PROMPT"] for name in BUILD_PROFILES} == {value}
 
 
+def test_step_volume_strings_are_not_templates() -> None:
+    """Like env values, a volume or mount reaches Jobs as written, braces and all."""
+    path = "/etc/{{ ca }}"
+    step_config = {
+        "additionalVolumes": [{"name": "ca", "secret": {"secret_name": "{{ ca }}"}}],
+        "additionalVolumeMounts": [{"name": "ca", "mount_path": path, "sub_path": "{{ x }}"}],
+    }
+    profiles = _profiles(
+        _platform_config(_helm_template(values={"builder": {"enabled": True, "stepConfig": step_config}}))
+    )
+    for name in BUILD_PROFILES:
+        storage = profiles[name].config.storage
+        assert storage.additional_volumes[0].secret.secret_name == "{{ ca }}"
+        assert (storage.additional_volume_mounts[0].mount_path, storage.additional_volume_mounts[0].sub_path) == (
+            path,
+            "{{ x }}",
+        )
+
+
 def test_no_step_config_renders_the_build_profiles_without_it(tmp_path: Path) -> None:
     """helm upgrade --reuse-values keeps the old chart's defaults, which have no builder.stepConfig."""
     chart = tmp_path / "helm"
