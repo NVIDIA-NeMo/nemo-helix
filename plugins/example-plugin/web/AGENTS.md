@@ -91,10 +91,9 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
 - **`plugin.ts` is the API.** Need something Studio has but the barrel doesn't
   export? Add it there — additions are cheap, removals are breaking.
 - **Nothing in the barrel may call the API.** The vendor build resolves
-  `@nemo/sdk` to source rather than externalizing it, and defines only
-  `process.env.NODE_ENV` — so a bundled fetcher would read an undefined
-  `import.meta.env` for its base URL and OIDC keys. Type-only SDK imports are
-  fine (they erase). A shared component that needs data takes it as a prop or
+  `@nemo/sdk` to source rather than externalizing it, so a bundled fetcher is a
+  second SDK copy that bypasses the client Studio hands plugins as `host.sdk`.
+  Type-only SDK imports are fine (they erase). A shared component that needs data takes it as a prop or
   callback and the caller supplies it from `host.sdk`; `CreateSecretModal`'s
   `onCreate` and `fetchAllPages`' page fetcher are the pattern.
 - **Model pickers take their fetcher.** `WorkspaceModelSelect` and
