@@ -312,6 +312,40 @@ class TestWithOpenSandboxOnTheCluster:
             "needs secret_name",
             id="step-secret-volume-in-helm-spelling",
         ),
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].mount_path=/etc/ca",
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].readOnly=true",
+            ),
+            "Helm's spelling",
+            id="step-mount-read-only",
+        ),
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].configMap.name=ca",
+            ),
+            "Helm's spelling",
+            id="step-config-map-volume",
+        ),
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].secret.secret_name=gateway-ca",
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].secret.defaultMode=256",
+            ),
+            "Helm's spelling",
+            id="step-secret-default-mode",
+        ),
     ],
 )
 def test_what_the_chart_refuses(args: tuple[str, ...], refusal: str) -> None:

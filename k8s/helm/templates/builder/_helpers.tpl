@@ -69,6 +69,21 @@ a profile the config adds doesn't inherit executor_defaults.
 {{- fail "builder.stepConfig.additionalVolumes: a secret volume needs secret_name (Jobs' spelling, not secretName)" }}
 {{- end }}
 {{- end }}
+{{- /* Jobs' keys are snake_case, so a camelCase key (readOnly, defaultMode, configMap) is Helm's spelling. Jobs drops or rejects it. */}}
+{{- range $entry := concat ($stepConfig.additionalVolumeMounts | default list) ($stepConfig.additionalVolumes | default list) }}
+{{- range $key, $_ := $entry }}
+{{- if ne $key (lower $key) }}
+{{- fail (printf "builder.stepConfig: %q is Helm's spelling; Jobs takes snake_case (read_only, default_mode, config_map)" $key) }}
+{{- end }}
+{{- end }}
+{{- range $source := list "secret" "config_map" "persistent_volume_claim" "empty_dir" }}
+{{- range $key, $_ := (get $entry $source | default dict) }}
+{{- if ne $key (lower $key) }}
+{{- fail (printf "builder.stepConfig: %q is Helm's spelling; Jobs takes snake_case (read_only, default_mode, config_map)" $key) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- range $step := list "fetch" "control" "push" }}
 - provider: cpu
   profile: {{ printf "build-%s" $step }}
