@@ -7,17 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 {{- $imagePullSecrets := include "nemo-common.imagepullsecrets" . }}
 {{- $platformConfig := include "nemo-helix.calculatedConfig" . | fromYaml }}
 {{- $podAnnotations := .Values.api.podAnnotations | default dict }}
-{{- with .Values.api.otelSdkInjection }}
-{{- if .enabled }}
-{{- $ref := .instrumentationRef | default "" | toString | trim }}
-{{- if has $ref (list "" "true" "false") }}
-{{- fail "api.otelSdkInjection.instrumentationRef must name an existing Instrumentation resource (name or namespace/name) when SDK injection is enabled" }}
-{{- end }}
-{{- $podAnnotations = mergeOverwrite (deepCopy $podAnnotations) (dict
-  "instrumentation.opentelemetry.io/inject-sdk" $ref
-  "instrumentation.opentelemetry.io/container-names" "nhx-api"
-) }}
-{{- end }}
+{{- if (dig "enabled" false (.Values.api.otelSdkInjection | default dict)) }}
+{{- $podAnnotations = mergeOverwrite (deepCopy $podAnnotations) (include "nhx-api.otelSdkInjectionAnnotations" . | fromYaml) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment

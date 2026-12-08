@@ -129,46 +129,24 @@ SDK-only injection supplies pod metadata when Kubernetes creates the API pod. He
 installed SDK and the exporter settings under `telemetry`.
 [OpenTelemetry SDK-only injection](https://opentelemetry.io/docs/platforms/kubernetes/operator/automatic/#inject-opentelemetry-sdk-environment-variables-only)
 
-Both Helm examples below reference an existing `Instrumentation` resource. Create the resource
-before installing or upgrading Helix so it is available when Kubernetes creates the API pods.
-If you need a new resource, use the following manifest and replace `helix` with the namespace
-of your release.
-
-```yaml
-apiVersion: opentelemetry.io/v1alpha1
-kind: Instrumentation
-metadata:
-  name: helix-api-sdk
-  namespace: helix
-spec:
-  resource:
-    addK8sUIDAttributes: true
-```
-
-Use the resource name for an `Instrumentation` in the release namespace or `namespace/name`
-for one in another namespace. SDK-only injection is opt-in and works independently of
+Enable `api.otelSdkInjection` to let the chart manage the `Instrumentation` resource and set
+the API pod annotations. SDK-only injection is opt-in and works independently of
 `api.serviceMonitor.enabled`.
-
-To have the chart set the annotations on the API pod template, enable `api.otelSdkInjection`
-and set `instrumentationRef` in your Helm values.
 
 ```yaml
 api:
   otelSdkInjection:
     enabled: true
-    instrumentationRef: helix-api-sdk
 ```
 
-To set the same annotations directly, leave `api.otelSdkInjection.enabled` at its default
-of `false` and use `api.podAnnotations`. The `container-names` annotation targets the
-`nhx-api` container.
-
-```yaml
-api:
-  podAnnotations:
-    instrumentation.opentelemetry.io/inject-sdk: "helix-api-sdk"
-    instrumentation.opentelemetry.io/container-names: "nhx-api"
-```
+Use a Helm installation or upgrade that runs chart hooks. The hook Jobs need access to
+the Kubernetes API in the release namespace. The hooks create or update
+`<release>-otel-sdk` in the release namespace and verify that the Operator injects the pod UID
+before rolling out API pods. A failed check stops the release before the API rollout. Helm
+runs the same check when rolling back to a revision that enables injection. Setting
+`enabled: false` on an upgrade or uninstalling the release removes
+the release owner, and Kubernetes garbage-collects the `Instrumentation` resource.
+[Helm lifecycle hooks](https://helm.sh/docs/topics/charts_hooks/)
 
 After the rollout, verify that the SDK resource has the new pod's UID and that the logs show
 the expected namespace and pod name.
