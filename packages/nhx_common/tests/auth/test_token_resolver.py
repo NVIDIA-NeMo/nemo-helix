@@ -443,6 +443,54 @@ async def test_direct_id_mode_rejects_a_signed_scoped_access_jwt(scope_claim: st
         assert resolved.scopes == ["platform:read"]
 
 
+@pytest.mark.asyncio
+async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audiences() -> None:
+    # Another client of the same provider, such as a service that signs users in itself and
+    # calls Helix for them, is listed with every aud value its ID tokens carry.
+    public = OIDCPublicClientConfig(client_id="helix-cli", bearer_token_source="id_token")
+    config = AuthConfig(
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer="https://sso.example.com",
+            audience="s:helix",
+            additional_audiences=["evalhub-cli", "s:evalhub"],
+            jwks_uri="https://sso.example.com/jwks",
+            public_client=public,
+        )
+    )
+    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = dict(jwt.algorithms.RSAAlgorithm.to_jwk(signing_key.public_key(), as_dict=True), kid="signing-key")
+    now = int(time.time())
+    base = {"iss": config.oidc.issuer, "sub": "alice", "iat": now, "exp": now + 60}
+
+    def id_token(**claims: object) -> str:
+        return jwt.encode({**base, **claims}, signing_key, algorithm="RS256", headers={"kid": "signing-key"})
+
+    helix = id_token(aud=["helix-cli", "s:helix"], azp="helix-cli")
+    evalhub = id_token(aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli")
+    refused = {
+        "unlisted client": id_token(aud=["other-cli", "s:other"], azp="other-cli"),
+        "unlisted extra audience": id_token(aud=["evalhub-cli", "s:evalhub", "s:other"], azp="evalhub-cli"),
+        "azp names another client": id_token(aud=["evalhub-cli", "s:evalhub"], azp="other-cli"),
+        "azp names a client not in aud": id_token(aud=["evalhub-cli"], azp="helix-cli"),
+        "carries a grant": id_token(aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli", scope="openid"),
+    }
+
+    with respx.mock:
+        respx.get("https://sso.example.com/jwks").respond(200, json={"keys": [jwk]})
+        validator = JWTValidator(config)
+        for token in (helix, evalhub):
+            resolved = await resolve_bearer_token(config, token, jwt_validator=validator)
+            assert resolved is not None
+            assert resolved.claims.subject == "alice"
+        for reason, token in refused.items():
+            assert await resolve_bearer_token(config, token, jwt_validator=validator) is None, reason
+
+        config.oidc.additional_audiences = []
+        assert await resolve_bearer_token(config, evalhub, jwt_validator=validator) is None
+        assert await resolve_bearer_token(config, helix, jwt_validator=validator) is not None
+
+
 @pytest.mark.parametrize(
     ("header_type", "marker_claims"),
     [

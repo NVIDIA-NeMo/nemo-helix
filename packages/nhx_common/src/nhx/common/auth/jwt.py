@@ -207,14 +207,37 @@ class JWTValidator:
         return self._claims_extractor.extract(claims)
 
     async def validate_direct_id_token(self, token: str, *, client_id: str) -> token_claims.TokenClaims | None:
-        """Validate a signed ID token for the configured direct public client."""
-        claims = await self._verified_client_id_token(token, client_id=client_id)
+        """Validate a signed ID token for the direct public client or a client listed in additional_audiences."""
+        oidc = self.config.oidc
+        login_client = self._direct_id_token_client(token, client_id)
+        if login_client is None:
+            return None
+        accepted = frozenset(
+            audience for audience in (client_id, oidc.audience, *oidc.additional_audiences) if audience
+        )
+        claims = await self._verified_client_id_token(token, client_id=login_client, other_audiences=accepted)
         # Delegated scopes identify an access grant even when the provider uses a generic JWT type.
         if claims is None or "scope" in claims or "scp" in claims:
             return None
         return self._claims_extractor.extract(claims)
 
-    async def _verified_client_id_token(self, token: str, *, client_id: str) -> JsonObject | None:
+    def _direct_id_token_client(self, token: str, public_client_id: str) -> str | None:
+        """Return the accepted client an ID token was issued to: its azp, or the client its aud names."""
+        clients = [public_client_id, *self.config.oidc.additional_audiences]
+        try:
+            unverified = decode(token, options={"verify_signature": False})
+        except jwt.PyJWTError:
+            return None
+        authorized_party = unverified.get("azp")
+        if authorized_party is not None:
+            return authorized_party if authorized_party in clients else None
+        audience = unverified.get("aud")
+        audiences = audience if isinstance(audience, list) else [audience]
+        return next((client for client in clients if client in audiences), None)
+
+    async def _verified_client_id_token(
+        self, token: str, *, client_id: str, other_audiences: frozenset[str] | None = None
+    ) -> JsonObject | None:
         try:
             if _is_access_token_header_type(get_unverified_header(token).get("typ")):
                 return None
@@ -235,10 +258,11 @@ class JWTValidator:
 
         if claims.get("token_use") == "access" or claims.get("typ") == "Bearer":
             return None
+        allowed_audiences = (
+            other_audiences if other_audiences is not None else frozenset({self.config.oidc.audience})
+        ) | {client_id}
         audiences = claims["aud"]
-        if isinstance(audiences, list) and any(
-            audience != client_id and audience != self.config.oidc.audience for audience in audiences
-        ):
+        if isinstance(audiences, list) and any(audience not in allowed_audiences for audience in audiences):
             return None
         for claim in ("azp", "client_id", "appid"):
             if claim in claims and claims[claim] != client_id:

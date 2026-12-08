@@ -128,7 +128,23 @@ determine whether Helix accepts a direct access token, including when both
 public and confidential profiles are configured.
 
 In direct `id_token` mode, the signed ID token must name the configured public
-client in its audience. Helix uses role bindings to grant permissions.
+client, or a client listed in `additional_audiences`, in its audience. Helix uses
+role bindings to grant permissions.
+
+Listing another client of the same provider in `additional_audiences` lets
+users who signed in to that client call Helix with its ID tokens, for example a
+service that signs users in itself and calls Helix for them. List every `aud`
+value the client's ID tokens carry. Helix accepts such a token only if:
+
+- it is signed by the configured issuer;
+- every `aud` value is the public client, `audience` or one of
+  `additional_audiences`;
+- any `azp`, `client_id` or `appid` claim names the client that `aud` names;
+- it carries no `scope` or `scp` claim.
+
+The token resolves to the same account as the user's own sign-in, since both are
+keyed by the provider's issuer and subject. With `server_side_sessions: true`,
+Helix accepts no provider token directly, so these tokens are refused too.
 
 Discovery advertises the configured source for direct public clients and
 `access_token` for brokered profiles. Brokered clients receive a Helix-issued

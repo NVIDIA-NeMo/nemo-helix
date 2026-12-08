@@ -406,7 +406,8 @@ class OIDCConfig(BaseSettings):
         default_factory=list,
         description="Extra audiences accepted alongside audience, for identity providers that set 'aud' to "
         "the issuing client's ID so tokens from several clients carry different values. A token is accepted "
-        "when its 'aud' claim includes audience or any of these.",
+        "when its 'aud' claim includes audience or any of these. In id_token mode, an ID token issued to a "
+        "client listed here is accepted like one issued to the public client.",
     )
 
     email_claim: str = Field(
