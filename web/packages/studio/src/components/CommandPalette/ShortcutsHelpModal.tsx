@@ -173,18 +173,38 @@ export const ShortcutsHelpModal: FC = () => {
   const actions = useCommandRegistryActions();
   const [conflict, setConflict] = useState<string | null>(null);
 
-  const recorder = useShortcutRecorder((id: string, shortcut: Shortcut) => {
+  /** Warns and returns true when another command already uses `shortcut`, or a prefix of it. */
+  const blockedByClash = (id: string, shortcut: Shortcut): boolean => {
     const clash = commands.find(
       (other) =>
         other.id !== id && other.shortcut && shortcutsConflict(shortcut, other.shortcut, isMac)
     );
-    if (clash) {
-      setConflict(`That shortcut overlaps with "${clash.title}". Change or clear that one first.`);
+    setConflict(
+      clash ? `That shortcut overlaps with "${clash.title}". Change or clear that one first.` : null
+    );
+    return !!clash;
+  };
+
+  const recorder = useShortcutRecorder((id: string, shortcut: Shortcut) => {
+    if (!blockedByClash(id, shortcut)) {
+      setShortcutOverride(id, shortcut);
+    }
+  });
+
+  // A pending recording would otherwise save over these once its timer fires.
+  const stopRecording = () => {
+    recorder.cancel();
+    setConflict(null);
+  };
+
+  const resetOne = (command: ResolvedCommand) => {
+    stopRecording();
+    // Another command may have been moved onto this default since.
+    if (command.defaultShortcut && blockedByClash(command.id, command.defaultShortcut)) {
       return;
     }
-    setConflict(null);
-    setShortcutOverride(id, shortcut);
-  });
+    resetShortcut(command.id);
+  };
 
   // Registration order, so a row stays put when its shortcut changes.
   const sections = COMMAND_SECTIONS.map((section) => ({
@@ -194,8 +214,7 @@ export const ShortcutsHelpModal: FC = () => {
 
   const onOpenChange = (open: boolean) => {
     if (!open) {
-      recorder.cancel();
-      setConflict(null);
+      stopRecording();
     }
     actions?.setHelpOpen(open);
   };
@@ -212,8 +231,13 @@ export const ShortcutsHelpModal: FC = () => {
       slotHeading="Keyboard shortcuts"
     >
       <Stack gap="density-xl">
+        {/* Always mounted, since screen readers skip a live region that appears with its text.
+            Out of flow, so it adds no gap while empty; the banner is its visual twin. */}
+        <div role="status" className="sr-only">
+          {conflict}
+        </div>
         {conflict ? (
-          <Banner kind="inline" status="warning">
+          <Banner kind="inline" status="warning" aria-hidden>
             {conflict}
           </Banner>
         ) : null}
@@ -239,8 +263,11 @@ export const ShortcutsHelpModal: FC = () => {
                     recorder.start(command.id);
                   }}
                   onCancel={recorder.cancel}
-                  onClear={() => setShortcutOverride(command.id, null)}
-                  onReset={() => resetShortcut(command.id)}
+                  onClear={() => {
+                    stopRecording();
+                    setShortcutOverride(command.id, null);
+                  }}
+                  onReset={() => resetOne(command)}
                 />
               ))}
             </section>
@@ -259,7 +286,14 @@ export const ShortcutsHelpModal: FC = () => {
             </Text>
           </Stack>
           {Object.keys(shortcutOverrides).length > 0 ? (
-            <Button kind="tertiary" size="small" onClick={resetAllShortcuts}>
+            <Button
+              kind="tertiary"
+              size="small"
+              onClick={() => {
+                stopRecording();
+                resetAllShortcuts();
+              }}
+            >
               Reset all shortcuts
             </Button>
           ) : null}

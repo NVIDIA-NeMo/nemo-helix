@@ -131,8 +131,47 @@ describe('ShortcutsHelpModal', () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(await screen.findByText(/overlaps with "First action"/)).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(/overlaps with "First action"/)
+    );
     expect(storedOverrides()).toEqual({});
+  });
+
+  it('keeps the status region mounted, so the warning is announced', async () => {
+    const dialog = await openSheet();
+    expect(within(dialog).getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('refuses to reset onto a default another command has taken', async () => {
+    window.localStorage.setItem(
+      SHORTCUT_OVERRIDES_KEY,
+      JSON.stringify({ 'test.first': null, 'test.second': ['x'] })
+    );
+    await openSheet();
+    fireEvent.click(within(row('test.first')).getByRole('button', { name: /Reset shortcut/ }));
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(/overlaps with "Second action"/)
+    );
+    expect(storedOverrides()).toEqual({ 'test.first': null, 'test.second': ['x'] });
+  });
+
+  it('stops a pending recording when every shortcut is reset', async () => {
+    window.localStorage.setItem(SHORTCUT_OVERRIDES_KEY, JSON.stringify({ 'test.first': null }));
+    const dialog = await openSheet();
+    fireEvent.click(within(row('test.second')).getByRole('button', { name: /Modify shortcut/ }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // A plain key waits for a second one, so this would save when the timer fires.
+      fireEvent.keyDown(window, { key: 'q' });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Reset all shortcuts' }));
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(storedOverrides()).toEqual({}));
+    expect(within(row('test.second')).getByText('Not set')).toBeVisible();
   });
 
   it('cancels recording on Escape without closing the sheet', async () => {

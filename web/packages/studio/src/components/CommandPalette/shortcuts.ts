@@ -43,10 +43,11 @@ const canonical = (modifiers: ReadonlySet<Modifier>, key: string): string => {
 };
 
 const parseStep = (step: string, mac: boolean): { modifiers: Set<Modifier>; key: string } => {
-  const parts = step.split('+');
-  const key = parts.pop() ?? '';
+  // The key follows the last separator, and may be `+` itself (`+`, `Control++`).
+  const split = step.length > 1 ? step.lastIndexOf('+', step.length - 2) : -1;
+  const key = step.slice(split + 1);
   const modifiers = new Set<Modifier>();
-  for (const part of parts) {
+  for (const part of split < 0 ? [] : step.slice(0, split).split('+')) {
     if (part === 'Mod') {
       modifiers.add(mac ? 'Meta' : 'Control');
     } else if ((MODIFIER_ORDER as readonly string[]).includes(part)) {
@@ -175,5 +176,7 @@ export const ariaKeyShortcut = (shortcut: Shortcut, mac: boolean): string | unde
   const ordered = MODIFIER_ORDER.filter(
     (m) => modifiers.has(m) && (m !== 'Shift' || shiftIsSignificant(key))
   );
-  return [...ordered, key.length === 1 ? key.toUpperCase() : key].join('+');
+  // `+` separates keys here, so ARIA names the plus key "Plus".
+  const name = key === '+' ? 'Plus' : key.length === 1 ? key.toUpperCase() : key;
+  return [...ordered, name].join('+');
 };

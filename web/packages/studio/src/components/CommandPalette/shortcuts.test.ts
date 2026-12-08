@@ -35,6 +35,14 @@ describe('normalizeStep / eventToStep', () => {
     expect(normalizeStep('g', false)).not.toBe(eventToStep(key({ key: 'g', ctrlKey: true })));
   });
 
+  it.each([
+    ['+', key({ key: '+', shiftKey: true })],
+    ['Control++', key({ key: '+', ctrlKey: true })],
+    ['Control+Alt+K', key({ key: 'k', ctrlKey: true, altKey: true })],
+  ])('parses %s, including + as the key', (step, event) => {
+    expect(normalizeStep(step, false)).toBe(eventToStep(event));
+  });
+
   it('returns null for a bare modifier press', () => {
     expect(eventToStep(key({ key: 'Meta', metaKey: true }))).toBeNull();
   });
@@ -63,6 +71,8 @@ describe('labels', () => {
     expect(ariaKeyShortcut(['Mod+K'], true)).toBe('Meta+K');
     expect(ariaKeyShortcut(['Mod+K'], false)).toBe('Control+K');
     expect(ariaKeyShortcut(['g', 'd'], false)).toBeUndefined();
+    expect(ariaKeyShortcut(['Control++'], false)).toBe('Control+Plus');
+    expect(stepLabels('Control++', false)).toEqual(['Ctrl', '+']);
   });
 });
 
