@@ -459,3 +459,103 @@ async def test_untimed_calls_stay_out_of_the_target_runtime():
         await scheduler.run_with_resilience("endpoint-target", answers, max_attempts=1, deadline_at=None)
 
     assert runtime.seconds == 5.0
+
+
+class _ManualClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.mark.asyncio
+async def test_endpoint_with_work_outliving_the_state_ttl_is_not_evicted():
+    # Agent calls routinely run longer than the endpoint-state TTL. Evicting the endpoint while one is
+    # in flight would hand the next call a fresh limiter, so the endpoint's limit of 1 would no longer
+    # hold, and the long call's completion would be booked against state that never saw it start.
+    clock = _ManualClock()
+    scheduler = ResilienceScheduler(
+        ResilienceConfig(
+            global_limit=8,
+            endpoint_initial_limit=1,
+            endpoint_min_limit=1,
+            endpoint_max_limit=1,
+            endpoint_state_ttl_seconds=300.0,
+        ),
+        clock=clock,
+    )
+    endpoint = "agent-endpoint"
+    running = 0
+    peak = 0
+    release = asyncio.Event()
+
+    async def long_agent_call() -> str:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await release.wait()
+        running -= 1
+        return "ok"
+
+    first = asyncio.create_task(
+        scheduler.run_with_resilience(endpoint, long_agent_call, max_attempts=1, deadline_at=None)
+    )
+    await asyncio.sleep(0.01)
+    original = scheduler._controllers[endpoint]  # noqa: SLF001
+
+    clock.now = 301.0
+    second = asyncio.create_task(
+        scheduler.run_with_resilience(endpoint, long_agent_call, max_attempts=1, deadline_at=None)
+    )
+    await asyncio.sleep(0.01)
+
+    assert scheduler._controllers[endpoint] is original  # noqa: SLF001
+    assert peak == 1
+
+    release.set()
+    assert await asyncio.gather(first, second) == ["ok", "ok"]
+    assert peak == 1
+    endpoint_summary = (await scheduler.summary())["per_endpoint"][endpoint]
+    assert (endpoint_summary["operations_started"], endpoint_summary["operations_completed"]) == (2, 2)
+
+
+@pytest.mark.asyncio
+async def test_capacity_eviction_skips_endpoints_with_active_operations():
+    clock = _ManualClock()
+    scheduler = ResilienceScheduler(ResilienceConfig(endpoint_state_max_entries=1), clock=clock)
+    release = asyncio.Event()
+
+    async def blocked() -> str:
+        await release.wait()
+        return "ok"
+
+    async def quick() -> str:
+        return "ok"
+
+    busy = asyncio.create_task(scheduler.run_with_resilience("busy", blocked, max_attempts=1, deadline_at=None))
+    await asyncio.sleep(0.01)
+    busy_controller = scheduler._controllers["busy"]  # noqa: SLF001
+
+    clock.now = 1.0
+    assert await scheduler.run_with_resilience("other", quick, max_attempts=1, deadline_at=None) == "ok"
+    assert scheduler._controllers.get("busy") is busy_controller  # noqa: SLF001
+
+    release.set()
+    assert await busy == "ok"
+
+
+@pytest.mark.asyncio
+async def test_idle_endpoint_state_is_still_evicted_after_the_ttl():
+    clock = _ManualClock()
+    scheduler = ResilienceScheduler(ResilienceConfig(endpoint_state_ttl_seconds=300.0), clock=clock)
+
+    async def quick() -> str:
+        return "ok"
+
+    await scheduler.run_with_resilience("idle", quick, max_attempts=1, deadline_at=None)
+    assert "idle" in scheduler._controllers  # noqa: SLF001
+
+    clock.now = 301.0
+    await scheduler.run_with_resilience("fresh", quick, max_attempts=1, deadline_at=None)
+    assert "idle" not in scheduler._controllers  # noqa: SLF001
