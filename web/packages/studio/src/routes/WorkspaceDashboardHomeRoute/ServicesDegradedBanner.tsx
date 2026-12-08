@@ -30,7 +30,7 @@ export const ServicesDegradedBanner: FC<ServicesDegradedBannerProps> = ({
             className="w-full text-left"
             slotActions={
               <Text kind="body/regular/sm" color="secondary" className="mr-auto">
-                Start all services, then refresh this page:
+                Stop the running instance, start all services, then refresh this page:
               </Text>
             }
           />
