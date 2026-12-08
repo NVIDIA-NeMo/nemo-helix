@@ -23,6 +23,10 @@ class ResolvedTokenKind(StrEnum):
     WORKLOAD_SUBJECT_TOKEN = "workload_subject_token"
 
 
+# Workload access tokens carry the Scoped Access Key ID of their subject, so a delegated call keeps the key's limits.
+WORKLOAD_ACCESS_KEY_JTI_CLAIM = "nhx_access_key_jti"
+
+
 def _identity_aliases(subject: str, email: str | None) -> list[str]:
     aliases = [subject]
     if email and email not in aliases:
@@ -38,35 +42,44 @@ def _delegated_subject_aliases(claims: TokenClaims) -> list[str]:
     return aliases
 
 
-def _direct_principal_from_claims(claims: TokenClaims) -> Principal:
+def _string_claim(claims: TokenClaims, name: str) -> str | None:
+    value = claims.raw_claims.get(name)
+    return value if isinstance(value, str) and value else None
+
+
+def _direct_principal_from_claims(claims: TokenClaims, *, access_key_jti: str | None = None) -> Principal:
     return Principal(
         id=claims.subject,
         email=claims.email,
         groups=claims.groups,
         authz_aliases=_identity_aliases(claims.subject, claims.email),
+        access_key_jti=access_key_jti,
     )
 
 
-def _signed_direct_principal_from_claims(claims: TokenClaims) -> Principal:
+def _signed_direct_principal_from_claims(claims: TokenClaims, *, access_key_jti: str | None = None) -> Principal:
     account_id = claims.raw_claims.get("nhx_actor_account_id")
     aliases = claims.raw_claims.get("nhx_actor_aliases")
     if not isinstance(account_id, str) or not account_id or not isinstance(aliases, list):
-        return _direct_principal_from_claims(claims)
+        return _direct_principal_from_claims(claims, access_key_jti=access_key_jti)
     verified_aliases = [alias for alias in aliases if isinstance(alias, str)]
     if len(verified_aliases) != len(aliases):
-        return _direct_principal_from_claims(claims)
+        return _direct_principal_from_claims(claims, access_key_jti=access_key_jti)
     return Principal(
         id=claims.subject,
         account_id=account_id,
         email=claims.email,
         groups=claims.groups,
         authz_aliases=verified_aliases,
+        access_key_jti=access_key_jti,
     )
 
 
 def _workload_access_principal_from_claims(claims: TokenClaims) -> Principal:
     if claims.actor is None:
-        return _signed_direct_principal_from_claims(claims)
+        return _signed_direct_principal_from_claims(
+            claims, access_key_jti=_string_claim(claims, WORKLOAD_ACCESS_KEY_JTI_CLAIM)
+        )
     subject_account_id = claims.raw_claims.get("nhx_subject_account_id")
     return Principal(
         verified_workload_delegation=True,
@@ -78,6 +91,7 @@ def _workload_access_principal_from_claims(claims: TokenClaims) -> Principal:
         on_behalf_of_groups=claims.groups,
         on_behalf_of_account_id=subject_account_id if isinstance(subject_account_id, str) else None,
         on_behalf_of_authz_aliases=_delegated_subject_aliases(claims),
+        on_behalf_of_access_key_jti=_string_claim(claims, WORKLOAD_ACCESS_KEY_JTI_CLAIM),
     )
 
 
@@ -92,6 +106,8 @@ class ResolvedBearerToken:
             return _signed_direct_principal_from_claims(self.claims)
         if self.token_kind == ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN:
             return _workload_access_principal_from_claims(self.claims)
+        if self.token_kind == ResolvedTokenKind.ACCESS_KEY:
+            return _direct_principal_from_claims(self.claims, access_key_jti=_string_claim(self.claims, "jti"))
         return _direct_principal_from_claims(self.claims)
 
     @property
@@ -123,10 +139,18 @@ async def resolve_bearer_token(
         return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN)
 
     if config.access_keys.enabled and not skip_access_key_check:
-        from .access_keys import is_access_key_token_candidate, validate_access_key_token
+        from .access_keys import (
+            access_key_has_workspace_limit,
+            is_access_key_token_candidate,
+            validate_access_key_token,
+        )
 
         access_key_claims = await validate_access_key_token(config, token)
         if access_key_claims is not None:
+            if config.policy_decision_point_provider == "opa" and access_key_has_workspace_limit(access_key_claims):
+                # An external OPA never sees the auth service's workspace-limit lookup, so it can't enforce the
+                # limit; refuse the key rather than let it act unlimited.
+                return None
             return ResolvedBearerToken(claims=access_key_claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
         # validate_access_key_token returns None both for tokens that are not access keys and for
         # access keys that fail validation (bad signature, expired, wrong issuer). Only the former

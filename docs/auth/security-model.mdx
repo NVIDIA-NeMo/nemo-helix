@@ -46,6 +46,13 @@ The request flow:
 In quickstart deployments without an OIDC provider, the `X-NHX-Principal-*` headers are set directly by the client instead of being derived from a validated JWT. See [Getting Started](/documentation/access-control).
 
 </Note>
+
+<Warning>
+
+Once a service account has been issued a workspace-limited Scoped Access Key, only its limited keys work, and only in their workspaces. Its unlimited keys are denied, as are the jobs and model deployments it starts, including ones already running. Revoking or expiring the limited key doesn't undo this, because stored job and deployment contexts don't keep a key ID. Issue limited keys to a separate service account. This denial is enforced by the embedded PDP only: under external OPA, limited keys are rejected and the service account is no longer restricted, so don't switch to external OPA after issuing limited keys.
+
+</Warning>
+
 ## Authentication Modes
 
 NeMo Helix supports two authentication modes: **service-level** bearer-token validation and **gateway bearer-auth callout**.

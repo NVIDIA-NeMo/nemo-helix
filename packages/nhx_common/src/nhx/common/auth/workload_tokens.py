@@ -25,7 +25,7 @@ from .token_claims import (
     scopes_from_claim,
     trusted_email_from_claims,
 )
-from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
+from .token_resolver import WORKLOAD_ACCESS_KEY_JTI_CLAIM, ResolvedBearerToken, ResolvedTokenKind
 
 WORKLOAD_TOKEN_PATH = "/apis/auth/token"
 WORKLOAD_JWKS_PATH = "/apis/auth/jwks"
@@ -221,6 +221,8 @@ def _principal_claims(principal: Principal) -> dict[str, Any]:
         claims["nhx_subject_account_id"] = principal.account_id
     if principal.authz_aliases:
         claims[SUBJECT_ALIASES_CLAIM] = list(principal.authz_aliases)
+    if principal.access_key_jti:
+        claims[WORKLOAD_ACCESS_KEY_JTI_CLAIM] = principal.access_key_jti
     return claims
 
 

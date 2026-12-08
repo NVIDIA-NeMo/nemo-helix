@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal, Self, TypedDict
 
@@ -15,6 +16,32 @@ AccessKeyStatus = Literal["ACTIVE", "EXPIRED", "REVOKED", "SUSPENDED", "ROTATING
 AccessKeyReversibleStatus = Literal["ACTIVE", "EXPIRED", "SUSPENDED"]
 AccessKeyEntityType = Literal["USER", "SERVICE_ACCOUNT"]
 ACCESS_KEY_JTI_PATTERN = r"^ak_[0-9a-f]{32}$"
+# Trusted identity headers carry a key's ID as this entry of the alias headers, so no header of its own is needed.
+ACCESS_KEY_ALIAS_PREFIX = "access-key:"
+
+
+def aliases_with_access_key(aliases: Sequence[str], access_key_jti: str | None) -> list[str]:
+    """``aliases`` plus the alias that carries ``access_key_jti``, for an alias header."""
+    if not access_key_jti:
+        return list(aliases)
+    return [
+        *(alias for alias in aliases if not alias.startswith(ACCESS_KEY_ALIAS_PREFIX)),
+        f"{ACCESS_KEY_ALIAS_PREFIX}{access_key_jti}",
+    ]
+
+
+def split_access_key_alias(aliases: Sequence[str]) -> tuple[list[str], str | None]:
+    """Split an alias header's entries into the real aliases and the key ID alias, if any."""
+    jti: str | None = None
+    rest: list[str] = []
+    for alias in aliases:
+        if alias.startswith(ACCESS_KEY_ALIAS_PREFIX):
+            jti = alias.removeprefix(ACCESS_KEY_ALIAS_PREFIX)
+        else:
+            rest.append(alias)
+    return rest, jti
+
+
 # Not blank once trimmed. Keep in sync with the `.strip()` checks below (this is what OpenAPI shows).
 _NON_BLANK_PATTERN = r"^\s*\S.*$"
 # A service/role name with no whitespace or ':' once trimmed (those chars are claim delimiters).
