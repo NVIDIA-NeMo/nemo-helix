@@ -4,7 +4,6 @@
 """Trial progress read from a task Job's status details, counted per task and per run."""
 
 import sys
-from statistics import fmean
 
 import pytest
 from nemo_evals.taskset_runs.trials import (
@@ -13,6 +12,7 @@ from nemo_evals.taskset_runs.trials import (
     TrialPhase,
     TrialProgress,
     count_trials,
+    mean_reward,
     reported_trials,
     sum_trial_counts,
 )
@@ -90,21 +90,28 @@ def test_run_totals_sum_counts_and_average_task_rewards() -> None:
     assert sum_trial_counts([]) is None
 
 
-@pytest.mark.parametrize(
-    "rewards,mean",
-    [
-        ([1e308, 1e308], 1e308),  # their sum is not a float; their mean is
-        ([1.7e308, 1.7e308, -1.7e308], 1.7e308 / 3),
-        # Dividing each by 3 first rounds up, and the three thirds then add up past the largest float.
-        ([sys.float_info.max] * 3, sys.float_info.max),
-        ([sys.float_info.max] * 6, sys.float_info.max),
-        ([-sys.float_info.max] * 3, -sys.float_info.max),
-        # Ordinary rewards average exactly as before, to the last bit: dividing first gives 2.333333333333333.
-        ([0.1, 0.2, 0.3], fmean([0.1, 0.2, 0.3])),
-        ([1.0, 2.0, 4.0], fmean([1.0, 2.0, 4.0])),
-        ([1.0], 1.0),
-    ],
-)
+REWARD_MEANS = [
+    ([1e308, 1e308], 1e308),  # their sum is not a float; their mean is
+    ([1.7e308, 1.7e308, -1.7e308], 5.666666666666667e307),
+    # Dividing each by 3 first rounds up, and the three thirds then add up past the largest float.
+    ([sys.float_info.max] * 3, sys.float_info.max),
+    ([sys.float_info.max] * 6, sys.float_info.max),
+    ([-sys.float_info.max] * 3, -sys.float_info.max),
+    # Ordinary rewards, to the last bit. The values are written out, not computed the way the code does:
+    # dividing each reward first would give 2.333333333333333, and an exact mean of the first row 0.2.
+    ([0.1, 0.2, 0.3], 0.19999999999999998),
+    ([1.0, 2.0, 4.0], 2.3333333333333335),
+    ([1.0], 1.0),
+]
+
+
+@pytest.mark.parametrize("rewards,mean", REWARD_MEANS)
+def test_mean_reward_is_exact_for_ordinary_rewards_and_never_overflows(rewards, mean):
+    """Directly: the mean of finite rewards is a finite float even when their sum is not."""
+    assert mean_reward(rewards) == mean
+
+
+@pytest.mark.parametrize("rewards,mean", REWARD_MEANS)
 def test_rewards_average_without_overflowing(rewards, mean):
     """A reward is any finite float. Both means the controller takes must stay finite for finite rewards: a
     task's over its trials, and a run's over its tasks' means."""
