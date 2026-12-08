@@ -31,6 +31,7 @@ _LF = ord("\n")
 # Bound how much response data telemetry holds or parses. An oversized frame is
 # skipped, and later frames can still supply output or termination evidence.
 _MAX_OBSERVED_BODY_BYTES = 256 * 1024
+_MAX_GENERIC_SSE_OBSERVATION_BYTES = 256 * 1024
 _MIN_FRAGMENT_FAST_PATH_BYTES = 1024
 _MAX_TRACKED_CHOICES = 128
 _JSON_DECODER = TypeAdapter(Any, config=ConfigDict(cache_strings="keys"))
@@ -268,6 +269,7 @@ class _ResponseObservation:
         self._nonempty = False
         self._is_json = False
         self._frames: _SSEFrames | None = None
+        self._generic_sse_bytes_remaining = _MAX_GENERIC_SSE_OBSERVATION_BYTES if protocol == "other" else None
         self._json: bytearray | None = None
         self._terminal_event = False
         self._seen_choices: set[int] = set()
@@ -374,23 +376,26 @@ class _ResponseObservation:
         if self.status is None or not 200 <= self.status < 300:
             return
         body: bytes = message.get("body", b"")
-        if self._frames is not None:
+        frames = self._frames
+        if frames is not None:
+            if (remaining := self._generic_sse_bytes_remaining) is not None:
+                if len(body) >= remaining:
+                    # Observe only the budgeted prefix of the already-forwarded body.
+                    body = body[:remaining]
+                    self._frames = None
+                else:
+                    self._generic_sse_bytes_remaining = remaining - len(body)
             parsed = None
             if type(body) is ParsedSSEBody:
                 parsed, body.payload = body.payload, None
-            if parsed is not None and len(body) <= _MAX_OBSERVED_BODY_BYTES + 2 and self._frames.at_frame_boundary:
+            if parsed is not None and len(body) <= _MAX_OBSERVED_BODY_BYTES + 2 and frames.at_frame_boundary:
                 # Any named event was derived from the same payload's type field.
                 events = (("", parsed),)
             else:
-                events = self._frames.feed(body)
+                events = frames.feed(body)
             for event, payload in events:
                 useful = self._observe_payload(event, payload)
-                if (
-                    useful
-                    and self.first_output is None
-                    and self._payload_outcome is None
-                    and not self._frames.skipped_frame
-                ):
+                if useful and self.first_output is None and self._payload_outcome is None and not frames.skipped_frame:
                     self.first_output = elapsed
         elif not self.streaming:
             self._nonempty |= bool(body)

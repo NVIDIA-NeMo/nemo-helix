@@ -28,6 +28,7 @@ from starlette.types import Message
 WORKSPACE_PATH = "/v2/workspaces/e2e-test"
 OPENAI_PATH = f"{WORKSPACE_PATH}/openai/-"
 CHAT_PATH = f"{OPENAI_PATH}/v1/chat/completions"
+GENERIC_PATH = f"{WORKSPACE_PATH}/provider/private-provider/-/custom/private-operation"
 MODEL = "meta_llama-3.2-1b-instruct"
 CHAT_MESSAGES = [{"role": "user", "content": "hello"}]
 FIRST_CHAT_OUTPUT = {"choices": [{"delta": {"content": "first"}}]}
@@ -494,6 +495,42 @@ async def test_provider_passthrough_does_not_count_raw_done_as_completion(observ
     observed_metrics.assert_request("openai_chat", True, "incomplete")
 
 
+@pytest.mark.parametrize(
+    ("bytes_past_budget", "outcome"),
+    [(0, "stream_error"), (1, "unobserved")],
+    ids=["error-within-budget", "error-crosses-budget"],
+)
+@pytest.mark.parametrize("split_at_budget", [False, True], ids=["bundled", "split"])
+async def test_generic_sse_budget_preserves_response_bytes(
+    observed_metrics, bytes_past_budget, outcome, split_at_budget
+):
+    budget = 256 * 1024
+    keepalive = b": ping\r\n\r\n"
+    error = b"event: error\ndata: {}\n\n"
+    padding_size = budget - len(keepalive) - len(error) + bytes_past_budget
+    padding = b":" + b" " * (padding_size - 3) + b"\n\n"
+    body = keepalive + padding + error + b": final keepalive\n\n"
+    if split_at_budget:
+        chunks = (keepalive, body[len(keepalive) : budget], body[budget:])
+    else:
+        chunks = (keepalive, body[len(keepalive) :])
+
+    async def upstream():
+        for chunk in chunks:
+            yield chunk
+
+    response = StreamingResponse(upstream(), media_type="text/event-stream", headers={"x-provider": "test"})
+    transport = httpx.ASGITransport(app=InferenceRequestMetricsMiddleware(response))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        result = await client.post(GENERIC_PATH)
+
+    assert result.status_code == 200
+    assert result.headers["content-type"].split(";", 1)[0] == "text/event-stream"
+    assert result.headers["x-provider"] == "test"
+    assert result.content == body
+    observed_metrics.assert_request("other", True, outcome)
+
+
 @pytest.mark.parametrize("send_fails", [False, True], ids=["late-provider-error", "caller-disconnect"])
 async def test_typed_gateway_observes_output_only_after_relay_delivers_it(observed_metrics, send_fails):
     output_frame = {"choices": [{"delta": {"content": "x" * (8 * 1024)}}]}
@@ -690,6 +727,48 @@ async def test_relay_records_upstream_stream_failure_after_final_body(observed_m
     assert delivered[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
     assert b"".join(message.get("body", b"") for message in delivered[1:]) == output + (finish if finished else b"")
     observed_metrics.assert_request("openai_chat", True, outcome, first_output_s=2.0)
+
+
+@pytest.mark.parametrize("outcome", ["stream_error", "cancelled"])
+async def test_generic_sse_budget_preserves_transport_outcomes(observed_metrics, outcome):
+    keepalive = b": " + b"x" * (256 * 1024) + b"\n\n"
+    tail = b": last frame\n\n"
+    error = aiohttp.ClientPayloadError("upstream body ended early")
+
+    async def upstream():
+        yield keepalive
+        if outcome == "stream_error":
+            raise error
+        yield tail
+
+    async def passthrough(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await call_next(request)
+
+    response = StreamingResponse(upstream(), media_type="text/event-stream")
+    app = InferenceRequestMetricsMiddleware(BaseHTTPMiddleware(response, dispatch=passthrough))
+    scope = {"type": "http", "method": "POST", "path": GENERIC_PATH, "asgi": {"spec_version": "2.4"}}
+    delivered: list[Message] = []
+
+    async def receive() -> Message:
+        await asyncio.Future()
+
+    async def send(message: Message) -> None:
+        if message.get("body") == tail:
+            raise OSError("client disconnected")
+        delivered.append(message)
+
+    async with asyncio.timeout(2):
+        if outcome == "stream_error":
+            with pytest.raises(aiohttp.ClientPayloadError) as exc_info:
+                await app(scope, receive, send)
+            assert exc_info.value is error
+        else:
+            with pytest.raises(OSError, match="client disconnected"):
+                await app(scope, receive, send)
+
+    assert delivered[0]["status"] == 200
+    assert b"".join(message["body"] for message in delivered[1:]) == keepalive
+    observed_metrics.assert_request("other", True, outcome)
 
 
 @pytest.mark.parametrize(
