@@ -774,6 +774,7 @@ class StoreCost:
     member_bytes: int = 0
     run_bytes: int = 0
     writes: int = 0
+    gets: int = 0
     seconds: float = 0.0
 
     @property
@@ -790,7 +791,7 @@ def metered_store(entity_store, monkeypatch):
     """
     members_by_run: dict[str, list[TasksetRunMemberEntity]] = {}
     cost = StoreCost()
-    real_list = entity_store.list
+    real_list, real_get = entity_store.list, entity_store.get
 
     async def list_(entity_type, **kwargs):
         if entity_type is not TasksetRunMemberEntity:
@@ -820,10 +821,15 @@ def metered_store(entity_store, monkeypatch):
         cost.writes += 1
         raise AssertionError("a poll wrote to the Entity Store")
 
+    async def get(*args, **kwargs):
+        cost.gets += 1  # a poll that fetched each run on its own after listing them would show here
+        return await real_get(*args, **kwargs)
+
     def measure() -> StoreCost:
         """Start counting: seeding is over."""
         monkeypatch.setattr(entity_store, "update", write)
         monkeypatch.setattr(entity_store, "create", write)
+        monkeypatch.setattr(entity_store, "get", get)
         cost.__dict__.update(StoreCost().__dict__)
         return cost
 
@@ -897,6 +903,7 @@ async def test_polling_a_run_page_reads_one_run_list_however_many_members_or_vie
     assert (before.run_lists, before.member_lists) == (requests, requests * runs)
     assert before.member_records == requests * runs * members_per_run
     assert (after.run_lists, after.member_lists, after.member_records, after.writes) == (requests, 0, 0, 0)
+    assert after.gets == 0  # one list a poll, and no run fetched on its own
     # The stored snapshots say what counting the members said.
     assert all(response.status_code == 200 for response in responses)
     assert [[run["progress"] for run in response.json()["data"]] for response in responses] == counted

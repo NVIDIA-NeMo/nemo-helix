@@ -315,8 +315,9 @@ for a page of them with `evaluator.taskset_runs.list(progress=True)`.
     controller is stopped, cannot list its runs, or is in a cycle longer than that.
     It also turns true when more runs than the status can name have gone that long
     without a snapshot they needed. While it is false, the controller finished a
-    cycle at `cycle_finished_at` that listed every open run's tasks and stored the
-    snapshots that had changed.
+    cycle at `cycle_finished_at` that listed every open run's tasks. That confirms
+    a recent cycle, not that every changed snapshot was stored in it: a write that
+    failed is retried, and shows in `stale_runs` only once it has kept failing.
   - `stale_runs` names the runs in your workspace whose snapshot the controller has
     failed to store for longer than three intervals, as of `cycle_finished_at`. It
     retries in every cycle, and a run leaves the list with the next finished cycle

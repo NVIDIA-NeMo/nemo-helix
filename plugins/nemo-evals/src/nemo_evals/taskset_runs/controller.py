@@ -303,6 +303,8 @@ class _BehindRun:
     name: str
     since: datetime
     """The start of the first cycle that left it behind, never before its stored snapshot was written."""
+    workspace: str = ""
+    """The name of its workspace, to read the run again when the open-run listing does not return it."""
     placed: bool = False
     """Whether its workspace's ID has been read and the run found still there; only then is it recorded."""
     workspace_id: str | None = None
@@ -1447,12 +1449,16 @@ class TasksetRunReconciler:
                     self._inherited_since = min(_utc(oldest_unknown), _utc(record.cycle_started_at))
         settled = {state.run.id: state.run for state in ordered}
         now_behind = set(report.snapshots_behind)
+        # The open runs are listed in pages by offset: a run removed mid-scan shifts the later pages, and one
+        # that is still open can be missed. A run that is behind is not dropped on the listing's word alone.
+        missed = await self._missed_by_the_listing(open_runs)
+        open_runs |= missed
         behind = {
             run_id: entry for run_id, entry in self._behind.items() if run_id in open_runs and run_id not in settled
         }
         for run_id in now_behind:
             run = settled[run_id]
-            entry = self._behind.get(run_id) or _BehindRun(run.name, started_at)
+            entry = self._behind.get(run_id) or _BehindRun(run.name, started_at, run.workspace)
             entry.since = max(entry.since, _snapshot_written(run))
             behind[run_id] = entry
         self._inherited = (self._inherited & open_runs) - (settled.keys() - now_behind)  # seen current: ours
@@ -1499,7 +1505,27 @@ class TasksetRunReconciler:
                         run.name,
                         task.exception(),
                     )
-        return self._record_read and all(entry.placed for entry in behind.values())
+        # A run the listing missed was not settled either: this cycle did not cover every open run.
+        return self._record_read and not missed and all(entry.placed for entry in behind.values())
+
+    async def _missed_by_the_listing(self, listed: set[str]) -> set[str]:
+        """The runs known to be behind that the open-run listing did not return but that are still open.
+
+        Read one by one, and only for runs that are behind and missing: usually none. A run that can't be read
+        counts as still open, so its time is kept and the cycle is not recorded on a guess.
+        """
+        missing = {run_id: entry for run_id, entry in (self._behind or {}).items() if run_id not in listed}
+
+        async def still_open(run_id: str, entry: _BehindRun) -> bool:
+            try:
+                found = await self.store.find(entry.workspace, entry.name)
+            except Exception as exc:
+                logger.warning("Reading run %s/%s failed (%s); it is kept as behind", entry.workspace, entry.name, exc)
+                return True
+            return found is not None and found.id == run_id and found.phase not in TERMINAL_RUN_PHASES
+
+        answers = await asyncio.gather(*(still_open(run_id, entry) for run_id, entry in missing.items()))
+        return {run_id for run_id, open_ in zip(missing, answers, strict=True) if open_}
 
     async def _record_cycle(self, started_at: datetime) -> None:
         """Record that this cycle finished: the one write that says the controller is watching its runs.
