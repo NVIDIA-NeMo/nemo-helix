@@ -1083,3 +1083,13 @@ def test_jobs_concurrency_rejects_non_positive(value: int):
         Configuration.global_settings_to_service_config(
             {"jobs": {"max_active_jobs_per_user": value}}, JobsServiceConfig
         )
+
+
+def test_jobs_reconciler_defaults_keep_serial_sync_and_bounded_concurrency_knob():
+    config = JobsServiceConfig()
+
+    assert config.housekeeping_interval_seconds == 30
+    assert config.max_concurrent_step_syncs == 1
+    assert JobsServiceConfig(max_concurrent_step_syncs=16).max_concurrent_step_syncs == 16
+    with pytest.raises(ValidationError):
+        JobsServiceConfig(max_concurrent_step_syncs=17)

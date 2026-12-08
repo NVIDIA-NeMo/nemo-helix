@@ -17,7 +17,6 @@ from nhx.common.entities import SyncEntityClient
 from nhx.common.service.api.health import wait_for_service_ready
 from nhx.core.jobs.config import config as jobs_config
 from nhx.core.jobs.config import profiles
-from nhx.core.jobs.controllers.backends.kubernetes.common import set_min_kubernetes_connection_pool_size
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission
 from nhx.core.jobs.controllers.reconciler import JobReconciler
@@ -58,10 +57,6 @@ def run(parent_stop_signal: threading.Event | None = None):
         ),
     )
     logger.debug("Platform client initialized successfully.")
-
-    # Ensure the k8s urllib3 pool covers reconciler step-sync workers + scheduler even on 1-vCPU nodes
-    # (where kubernetes.client.Configuration defaults connection_pool_maxsize to cpu_count * 5 = 5).
-    set_min_kubernetes_connection_pool_size(jobs_config.max_concurrent_step_syncs + 2)
 
     # from_config also prunes the shared ``profiles`` list so advertised executors
     # match backends that actually registered (e.g. Docker skipped when unavailable).

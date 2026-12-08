@@ -80,19 +80,15 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
         default=30,
         ge=0,
         description=(
-            "Minimum seconds between reconciler housekeeping scans: unstarted-rerun recovery, delegation grant "
-            "sweep, and pending-Job cleanup. These scan whole tables and do not need to run every tick. "
-            "A scan that spans several pages continues on every tick until it finishes. "
-            "0 runs them on every tick. Storage reclaim of deleted jobs is not throttled by this setting."
+            "Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and "
+            "delegation grant sweep). Set to 0 to run on every reconcile tick."
         ),
     )
     max_concurrent_step_syncs: int = internal_field(
         default=1,
         ge=1,
-        description=(
-            "Internal tuning knob (NHX_JOBS_MAX_CONCURRENT_STEP_SYNCS): maximum job steps the reconciler syncs "
-            "concurrently within one tick. 1 keeps serial step reconciliation."
-        ),
+        le=16,
+        description="Maximum job steps the reconciler syncs concurrently per tick (1 keeps serial sync).",
     )
     schedule_interval_seconds: int = Field(default=5, description="Interval in seconds for the job scheduler to run")
     max_active_jobs_per_user: int = Field(

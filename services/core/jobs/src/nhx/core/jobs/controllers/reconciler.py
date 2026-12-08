@@ -68,7 +68,7 @@ class JobReconciler(HeartbeatMixin, Controller):
         stop_signal: threading.Event | None = None,
         storage_config: JobsStorageConfig | None = None,
         system_entity_client: SyncEntityClient | None = None,
-        housekeeping_interval_seconds: float | None = None,
+        housekeeping_interval_seconds: int | None = None,
         max_concurrent_step_syncs: int | None = None,
     ) -> None:
         self._backend_registry = backend_registry
@@ -91,6 +91,7 @@ class JobReconciler(HeartbeatMixin, Controller):
         self._pending_job_page = 1
         self._reclaim_page = 1
         self._unstarted_rerun_page = 1
+        self._unstarted_rerun_scan_in_progress = False
         self._stop_signal = stop_signal
         self._is_healthy = False
         self._logger = logger
@@ -172,13 +173,15 @@ class JobReconciler(HeartbeatMixin, Controller):
                 finally:
                     self.emit_heartbeat()
 
-        with tracer.start_as_current_span("jobs_reconciler/enforce_storage_retention"):
-            if self._housekeeping_due():
+        with tracer.start_as_current_span("jobs_reconciler/housekeeping"):
+            due = self._housekeeping_due()
+            if due or self._unstarted_rerun_scan_in_progress:
                 self._recover_unstarted_reruns()
+            if due or self._delegation_cleanup.sweep_in_progress:
                 self._delegation_cleanup.sweep(on_progress=self.emit_heartbeat)
-                self._cleanup_pending_jobs()
-            else:
-                self._continue_housekeeping_scans()
+            self._cleanup_pending_jobs()
+
+        with tracer.start_as_current_span("jobs_reconciler/enforce_storage_retention"):
             self._enforce_storage_retention()
 
     def _reconcile_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
@@ -248,21 +251,11 @@ class JobReconciler(HeartbeatMixin, Controller):
                 # In cases when attempting to update job step status results in a conflict (409),
                 # log a warning and continue processing other steps.
                 if e.status_code == 409:
-                    logger.warning(f"Conflict updating job step': {str(e)}")
-                    self._step_reconciliation_errors.add(
-                        1,
-                        attributes={
-                            "error_type": "api_status_conflict",
-                        },
-                    )
+                    logger.warning("Conflict updating job step: %s", e)
+                    self._record_step_error("api_status_conflict")
                 else:
-                    logger.error(f"Could not reconcile job step': {str(e)}")
-                    self._step_reconciliation_errors.add(
-                        1,
-                        attributes={
-                            "error_type": "api_status_error",
-                        },
-                    )
+                    logger.error("Could not reconcile job step: %s", e)
+                    self._record_step_error("api_status_error")
             except Exception:
                 logger.exception("Unexpected error when reconciling job step")
                 log_job_diagnostics_if_debug(
@@ -271,36 +264,17 @@ class JobReconciler(HeartbeatMixin, Controller):
                     logger=self._logger,
                     context="unexpected reconciliation error",
                 )
-                self._step_reconciliation_errors.add(
-                    1,
-                    attributes={
-                        "error_type": "unknown",
-                    },
-                )
+                self._record_step_error("unknown")
             finally:
                 # Working through the queue is progress whether or not an
                 # individual step could be reconciled.
                 self.emit_heartbeat()
 
-    def _continue_housekeeping_scans(self) -> None:
-        """Resume any housekeeping scan that has pages left, without waiting for the next interval.
-
-        Each scan reads one page per call and keeps its cursor between calls. The interval gates the start of a
-        scan, not each page, so a Job queued behind many pages is reached in ticks and not in intervals.
-        """
-        if self._unstarted_rerun_page > 1:
-            self._recover_unstarted_reruns()
-        if self._delegation_cleanup.sweep_in_progress:
-            self._delegation_cleanup.sweep(on_progress=self.emit_heartbeat)
-        if self._pending_job_page > 1:
-            self._cleanup_pending_jobs()
+    def _record_step_error(self, error_type: str) -> None:
+        self._step_reconciliation_errors.add(1, attributes={"error_type": error_type})
 
     def _housekeeping_due(self) -> bool:
-        """Return True at most once per ``housekeeping_interval_seconds``, and record the pass when it returns True.
-
-        A True result starts a new scan. A scan that spans several pages is finished by
-        ``_continue_housekeeping_scans`` on the following ticks.
-        """
+        """Return True at most once per ``housekeeping_interval_seconds``, recording the pass when due."""
         now = time.monotonic()
         if (
             self._last_housekeeping_at is not None
@@ -338,10 +312,10 @@ class JobReconciler(HeartbeatMixin, Controller):
                 page=self._unstarted_rerun_page,
                 page_size=100,
             )
-            self._unstarted_rerun_page = self._unstarted_rerun_page + 1 if len(response.data) == 100 else 1
         except Exception:
             logger.exception("Could not list unstarted reruns")
             return
+        recovered_any = False
         for attempt in response.data:
             if self._stop_signal and self._stop_signal.is_set():
                 return
@@ -395,12 +369,20 @@ class JobReconciler(HeartbeatMixin, Controller):
                         error_details=step.error_details,
                     ),
                 ).data()
+                recovered_any = True
             except (EntityConflictError, EntityNotFoundError):
                 pass
             except Exception:
                 logger.exception("Could not recover unstarted rerun", extra={"attempt": attempt.id})
             finally:
                 self.emit_heartbeat()
+        if len(response.data) < 100:
+            self._unstarted_rerun_page = 1
+            self._unstarted_rerun_scan_in_progress = False
+        else:
+            self._unstarted_rerun_scan_in_progress = True
+            if not recovered_any:
+                self._unstarted_rerun_page += 1
 
     def _cleanup_pending_jobs(self) -> None:
         """The sole reconciler owns abandoned creation and accepted deletion."""
@@ -415,10 +397,10 @@ class JobReconciler(HeartbeatMixin, Controller):
                 page=self._pending_job_page,
                 page_size=100,
             )
-            self._pending_job_page = self._pending_job_page + 1 if len(response.data) == 100 else 1
         except Exception:
             logger.exception("Could not list pending Jobs")
             return
+        deleted_any = False
         for job in response.data:
             if self._stop_signal and self._stop_signal.is_set():
                 return
@@ -443,6 +425,7 @@ class JobReconciler(HeartbeatMixin, Controller):
                     continue
                 job = self._settle_pending_artifacts(job)
                 self._system_entities.delete_by_id(HelixJob, job.id, expected_db_version=job.db_version)
+                deleted_any = True
                 if job.output_location is None and job.fileset_id is None and job.current_attempt_id is not None:
                     logger.warning(
                         "Retaining unverified artifact Fileset after deleting Job without allocation receipt",
@@ -456,6 +439,10 @@ class JobReconciler(HeartbeatMixin, Controller):
                 logger.exception("Could not complete pending Job cleanup", extra={"job": job.id})
             finally:
                 self.emit_heartbeat()
+        if len(response.data) < 100:
+            self._pending_job_page = 1
+        elif not deleted_any:
+            self._pending_job_page += 1
 
     def _settle_pending_storage(self, job: HelixJob) -> bool:
         targets = storage_targets(job.platform_spec)
@@ -777,7 +764,7 @@ class JobReconciler(HeartbeatMixin, Controller):
                 steps_by_id[step.id] = step
         except NemoClientError:
             logger.exception("Could not fetch terminal steps pending task cleanup")
-            self._step_reconciliation_errors.add(1, attributes={"error_type": "task_cleanup_fetch"})
+            self._record_step_error("task_cleanup_fetch")
         return list(steps_by_id.values())
 
     def _list_steps_with_status(
