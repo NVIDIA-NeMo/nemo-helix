@@ -115,7 +115,9 @@ const PluginCommands: FC<{ workspace: string }> = ({ workspace }) => {
   const commands = useMemo<StudioCommand[]>(
     () =>
       plugins.flatMap((plugin) => {
-        if (!plugin.commands) return [];
+        if (!plugin.commands) {
+          return [];
+        }
         try {
           return plugin.commands(workspace).map((command) => ({
             id: `plugin.${plugin.name}.${command.id}`,
