@@ -25,6 +25,7 @@ from nhx.common.observability import create_observable_gauge, start_span_with_ct
 from nhx.core.jobs.app.ctx import JobBackendContext, JobContext
 from nhx.core.jobs.controllers.admission import AdmissionController, AlwaysAdmit
 from nhx.core.jobs.controllers.backends import JobUpdate, extract_provider_profile
+from nhx.core.jobs.controllers.backends.base import STOPPED_STEP_STATUSES
 from nhx.core.jobs.controllers.backends.exceptions import (
     AdmissionDeferred,
     ResourceAllocationError,
@@ -441,4 +442,12 @@ class JobScheduler(HeartbeatMixin, Controller):
         ).data()
         original_status = HelixJobStatus(step.status)
         current_status = HelixJobStatus(current_step.status)
+        if current_status in STOPPED_STEP_STATUSES:
+            # The step was cancelled, paused or failed while the backend was starting it.
+            # Nothing syncs a stopped step again, so stop the workload the way the reconciler
+            # stops a cancelling one. The stopped status stands; the PENDING write is dropped.
+            provider, profile = extract_provider_profile(step)
+            backend = self._backend_registry.get_backend(profile=profile, provider=provider)
+            backend.stop_after_placement_conflict(step, update)
+            return True
         return current_status != original_status and original_status.can_transition_to(current_status)

@@ -57,6 +57,7 @@ from nhx.core.jobs.app.dispatcher import (
     JobOperationConflictError,
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
+    StateTransitionConflictError,
     generate_job_name,
 )
 from nhx.core.jobs.app.schemas import (
@@ -362,6 +363,64 @@ async def test_cancel_request_does_not_finalize_running_task(mock_dispatcher, mo
 
     assert (await mock_store.get_by_id(HelixJobTask, task.id)).status == HelixJobStatus.ACTIVE
     assert (await mock_store.get_by_id(HelixJobStep, step.id)).status == HelixJobStatus.CANCELLING
+
+
+async def created_step_test_data(store: EntityClient, job_name: str) -> tuple[str, HelixJobStep]:
+    """A job whose current attempt and only step are still created, as just submitted."""
+    _, job_name, attempt_id, step_id, _, _ = await create_test_job_data(store, job_name)
+    attempt = await store.get_by_id(HelixJobAttempt, attempt_id)
+    attempt.status = HelixJobStatus.CREATED
+    await store.update(attempt)
+    step = await store.get_by_id(HelixJobStep, step_id)
+    step.status = HelixJobStatus.CREATED
+    return job_name, await store.update(step)
+
+
+@pytest.mark.asyncio
+async def test_cancel_of_created_job_cancels_it_directly(mock_dispatcher, mock_store):
+    job_name, step = await created_step_test_data(mock_store, "created-cancel-job")
+
+    await mock_dispatcher.cancel_job(job_name, DEFAULT_WORKSPACE)
+
+    assert (await mock_store.get_by_id(HelixJobStep, step.id)).status == HelixJobStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_cancel_takes_the_stopping_path_when_scheduler_starts_the_step_after_the_read(
+    mock_dispatcher, mock_store
+):
+    # cancel_job reads the steps without the job lock. If the scheduler starts the workload and
+    # persists PENDING after that read, writing CANCELLED directly would skip CANCELLING, the
+    # only status the reconciler stops a workload from.
+    job_name, created_step = await created_step_test_data(mock_store, "started-after-read-job")
+    read_steps = mock_dispatcher._list_all_entities
+    stale_read_pending = True
+
+    async def list_then_scheduler_starts_step(entity_type, **kwargs):
+        nonlocal stale_read_pending
+        entities = await read_steps(entity_type, **kwargs)
+        if entity_type is HelixJobStep and stale_read_pending:
+            stale_read_pending = False
+            await mock_dispatcher.update_job_status_from_step(created_step, HelixJobStatus.PENDING)
+        return entities
+
+    with patch.object(mock_dispatcher, "_list_all_entities", side_effect=list_then_scheduler_starts_step):
+        await mock_dispatcher.cancel_job(job_name, DEFAULT_WORKSPACE)
+
+    assert (await mock_store.get_by_id(HelixJobStep, created_step.id)).status == HelixJobStatus.CANCELLING
+
+
+@pytest.mark.asyncio
+async def test_update_with_expected_status_rejects_a_step_that_moved(mock_dispatcher, mock_store):
+    _, step = await created_step_test_data(mock_store, "expected-status-job")
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PENDING)
+
+    with pytest.raises(StateTransitionConflictError):
+        await mock_dispatcher.update_job_status_from_step(
+            step, HelixJobStatus.CANCELLED, expected_status=HelixJobStatus.CREATED
+        )
+
+    assert (await mock_store.get_by_id(HelixJobStep, step.id)).status == HelixJobStatus.PENDING
 
 
 @pytest.mark.asyncio
