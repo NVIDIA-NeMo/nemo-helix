@@ -87,7 +87,14 @@ RUN_CONTROLLER = "evals-taskset-runs"
 ADMIN = "service:platform"
 RUN_PAGE = 100
 """Runs on the page every poll here asks for; a seed larger than a page would never be listed whole."""
-CYCLE_RECORD_FIELDS = ("cycle_started_at", "cycle_finished_at", "interval_seconds", "behind", "more_behind_since")
+CYCLE_RECORD_FIELDS = (
+    "cycle_started_at",
+    "cycle_finished_at",
+    "interval_seconds",
+    "behind",
+    "more_behind_since",
+    "behind_workspaces",
+)
 """What a controller writes to the platform's cycle record, and so what putting one back restores."""
 #: Runs whose members the removed read path listed at once (``MAX_CONCURRENT_PROGRESS_READS``).
 BEFORE_CONCURRENT_RUNS = 10

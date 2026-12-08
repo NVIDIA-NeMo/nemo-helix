@@ -1442,7 +1442,8 @@ class TasksetRunReconciler:
             except Exception as exc:
                 logger.warning("Reading the run controller's cycle record failed (%s); the next cycle reads it", exc)
             else:
-                self._cycle_record, self._record_read = record, True
+                self._cycle_record = record
+                self._record_read = record is None or await self._adopt_recorded(record)
                 if record is not None:
                     oldest_unknown = record.more_behind_since or record.cycle_started_at
                     self._inherited_named = record.behind
@@ -1508,6 +1509,38 @@ class TasksetRunReconciler:
         # A run the listing missed was not settled either: this cycle did not cover every open run.
         return self._record_read and not missed and all(entry.placed for entry in behind.values())
 
+    async def _adopt_recorded(self, record: TasksetRunControllerEntity) -> bool:
+        """Take over the runs the last process recorded as behind, with their times; False if they can't be read.
+
+        A new process learns of a run only by listing it, and the listing can miss a run that is still open.
+        Missed in the first cycle, a run the record names would be dropped from the next record and its time
+        would start over when it was listed again. So each named run is read here, once, by the name its
+        workspace had: one that is still open, in the workspace the record names by ID, is tracked from the
+        start like any run this process saw fall behind. Until these reads have worked, no cycle is recorded.
+        """
+        assert self._behind is not None
+        try:
+            for workspace_id, runs in record.behind.items():
+                workspace = record.behind_workspaces.get(workspace_id)
+                if workspace is None:
+                    continue  # recorded before names were kept: found again when the listing returns it
+                try:
+                    current = await self.store.workspace_id(workspace)
+                except NotFoundError:
+                    continue
+                if current != workspace_id:
+                    continue  # another workspace has the name now: its runs are not these
+                for name, since in runs.items():
+                    found = await self.store.find(workspace, name)
+                    if found is not None and found.phase not in TERMINAL_RUN_PHASES:
+                        entry = _BehindRun(name, _utc(since), workspace, placed=True, workspace_id=workspace_id)
+                        self._behind.setdefault(found.id, entry)
+                        self._inherited.discard(found.id)
+        except Exception as exc:
+            logger.warning("Reading the runs the last cycle record names failed (%s); the next cycle reads them", exc)
+            return False
+        return True
+
     async def _missed_by_the_listing(self, listed: set[str]) -> set[str]:
         """The runs known to be behind that the open-run listing did not return but that are still open.
 
@@ -1539,11 +1572,9 @@ class TasksetRunReconciler:
         cycle short: a controller that can't read its runs or store their snapshots must look stopped. A failure
         is only logged; it never fails the cycle.
         """
-        behind = {
-            (entry.workspace_id, entry.name): entry.since
-            for entry in (self._behind or {}).values()
-            if entry.workspace_id is not None
-        }
+        placed = [(e.workspace_id, e) for e in (self._behind or {}).values() if e.workspace_id is not None]
+        behind = {(workspace_id, entry.name): entry.since for workspace_id, entry in placed}
+        workspaces = {workspace_id: entry.workspace for workspace_id, entry in placed}
         try:
             self._cycle_record = await self.store.record_cycle(
                 self._cycle_record,
@@ -1551,6 +1582,7 @@ class TasksetRunReconciler:
                 finished_at=self._clock(),
                 interval_seconds=self.config.interval_seconds,
                 behind=behind,
+                workspaces=workspaces,
             )
         except Exception as exc:
             self._cycle_record = None  # read it again next cycle: another controller may have written it
