@@ -483,6 +483,8 @@ class InferenceRequestMetricsMiddleware:
         if operation.startswith("responses/") and operation.count("/") == 1:
             operation = "responses"
         observation = _ResponseObservation(_PROTOCOLS.get(operation, "other"))
+        # Caller-context credential rewriting shallow-copies the scope.
+        state = scope.setdefault("state", {})
         started = monotonic()
 
         async def receive_observed() -> Message:
@@ -498,7 +500,7 @@ class InferenceRequestMetricsMiddleware:
                 observation.disconnected = True
                 raise
             if message["type"] == "http.response.start":
-                observation.start(message, raw_provider_passthrough=scope.get(RAW_PROVIDER_PASSTHROUGH) is True)
+                observation.start(message, raw_provider_passthrough=state.get(RAW_PROVIDER_PASSTHROUGH) is True)
             elif message["type"] == "http.response.body":
                 observation.body(message, monotonic() - started)
 
@@ -516,6 +518,7 @@ class InferenceRequestMetricsMiddleware:
             raise
         finally:
             scope.pop(TYPED_SSE_OBSERVATION, None)
+            state.pop(RAW_PROVIDER_PASSTHROUGH, None)
             labels = {
                 "protocol": observation.protocol,
                 "streaming": observation.streaming,

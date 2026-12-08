@@ -15,7 +15,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from multidict import CIMultiDict, CIMultiDictProxy
-from nhx.core.inference_gateway.api import metrics, request_metrics_middleware
+from nhx.core.inference_gateway.api import caller_context, dependencies, metrics, request_metrics_middleware
 from nhx.core.inference_gateway.api.proxy import stream_response_result
 from nhx.core.inference_gateway.api.request_metrics_middleware import InferenceRequestMetricsMiddleware
 from nhx.core.inference_gateway.service import InferenceGatewayService
@@ -540,8 +540,17 @@ async def test_generic_sse_budget_preserves_response_bytes(
         pytest.param({"error": {"message": "provider failed"}}, 1, "unobserved", id="error-crosses-limit"),
     ],
 )
-def test_raw_provider_sse_with_known_operation_observes_only_budgeted_bytes(
-    observed_metrics, client, mock_proxy_response, terminal, bytes_past_budget, outcome
+@pytest.mark.parametrize("use_caller_context", [False, True], ids=["standalone", "platform-caller-context"])
+async def test_raw_provider_sse_with_known_operation_observes_only_budgeted_bytes(
+    observed_metrics,
+    app,
+    model_cache,
+    mock_proxy_response,
+    monkeypatch,
+    terminal,
+    bytes_past_budget,
+    outcome,
+    use_caller_context,
 ):
     output = sse_frame(FIRST_CHAT_OUTPUT)
     terminal_frame = sse_frame(terminal)
@@ -558,7 +567,30 @@ def test_raw_provider_sse_with_known_operation_observes_only_budgeted_bytes(
 
     mock_proxy_response.headers = CIMultiDictProxy(CIMultiDict({"content-type": "text/event-stream"}))
     mock_proxy_response.content.iter_chunked = Mock(return_value=upstream())
-    result = client.post("/v2/workspaces/default/provider/ollama/-/v1/chat/completions")
+    path = "/v2/workspaces/default/provider/ollama/-/v1/chat/completions"
+    headers = {}
+    if use_caller_context:
+        router = model_cache.get_from_provider("default", "tot")
+        assert router is not None and router.secret_value is not None
+        router.model_provider.calls_back_as_caller = True
+        seal = caller_context.CallerContextSeal(bytes(range(32)))
+        monkeypatch.setattr(caller_context, "_seal", seal)
+        monkeypatch.setattr(dependencies, "_MODEL_CACHE", model_cache)
+        headers = {
+            "Authorization": f"Bearer {router.secret_value}",
+            caller_context.CALLER_CONTEXT_HEADER: seal.seal("default/tot", "trial-token"),
+        }
+        prefix = "/apis/inference-gateway"
+        platform_app = FastAPI()
+        platform_app.dependency_overrides.update(app.dependency_overrides)
+        platform_app.include_router(app.router, prefix=prefix)
+        InferenceGatewayService().configure_app(platform_app)
+        app = platform_app
+        path = prefix + path
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        result = await client.post(path, headers=headers)
 
     assert result.status_code == 200
     assert result.headers["content-type"].split(";", 1)[0] == "text/event-stream"

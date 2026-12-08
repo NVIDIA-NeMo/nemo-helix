@@ -213,5 +213,5 @@ async def provider_proxy(
             purpose=f"proxying {trailing_uri!r}",
         ),
     )
-    request.scope[RAW_PROVIDER_PASSTHROUGH] = True
+    request.scope.setdefault("state", {})[RAW_PROVIDER_PASSTHROUGH] = True
     return response
