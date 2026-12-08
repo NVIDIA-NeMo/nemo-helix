@@ -26,7 +26,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, Protocol
 
 import nemo_evals.agent_seeds  # noqa: F401 - registers the platform 'fileset' workspace-seed handler
 from nemo_agents_plugin.jobs.gateway_proxy import (
@@ -162,14 +162,13 @@ from nemo_helix_plugin.jobs.execution_profiles import (
 )
 from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
 from nemo_helix_plugin.jobs.types import StoredJobSpec
-from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.progress import TrialProgressListener
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.runtimes.fabric.runtime import FabricAgentRuntime
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborJobScope, HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget, AgentEvalTrial
 from nhx_evals_sdk.values import AgentBase, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel
 from pydantic import BaseModel
 
@@ -222,6 +221,21 @@ _FORWARDED_IDENTITY_HEADERS = frozenset(
         "X-NHX-Scopes",
     }
 )
+
+
+class _AgentEvaluationRunner(Protocol):
+    """The part of the SDK's ``AgentEvaluator`` a job drives, which loads openai on import."""
+
+    default_headers: dict[str, str] | None
+
+    def run_sync(
+        self,
+        *,
+        tasks: Sequence[AgentEvalTask],
+        trials: Sequence[AgentEvalTrial] | None = None,
+        target: AgentEvalTarget | None = None,
+        config: AgentEvalRunConfig | None = None,
+    ) -> AgentEvalResult: ...
 
 
 @dataclass(frozen=True)
@@ -626,7 +640,7 @@ class _AgentEvalJobBase(NemoJob):
         target: Target | None,
         *,
         progress: TrialProgressListener | None = None,
-    ) -> AgentEvaluator:
+    ) -> _AgentEvaluationRunner:
         """Construct the evaluator, forwarding the job's platform identity to online inference.
 
         Online generation against a *platform-routed* Model/Agent target must act as the job's
@@ -657,6 +671,8 @@ class _AgentEvalJobBase(NemoJob):
                 for key, value in headers.items()
                 if key in _FORWARDED_IDENTITY_HEADERS and isinstance(value, str)
             }
+        from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
         return AgentEvaluator(default_headers=identity_headers or None, progress=progress)
 
     @staticmethod

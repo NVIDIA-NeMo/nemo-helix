@@ -24,7 +24,7 @@ class TestAuthTokenHandlingChat(unittest.TestCase):
         self.patcher_env.start()
 
         # patch openai.OpenAI as it is used in ChatNIM
-        self.openai_patcher = patch("nhx.guardrails.app.llms.chat.nim.OpenAI")
+        self.openai_patcher = patch("nhx.guardrails.app.llms.chat.nim._openai_client")
         self.mock_openai_client_class = self.openai_patcher.start()
         self.mock_openai_client = MagicMock()
         self.mock_openai_client_class.return_value = self.mock_openai_client

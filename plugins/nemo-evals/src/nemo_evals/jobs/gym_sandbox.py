@@ -47,7 +47,6 @@ from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
 from nhx_evals_sdk.agent_eval.progress import tell
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
-from nhx_evals_sdk.inference import deep_merge
 from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S
@@ -123,6 +122,8 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
                 target.agent: {"resources_server": {"name": target.resources_server}},
             }
         }
+
+    from nhx_evals_sdk.inference import deep_merge
 
     # Merged last so an explicit override wins over the derived binding, matching the CLI ordering.
     config = deep_merge(config, target.hydra_params)
