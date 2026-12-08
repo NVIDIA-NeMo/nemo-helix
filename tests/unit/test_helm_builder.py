@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 import yaml
 from nemo_builder_plugin.config import BuilderConfig
+from nemo_helix_plugin.jobs.execution_profiles import (
+    RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES as PROFILE_RESERVED_ENV_NAMES,
+)
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
 from nhx.core.jobs.controllers.backends.base import (
     RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES,
@@ -155,7 +158,9 @@ def test_step_env_values_render_as_strings() -> None:
 def test_reserved_step_env_names_are_refused() -> None:
     """Jobs rejects a profile whose env takes a platform-reserved name, and with it every profile, so the chart refuses."""
     prefixed = [f"{prefix}X" for prefix in RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES]
-    for name in [*sorted(RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES), *prefixed]:
+    # Jobs loads its profiles through both the shared profile model and the server's, each with its own list.
+    reserved = RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES | PROFILE_RESERVED_ENV_NAMES
+    for name in [*sorted(reserved), *prefixed]:
         with pytest.raises(subprocess.CalledProcessError) as refused:
             _helm_template(*ENABLED, "--set", f"builder.stepConfig.env.{name}=x")
         assert "platform-reserved" in refused.value.stderr, name
