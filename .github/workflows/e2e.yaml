@@ -587,6 +587,9 @@ jobs:
           E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
           NHX_E2E_KUBE_CONTEXT: kind-${{ env.KIND_CLUSTER_NAME }}
           NHX_E2E_KUBE_NAMESPACE: nemo-helix
+          # The tests run nhx-tasks, which the setup action already pre-pulled into the kind nodes.
+          NHX_E2E_IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          NHX_E2E_IMAGE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
         run: |
           set -euo pipefail
           test -n "${NHX_E2E_CLUSTER_URL}"

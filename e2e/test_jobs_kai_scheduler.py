@@ -93,6 +93,7 @@ def _create_multi_node_job(jobs: JobsClient, workspace: str, image: str, *, node
                     HelixJobStep(
                         name=STEP_NAME,
                         executor=DistributedGPUExecutionProviderSpec(
+                            provider="gpu_distributed",
                             container=ContainerSpec(image=image, command=["python3", "-c", command]),
                             resources=ResourcesSpec(num_nodes=nodes, num_gpus=gpus),
                         ),
