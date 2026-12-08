@@ -330,6 +330,14 @@ rules:
       - contains: "retrieval_config is required for retrieval dataset configuration"
     exception: TrainingConfigError
 
+  # Automodel's startup check of which modules a LoRA job trains in full (unfreeze_modules). The check
+  # needs the model's real module names and the resolved LoRA targets, so it cannot run when the job is submitted.
+  - id: lora_unfrozen_modules_unsupported
+    rerunnable: false
+    contains: "PEFT checkpoints cannot store"
+    exception: TrainingConfigError
+    error_details: "The modules selected by unfreeze_modules cannot be trained in full next to LoRA. A module that is also a LoRA target, a module that trains only some of its parameters, a parameter registered under several names (other than tied input and output embeddings), or a parameter of the model root cannot be saved in the adapter. Unfreeze only modules the LoRA targets do not cover, such as the embedding or output head (for example *embed_tokens), or narrow the LoRA target modules. A rerun with the same settings would fail again."
+
   - id: grpo_dynamic_sampling_exhausted
     rerunnable: false
     or:

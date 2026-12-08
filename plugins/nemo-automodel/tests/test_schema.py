@@ -137,6 +137,23 @@ def test_distillation_auto_rejects_resolved_encoder_recipe() -> None:
     assert resolved.training.recipe == "auto"
 
 
+def test_an_encoder_recipe_rejects_unfreeze_modules_with_lora() -> None:
+    spec = AutomodelJobInput.model_validate(
+        {
+            "model": "embed",
+            "dataset": {"training": "default/train"},
+            "training": {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"glob": "*pooler*"}],
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="not supported for the bi_encoder recipe"):
+        spec.with_resolved_recipe("embedding")
+    assert spec.with_resolved_recipe("causal_lm").training.recipe == "auto"
+
+
 def test_encoder_recipes_apply_nemotron_job_defaults() -> None:
     embed = AutomodelJobInput.model_validate(
         {
@@ -483,7 +500,18 @@ def test_backend_rope_fusion_defaults_off_and_accepts_a_stored_null() -> None:
             None,
         ),
         ({"training_type": "partial_sft", "freeze_modules": [{"glob": "*.layers.0.*"}]}, None),
-        ({"training_type": "partial_sft", "unfreeze_modules": [{"path": "lm_head"}]}, None),
+        (
+            {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"path": "lm_head"}],
+            },
+            None,
+        ),
+        (
+            {"training_type": "partial_sft", "unfreeze_modules": [{"path": "lm_head"}]},
+            "unfreeze_modules with LoRA needs finetuning_type lora_merged",
+        ),
         (
             {
                 "training_type": "partial_distillation",
@@ -510,7 +538,8 @@ def test_backend_rope_fusion_defaults_off_and_accepts_a_stored_null() -> None:
     ids=[
         "partial-full-weights-both",
         "partial-lora-freeze",
-        "partial-lora-unfreeze",
+        "partial-lora-merged-unfreeze",
+        "partial-unmerged-lora-unfreeze",
         "partial-distillation-lora-merged",
         "partial-without-selectors",
         "partial-distillation-without-teacher",
