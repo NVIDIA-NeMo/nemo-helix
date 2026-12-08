@@ -119,6 +119,10 @@ def test_provider_interactive_user_is_allowed_by_email_alias_binding(
 
     access_token = _interactive_user_access_token(auth_idp_case, auth_idp_runtime)
     token_claims = jwt_claims(access_token)
+    if auth_idp_case.provider.name == "authentik":
+        scopes = token_claims.get("scope")
+        assert isinstance(scopes, str)
+        assert {"platform:read", "platform:write"} <= set(scopes.split())
     email = token_claims.get("email")
     assert isinstance(email, str)
     assert email == auth_idp_case.provider.interactive_user_expected_email
