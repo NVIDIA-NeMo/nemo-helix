@@ -127,6 +127,18 @@ class JobSecretValidationError(ValueError):
     """Exception raised when a job's secret references cannot be validated."""
 
 
+class InlineJobSecretError(JobSecretValidationError):
+    """Raised when a job spec contains inline secret material."""
+
+
+def reject_inline_job_secrets(job_spec: HelixJobSpec) -> None:
+    if any(secret.value is not None for secret in job_spec.secrets or []):
+        raise InlineJobSecretError(
+            "Inline secrets in secrets[].value are not accepted. "
+            "Create a secret in the Secrets service and reference it by name with from_secret."
+        )
+
+
 class JobEnvironmentValidationError(JobSecretValidationError):
     """Exception raised when a job step's environment names are reserved or malformed."""
 
@@ -375,6 +387,7 @@ class JobDispatcher:
         control = job_req.control or JobControl()
         _reject_pause_ttl_over_maximum(control.pause_ttl_seconds)
 
+        reject_inline_job_secrets(platform_spec)
         await self.validate_job_secrets(platform_spec, workspace)
 
         if not job_name:
@@ -526,6 +539,7 @@ class JobDispatcher:
             fields = update.model_fields_set
             if "spec" in fields:
                 assert update.platform_spec is not None
+                reject_inline_job_secrets(update.platform_spec)
                 await self.validate_job_secrets(update.platform_spec, workspace)
 
             attempt = await self._current_attempt_for_job(job)
@@ -1691,6 +1705,11 @@ class JobDispatcher:
         # Use short ID prefix to stay within 32 char name limit
         attempt_ref_id = get_model_id("att")
         next_details = rerun_status_details(previous_details)
+        secrets = job_entity.platform_spec.secrets
+        if secrets:
+            job_entity.platform_spec = job_entity.platform_spec.model_copy(
+                update={"secrets": [secret.model_copy(update={"value": None}) for secret in secrets]}
+            )
         next_attempt = await self.store.create(
             HelixJobAttempt(
                 name=attempt_ref_id,
