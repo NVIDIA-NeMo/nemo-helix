@@ -10,13 +10,16 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
 import httpx
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nhx.common.config import AuthConfig
 from nhx.common.platform_endpoint import parse_platform_endpoint, require_authorization_header_endpoint
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 
 from .authz_format import validate_permission_strings
 from .exceptions import InvalidPermissionFormatError
 from .models import Principal
+from .principal_identifier import parse_principal_identifier
+from .token_claims import RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
 from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
 logger = logging.getLogger(__name__)
@@ -104,6 +107,46 @@ class AuthClient(BaseModel):
     def auth_enabled(self) -> bool:
         """Whether authentication is enabled."""
         return self.config.enabled
+
+    @property
+    def caller_service_name(self) -> Optional[str]:
+        """The platform service making this request, whether or not it acts for a principal.
+
+        Read from the authenticated actor. ``None`` for any other caller, and with auth off, where any
+        caller can claim a service identity in its headers.
+        """
+        principal_id = self.principal.id
+        if not self.auth_enabled or not principal_id:
+            return None
+        return parse_principal_identifier(principal_id, validate=False).service_name
+
+    def _verified_workload_delegation_token(self) -> Optional[ResolvedBearerToken]:
+        """The request's workload access token when it verifiably delegates this principal, else ``None``."""
+        resolved = self.resolved_bearer_token
+        if (
+            self.principal.verified_workload_delegation
+            and resolved is not None
+            and resolved.token_kind == ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN
+            and resolved.claims.actor is not None
+            and self.principal.id == resolved.claims.actor.subject
+            and self.principal.on_behalf_of == resolved.claims.subject
+        ):
+            return resolved
+        return None
+
+    def workload_service_attributes(self, service: str) -> Optional[dict[str, JsonValue]]:
+        """The attributes ``service`` set on the Job this request's workload access token was issued to.
+
+        Implements ``RuntimeAuthClient.workload_service_attributes``, which states the full contract. Read
+        only from a verified delegated workload access token (exchanged, or minted by the subprocess backend),
+        never from a Scoped Access Key with the same claim.
+        """
+        resolved = self._verified_workload_delegation_token()
+        if resolved is None or service in RESERVED_SERVICE_ATTRIBUTE_NAMESPACES:
+            return None
+        attributes = resolved.claims.raw_claims.get(SERVICE_ATTRIBUTES_CLAIM)
+        mine = attributes.get(service) if isinstance(attributes, dict) else None
+        return mine if isinstance(mine, dict) else None
 
     @property
     def policy_decision_point_base_url(self) -> Optional[str]:
@@ -223,15 +266,7 @@ class AuthClient(BaseModel):
         self._add_principal_context(auth_input, principal=self.principal, include_identity_resolution=True)
 
         # This fact belongs to the verified credential, never a caller-supplied snapshot.
-        resolved = self.resolved_bearer_token
-        if (
-            self.principal.verified_workload_delegation
-            and resolved is not None
-            and resolved.token_kind == ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN
-            and resolved.claims.actor is not None
-            and self.principal.id == resolved.claims.actor.subject
-            and self.principal.on_behalf_of == resolved.claims.subject
-        ):
+        if (resolved := self._verified_workload_delegation_token()) is not None:
             auth_input["verified_workload_delegation"] = True
             for claim in ("nhx_workload_job", "nhx_workload_workspace"):
                 value = resolved.claims.raw_claims.get(claim)

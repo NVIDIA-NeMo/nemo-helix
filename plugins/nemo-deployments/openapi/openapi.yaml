@@ -587,6 +587,16 @@ components:
           type: array
           title: Principal On Behalf Of Authz Aliases
           description: Alternate trusted identifiers for the on-behalf-of principal
+        service_attributes:
+          additionalProperties:
+            additionalProperties:
+              $ref: '#/components/schemas/JsonValue'
+            type: object
+          type: object
+          title: Service Attributes
+          description: Attributes the creating platform service set, by service name.
+            Signed into the workload access tokens of the Job it created, in the nhx_service_attributes
+            claim
       type: object
       required:
       - principal_id
@@ -1237,6 +1247,8 @@ components:
           title: Detail
       type: object
       title: HTTPValidationError
+    JsonValue:
+      title: JsonValue
     K8sDeploymentConfig:
       properties:
         namespace:
