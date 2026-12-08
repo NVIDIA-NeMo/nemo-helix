@@ -633,6 +633,9 @@ class ModelProvider(ModelEntityBaseModel, ModelProviderConnection):
     """
 
     id: str = Field(default="", description="Unique identifier for the model provider")
+    db_version: int | None = Field(
+        default=None, description="Entity revision used to condition discovery status updates.", ge=1
+    )
     description: str | None = Field(
         default=None,
         description="Optional description of the model provider",
@@ -870,6 +873,12 @@ class UpsertModelProviderRequest(ModelProviderConnection):
 
 class UpdateModelProviderStatusRequest(BaseModel):
     """Request model for updating ModelProvider status and autodiscovery fields."""
+
+    expected_db_version: int | None = Field(
+        default=None,
+        description="Apply only if the provider still has this entity revision; otherwise return 409.",
+        ge=1,
+    )
 
     model_deployment_id: str | None = Field(
         default=None,

@@ -904,6 +904,7 @@ class ModelProviderReconciler:
                     body=UpdateModelProviderStatusRequest(
                         status=ModelProviderStatus.ERROR,
                         status_message=status_message[:_STATUS_MESSAGE_MAX_LENGTH],
+                        expected_db_version=provider.db_version,
                     ),
                 )
             ).data()
@@ -915,6 +916,11 @@ class ModelProviderReconciler:
                     "Provider escalated to ERROR after persistent discovery failures",
                     extra={"provider": provider_id},
                 )
+        except ConflictError:
+            # A configuration/status update won the race. Do not apply this old
+            # discovery result or carry its streak into the next snapshot.
+            self._consecutive_discovery_failures.pop(provider_id, None)
+            logger.debug("Discarding stale provider discovery failure", extra={"provider": provider_id})
         except Exception:
             logger.exception("Failed to update provider after discovery failure", extra={"provider": provider_id})
 

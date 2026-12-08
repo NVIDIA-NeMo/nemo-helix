@@ -51,6 +51,8 @@ from .conftest import (
     seed_entity_cache,
 )
 
+pytestmark = pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
+
 
 def _discovery_models_from_ids(ids: list[str]) -> list[dict]:
     """Build GET /v1/models data[] entries (id only; root/parent omitted in external-path tests)."""
