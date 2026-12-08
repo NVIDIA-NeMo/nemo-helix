@@ -26,6 +26,11 @@ export const BASE_URL = readBaseUrl();
 // Platform base URL — single endpoint for all microservices
 export const PLATFORM_BASE_URL = resolveBrowserBaseUrl(getEnvVar('VITE_PLATFORM_BASE_URL'));
 
+export const isSelfManagedRuntime = (runtime: string | undefined): boolean =>
+  runtime?.toLowerCase() !== 'kubernetes';
+
+export const IS_SELF_MANAGED_PLATFORM = isSelfManagedRuntime(getEnvVar('VITE_PLATFORM_RUNTIME'));
+
 // Vars to indicate whether certain microservices should be turned off, to
 // distinguish that logic from code that calls the URL itself
 export const AGENT_CONTAINER_DEPLOYMENTS_ENABLED =

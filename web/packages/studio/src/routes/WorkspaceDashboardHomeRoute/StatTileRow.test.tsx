@@ -81,13 +81,22 @@ describe('StatTileRow', () => {
     expect(screen.getByText('—')).toBeInTheDocument();
   });
 
-  it('shows a placeholder (not a false zero) and an error status when a fetch fails', () => {
+  it('shows a placeholder (not a false zero) and a degraded-services banner when a fetch fails', () => {
     mockUseAgentsListAgents.mockReturnValue(queryResult(undefined, { isError: true }));
     renderStatTileRow();
 
     expect(screen.getByText('—')).toBeInTheDocument();
-    // Custom Models is mocked to a genuine 0 above — only that tile should show it.
     expect(screen.getAllByText('0')).toHaveLength(1);
+    expect(screen.getByText('Some services are unavailable')).toBeInTheDocument();
+    for (const surface of screen.getAllByTestId('stat-tile-surface')) {
+      expect(surface.className).not.toMatch(/feedback-danger/);
+    }
+  });
+
+  it('shows no degraded-services banner when every fetch succeeds', () => {
+    renderStatTileRow();
+
+    expect(screen.queryByText('Some services are unavailable')).not.toBeInTheDocument();
   });
 
   it('hides a tile whose backing feature flag is disabled', () => {

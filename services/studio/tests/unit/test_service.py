@@ -615,6 +615,17 @@ class TestStudioConfigRuntimeConfig:
 
         assert set(page_settings) == {mapping.key for mapping in ENV_MAPPINGS if mapping.browser}
 
+    @pytest.mark.parametrize(("runtime", "expected"), [("kubernetes", "kubernetes"), (None, "docker")])
+    def test_runtime_config_publishes_platform_runtime(
+        self, monkeypatch: pytest.MonkeyPatch, runtime: str | None, expected: str
+    ):
+        from nhx.common import config as common_config
+
+        mock_settings = {"platform": {"runtime": runtime}} if runtime else {}
+        monkeypatch.setattr(common_config.Configuration, "get_global_settings_from_env", lambda: mock_settings)
+
+        assert StudioConfig().browser_runtime_config["VITE_PLATFORM_RUNTIME"] == expected
+
     @pytest.mark.parametrize(
         ("source", "server_sessions", "expected"),
         [
