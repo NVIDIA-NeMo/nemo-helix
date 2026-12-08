@@ -37,6 +37,7 @@ from nhx.core.inference_gateway.api.proxy import (
     build_next_request,
     proxy_request,
 )
+from nhx.core.inference_gateway.api.request_metrics_middleware import RAW_PROVIDER_PASSTHROUGH
 from nhx.core.inference_gateway.api.validation import validate_workspace_and_name
 
 logger = logging.getLogger(__name__)
@@ -202,7 +203,7 @@ async def provider_proxy(
     )
     next_request_info.headers.update(context_headers(model_info.model_provider, request.headers, gateway_seal()))
 
-    return await proxy_request(
+    response = await proxy_request(
         http_client,
         next_request_info,
         upstream_context=UpstreamProviderContext(
@@ -212,3 +213,5 @@ async def provider_proxy(
             purpose=f"proxying {trailing_uri!r}",
         ),
     )
+    request.scope[RAW_PROVIDER_PASSTHROUGH] = True
+    return response

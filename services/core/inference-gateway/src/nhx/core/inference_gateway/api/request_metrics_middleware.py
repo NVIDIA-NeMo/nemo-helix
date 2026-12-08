@@ -31,10 +31,11 @@ _LF = ord("\n")
 # Bound how much response data telemetry holds or parses. An oversized frame is
 # skipped, and later frames can still supply output or termination evidence.
 _MAX_OBSERVED_BODY_BYTES = 256 * 1024
-_MAX_GENERIC_SSE_OBSERVATION_BYTES = 256 * 1024
+_MAX_RAW_SSE_OBSERVATION_BYTES = 256 * 1024
 _MIN_FRAGMENT_FAST_PATH_BYTES = 1024
 _MAX_TRACKED_CHOICES = 128
 _JSON_DECODER = TypeAdapter(Any, config=ConfigDict(cache_strings="keys"))
+RAW_PROVIDER_PASSTHROUGH = "nhx.inference_gateway.raw_provider_passthrough"
 TYPED_SSE_OBSERVATION = "nhx.inference_gateway.observe_parsed_sse"
 
 
@@ -269,7 +270,7 @@ class _ResponseObservation:
         self._nonempty = False
         self._is_json = False
         self._frames: _SSEFrames | None = None
-        self._generic_sse_bytes_remaining = _MAX_GENERIC_SSE_OBSERVATION_BYTES if protocol == "other" else None
+        self._sse_bytes_remaining: int | None = None
         self._json: bytearray | None = None
         self._terminal_event = False
         self._seen_choices: set[int] = set()
@@ -277,7 +278,7 @@ class _ResponseObservation:
         self._unobserved_choice = False
         self._payload_outcome: str | None = None
 
-    def start(self, message: Message) -> None:
+    def start(self, message: Message, *, raw_provider_passthrough: bool) -> None:
         self.status = message["status"]
         headers = Headers(raw=message.get("headers", []))
         media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -287,6 +288,8 @@ class _ResponseObservation:
         if 200 <= message["status"] < 300 and encoding in ("", "identity"):
             if self.streaming:
                 self._frames = _SSEFrames()
+                if raw_provider_passthrough or self.protocol == "other":
+                    self._sse_bytes_remaining = _MAX_RAW_SSE_OBSERVATION_BYTES
             elif self._is_json:
                 self._json = bytearray()
 
@@ -378,13 +381,14 @@ class _ResponseObservation:
         body: bytes = message.get("body", b"")
         frames = self._frames
         if frames is not None:
-            if (remaining := self._generic_sse_bytes_remaining) is not None:
-                if len(body) >= remaining:
+            if (remaining := self._sse_bytes_remaining) is not None:
+                body_size = len(body)
+                if body_size > remaining:
                     # Observe only the budgeted prefix of the already-forwarded body.
                     body = body[:remaining]
                     self._frames = None
                 else:
-                    self._generic_sse_bytes_remaining = remaining - len(body)
+                    self._sse_bytes_remaining = remaining - body_size
             parsed = None
             if type(body) is ParsedSSEBody:
                 parsed, body.payload = body.payload, None
@@ -494,7 +498,7 @@ class InferenceRequestMetricsMiddleware:
                 observation.disconnected = True
                 raise
             if message["type"] == "http.response.start":
-                observation.start(message)
+                observation.start(message, raw_provider_passthrough=scope.get(RAW_PROVIDER_PASSTHROUGH) is True)
             elif message["type"] == "http.response.body":
                 observation.body(message, monotonic() - started)
 

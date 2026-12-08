@@ -531,6 +531,41 @@ async def test_generic_sse_budget_preserves_response_bytes(
     observed_metrics.assert_request("other", True, outcome)
 
 
+@pytest.mark.parametrize(
+    ("terminal", "bytes_past_budget", "outcome"),
+    [
+        pytest.param({"choices": [{"finish_reason": "stop"}]}, 0, "success", id="completion-at-limit"),
+        pytest.param({"choices": [{"finish_reason": "stop"}]}, 1, "unobserved", id="completion-crosses-limit"),
+        pytest.param({"error": {"message": "provider failed"}}, 0, "stream_error", id="error-at-limit"),
+        pytest.param({"error": {"message": "provider failed"}}, 1, "unobserved", id="error-crosses-limit"),
+    ],
+)
+def test_raw_provider_sse_with_known_operation_observes_only_budgeted_bytes(
+    observed_metrics, client, mock_proxy_response, terminal, bytes_past_budget, outcome
+):
+    output = sse_frame(FIRST_CHAT_OUTPUT)
+    terminal_frame = sse_frame(terminal)
+    padding_size = 256 * 1024 - len(output) - len(terminal_frame) + bytes_past_budget
+    keepalive = b":" + b" " * (padding_size - 3) + b"\n\n"
+    body = output + keepalive + terminal_frame
+
+    async def upstream():
+        observed_metrics.clock.return_value = 102.0
+        yield output
+        for offset in range(0, len(keepalive), 4096):
+            yield keepalive[offset : offset + 4096]
+        yield terminal_frame
+
+    mock_proxy_response.headers = CIMultiDictProxy(CIMultiDict({"content-type": "text/event-stream"}))
+    mock_proxy_response.content.iter_chunked = Mock(return_value=upstream())
+    result = client.post("/v2/workspaces/default/provider/ollama/-/v1/chat/completions")
+
+    assert result.status_code == 200
+    assert result.headers["content-type"].split(";", 1)[0] == "text/event-stream"
+    assert result.content == body
+    observed_metrics.assert_request("openai_chat", True, outcome, first_output_s=2.0)
+
+
 @pytest.mark.parametrize("send_fails", [False, True], ids=["late-provider-error", "caller-disconnect"])
 async def test_typed_gateway_observes_output_only_after_relay_delivers_it(observed_metrics, send_fails):
     output_frame = {"choices": [{"delta": {"content": "x" * (8 * 1024)}}]}
