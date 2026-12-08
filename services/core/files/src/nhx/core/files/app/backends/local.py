@@ -108,6 +108,26 @@ class LocalStorageImpl(StorageImpl):
                 )
         return files
 
+    async def get_file(self, path: str) -> FileInfo:
+        """Return info for one file; a directory path falls back to the first file listed under it.
+
+        Opens the file rather than stat()-ing it, for the NFS reason in
+        ``_validate_file_exists``: a file just written by another replica can
+        otherwise read as missing.
+        """
+        file_path = await self._validate_local_path(path)
+        try:
+            async with await open_file(file_path, mode="rb") as file:
+                stat = await to_thread.run_sync(os.fstat, file.wrapped.fileno())
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise NotFoundError(f"File not found for path: {path}") from exc
+        except IsADirectoryError:
+            return await super().get_file(path)
+        if not self._is_file(stat):
+            return await super().get_file(path)
+        root = await self._path.resolve()
+        return FileInfo(path=str(file_path.relative_to(root)), size=stat.st_size)
+
     async def download(self, path: str, byte_range: ByteRange | None) -> AsyncIterator[bytes]:
         file_path = await self._validate_local_path(path)
         await self._validate_file_exists(path, file_path)

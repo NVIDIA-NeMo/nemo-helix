@@ -117,6 +117,53 @@ async def test_get_file_not_found_raises_error(storage_impl: LocalStorageImpl):
         await storage_impl.get_file("nonexistent.txt")
 
 
+async def test_get_file_on_a_file_does_not_list(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Listing stat()s paths, and an NFS negative dentry cache makes stat() miss a file
+    another replica just wrote. A file lookup must open the file instead."""
+    (storage_path / "fresh.txt").write_bytes(b"written elsewhere")
+
+    async def stat_based_listing(path=None):
+        raise AssertionError("get_file on a file must not use list_files")
+
+    monkeypatch.setattr(storage_impl, "list_files", stat_based_listing)
+
+    file_info = await storage_impl.get_file("fresh.txt")
+
+    assert file_info.path == "fresh.txt"
+    assert file_info.size == len(b"written elsewhere")
+
+
+async def test_get_file_on_directory_returns_file_under_it(storage_impl: LocalStorageImpl, storage_path: Path):
+    (storage_path / "dir1").mkdir()
+    (storage_path / "dir1" / "file1.txt").write_bytes(b"file1")
+
+    file_info = await storage_impl.get_file("dir1")
+
+    assert file_info.path == "dir1/file1.txt"
+    assert file_info.size == len(b"file1")
+
+
+async def test_get_file_on_empty_directory_raises_not_found(storage_impl: LocalStorageImpl, storage_path: Path):
+    (storage_path / "empty").mkdir()
+
+    with pytest.raises(NotFoundError, match="File not found"):
+        await storage_impl.get_file("empty")
+
+
+async def test_get_file_under_a_file_raises_not_found(storage_impl: LocalStorageImpl, storage_path: Path):
+    (storage_path / "test.txt").write_bytes(b"content")
+
+    with pytest.raises(NotFoundError, match="File not found"):
+        await storage_impl.get_file("test.txt/child")
+
+
+async def test_get_file_rejects_path_traversal(storage_impl: LocalStorageImpl):
+    with pytest.raises(InvalidPathError):
+        await storage_impl.get_file("../outside.txt")
+
+
 async def test_list_files_with_path(storage_impl: LocalStorageImpl, storage_path: Path):
     """Test list_files with specific path filters results."""
     # Create files in different directories
