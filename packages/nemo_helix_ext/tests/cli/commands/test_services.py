@@ -9,6 +9,7 @@ fixture + ``_NHX_STATE_DIR`` env var ensure all state goes to a temp directory.
 
 from __future__ import annotations
 
+import gc
 import os
 import signal
 import socket
@@ -1549,3 +1550,36 @@ class TestWaitForHealthy:
             result = _wait_for_healthy("127.0.0.1", 8080, timeout=5, poll_interval=0.1)
 
         assert result is True
+
+
+def test_run_keeps_garbage_collection_paused_until_the_platform_starts(base_dir: Path):
+    collection_enabled: list[bool] = []
+    mock_module = ModuleType("nhx.platform_runner.run")
+    mock_module.run_platform = MagicMock(side_effect=lambda **_: collection_enabled.append(gc.isenabled()))
+
+    gc.disable()
+    try:
+        with (
+            patch.dict("sys.modules", {"nhx.platform_runner.run": mock_module}),
+            patch(f"{_CLI_MODULE}._require_services_extra"),
+            patch(f"{_CLI_MODULE}.check_port_available_for_start", return_value=None),
+            patch(f"{_PROCESS_MODULE}.get_create_time", return_value=1000.0),
+        ):
+            result = runner.invoke(app, ["services", "run", "--port", "9000", "--instance", "test-gc"])
+    finally:
+        gc.enable()
+
+    assert result.exit_code == 0, result.stderr
+    assert collection_enabled == [False]
+
+
+def test_other_services_commands_resume_garbage_collection(base_dir: Path):
+    gc.disable()
+    try:
+        result = runner.invoke(app, ["services", "status"])
+        resumed = gc.isenabled()
+    finally:
+        gc.enable()
+
+    assert result.exit_code == 0, result.stderr
+    assert resumed

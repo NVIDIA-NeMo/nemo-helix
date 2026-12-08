@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import gc
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -773,3 +774,19 @@ def test_root_no_args_prints_help_successfully():
     # No ANSI escape codes should appear (colors stripped for non-TTY)
     # TODO: This fails after vendoring, will fix it later
     # assert "\x1b[" not in result.stdout
+
+
+def test_commands_other_than_services_resume_garbage_collection():
+    runner = CliRunner()
+    qs_config = QuickstartConfig(auth_enabled=False)
+
+    gc.disable()
+    try:
+        with patch("nemo_helix_ext.quickstart.QuickstartConfig.load", return_value=qs_config):
+            result = runner.invoke(app, ["files"])
+        resumed = gc.isenabled()
+    finally:
+        gc.enable()
+
+    assert result.exit_code == 0
+    assert resumed

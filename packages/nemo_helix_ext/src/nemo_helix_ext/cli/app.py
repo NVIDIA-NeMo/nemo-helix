@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 from importlib.metadata import EntryPoint
 from typing import TYPE_CHECKING, Annotated, cast
@@ -266,6 +267,10 @@ def main(
     - 2: Command usage error
     - 3: Remote/API error
     """
+    # `nemo services run` keeps collection paused until its app is built; see run_server.
+    if ctx.invoked_subcommand != "services":
+        gc.enable()
+
     # Lazy imports for performance (avoid loading pydantic_settings for --help)
     from nemo_helix_ext.cli.core.context import CLIContext
     from nemo_helix_ext.quickstart import QuickstartConfig
@@ -344,6 +349,8 @@ def _version_callback(value: bool) -> None:
 
 def cli() -> None:
     """Main entry point for the CLI."""
+    # Loading commands creates many long-lived objects; collecting them while they load is wasted work.
+    gc.disable()
     app()
 
 

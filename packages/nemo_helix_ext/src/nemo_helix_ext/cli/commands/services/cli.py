@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import logging
 import os
 import subprocess
@@ -73,6 +74,8 @@ _DEFAULT_STOP_TIMEOUT = 30.0
 
 @services_app.callback(invoke_without_command=True)
 def services_callback(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand != "run":
+        gc.enable()
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
         base_dir_str = _effective_base_dir()
