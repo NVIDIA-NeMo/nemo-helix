@@ -64,6 +64,10 @@ class InMemoryIntakeService:
         self.agent_trace_lookups: list[str] = []
         #: Agent traces added by :meth:`add_agent_trace`.
         self.agent_traces: list[dict[str, Any]] = []
+        #: Eval session ids whose agent trace lookups fail with a 500.
+        self.failing_agent_trace_lookups: set[str] = set()
+        #: Seconds each agent trace lookup takes before answering.
+        self.agent_trace_lookup_delay_sec: float = 0.0
         #: Evaluations fetched, as ``{"name": ..., "workspace": ...}``.
         self.evaluation_lookups: list[dict[str, str]] = []
         #: Evaluation patches, as ``{"name": ..., **patch_body}``.
@@ -141,6 +145,8 @@ class InMemoryIntakeService:
         if match := _EVALUATOR_RESULTS.match(path):
             return self._evaluator_result(request, unquote(match["workspace"]))
         if match := _TRACES.match(path):
+            if self.agent_trace_lookup_delay_sec and "attributes" in request.url.params.get("filter", ""):
+                await asyncio.sleep(self.agent_trace_lookup_delay_sec)
             return self._traces(request, unquote(match["workspace"]))
         if match := _EVALUATION.match(path):
             return self._evaluation(request, unquote(match["workspace"]), unquote(match["name"]))
@@ -179,6 +185,8 @@ class InMemoryIntakeService:
         eval_session_id = trace_filter.get("attributes", {}).get(EVAL_SESSION_ATTRIBUTE)
         if eval_session_id is not None:
             self.agent_trace_lookups.append(eval_session_id)
+            if eval_session_id in self.failing_agent_trace_lookups:
+                return httpx.Response(500, json={"detail": f"trace lookup failed for {eval_session_id}"})
             matches = [
                 entry["trace"]
                 for entry in self.agent_traces

@@ -54,7 +54,12 @@ from nemo_evals.jobs.publication_spec import (
 )
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.hybrid import HybridMetricBundlePackager
-from nemo_helix_plugin.agents.eval_headers import EVAL_SESSION_HEADER, EVAL_WORKSPACE_HEADER, EVALUATION_HEADER
+from nemo_helix_plugin.agents.eval_headers import (
+    EVAL_SESSION_HEADER,
+    EVAL_WORKSPACE_HEADER,
+    EVALUATION_HEADER,
+    decode_eval_header,
+)
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
@@ -941,10 +946,10 @@ def _tagging_agent(service: InMemoryIntakeService, headers: list[httpx.Headers])
         headers.append(request.headers)
         if EVAL_SESSION_HEADER in request.headers:
             service.add_agent_trace(
-                eval_session_id=request.headers[EVAL_SESSION_HEADER],
-                evaluation_name=request.headers[EVALUATION_HEADER],
+                eval_session_id=decode_eval_header(request.headers[EVAL_SESSION_HEADER]),
+                evaluation_name=decode_eval_header(request.headers[EVALUATION_HEADER]),
                 session_id=f"agent-session-{len(headers)}",
-                workspace=request.headers[EVAL_WORKSPACE_HEADER],
+                workspace=decode_eval_header(request.headers[EVAL_WORKSPACE_HEADER]),
             )
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "4"}}]})
 
@@ -961,16 +966,17 @@ def agent_and_intake() -> Iterator[tuple[InMemoryIntakeService, list[httpx.Heade
         yield service, headers
 
 
-@pytest.mark.parametrize("test_case_id_field", [None, "qid"])
+@pytest.mark.parametrize(("test_case_id_field", "second_qid"), [(None, "q-2"), ("qid", "q-2"), ("qid", " café 2 ")])
 def test_each_agent_row_is_scored_on_the_trace_the_agent_tagged_for_it(
     tmp_path: Path,
     agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
     test_case_id_field: str | None,
+    second_qid: str,
 ) -> None:
     # The real SDK path, field mapping and a repeated row included: the session id the agent is sent
     # must be the one publishing later computes for that row, or every row silently falls back.
     service, headers = agent_and_intake
-    dataset = [{"question": "2+2?", "qid": "q-1"}, {"question": "3+3?", "qid": "q-2"}]
+    dataset = [{"question": "2+2?", "qid": "q-1"}, {"question": "3+3?", "qid": second_qid}]
     if test_case_id_field is None:
         dataset.append(dict(dataset[0]))
     ctx = _job_context(tmp_path, job_id="job-1")
@@ -982,7 +988,9 @@ def test_each_agent_row_is_scored_on_the_trace_the_agent_tagged_for_it(
     )
 
     assert len(headers) == len(dataset)
-    assert {(h[EVALUATION_HEADER], h[EVAL_WORKSPACE_HEADER]) for h in headers} == {("eval-1", "default")}
+    assert {(decode_eval_header(h[EVALUATION_HEADER]), h[EVAL_WORKSPACE_HEADER]) for h in headers} == {
+        ("eval-1", "default")
+    }
     assert len({h[EVAL_SESSION_HEADER] for h in headers}) == len(dataset)
     assert service.atif_requests == []
     assert result["publication"]["agent_trace_count"] == len(dataset)

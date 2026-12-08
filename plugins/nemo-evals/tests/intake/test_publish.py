@@ -2056,3 +2056,55 @@ async def test_republishing_scores_onto_an_agent_trace_sends_the_same_rows() -> 
 
     first, second = intake.evaluator_result_requests
     assert first == second
+
+
+async def test_a_trial_that_fell_back_keeps_its_own_trace_when_republished() -> None:
+    intake = InMemoryIntakeService()
+    result = _result([_trial("t-1")], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])])
+    await publish_to_intake(
+        result, client=intake.client(), experiment_id="exp-1", find_agent_traces=True, agent_trace_wait_sec=0
+    )
+    intake.add_agent_trace(eval_session_id="run-1:t-1", evaluation_name="exp-1", session_id="agent-s1")
+
+    report = await publish_to_intake(result, client=intake.client(), experiment_id="exp-1", find_agent_traces=True)
+
+    assert report.published_trials[0].source == "fallback"
+    assert {row["session_id"] for row in intake.evaluator_result_requests} == {"run-1:t-1"}
+
+
+async def test_a_failed_lookup_sends_only_its_own_trial_to_fallback(
+    fast_agent_trace_polls: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    intake = InMemoryIntakeService()
+    intake.add_agent_trace(eval_session_id="run-1:t-1", evaluation_name="exp-1", session_id="agent-s1")
+    intake.add_agent_trace(eval_session_id="run-1:t-2", evaluation_name="exp-1", session_id="agent-s2")
+    intake.failing_agent_trace_lookups = {"run-1:t-2"}
+
+    report = await publish_to_intake(
+        _result([_trial("t-1"), _trial("t-2")], []),
+        client=intake.client(),
+        experiment_id="exp-1",
+        find_agent_traces=True,
+        agent_trace_wait_sec=0.05,
+    )
+
+    assert {trial.trial_id: trial.source for trial in report.published_trials} == {"t-1": "agent", "t-2": "fallback"}
+    assert "agent trace lookup(s) failed" in caplog.text
+
+
+async def test_slow_lookups_are_cut_off_at_the_deadline() -> None:
+    intake = InMemoryIntakeService()
+    intake.add_agent_trace(eval_session_id="run-1:t-1", evaluation_name="exp-1", session_id="agent-s1")
+    intake.agent_trace_lookup_delay_sec = 5
+
+    started = asyncio.get_running_loop().time()
+    report = await publish_to_intake(
+        _result([_trial("t-1")], []),
+        client=intake.client(),
+        experiment_id="exp-1",
+        find_agent_traces=True,
+        agent_trace_wait_sec=0.1,
+    )
+
+    assert asyncio.get_running_loop().time() - started < 2
+    assert report.published_trials[0].source == "fallback"

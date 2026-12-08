@@ -15,6 +15,7 @@ from nemo_helix_plugin.agents.eval_headers import (
     EVAL_TEST_CASE_HEADER,
     EVAL_WORKSPACE_HEADER,
     EVALUATION_HEADER,
+    encode_eval_header,
 )
 from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 
@@ -124,3 +125,19 @@ def test_intake_ingest_workspaces_is_empty_when_telemetry_is_off() -> None:
     config = {"telemetry": {"enabled": False, "atif": {"storage": [{"type": "http", "endpoint": INTAKE.format("a")}]}}}
 
     assert intake_ingest_workspaces(config) == []
+
+
+def test_percent_encoded_values_are_decoded_whitespace_and_all() -> None:
+    headers = {
+        EVAL_SESSION_HEADER: encode_eval_header("job-1: café 2 "),
+        EVALUATION_HEADER: encode_eval_header("eval-1"),
+        EVAL_TEST_CASE_HEADER: encode_eval_header(" café 2 "),
+        EVAL_WORKSPACE_HEADER: encode_eval_header("team-a"),
+    }
+
+    extra = eval_atif_extra(headers, export_workspaces=["team-a"])
+
+    assert extra == {
+        "evaluation_context": {"evaluation_name": "eval-1", "test_case_name": " café 2 "},
+        EVAL_SESSION_ATTRIBUTE: "job-1: café 2 ",
+    }

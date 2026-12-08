@@ -1717,9 +1717,13 @@ def test_a_root_that_does_not_only_delegate_keeps_its_own_summary(
     assert json.loads(root.output)["tool_calls"][0]["function_name"] == "DeepAgent"
 
 
-def test_the_eval_session_id_in_agent_extra_lands_on_the_root_span_only() -> None:
+@pytest.mark.parametrize("in_an_evaluation", [True, False])
+def test_the_eval_session_id_in_agent_extra_lands_on_a_tagged_root_span_only(in_an_evaluation: bool) -> None:
     trajectory = _delegating_trajectory()
+    if in_an_evaluation:
+        trajectory.evaluation_context = EvaluationContext.model_validate(EVALUATION_CONTEXT)
     trajectory.agent.extra = {EVAL_SESSION_ATTRIBUTE: "job-1:case-1#2"}
+    assert trajectory.subagent_trajectories is not None
     trajectory.subagent_trajectories[0].agent.extra = {EVAL_SESSION_ATTRIBUTE: "not-a-root"}
 
     spans = trajectory_to_spans(
@@ -1727,9 +1731,9 @@ def test_the_eval_session_id_in_agent_extra_lands_on_the_root_span_only() -> Non
     )
 
     tagged = [span for span in spans if EVAL_SESSION_ATTRIBUTE in span.attributes_string]
-    assert [(span.external_parent_span_id, span.attributes_string[EVAL_SESSION_ATTRIBUTE]) for span in tagged] == [
-        ("", "job-1:case-1#2")
-    ]
+    assert [(span.external_parent_span_id, span.attributes_string[EVAL_SESSION_ATTRIBUTE]) for span in tagged] == (
+        [("", "job-1:case-1#2")] if in_an_evaluation else []
+    )
 
 
 def _ingest_body(**overrides: Any) -> dict[str, Any]:
@@ -1763,3 +1767,23 @@ def test_extra_and_agent_extra_evaluation_contexts_must_agree() -> None:
 
     with pytest.raises(ValidationError, match="agent.extra.evaluation_context"):
         AtifIngestRequest.model_validate(body)
+
+
+@pytest.mark.parametrize(
+    ("body", "from_agent"),
+    [
+        (_ingest_body(agent={"name": "a", "version": "1", "extra": {"evaluation_context": EVALUATION_CONTEXT}}), True),
+        (
+            _ingest_body(
+                agent={"name": "a", "version": "1", "extra": {"evaluation_context": EVALUATION_CONTEXT}},
+                extra={"evaluation_context": EVALUATION_CONTEXT},
+            ),
+            False,
+        ),
+        (_ingest_body(extra={"evaluation_context": EVALUATION_CONTEXT}), False),
+        (_ingest_body(evaluation_context=EVALUATION_CONTEXT), False),
+    ],
+    ids=["agent-only", "agent-and-extra", "extra", "top-level"],
+)
+def test_only_an_identity_the_agent_alone_supplied_counts_as_the_agents(body: dict[str, Any], from_agent: bool) -> None:
+    assert AtifIngestRequest.model_validate(body).evaluation_context_from_agent is from_agent

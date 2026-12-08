@@ -34,7 +34,7 @@ from nhx.intake.spans.ingest.evaluation_context import EvaluationContext
 from nhx.intake.spans.ingest.evaluation_context_validation import validate_evaluation_context
 from nhx.intake.spans.ingest.metrics import record_ingest_records
 from nhx.intake.spans.storage import utc_now
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +88,16 @@ class AtifIngestRequest(BaseModel):
     extra: dict[str, Any] | None = None
     steps: list[AtifStep] = Field(default_factory=list)
     subagent_trajectories: list[AtifTrajectory] | None = None
+    _evaluation_context_from_agent: bool = PrivateAttr(default=False)
+
+    @property
+    def evaluation_context_from_agent(self) -> bool:
+        """Whether the evaluation identity came only from ``agent.extra``, where the agent's exporter put it.
+
+        The agent takes that identity from the request that invoked it and cannot check it, so ingest
+        drops it, rather than the trace, when its Evaluation does not exist.
+        """
+        return self._evaluation_context_from_agent
 
     @model_validator(mode="after")
     def validate_steps(self) -> AtifIngestRequest:
@@ -136,6 +146,7 @@ class AtifIngestRequest(BaseModel):
                 )
         elif from_extra is not None:
             self.evaluation_context = from_extra
+            self._evaluation_context_from_agent = from_extra is from_agent
         return self
 
     def to_trajectory(self) -> AtifTrajectory:
@@ -196,9 +207,14 @@ async def ingest_atif(
             context=body.evaluation_context,
             entity_client=entity_client,
         )
-    except HTTPException:
-        record_ingest_records(format="atif", outcome="rejected", reason="evaluation_context")
-        raise
+    except HTTPException as error:
+        if not body.evaluation_context_from_agent:
+            record_ingest_records(format="atif", outcome="rejected", reason="evaluation_context")
+            raise
+        logger.warning(
+            "Ingesting ATIF session %s without its agent's evaluation tag: %s", body.session_id, error.detail
+        )
+        body.evaluation_context = None
     if intake.atif_ingest_pending >= config.atif_ingest_max_pending:
         record_ingest_records(format="atif", outcome="rejected", reason="capacity")
         raise HTTPException(

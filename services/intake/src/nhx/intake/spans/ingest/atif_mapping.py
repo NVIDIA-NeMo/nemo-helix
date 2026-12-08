@@ -311,7 +311,12 @@ def _trajectory_to_span(
         raw_attributes=raw_attributes,
     )
     eval_session_id = (trajectory.agent.extra or {}).get(EVAL_SESSION_ATTRIBUTE)
-    if include_evaluation_context and isinstance(eval_session_id, str) and eval_session_id:
+    if (
+        include_evaluation_context
+        and trajectory.evaluation_context is not None
+        and isinstance(eval_session_id, str)
+        and eval_session_id
+    ):
         attribute_bags.string[EVAL_SESSION_ATTRIBUTE] = eval_session_id
     trajectory_started_at = _trajectory_started_at(trajectory, ingested_at)
     # ATIF has no standard trajectory-level outcome field. Intake recognizes the

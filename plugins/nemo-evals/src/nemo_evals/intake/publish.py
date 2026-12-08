@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
@@ -234,7 +233,8 @@ async def publish_to_intake(
     ``find_agent_traces`` says the agent was told each trial's session id and may have tagged its
     own trace with it (``nemo.eval.session_id``). Those trials are looked up first, waiting up to
     ``agent_trace_wait_sec`` in all, and a trial whose agent trace is found gets its scores on that
-    trace and no trace of its own. The others are published as usual.
+    trace and no trace of its own. The others are published as usual. A trial an earlier publish
+    already gave a trace of its own keeps it, so a re-publish never moves its scores.
     """
     if max_otlp_request_bytes <= 0:
         raise ValueError(f"max_otlp_request_bytes must be positive, got {max_otlp_request_bytes}")
@@ -391,7 +391,11 @@ async def publish_to_intake(
             measurements = trial.measurements
             session_id = mapping.session_id_for(result.run_id, trial.id)
             agent_trace = agent_traces.get(session_id)
-            if agent_trace is not None and agent_trace.root_span_id is not None:
+            if (
+                agent_trace is not None
+                and agent_trace.root_span_id is not None
+                and not await _has_trace(intake, workspace=resolved_workspace, session_id=session_id)
+            ):
                 return await _publish_scores(
                     trial, session_id=agent_trace.session_id, span_id=agent_trace.root_span_id, source="agent"
                 )
@@ -488,35 +492,55 @@ async def _find_agent_traces(
 ) -> dict[str, Trace]:
     """Return the agent trace tagged with each eval session id, keyed by that id.
 
-    Polls until every id is found or ``wait_sec`` passes. An id with several traces, such as an
-    agent retry, gets the latest.
+    Polls until every id is found or ``wait_sec`` passes, then returns what it found, cutting off
+    lookups still running. An id with several traces, such as an agent retry, gets the latest. A
+    failed lookup counts as not found: those trials fall back to the eval's own trace.
     """
     semaphore = asyncio.Semaphore(max_concurrency)
+    found: dict[str, Trace] = {}
+    errors: list[BaseException] = []
 
-    async def lookup(session_id: str) -> Trace | None:
+    async def lookup(session_id: str) -> None:
         trace_filter: TraceFilterParam = {
             "evaluation_name": evaluation_name,
             "attributes": {EVAL_SESSION_ATTRIBUTE: session_id},
         }
         async with semaphore:
-            traces = await intake.list_traces(
-                workspace=workspace, query_params={"filter": trace_filter, "sort": "-started_at"}
-            )
-            async for trace in traces.items():
-                if trace.root_span_id:
-                    return trace
-        return None
+            try:
+                traces = await intake.list_traces(
+                    workspace=workspace, query_params={"filter": trace_filter, "sort": "-started_at"}
+                )
+                async for trace in traces.items():
+                    if trace.root_span_id:
+                        found[session_id] = trace
+                        return
+            except Exception as error:
+                errors.append(error)
 
-    found: dict[str, Trace] = {}
-    deadline = time.monotonic() + wait_sec
-    while True:
-        missing = [session_id for session_id in session_ids if session_id not in found]
-        traces = await asyncio.gather(*(lookup(session_id) for session_id in missing))
-        found.update((session_id, trace) for session_id, trace in zip(missing, traces, strict=True) if trace)
-        remaining = deadline - time.monotonic()
-        if len(found) == len(session_ids) or remaining <= 0:
-            return found
-        await asyncio.sleep(min(_AGENT_TRACE_POLL_SEC, remaining))
+    try:
+        async with asyncio.timeout(wait_sec):
+            while len(found) < len(session_ids):
+                await asyncio.gather(*(lookup(session_id) for session_id in session_ids if session_id not in found))
+                if len(found) < len(session_ids):
+                    await asyncio.sleep(_AGENT_TRACE_POLL_SEC)
+    except TimeoutError:
+        pass
+    if errors:
+        logger.warning(
+            "%d agent trace lookup(s) failed; rows still unfound fall back to the eval's own trace. Last error: %s",
+            len(errors),
+            errors[-1],
+        )
+    return found
+
+
+async def _has_trace(intake: AsyncIntakeClient, *, workspace: str, session_id: str) -> bool:
+    """Whether Intake holds a trace for ``session_id``: an earlier publish's fallback, for a trial that has one."""
+    trace_filter: TraceFilterParam = {"session_id": session_id}
+    traces = await intake.list_traces(workspace=workspace, query_params={"filter": trace_filter})
+    async for _ in traces.items():
+        return True
+    return False
 
 
 async def _resolve_root_span_id(intake: AsyncIntakeClient, *, workspace: str, session_id: str) -> str:

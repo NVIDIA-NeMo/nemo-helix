@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -269,6 +270,31 @@ def test_atif_ingest_rejects_unknown_evaluation_context(client: TestClient) -> N
 
     assert response.status_code == 400, response.text
     assert "must be created before it can be logged" in response.json()["detail"]
+
+
+def test_atif_ingest_keeps_an_agent_tagged_trace_whose_evaluation_is_unknown(client: TestClient) -> None:
+    body = _atif_body(
+        started_at=SESSION_STARTED_AT,
+        evaluation_id="missing-agent-exp",
+        run_id=f"run-{uuid4().hex[:8]}",
+        test_case_id="case-1",
+        score=None,
+        cost_usd=0.01,
+        latency_ms=100,
+        offset_seconds=0,
+    )
+    tag = body.pop("evaluation_context")
+    body["agent"]["extra"] = {"evaluation_context": tag, "nemo.eval.session_id": "job-1:case-1"}
+
+    response = client.post(ATIF_INGEST, json=body)
+
+    assert response.status_code == 201, response.text
+    traces = client.get(
+        "/apis/intake/v2/workspaces/default/traces",
+        params={"filter": json.dumps({"session_id": body["session_id"]})},
+    ).json()["data"]
+    assert len(traces) == 1
+    assert traces[0].get("evaluation_context") is None
 
 
 def test_deprecated_evaluation_context_hydrates_evaluation_rollups(client: TestClient) -> None:

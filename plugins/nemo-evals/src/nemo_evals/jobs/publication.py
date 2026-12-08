@@ -35,6 +35,7 @@ from nemo_helix_plugin.agents.eval_headers import (
     EVAL_TEST_CASE_HEADER,
     EVAL_WORKSPACE_HEADER,
     EVALUATION_HEADER,
+    encode_eval_header,
 )
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
@@ -385,10 +386,13 @@ class EvalRowHeaders:
         self.sent = True
         return [
             {
-                EVAL_SESSION_HEADER: session_id_for(self.run_id, trial_id),
-                EVALUATION_HEADER: self.spec.evaluation_id,
-                EVAL_TEST_CASE_HEADER: task_id,
-                EVAL_WORKSPACE_HEADER: self.workspace,
+                name: encode_eval_header(value)
+                for name, value in (
+                    (EVAL_SESSION_HEADER, session_id_for(self.run_id, trial_id)),
+                    (EVALUATION_HEADER, self.spec.evaluation_id),
+                    (EVAL_TEST_CASE_HEADER, task_id),
+                    (EVAL_WORKSPACE_HEADER, self.workspace),
+                )
             }
             for task_id, trial_id in identities
         ]

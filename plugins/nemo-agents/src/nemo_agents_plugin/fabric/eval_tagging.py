@@ -21,12 +21,7 @@ from functools import lru_cache
 from typing import Any
 
 from nemo_fabric import FabricConfig
-from nemo_helix_plugin.agents.eval_headers import (
-    EVAL_SESSION_HEADER,
-    EVAL_TEST_CASE_HEADER,
-    EVAL_WORKSPACE_HEADER,
-    EVALUATION_HEADER,
-)
+from nemo_helix_plugin.agents.eval_headers import EVAL_HEADERS, decode_eval_header
 from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 
 logger = logging.getLogger(__name__)
@@ -35,15 +30,14 @@ logger = logging.getLogger(__name__)
 def eval_atif_extra(headers: Mapping[str, str], *, export_workspaces: Sequence[str]) -> dict[str, Any] | None:
     """Return the ATIF ``extra`` that tags this invocation's trace for an eval row, or ``None``.
 
-    ``headers`` must look names up case-insensitively, as Starlette's do. ``export_workspaces``
+    Header values arrive percent-encoded (``encode_eval_header``). ``headers`` must look names up
+    case-insensitively, as Starlette's do. ``export_workspaces``
     holds one entry per Intake the agent exports ATIF to.
     """
-    session_id = headers.get(EVAL_SESSION_HEADER, "").strip()
-    evaluation_name = headers.get(EVALUATION_HEADER, "").strip()
-    test_case_name = headers.get(EVAL_TEST_CASE_HEADER, "").strip()
-    workspace = headers.get(EVAL_WORKSPACE_HEADER, "").strip()
-    if not (session_id and evaluation_name and test_case_name and workspace):
+    encoded = [headers.get(name, "").strip() for name in EVAL_HEADERS]
+    if not all(encoded):
         return None
+    session_id, evaluation_name, test_case_name, workspace = (decode_eval_header(value) for value in encoded)
     if not export_workspaces or any(exported != workspace for exported in export_workspaces):
         _warn_unmatched_workspace(workspace, tuple(export_workspaces))
         return None
