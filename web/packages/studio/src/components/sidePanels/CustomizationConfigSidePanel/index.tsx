@@ -107,7 +107,7 @@ export const CustomizationConfigSidePanel: FC<Props> = ({
           <Text kind="body/semibold/md">Configuration Snapshot</Text>
           <KVPair label="Base Model" value={getBaseModel(job)} />
           <KVPair label="Training Type" value={getFormattedTrainingType(trainingType)} />
-          {finetuningType !== undefined && (
+          {trainingType !== 'dpo' && (
             <KVPair label="Finetuning Type" value={getFormattedTrainingType(finetuningType)} />
           )}
           <KVPair
