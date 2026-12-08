@@ -17,7 +17,7 @@ import { CreateInferenceProviderSidePanel } from '@studio/routes/InferenceProvid
 import { render } from '@studio/tests/util/render';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { delay, http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw';
 
 const mockOnClose = vi.fn();
 
@@ -161,11 +161,15 @@ describe('CreateInferenceProviderSidePanel', () => {
     });
 
     it('blocks submit until the existing providers have loaded', async () => {
+      let releaseResponse!: () => void;
+      const responseReady = new Promise<void>((resolve) => {
+        releaseResponse = resolve;
+      });
       server.use(
         http.get(
           `${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/providers`,
           async () => {
-            await delay(200);
+            await responseReady;
             return HttpResponse.json({
               data: [{ name: 'taken', host_url: 'https://api.example.com/v1' }],
               pagination: {
@@ -183,6 +187,7 @@ describe('CreateInferenceProviderSidePanel', () => {
       const dialog = await screen.findByTestId('nv-side-panel-content');
       const submit = within(dialog).getByRole('button', { name: 'Add Provider' });
       expect(submit).toBeDisabled();
+      releaseResponse();
       await waitFor(() => expect(submit).toBeEnabled());
     });
 
@@ -218,8 +223,8 @@ describe('CreateInferenceProviderSidePanel', () => {
                 name: 'myprovider',
                 workspace: params.workspace,
                 host_url: 'https://api.example.com/v1',
-                created_at: new Date().toISOString(),
-                updated_at: new Date().toISOString(),
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:00Z',
               },
               { status: 201 }
             );
@@ -268,8 +273,8 @@ describe('CreateInferenceProviderSidePanel', () => {
                 name: 'build',
                 workspace: params.workspace,
                 host_url: 'https://integrate.api.nvidia.com/v1',
-                created_at: new Date().toISOString(),
-                updated_at: new Date().toISOString(),
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:00Z',
               },
               { status: 201 }
             );
@@ -417,8 +422,8 @@ describe('CreateInferenceProviderSidePanel', () => {
                   name: 'build',
                   workspace,
                   host_url: 'https://integrate.api.nvidia.com/v1',
-                  created_at: new Date().toISOString(),
-                  updated_at: new Date().toISOString(),
+                  created_at: '2026-01-01T00:00:00Z',
+                  updated_at: '2026-01-01T00:00:00Z',
                 },
               ],
               pagination: {
