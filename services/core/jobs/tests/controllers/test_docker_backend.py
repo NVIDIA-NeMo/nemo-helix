@@ -50,6 +50,7 @@ from nhx.core.jobs.app.constants import (
     JOB_TYPE_STORAGE_CLEANUP,
     JOB_USES_PERSISTENT_STORAGE_LABEL,
     JOB_WORKSPACE_ID_LABEL,
+    RESUMED_AT,
 )
 from nhx.core.jobs.app.providers import (
     ComputeResources,
@@ -74,6 +75,7 @@ from nhx.core.jobs.controllers.backends.base import (
 from nhx.core.jobs.controllers.backends.docker import (
     DEFAULT_VOLUME_PERMISSIONS_IMAGE,
     DOCKER_CONTAINER_START_WORKERS,
+    DOCKER_RESUMED_AT_LABEL,
     DOCKER_WORKLOAD_DELEGATION_ID_LABEL,
     DOCKER_WORKLOAD_IDENTITY_TOKEN_FILE_LABEL,
     DOCKER_WORKLOAD_IDENTITY_VOLUME_LABEL,
@@ -3314,10 +3316,11 @@ def test_ttl_enforcement_handles_409_when_kill_races_with_stopped_container(
     assert task_call.kwargs["body"].error_details == {"message": "Job timed out after reaching max TTL of 1800 seconds"}
 
 
-def test_cancelled_placement_stop_is_retried_by_cleanup(
-    docker_job, docker_client_mock, mock_jobs_client, test_job_step
-):
-    stored_step = test_job_step.model_copy(update={"status": HelixJobStatus.CANCELLED})
+@pytest.mark.parametrize(
+    "stopped", [HelixJobStatus.CANCELLED, HelixJobStatus.PAUSED, HelixJobStatus.ERROR, HelixJobStatus.COMPLETED]
+)
+def test_placement_stop_is_retried_by_cleanup(docker_job, docker_client_mock, mock_jobs_client, test_job_step, stopped):
+    stored_step = test_job_step.model_copy(update={"status": stopped})
     mock_jobs_client.get_attempt_step.return_value.data.return_value = stored_step
     container = MagicMock(id="running-container-id", status="running")
     container.labels = owned_container_labels(
@@ -3348,7 +3351,38 @@ def test_cancelled_placement_stop_is_retried_by_cleanup(
     assert container.stop.call_count == 3
     assert mock_jobs_client.get_attempt_step.call_count == 2
     mock_jobs_client.update_job_step_status.assert_not_called()
-    assert stored_step.status == HelixJobStatus.CANCELLED
+    assert stored_step.status == stopped
+
+    # The same step UUID may be resumed. A new live container with the same
+    # name and labels must not inherit an outstanding stop for its predecessor.
+    mock_jobs_client.get_attempt_step.return_value.data.return_value = stored_step.model_copy(
+        update={"status": HelixJobStatus.ACTIVE}
+    )
+    replacement = MagicMock(id="replacement-id", status="running", labels=container.labels)
+    replacement.name = container.name
+    docker_client_mock.containers.list.return_value = [replacement]
+    docker_job.cleanup_steps()
+    replacement.stop.assert_not_called()
+
+
+@pytest.mark.parametrize("container_resume", [None, "2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00"])
+def test_resume_does_not_adopt_previous_live_container(docker_job, docker_client_mock, test_job_step, container_resume):
+    resumed_at = "2026-01-02T00:00:00+00:00"
+    step = test_job_step.model_copy(
+        update={"status": HelixJobStatus.RESUMING, "status_details": {RESUMED_AT: resumed_at}}
+    )
+    container = MagicMock(status="running", labels=owned_container_labels({JOB_STEP_ID_LABEL: step.id}))
+    if container_resume:
+        container.labels[DOCKER_RESUMED_AT_LABEL] = container_resume
+    docker_client_mock.containers.get.side_effect = None
+    docker_client_mock.containers.get.return_value = container
+
+    docker_job._remove_stopped_container_before_scheduling(step)
+
+    if container_resume == resumed_at:
+        container.remove.assert_not_called()
+    else:
+        container.remove.assert_called_once_with(force=True)
 
 
 def test_sync_stop_container_already_stopped(docker_job, docker_client_mock, mock_jobs_client, test_job_step):

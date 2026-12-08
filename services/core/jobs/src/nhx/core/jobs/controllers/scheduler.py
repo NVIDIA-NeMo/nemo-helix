@@ -25,6 +25,7 @@ from nhx.common.observability import create_observable_gauge, start_span_with_ct
 from nhx.core.jobs.app.ctx import JobBackendContext, JobContext
 from nhx.core.jobs.controllers.admission import AdmissionController, AlwaysAdmit
 from nhx.core.jobs.controllers.backends import JobUpdate, extract_provider_profile
+from nhx.core.jobs.controllers.backends.base import STOPPED_STEP_STATUSES
 from nhx.core.jobs.controllers.backends.exceptions import (
     AdmissionDeferred,
     ResourceAllocationError,
@@ -54,16 +55,6 @@ def _count_by_workspace_and_user(steps: Iterable[HelixJobStepWithContext]) -> St
     for step in steps:
         counts[(step.workspace, principal_of(step) or UNKNOWN_USER)] += 1
     return dict(counts)
-
-
-# Statuses that promise no running work. Neither controller syncs a step in one of these,
-# so a workload started for it would run on unobserved.
-_STOPPED_STATUSES = (
-    HelixJobStatus.CANCELLED,
-    HelixJobStatus.ERROR,
-    HelixJobStatus.COMPLETED,
-    HelixJobStatus.PAUSED,
-)
 
 
 class JobScheduler(HeartbeatMixin, Controller):
@@ -451,7 +442,7 @@ class JobScheduler(HeartbeatMixin, Controller):
         ).data()
         original_status = HelixJobStatus(step.status)
         current_status = HelixJobStatus(current_step.status)
-        if current_status in _STOPPED_STATUSES:
+        if current_status in STOPPED_STEP_STATUSES:
             # The step was cancelled, paused or failed while the backend was starting it.
             # Nothing syncs a stopped step again, so stop the workload the way the reconciler
             # stops a cancelling one. The stopped status stands; the PENDING write is dropped.

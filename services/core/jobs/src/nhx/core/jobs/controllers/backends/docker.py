@@ -96,9 +96,15 @@ from nhx.core.jobs.app.constants import (
     JOB_TYPE_STORAGE_CLEANUP,
     JOB_USES_PERSISTENT_STORAGE_LABEL,
     JOB_WORKSPACE_ID_LABEL,
+    RESUMED_AT,
 )
 from nhx.core.jobs.app.ctx import JobContext
-from nhx.core.jobs.app.lifecycle import describe_paused_exit, image_digest_updates, pause_deadline_exceeded
+from nhx.core.jobs.app.lifecycle import (
+    describe_paused_exit,
+    image_digest_updates,
+    parse_timestamp,
+    pause_deadline_exceeded,
+)
 from nhx.core.jobs.app.providers import (
     ComputeResources,
     CPUExecutionProvider,
@@ -107,6 +113,7 @@ from nhx.core.jobs.app.providers import (
 from nhx.core.jobs.app.schemas import HelixJobStepSpec
 from nhx.core.jobs.controllers.backends.base import (
     NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
+    STOPPED_STEP_STATUSES,
     WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR,
     WORKLOAD_IDENTITY_TOKEN_FILE_PATH,
     WORKLOAD_IDENTITY_VOLUME_PATH,
@@ -172,6 +179,7 @@ NHX_JOBS_DOCKER_OWNER_ID_ENVVAR = "NHX_JOBS_DOCKER_OWNER_ID"
 DOCKER_WORKLOAD_IDENTITY_TOKEN_FILE_LABEL = "nhx.nvidia.com/workload_identity_token_file"
 DOCKER_WORKLOAD_IDENTITY_VOLUME_LABEL = "nhx.nvidia.com/workload_identity_volume"
 DOCKER_WORKLOAD_DELEGATION_ID_LABEL = "nhx.nvidia.com/workload_delegation_id"
+DOCKER_RESUMED_AT_LABEL = "nhx.nvidia.com/resumed_at"
 
 
 ProviderT = TypeVar("ProviderT", CPUExecutionProvider, GPUExecutionProvider)
@@ -1046,6 +1054,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
             JOB_TYPE_LABEL: JOB_TYPE_JOB,
         }
 
+        if resumed_at := (step.status_details or {}).get(RESUMED_AT):
+            labels[DOCKER_RESUMED_AT_LABEL] = resumed_at
+
         # Mark container if it uses persistent storage so we can clean it up later
         if job_storage_mount != "":
             labels[JOB_USES_PERSISTENT_STORAGE_LABEL] = "true"
@@ -1368,15 +1379,25 @@ chmod -R 777 {job_vol}/{storage_subpath}
             ) from e
 
     def _remove_stopped_container_before_scheduling(self, step: HelixJobStepWithContext) -> None:
-        """Remove a stopped container left with this step's name, with its task volumes.
+        """Remove a stopped container or a previous resume's leftover workload and its task volumes.
 
         Resume and rerun create a container with the same name. A failed removal defers
         scheduling to a later tick. A container owned by another jobs controller is never
         removed, so the step cannot start again.
         """
         container = self.get_container(step)
-        if container is None or container.status not in ("exited", "dead"):
+        if container is None:
             return
+        if container.status not in ("exited", "dead"):
+            # A failed pause stop can leave a live container which the start worker
+            # would otherwise adopt. Replace it *before* resuming: a cleanup sweep
+            # that observed PAUSED can then only stop the old immutable Docker ID.
+            if step.status != HelixJobStatus.RESUMING or container.labels.get(JOB_STEP_ID_LABEL) != step.id:
+                return
+            resumed_at = parse_timestamp((step.status_details or {}).get(RESUMED_AT))
+            container_resume = parse_timestamp(container.labels.get(DOCKER_RESUMED_AT_LABEL))
+            if resumed_at is None or (container_resume is not None and container_resume >= resumed_at):
+                return
         if not self._is_container_owned_by_this_controller(container):
             raise FailedToScheduleError(
                 f"Container '{container.name}' belongs to another jobs controller, so the step cannot start again"
@@ -1881,7 +1902,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     )
                     return self.create_step_update(step, container)
                 # A failed stop is not a failed workload. Retry on the next sync;
-                # already-cancelled placement races are retried by cleanup_steps.
+                # already-stopped placement races are retried by cleanup_steps.
                 logger.warning("Could not stop Docker container %s; will retry", container.id, exc_info=True)
                 return JobUpdate(status=HelixJobStatus.CANCELLING, status_details={"message": "Retrying Docker stop"})
 
@@ -2287,15 +2308,19 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 # Ignore and continue cleanup for remaining containers.
                 logger.debug("Container disappeared during cleanup loop; skipping")
 
-        # A stop can fail after placement has already lost to cancellation. The
-        # stored step and exact container identity survive scheduler restarts.
-        for container_id in self.cancelled_step_workloads({cid: c.labels for cid, c in live.items()}, on_progress):
+        # A stop can fail after the step already stopped. Recheck its persisted
+        # status on every sweep and stop the listed Docker ID, never the reusable name.
+        for container_id in self._workloads_in_statuses(
+            {cid: c.labels for cid, c in live.items()}, STOPPED_STEP_STATUSES, on_progress
+        ):
             try:
                 live[container_id].stop(timeout=DOCKER_STOP_TIMEOUT)
             except NotFound:
                 continue
             except APIError:
-                logger.warning("Could not stop cancelled Docker container %s; will retry", container_id, exc_info=True)
+                logger.warning(
+                    "Could not stop Docker container %s for stopped step; will retry", container_id, exc_info=True
+                )
 
     def cleanup_single_container(self, container: Container) -> None:
         """Cleanup a single container and its associated task storage volume."""
