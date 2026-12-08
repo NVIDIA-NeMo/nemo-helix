@@ -1537,14 +1537,13 @@ def _assistant_request_payload(
 ) -> dict[str, Any]:
     return {
         "messages": messages,
-        # Stream so the agent runs its streaming path and emits NAT
-        # ``intermediate_data:`` tool steps we relay to the chat as tool-use parts.
         "stream": True,
         "studio_session_id": studio_session_id,
     }
 
 
 _TOOL_STEP_PREFIX = "Tool: "
+_EXECUTED_TOOL_PREFIX = "executed_tool:"
 
 
 def _parse_tool_step_input(payload: Any) -> dict[str, Any]:
@@ -1613,39 +1612,9 @@ def _reasoning_stream_event(reasoning: str) -> tuple[str, str]:
     )
 
 
-def _parse_tool_step_input(payload: Any) -> dict[str, Any]:
-    """Best-effort extract the tool input dict from a NAT step markdown payload.
-
-    Payloads look like ``**Input:**\\n```json\\n{'resource': 'secrets'}...``; the
-    dict is a Python repr (single quotes), so parse the first balanced ``{...}``
-    with ``ast.literal_eval`` and fall back to an empty dict.
-    """
-    if not isinstance(payload, str):
-        return {}
-    start = payload.find("{")
-    if start == -1:
-        return {}
-    depth = 0
-    for index in range(start, len(payload)):
-        if payload[index] == "{":
-            depth += 1
-        elif payload[index] == "}":
-            depth -= 1
-            if depth == 0:
-                try:
-                    value = ast.literal_eval(payload[start : index + 1])
-                except (ValueError, SyntaxError):
-                    return {}
-                return value if isinstance(value, dict) else {}
-    return {}
-
-
-# Framework-injected tool arguments that must never be surfaced in the browser
-# tool-use event (they are internal plumbing, not user-facing input).
-_TOOL_INPUT_INTERNAL_KEYS = frozenset({"studio_session_id"})
-
-
-def _tool_use_stream_event(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str]:
+def _tool_use_stream_event(
+    tool_name: str, tool_input: dict[str, Any], tool_use_id: str | None = None
+) -> tuple[str, str]:
     safe_input = {key: value for key, value in tool_input.items() if key not in _TOOL_INPUT_INTERNAL_KEYS}
     return (
         "agent",
@@ -1658,7 +1627,7 @@ def _tool_use_stream_event(tool_name: str, tool_input: dict[str, Any]) -> tuple[
                     "content": [
                         {
                             "type": "tool_use",
-                            "id": f"tool-{uuid.uuid4()}",
+                            "id": tool_use_id or f"tool-{uuid.uuid4()}",
                             "name": tool_name,
                             "input": safe_input,
                         }
@@ -1713,6 +1682,26 @@ async def _invoke_assistant(
                         piece = (choice.get("delta") or {}).get("content")
                         if isinstance(piece, str) and piece:
                             content_parts.append(piece)
+                elif line.startswith(_EXECUTED_TOOL_PREFIX) and queue is not None:
+                    try:
+                        step = json.loads(line[len(_EXECUTED_TOOL_PREFIX) :])
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(step, dict) or not isinstance(step.get("name"), str):
+                        continue
+                    step_id = step.get("id")
+                    if isinstance(step_id, str):
+                        if step_id in seen_tool_ids:
+                            continue
+                        seen_tool_ids.add(step_id)
+                    arguments = step.get("arguments")
+                    await queue.put(
+                        _tool_use_stream_event(
+                            step["name"],
+                            arguments if isinstance(arguments, dict) else {},
+                            step_id if isinstance(step_id, str) else None,
+                        )
+                    )
                 elif line.startswith("intermediate_data:") and queue is not None:
                     data = line[len("intermediate_data:") :].strip()
                     try:

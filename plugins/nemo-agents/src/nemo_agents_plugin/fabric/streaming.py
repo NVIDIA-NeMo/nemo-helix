@@ -5,7 +5,9 @@
 
 Server-Sent Events (SSE) stream newline-delimited HTTP frames. OpenAI Chat
 Completions streams encode each JSON chunk as ``data: <json>`` and terminate
-with ``data: [DONE]``.
+with ``data: [DONE]``. Tools the agent already ran are framed on a separate
+``executed_tool: <json>`` field, which SSE clients that only read ``data``
+ignore, so they are never mistaken for ``tool_calls`` the client must run.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from nemo_agents_plugin.fabric.serving_models import (
     ChatCompletionStreamError,
     ChatCompletionStreamErrorResponse,
     ChatCompletionStreamResponse,
+    ExecutedToolStep,
 )
 from nemo_fabric import FabricConfig, RunPlan
 
@@ -42,6 +45,7 @@ _ATOF_EVENT_KINDS = frozenset({"scope", "mark"})
 _REASONING_PART_TYPES = frozenset({"reasoning", "thinking"})
 _REASONING_FIELDS = ("reasoning_content", "reasoning")
 _ASSISTANT_MESSAGE_KEYS = ("__nemo_relay_integrations_langchain_model_response", "message", "data", "payload")
+EXECUTED_TOOL_SSE_FIELD = "executed_tool"
 _TEXT_EVENT_TYPES = frozenset(
     {
         "agentMessage",
@@ -129,10 +133,10 @@ def extract_output_reasoning(output: Any) -> str | None:
 async def iter_openai_chat_completion_sse(
     *,
     completion_id: str,
-    deltas: AsyncIterable[ChatCompletionStreamDelta],
+    deltas: AsyncIterable[ChatCompletionStreamDelta | ExecutedToolStep],
     model: str = "unknown-model",
 ) -> AsyncIterator[str]:
-    """Serialize assistant deltas as OpenAI Chat Completions SSE frames."""
+    """Serialize assistant deltas as OpenAI Chat Completions SSE frames and executed tools on their own field."""
     yield _to_sse_frame(
         ChatCompletionStreamResponse(
             id=completion_id,
@@ -146,6 +150,9 @@ async def iter_openai_chat_completion_sse(
     )
 
     async for delta in deltas:
+        if isinstance(delta, ExecutedToolStep):
+            yield _to_sse_frame(delta, field=EXECUTED_TOOL_SSE_FIELD)
+            continue
         yield _to_sse_frame(
             ChatCompletionStreamResponse(
                 id=completion_id,
@@ -201,13 +208,20 @@ async def iter_fabric_chat_completion_sse(
             yield event
 
 
-async def iter_fabric_assistant_deltas(stream: FabricRuntimeStream) -> AsyncIterator[ChatCompletionStreamDelta]:
-    """Yield the primary agent's assistant deltas, one paragraph per LLM step, and validate the terminal result."""
+async def iter_fabric_assistant_deltas(
+    stream: FabricRuntimeStream,
+) -> AsyncIterator[ChatCompletionStreamDelta | ExecutedToolStep]:
+    """Yield the primary agent's assistant deltas and executed tools, and validate the terminal result."""
     emitted_text = False
     emitted_reasoning = False
     agents = _PrimaryAgentScopes()
+    tools = _ExecutedTools()
     async for record in stream.records():
         agents.observe(record)
+        if (step := tools.observe(record)) is not None:
+            if agents.is_primary(record):
+                yield step
+            continue
         is_llm_step = _is_atof_record(record) and _is_llm_output_scope(record)
         if is_llm_step and not agents.is_primary(record):
             continue
@@ -261,6 +275,42 @@ class _PrimaryAgentScopes:
         return None
 
 
+class _ExecutedTools:
+    """Pair Relay tool scope start/end records into one executed step per tool call."""
+
+    def __init__(self) -> None:
+        self._arguments: dict[str, dict[str, Any]] = {}
+
+    def observe(self, record: Mapping[str, Any]) -> ExecutedToolStep | None:
+        uuid = record.get("uuid")
+        name = record.get("name")
+        if record.get("kind") != "scope" or record.get("category") != "tool" or not isinstance(uuid, str):
+            return None
+        data = record.get("data")
+        if record.get("scope_category") == "start":
+            self._arguments[uuid] = dict(data) if isinstance(data, Mapping) else {}
+            return None
+        if record.get("scope_category") != "end" or not isinstance(name, str) or uuid not in self._arguments:
+            return None
+        profile = record.get("category_profile")
+        call_id = profile.get("tool_call_id") if isinstance(profile, Mapping) else None
+        return ExecutedToolStep(
+            id=call_id if isinstance(call_id, str) and call_id else uuid,
+            name=name,
+            arguments=self._arguments.pop(uuid),
+            status="failed" if _tool_failed(record) else "succeeded",
+        )
+
+
+def _tool_failed(record: Mapping[str, Any]) -> bool:
+    metadata = record.get("metadata")
+    data = record.get("data")
+    return (
+        isinstance(metadata, Mapping)
+        and (metadata.get("otel.status_code") == "ERROR" or metadata.get("nv.tool.success") is False)
+    ) or (isinstance(data, Mapping) and data.get("status") == "error")
+
+
 def _separate_from_previous_step(
     delta: ChatCompletionStreamDelta, *, after_text: bool, after_reasoning: bool
 ) -> ChatCompletionStreamDelta:
@@ -271,9 +321,13 @@ def _separate_from_previous_step(
     return delta.model_copy(update={"content": content, "reasoning_content": reasoning})
 
 
-def _to_sse_frame(chunk: ChatCompletionStreamResponse | ChatCompletionStreamErrorResponse | Mapping[str, Any]) -> str:
+def _to_sse_frame(
+    chunk: ChatCompletionStreamResponse | ChatCompletionStreamErrorResponse | ExecutedToolStep | Mapping[str, Any],
+    *,
+    field: str = "data",
+) -> str:
     data = dict(chunk) if isinstance(chunk, Mapping) else chunk.model_dump(mode="json", exclude_none=True)
-    return f"data: {json.dumps(data, separators=(',', ':'))}\n\n"
+    return f"{field}: {json.dumps(data, separators=(',', ':'))}\n\n"
 
 
 def _extract_text_delta(value: Any) -> str | None:

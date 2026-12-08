@@ -2755,3 +2755,76 @@ async def test_invoke_assistant_emits_a_repeated_reasoning_step_once(monkeypatch
         blocks.extend(json.loads(payload)["message"]["content"])
     reasoning_blocks = [b for b in blocks if b.get("type") == "reasoning"]
     assert reasoning_blocks == [{"type": "reasoning", "text": "I thought about it."}]
+
+
+@pytest.mark.asyncio
+async def test_invoke_assistant_relays_fabric_executed_tools(monkeypatch: pytest.MonkeyPatch):
+    session_id = str(uuid.uuid4())
+    queue: asyncio.Queue = asyncio.Queue()
+    assistant._session_streams[session_id] = queue
+
+    write = {
+        "id": "call_write",
+        "name": "write_file",
+        "arguments": {"file_path": "/a.txt", "content": "seed\n", "studio_session_id": session_id},
+        "status": "succeeded",
+    }
+    edit = {
+        "id": "call_edit",
+        "name": "edit_file",
+        "arguments": {"file_path": "/a.txt", "old_string": "seed", "new_string": "edited"},
+        "status": "succeeded",
+    }
+    lines = [
+        'data: {"choices":[{"delta":{"role":"assistant"}}]}',
+        f"executed_tool: {json.dumps(write)}",
+        f"executed_tool: {json.dumps(edit)}",
+        f"executed_tool: {json.dumps(edit)}",
+        "executed_tool: not-json",
+        'data: {"choices":[{"delta":{"content":"Final text: edited"}}]}',
+        "data: [DONE]",
+    ]
+
+    class _Response:
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            for line in lines:
+                yield line
+
+    class _Stream:
+        async def __aenter__(self):
+            return _Response()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, *args, **kwargs):
+            return _Stream()
+
+    monkeypatch.setattr(assistant, "AsyncClient", lambda **kwargs: _Client())
+
+    text, _ = await assistant._invoke_assistant("https://a.test", {}, [], session_id)
+
+    assert text == "Final text: edited"
+    blocks = []
+    while not queue.empty():
+        _, payload = queue.get_nowait()
+        blocks.extend(json.loads(payload)["message"]["content"])
+    assert blocks == [
+        {
+            "type": "tool_use",
+            "id": "call_write",
+            "name": "write_file",
+            "input": {"file_path": "/a.txt", "content": "seed\n"},
+        },
+        {"type": "tool_use", "id": "call_edit", "name": "edit_file", "input": edit["arguments"]},
+    ]
