@@ -137,7 +137,8 @@ scheduling:
   # `volcano` runs them as Volcano Jobs. `kai` runs them as indexed Kubernetes Jobs scheduled by KAI Scheduler
   # (Kubernetes 1.28 or later). `none` disables multi-node jobs.
   scheduler: volcano
-  # -- Applies only when `scheduler` is `kai`, to every Kubernetes Job profile.
+  # -- Applies only when `scheduler` is `kai`, to the built-in Kubernetes Job profiles. Custom execution profiles
+  # must set `scheduler_name` and `queue` themselves.
   kai:
     # -- Leaf queue the jobs of this deployment run in. The chart does not create it. Give each deployment in a
     # cluster its own queue.
@@ -145,7 +146,8 @@ scheduling:
     # -- Scheduler name set on job pods.
     schedulerName: kai-scheduler
     # -- Seconds a multi-node job may stay pending while a node autoscaler adds nodes (the profile's
-    # `ttl_seconds_waiting_for_capacity`). `null` keeps the 30-minute `ttl_seconds_before_active`.
+    # `ttl_seconds_waiting_for_capacity`). It only extends the 30-minute `ttl_seconds_before_active`, so a smaller
+    # value changes nothing. `null` keeps `ttl_seconds_before_active`.
     waitForCapacitySeconds: 3600
 
 # -- OpenShell gateway, installed separately (see docs/set-up/helm/openshell.mdx). Naming it adds an `openshell`

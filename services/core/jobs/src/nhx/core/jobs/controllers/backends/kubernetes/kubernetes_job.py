@@ -394,9 +394,12 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             )
             try:
                 self._core_v1.create_namespaced_service(namespace=self.namespace, body=service)
-            except Exception:
+            except Exception as exc:
                 # Without its Service the ranks cannot find the leader. Delete the Job so a retry starts clean.
                 self.terminate_job(created)
+                if isinstance(exc, ApiException) and exc.status == 409:
+                    # The previous Job's Service is still being deleted, so try again on a later tick.
+                    raise SchedulingDeferred(f"Waiting for the previous Service '{job_name}' to be deleted") from exc
                 raise
         adopt_step_configmap(
             self._core_v1,

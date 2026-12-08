@@ -86,7 +86,7 @@ scheduling:
 
 With `scheduler: kai` the chart:
 
-- Sets `schedulerName` and the queue label (`kai.scheduler/queue`) on every Kubernetes Job the platform creates.
+- Sets `schedulerName` and the queue label (`kai.scheduler/queue`) on every Kubernetes Job created through the built-in profiles. Custom execution profiles must set `scheduler_name` and `queue` themselves.
 - Runs multi-node (`gpu_distributed`) jobs as an indexed Kubernetes Job with a headless Service.
 - Omits the Volcano RBAC.
 
@@ -117,7 +117,7 @@ networkPolicies:
 
 When a group does not fit, KAI marks its pods `Unschedulable`. A node autoscaler (Cluster Autoscaler, Karpenter) reads that condition and adds nodes. Volcano does not report this, so multi-node jobs on Volcano never trigger scale-up.
 
-While the group waits for nodes, the step stays `pending`, and `status_details.waiting_for_capacity` is `true` with KAI's reason in `status_details.scheduling_message`. The step fails after `waitForCapacitySeconds` (default 3600). Set it to cover your node start-up time. Set `scheduling.kai.waitForCapacitySeconds: null` to use the regular pending timeout, `ttl_seconds_before_active`, instead.
+While the group waits for nodes, the step stays `pending`, and `status_details.waiting_for_capacity` is `true` with KAI's reason in `status_details.scheduling_message`. The step fails after `waitForCapacitySeconds` (default 3600) or `ttl_seconds_before_active` (default 1800), whichever is longer, so a smaller value changes nothing. Set it to cover your node start-up time. Set `scheduling.kai.waitForCapacitySeconds: null` to use the regular pending timeout, `ttl_seconds_before_active`, instead.
 
 ## Multiple deployments in one cluster
 

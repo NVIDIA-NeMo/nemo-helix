@@ -17,6 +17,7 @@ from nhx.core.jobs.app.constants import (
 )
 from nhx.core.jobs.app.providers import ComputeResources, ContainerSpec, DistributedGPUExecutionProvider
 from nhx.core.jobs.app.schemas import StepLifecycle
+from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes import KubernetesJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
     KubernetesJobStorageConfig,
@@ -121,11 +122,15 @@ def test_job_name_must_leave_room_for_the_pod_index(kai_backend, test_step_pendi
     kai_backend._batch_v1.create_namespaced_job.assert_not_called()
 
 
-def test_job_is_deleted_when_its_service_cannot_be_created(kai_backend, test_step_pending):
-    kai_backend._core_v1.create_namespaced_service.side_effect = ApiException(status=500)
+@pytest.mark.parametrize(
+    ("status", "raises"),
+    [(500, ApiException), (409, SchedulingDeferred)],  # 409: the previous Service is still being deleted
+)
+def test_job_is_deleted_when_its_service_cannot_be_created(kai_backend, test_step_pending, status, raises):
+    kai_backend._core_v1.create_namespaced_service.side_effect = ApiException(status=status)
     created = kai_backend._batch_v1.create_namespaced_job.return_value
 
-    with patch.object(kai_backend, "terminate_job") as terminate, pytest.raises(ApiException):
+    with patch.object(kai_backend, "terminate_job") as terminate, pytest.raises(raises):
         kai_backend.schedule(_provider(), test_step_pending)
 
     terminate.assert_called_once_with(created)

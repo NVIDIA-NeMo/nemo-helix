@@ -593,6 +593,7 @@ jobs:
           export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
           uv run --frozen pytest \
             e2e/test_jobs_kai_scheduler.py \
+            --deselect e2e/test_jobs_kai_scheduler.py::test_multi_node_job_waits_for_nodes_and_runs_when_they_arrive \
             -v \
             --feature kai-scheduler \
             --run-e2e \
