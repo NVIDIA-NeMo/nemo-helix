@@ -71,5 +71,6 @@ export const getDataDesignerSideNavItems = (workspace: string) => [
     slotIcon: <NavIcon className={iconColorClass} />,
     slotLabel: 'Data Designer',
     href: getDataDesignerJobListRoute(workspace),
+    prefetch: DataDesignerJobListRoute.preload,
   },
 ];

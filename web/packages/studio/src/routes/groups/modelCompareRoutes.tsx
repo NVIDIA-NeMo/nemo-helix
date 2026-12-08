@@ -29,5 +29,6 @@ export const getModelCompareSideNavItems = (workspace: string) => [
     slotIcon: <Play className={iconColorClass} />,
     slotLabel: 'Playground',
     href: getModelCompareRoute(workspace),
+    prefetch: ModelCompareRoute.preload,
   },
 ];

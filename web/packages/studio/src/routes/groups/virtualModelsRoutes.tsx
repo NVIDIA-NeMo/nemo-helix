@@ -71,6 +71,7 @@ export const getVirtualModelsSideNavItems = (workspace: string) =>
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Virtual Models',
           href: getWorkspaceVirtualModelsRoute(workspace),
+          prefetch: VirtualModelsListRoute.preload,
         },
       ]
     : [];

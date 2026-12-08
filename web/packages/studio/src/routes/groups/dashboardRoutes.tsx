@@ -12,7 +12,6 @@ import {
   gateDashboardRoutes,
   getWorkspaceDashboardRoute,
 } from '@studio/routes/utils';
-import type { ReactNode } from 'react';
 import type { RouteObject } from 'react-router';
 
 const DashboardLandingRoute = lazyRoute(() =>
@@ -32,20 +31,22 @@ const AssistantChatRoute = lazyRoute(() =>
 );
 
 /**
- * Picks which page renders at `/workspaces/:workspace/dashboard`; DASHBOARD_SANDBOX_ENABLED wins
- * over ASSISTANT_STUDIO_ENABLED since the new dashboard replaces every prior landing.
+ * Picks which page renders at `/workspaces/:workspace/dashboard`. The side-nav row prefetches the
+ * same pick, so it never loads a dashboard the route will not render.
  */
-const getDashboardElement = (): ReactNode => {
+const getDashboardPage = () => {
   if (DASHBOARD_SANDBOX_ENABLED) {
-    return <WorkspaceDashboardHomeRoute />;
+    return WorkspaceDashboardHomeRoute;
   }
-  return <DashboardLandingRoute />;
+  return DashboardLandingRoute;
 };
+
+const DashboardPage = getDashboardPage();
 
 export const dashboardRoutes: RouteObject[] = gateDashboardRoutes([
   {
     path: ROUTES.workspace.dashboard,
-    element: getDashboardElement(),
+    element: <DashboardPage />,
     errorElement: <RouteErrorPanel title="Workspace" />,
   },
   ...gateAssistantStudioRoutes([
@@ -65,6 +66,7 @@ export const getDashboardSideNavItems = (workspace: string) =>
           slotIcon: <Apps className={iconColorClass} />,
           slotLabel: 'Dashboard',
           href: getWorkspaceDashboardRoute(workspace),
+          prefetch: DashboardPage.preload,
         },
       ]
     : [];

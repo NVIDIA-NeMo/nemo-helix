@@ -41,5 +41,6 @@ export const getJobSideNavItems = (workspace: string) => [
     slotIcon: <NavIcon className={iconColorClass} />,
     slotLabel: 'Jobs',
     href: getWorkspaceJobsRoute(workspace),
+    prefetch: JobsRoute.preload,
   },
 ];
