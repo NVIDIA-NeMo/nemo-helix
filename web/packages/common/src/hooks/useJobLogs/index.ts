@@ -97,7 +97,7 @@ export interface UseJobLogsResult {
   refetch: (options?: RefetchOptions) => Promise<QueryObserverResult<JobLogsQueryData>>;
 }
 
-export function getJobLogsQueryKey(
+function getJobLogsQueryKey(
   workspace: string,
   name: string
 ): [...ReturnType<typeof getJobsPageJobLogsQueryKey>, 'all'] {
