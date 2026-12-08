@@ -3,6 +3,7 @@
 
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
+import { registerPreloadRoutes } from '@studio/components/CommandPalette/preloadRoute';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ROUTES } from '@studio/constants/routes';
 import { PluginProvider } from '@studio/plugins/PluginProvider';
@@ -139,3 +140,6 @@ export const routes: RouteObject[] = [
     ],
   },
 ];
+
+// Lets the command palette warm a page's code while its row is highlighted.
+registerPreloadRoutes(routes);

@@ -34,7 +34,10 @@ export interface StudioCommand {
   readonly global?: boolean;
   /** Shown in the shortcuts sheet but not the palette. */
   readonly hidden?: boolean;
-  /** The Studio path the command navigates to, so Recent can reopen it after the command is gone. */
+  /**
+   * The Studio path the command navigates to, if any. The palette preloads that page's code
+   * while the row is highlighted, and Recent can reopen it after the command is gone.
+   */
   readonly path?: string;
   readonly perform: () => void;
 }
