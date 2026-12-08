@@ -1694,8 +1694,12 @@ def _root_span(trajectory: AtifTrajectory) -> Any:
     return next(span for span in spans if not span.external_parent_span_id)
 
 
-def test_a_root_that_only_delegates_shows_its_subagents_request_and_answer() -> None:
-    root = _root_span(_delegating_trajectory())
+@pytest.mark.parametrize("root_has_an_agent_step", [True, False])
+def test_a_root_that_only_delegates_shows_its_subagents_request_and_answer(root_has_an_agent_step: bool) -> None:
+    trajectory = _delegating_trajectory()
+    if not root_has_an_agent_step:
+        trajectory.steps = []
+    root = _root_span(trajectory)
 
     assert (root.input, root.output) == ("question 0", "answer 0")
 

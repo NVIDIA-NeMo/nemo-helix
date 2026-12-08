@@ -906,7 +906,8 @@ def _trajectory_output(trajectory: AtifTrajectory) -> str | None:
             delegate = _sole_delegate(trajectory)
             delegated = _trajectory_output(delegate) if delegate is not None else None
             return delegated if delegated is not None else _step_output(step)
-    return None
+    delegate = _sole_delegate(trajectory)
+    return _trajectory_output(delegate) if delegate is not None else None
 
 
 def _step_tool_calls(step: AtifStep) -> list[AtifToolCall]:
