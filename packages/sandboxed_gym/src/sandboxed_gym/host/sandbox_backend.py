@@ -298,7 +298,12 @@ class SandboxBackendGymHostProvider:
         come from the same release, whatever version the host image has.
         """
         await backend.write_file(ref, self._guest_path, GUEST_SOURCE.read_bytes())
-        await self._copy_in(backend, ref, spec.environment_mount)
+
+        # Without root_dir the job staged no environment, so there's nothing to copy. The host then runs the
+        # environment its image bundles, and a job that needed a staged package fails at startup naming the missing
+        # manifest. A dataset has no such fallback, so _copy_in refuses one without root_dir.
+        if self._root is not None:
+            await self._copy_in(backend, ref, spec.environment_mount)
         if spec.dataset_mount is not None:
             await self._copy_in(backend, ref, spec.dataset_mount)
 
@@ -308,11 +313,11 @@ class SandboxBackendGymHostProvider:
         Other providers mount the job's storage volume. A backend can't, so the directory is read from the
         job's own copy of that storage (``<root_dir>/<pvc_claim>/<sub_path>``) and uploaded as an archive.
 
-        Without ``root_dir`` the job staged nothing, so there's nothing to copy. The host then runs the environment
-        its image bundles, and a job that needed a staged package fails at startup naming the missing manifest.
+        Raises:
+            ValueError: ``root_dir`` isn't set, so there's nowhere to copy from.
         """
         if self._root is None:
-            return
+            raise ValueError(f"the {PROVIDER_NAME} host provider needs root_dir to copy {mount.mount_path} in")
 
         source = self._root / mount.pvc_claim
         if mount.sub_path:

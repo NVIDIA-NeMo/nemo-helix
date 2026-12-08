@@ -657,9 +657,16 @@ async def test_a_sandbox_backend_host_with_nothing_staged_copies_nothing(monkeyp
 
     monkeypatch.setattr(sandbox_backend, "upload_dir", upload_dir)
     provider, spec = sandbox_backend_host(backend_plan(), target(), persistent_storage_path=None)
+    written: list[str] = []
 
-    await provider._copy_in(None, None, spec.environment_mount)
+    class Backend:
+        async def write_file(self, ref: Any, path: str, data: bytes, **kwargs: Any) -> None:
+            written.append(path)
 
+    await provider._upload_inputs(Backend(), None, spec)
+
+    # Only the mailbox's helper program goes in.
+    assert [Path(path).name for path in written] == ["mailbox_guest.py"]
     assert ENVIRONMENT_PACKAGE_REQUIRED_ENV_KEY not in spec.bootstrap_env
 
 
