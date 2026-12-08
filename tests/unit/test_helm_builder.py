@@ -10,7 +10,14 @@ from pathlib import Path
 import pytest
 import yaml
 from nemo_builder_plugin.config import BuilderConfig
+from nemo_helix_plugin.jobs.execution_profiles import (
+    RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES as PROFILE_RESERVED_ENV_NAMES,
+)
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
+from nhx.core.jobs.controllers.backends.base import (
+    RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES,
+    RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES,
+)
 
 ROOT = Path(__file__).parent.parent.parent
 HELM_DIR = ROOT / "k8s" / "helm"
@@ -19,12 +26,12 @@ BUILD_PROFILES = ["build-fetch", "build-control", "build-push"]
 ENABLED = ("--set", "builder.enabled=true")
 
 
-def _helm_template(*args: str, values: dict | None = None) -> list[dict]:
+def _helm_template(*args: str, values: dict | None = None, chart: Path = HELM_DIR) -> list[dict]:
     if shutil.which("helm") is None:
         pytest.skip("helm is required to render the NeMo Helix chart")
 
     completed = subprocess.run(
-        ["helm", "template", "nemo-helix", str(HELM_DIR), "--namespace", "nhx", *args, "--values", "-"],
+        ["helm", "template", "nemo-helix", str(chart), "--namespace", "nhx", *args, "--values", "-"],
         input=yaml.safe_dump(values or {}),
         check=True,
         capture_output=True,
@@ -116,6 +123,95 @@ def test_no_cap_leaves_the_build_profiles_at_the_jobs_default() -> None:
     profiles = _profiles(_platform_config(_helm_template(values=values)))
     default = KubernetesJobExecutionProfile.model_validate({"profile": "x", "config": {}}).config.max_active_jobs
     assert {profiles[name].config.max_active_jobs for name in BUILD_PROFILES} == {default}
+
+
+def test_step_config_reaches_every_build_profile() -> None:
+    """The build-* profiles don't inherit executor_defaults, so builder.stepConfig gives them env and volumes."""
+    volume = {"name": "ca", "secret": {"secret_name": "gateway-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]}}
+    mount = {"name": "ca", "mount_path": "/etc/ca", "read_only": True}
+    step_config = {
+        "env": {"SSL_CERT_FILE": "/etc/ca/ca.crt"},
+        "additionalVolumes": [volume],
+        "additionalVolumeMounts": [mount],
+    }
+    profiles = _profiles(
+        _platform_config(_helm_template(values={"builder": {"enabled": True, "stepConfig": step_config}}))
+    )
+
+    for name in BUILD_PROFILES:
+        config = profiles[name].config
+        assert config.env == {"SSL_CERT_FILE": "/etc/ca/ca.crt"}
+        assert config.storage.pvc_name == "nhx-build-work"
+        assert [v.model_dump(exclude_none=True) for v in config.storage.additional_volumes] == [volume]
+        assert [m.model_dump(exclude_none=True) for m in config.storage.additional_volume_mounts] == [mount]
+
+
+def test_step_env_values_render_as_strings() -> None:
+    """Jobs takes only string env values; --set parses 2 as an int."""
+    documents = _helm_template(*ENABLED, "--set", "builder.stepConfig.env.OMP_NUM_THREADS=2")
+    profiles = _profiles(_platform_config(documents))
+    assert {name: profiles[name].config.env for name in BUILD_PROFILES} == dict.fromkeys(
+        BUILD_PROFILES, {"OMP_NUM_THREADS": "2"}
+    )
+
+
+def test_reserved_step_env_names_are_refused() -> None:
+    """Jobs rejects a profile whose env takes a platform-reserved name, and with it every profile, so the chart refuses."""
+    prefixed = [f"{prefix}X" for prefix in RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES]
+    # Jobs loads its profiles through both the shared profile model and the server's, each with its own list.
+    reserved = RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES | PROFILE_RESERVED_ENV_NAMES
+    for name in [*sorted(reserved), *prefixed]:
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            _helm_template(*ENABLED, "--set", f"builder.stepConfig.env.{name}=x")
+        assert "platform-reserved" in refused.value.stderr, name
+
+
+def test_step_env_values_are_not_templates() -> None:
+    """The chart runs its platform config through tpl; a step env value reaches Jobs as written."""
+    value = "Summarize {{ text }} and }} {{"
+    profiles = _profiles(
+        _platform_config(
+            _helm_template(values={"builder": {"enabled": True, "stepConfig": {"env": {"PROMPT": value}}}})
+        )
+    )
+    assert {profiles[name].config.env["PROMPT"] for name in BUILD_PROFILES} == {value}
+
+
+def test_step_volume_strings_are_not_templates() -> None:
+    """Like env values, a volume or mount reaches Jobs as written, braces and all."""
+    path = "/etc/{{ ca }}"
+    step_config = {
+        "additionalVolumes": [{"name": "ca", "secret": {"secret_name": "{{ ca }}"}}],
+        "additionalVolumeMounts": [{"name": "ca", "mount_path": path, "sub_path": "{{ x }}"}],
+    }
+    profiles = _profiles(
+        _platform_config(_helm_template(values={"builder": {"enabled": True, "stepConfig": step_config}}))
+    )
+    for name in BUILD_PROFILES:
+        storage = profiles[name].config.storage
+        assert storage.additional_volumes[0].secret.secret_name == "{{ ca }}"
+        assert (storage.additional_volume_mounts[0].mount_path, storage.additional_volume_mounts[0].sub_path) == (
+            path,
+            "{{ x }}",
+        )
+
+
+def test_no_step_config_renders_the_build_profiles_without_it(tmp_path: Path) -> None:
+    """helm upgrade --reuse-values keeps the old chart's defaults, which have no builder.stepConfig."""
+    chart = tmp_path / "helm"
+    shutil.copytree(HELM_DIR, chart)
+    defaults = yaml.safe_load((chart / "values.yaml").read_text())
+    del defaults["builder"]["stepConfig"]
+    (chart / "values.yaml").write_text(yaml.safe_dump(defaults))
+
+    for documents in (
+        _helm_template(*ENABLED, "--set", "builder.stepConfig=null"),
+        _helm_template(*ENABLED, chart=chart),
+    ):
+        profiles = _profiles(_platform_config(documents))
+        for name in BUILD_PROFILES:
+            assert profiles[name].config.env == {}
+            assert profiles[name].config.storage.additional_volumes == []
 
 
 def test_a_users_profiles_keep_the_builders() -> None:
@@ -242,6 +338,80 @@ class TestWithOpenSandboxOnTheCluster:
             ("--set", "core.controller.controllerGroup=core"),
             "needs the builder-settle controller",
             id="a-group-without-settle",
+        ),
+        # Jobs takes its own spelling; Helm's would render, then fail every profile when Jobs loads its config.
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].mountPath=/etc/ca",
+            ),
+            "needs name and mount_path",
+            id="step-mount-in-helm-spelling",
+        ),
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].secret.secretName=gateway-ca",
+            ),
+            "needs secret_name",
+            id="step-secret-volume-in-helm-spelling",
+        ),
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].mount_path=/etc/ca",
+                "--set",
+                "builder.stepConfig.additionalVolumeMounts[0].readOnly=true",
+            ),
+            "Helm's spelling",
+            id="step-mount-read-only",
+        ),
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].configMap.name=ca",
+            ),
+            "Helm's spelling",
+            id="step-config-map-volume",
+        ),
+        pytest.param(
+            (
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].name=ca",
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].secret.secret_name=gateway-ca",
+                "--set",
+                "builder.stepConfig.additionalVolumes[0].secret.defaultMode=256",
+            ),
+            "Helm's spelling",
+            id="step-secret-default-mode",
+        ),
+        # Jobs takes exactly one source per volume, with that source's required key.
+        pytest.param(
+            ("--set-json", 'builder.stepConfig.additionalVolumes=[{"name":"ca"}]'),
+            "needs exactly one of",
+            id="step-volume-without-a-source",
+        ),
+        pytest.param(
+            (
+                "--set-json",
+                'builder.stepConfig.additionalVolumes=[{"name":"ca","empty_dir":{},"secret":{"secret_name":"s"}}]',
+            ),
+            "needs exactly one of",
+            id="step-volume-with-two-sources",
+        ),
+        pytest.param(
+            ("--set-json", 'builder.stepConfig.additionalVolumes=[{"name":"ca","config_map":{}}]'),
+            "config_map needs name",
+            id="step-config-map-volume-without-a-name",
         ),
     ],
 )
