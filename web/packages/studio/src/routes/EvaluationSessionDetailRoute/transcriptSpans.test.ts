@@ -5,6 +5,7 @@ import type { Span } from '@nemo/sdk/generated/platform/schema';
 import { SpanKind } from '@nemo/sdk/generated/platform/schema/SpanKind';
 import { SpanStatus } from '@nemo/sdk/generated/platform/schema/SpanStatus';
 import {
+  findReplyCandidates,
   findReplySpan,
   findToolCallSpans,
 } from '@studio/routes/EvaluationSessionDetailRoute/transcriptSpans';
@@ -64,6 +65,53 @@ describe('findReplySpan', () => {
 
   it('returns nothing without spans', () => {
     expect(findReplySpan([])).toBeUndefined();
+  });
+});
+
+describe('findReplyCandidates', () => {
+  it('skips intermediate model spans and unrelated sibling agents', () => {
+    const spans = [
+      span('root', SpanKind.CHAIN),
+      span('parent', SpanKind.AGENT, 'root'),
+      span('model', SpanKind.LLM, 'parent'),
+      span('child', SpanKind.AGENT, 'model'),
+      span('sibling', SpanKind.AGENT, 'root'),
+    ];
+    expect(findReplyCandidates(spans).map((candidate) => candidate.span_id)).toEqual([
+      'child',
+      'parent',
+      'root',
+    ]);
+  });
+
+  it.each(['session_id', 'trace_id'] as const)(
+    'does not follow a parent from another %s',
+    (field) => {
+      const parent = { ...span('parent', SpanKind.AGENT), [field]: 'another' };
+      const child = span('child', SpanKind.AGENT, 'parent');
+      expect(findReplyCandidates([child, parent]).map((candidate) => candidate.span_id)).toEqual([
+        'child',
+      ]);
+    }
+  );
+
+  it('stops at a missing parent', () => {
+    expect(
+      findReplyCandidates([span('child', SpanKind.AGENT, 'missing')]).map(
+        (candidate) => candidate.span_id
+      )
+    ).toEqual(['child']);
+  });
+
+  it('bounds traversal of cyclic parent links', () => {
+    const spans = [
+      span('first', SpanKind.AGENT, 'second'),
+      span('second', SpanKind.AGENT, 'first'),
+    ];
+    expect(findReplyCandidates(spans).map((candidate) => candidate.span_id)).toEqual([
+      'first',
+      'second',
+    ]);
   });
 });
 
