@@ -102,6 +102,29 @@ describe('CommandPalette', () => {
     await waitFor(() => expect(location()).toBe(getAgentDetailRoute(WORKSPACE, 'support-bot')));
   });
 
+  it('lists results newest-updated first and shows when each was updated', async () => {
+    const updatedAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    vi.mocked(agentsListAgents).mockResolvedValue({
+      data: [{ name: 'agent-1a2b', updated_at: updatedAt }, { name: 'no-timestamp' }],
+    } as never);
+    renderPalette();
+    const input = await openPalette();
+    fireEvent.change(input, { target: { value: '/agents ' } });
+
+    const result = await screen.findByRole('option', { name: /agent-1a2b/ });
+    const time = within(result).getByText('5 min ago');
+    expect(time.tagName).toBe('TIME');
+    expect(time).toHaveAttribute('dateTime', updatedAt);
+    const other = screen.getByRole('option', { name: /no-timestamp/ });
+    expect(other.querySelector('time')).toBeNull();
+    expect(agentsListAgents).toHaveBeenLastCalledWith(
+      WORKSPACE,
+      expect.objectContaining({ sort: '-updated_at' }),
+      expect.anything()
+    );
+    await closePalette();
+  });
+
   it('keeps the palette open when a type is picked from the list', async () => {
     vi.mocked(agentsListAgents).mockResolvedValue({ data: [] } as never);
     renderPalette();

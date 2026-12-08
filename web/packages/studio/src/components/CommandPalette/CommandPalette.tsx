@@ -11,6 +11,7 @@ import {
   useCommandRegistryActions,
   useCommandRegistryState,
 } from '@studio/components/CommandPalette/hooks';
+import { ResourceTimestamp } from '@studio/components/CommandPalette/ResourceTimestamp';
 import { ShortcutKeys } from '@studio/components/CommandPalette/ShortcutKeys';
 import { ariaKeyShortcut, isShortcutActive } from '@studio/components/CommandPalette/shortcuts';
 import { COMMAND_SECTIONS, type ResolvedCommand } from '@studio/components/CommandPalette/types';
@@ -38,6 +39,8 @@ interface Row {
   keywords?: readonly string[];
   icon?: ReactNode;
   description?: ReactNode;
+  /** Shown at the end of the row when it has no shortcut to show there. */
+  end?: ReactNode;
   command?: ResolvedCommand;
   /** Picking the row changes the palette's mode instead of closing it. */
   keepOpen?: boolean;
@@ -142,6 +145,9 @@ export const CommandPalette: FC = () => {
             id: resource.id,
             title: resource.name,
             icon: typeIcon(scope),
+            end: resource.updatedAt ? (
+              <ResourceTimestamp datetime={resource.updatedAt} />
+            ) : undefined,
             perform: () => navigate(resource.path),
           })),
         },
@@ -188,7 +194,7 @@ export const CommandPalette: FC = () => {
               filterValue: [row.title, ...(row.keywords ?? [])].join(' '),
               slotStart: row.icon,
               slotDescription: row.description,
-              slotEnd: shortcut ? <ShortcutKeys shortcut={shortcut} isMac={isMac} /> : undefined,
+              slotEnd: shortcut ? <ShortcutKeys shortcut={shortcut} isMac={isMac} /> : row.end,
               onSelect: (event) => {
                 // KUI closes the menu on select unless the event is cancelled.
                 if (row.keepOpen) {

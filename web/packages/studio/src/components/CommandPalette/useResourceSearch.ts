@@ -26,11 +26,13 @@ export interface ResourceResult {
   id: string;
   name: string;
   path: string;
+  /** When the resource last changed (ISO), which is also the sort order. */
+  updatedAt?: string;
 }
 
 type Search = (
   workspace: string,
-  /** Empty lists the most relevant few (newest, or alphabetical) so users can browse. */
+  /** Empty lists the most recently updated few so users can browse. */
   term: string,
   signal: AbortSignal
 ) => Promise<ResourceResult[]>;
@@ -44,6 +46,9 @@ export interface ResourceType {
   icon: FC<{ className?: string }>;
   search: Search;
 }
+
+// Every type lists the most recently updated first, so the timestamp shown on each row is the sort key.
+const SORT = '-updated_at';
 
 // The API's `$like` is a case-insensitive substring match, so the bare term needs no wildcards.
 const nameFilter = (term: string) => (term ? { name: { $like: term } } : undefined);
@@ -59,7 +64,7 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
       const filter = nameFilter(term) as AgentFilter | undefined;
       const { data } = await agentsListAgents(
         workspace,
-        { page_size: RESOURCE_SEARCH_LIMIT, sort: 'name', ...(filter ? { filter } : {}) },
+        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, ...(filter ? { filter } : {}) },
         signal
       );
       return (data ?? []).flatMap((agent) =>
@@ -69,6 +74,7 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
                 id: `resource.agent.${agent.name}`,
                 name: agent.name,
                 path: getAgentDetailRoute(workspace, agent.name),
+                updatedAt: agent.updated_at,
               },
             ]
           : []
@@ -84,13 +90,14 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
       const filter = nameFilter(term);
       const { data } = await modelsListModels(
         workspace,
-        { page_size: RESOURCE_SEARCH_LIMIT, sort: 'name', ...(filter ? { filter } : {}) },
+        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, ...(filter ? { filter } : {}) },
         signal
       );
       return (data ?? []).map((model) => ({
         id: `resource.model.${model.name}`,
         name: model.name,
         path: getBaseModelDetailRoute(workspace, model.name),
+        updatedAt: model.updated_at,
       }));
     },
   },
@@ -104,7 +111,7 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
         workspace,
         {
           page_size: RESOURCE_SEARCH_LIMIT,
-          sort: '-updated_at',
+          sort: SORT,
           filter: { ...nameFilter(term), purpose: 'dataset' },
         },
         signal
@@ -113,6 +120,7 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
         id: `resource.fileset.${fileset.name}`,
         name: fileset.name,
         path: getDatasetDetailRoute(workspace, fileset.name),
+        updatedAt: fileset.updated_at,
       }));
     },
   },
@@ -125,13 +133,14 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
       const filter = nameFilter(term);
       const { data } = await filesListFilesets(
         workspace,
-        { page_size: RESOURCE_SEARCH_LIMIT, sort: '-updated_at', ...(filter ? { filter } : {}) },
+        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, ...(filter ? { filter } : {}) },
         signal
       );
       return (data ?? []).map((fileset) => ({
         id: `resource.fileset.${fileset.name}`,
         name: fileset.name,
         path: getFilesetDetailRoute(workspace, fileset.name),
+        updatedAt: fileset.updated_at,
       }));
     },
   },
@@ -144,13 +153,14 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
       const filter = nameFilter(term);
       const { data } = await jobsListJobs(
         workspace,
-        { page_size: RESOURCE_SEARCH_LIMIT, sort: '-created_at', ...(filter ? { filter } : {}) },
+        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, ...(filter ? { filter } : {}) },
         signal
       );
       return (data ?? []).map((job) => ({
         id: `resource.job.${job.name}`,
         name: job.name,
         path: getWorkspaceJobDetailRoute(workspace, job.name),
+        updatedAt: job.updated_at,
       }));
     },
   },
