@@ -52,9 +52,16 @@ from nhx.common.config import AuthConfig, get_auth_config, get_platform_config
 from nhx.common.config.base import OIDCWorkloadConfig
 from nhx.common.entities import EntityClient
 from nhx.common.service.dependencies import get_entity_client
+from nhx.core.entities.app.repository import AccountIdentityStore
+from nhx.core.entities.app.repository.account_identity import (
+    AccountIdentityConflictError,
+    AccountIdentityUnavailableError,
+)
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
 
+from ...app.account_resolution import get_account_session_maker
 from ...app.scope_families import scope_family
 
 logger = logging.getLogger(__name__)
@@ -63,6 +70,7 @@ meter = metrics.get_meter(__name__)
 TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"
 JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
 ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token"
 
 WORKLOAD_TOKEN_PATH = "/apis/auth/token"
 WORKLOAD_JWKS_PATH = "/apis/auth/jwks"
@@ -107,7 +115,12 @@ _TOKEN_EXCHANGE_FORM_REQUEST_BODY: dict[str, Any] = {
                     "subject_token_type": {
                         "type": "string",
                         "description": "Token type identifier for the subject token.",
-                        "enum": [JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE, ACCESS_TOKEN_TYPE],
+                        "enum": [
+                            JWT_TOKEN_TYPE,
+                            DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
+                            ACCESS_TOKEN_TYPE,
+                            ID_TOKEN_TYPE,
+                        ],
                     },
                     "requested_token_type": {
                         "type": "string",
@@ -981,6 +994,91 @@ async def _exchange_oidc_access_token(
     )
 
 
+AccountIdentityStoreFactory = Callable[[], Awaitable[AccountIdentityStore]]
+
+
+async def _account_identity_store() -> AccountIdentityStore:
+    return AccountIdentityStore(await get_account_session_maker())
+
+
+def get_account_identity_store_factory() -> AccountIdentityStoreFactory:
+    """Open the account store only for exchanges that resolve an account."""
+    return _account_identity_store
+
+
+async def _exchange_oidc_id_token(
+    config: AuthConfig,
+    subject_token: str,
+    requested_audience: str | None,
+    requested_scope: object,
+    account_identity_store: AccountIdentityStoreFactory,
+) -> WorkloadTokenExchangeResponse | JSONResponse:
+    if requested_audience is not None and requested_audience != _platform_base_url():
+        return _oauth_error(400, "invalid_target", "Requested audience is not allowed")
+    # id_token mode grants through role bindings alone, so the issued token carries no scopes.
+    if _split_scope(requested_scope):
+        return _oauth_error(400, "invalid_scope", "ID token exchange grants no scopes")
+    public_client = config.oidc.public_client
+    clients = public_client.id_token_exchange_clients if public_client is not None else []
+    try:
+        unverified = jwt.decode(subject_token, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        unverified = {}
+    audience_claim = unverified.get("aud")
+    token_audiences = audience_claim if isinstance(audience_claim, list) else [audience_claim]
+    client = next((client for client in clients if client.client_id in token_audiences), None)
+    if client is None:
+        return _oauth_error(400, "invalid_request", "Expected an ID token issued to a listed client")
+    claims = await JWTValidator(config).validate_exchange_client_id_token(
+        subject_token, client_id=client.client_id, audiences=client.audiences
+    )
+    if claims is None:
+        return _oauth_error(400, "invalid_request", "Expected an ID token issued to a listed client")
+    provider_exp = claims.raw_claims.get("exp")
+    now = int(time.time())
+    if type(provider_exp) is not int or provider_exp <= now:
+        return _oauth_error(400, "invalid_request", "Subject token is expired")
+
+    # The same account Helix's own sign-in resolves for this identity provider subject.
+    display_name = claims.raw_claims.get("name")
+    try:
+        identity = await (await account_identity_store()).resolve_or_materialize(
+            issuer=config.oidc.issuer,
+            subject=claims.subject,
+            subject_claim=config.oidc.subject_claim,
+            account_type="user",
+            display_name=display_name if isinstance(display_name, str) else claims.email or claims.subject,
+            primary_email=claims.email,
+            claims_snapshot=dict(claims.raw_claims),
+            linked_via="oidc_id_token_exchange",
+            use_cache=False,
+        )
+    except (AccountIdentityUnavailableError, AccountIdentityConflictError, SQLAlchemyError, RuntimeError) as exc:
+        logger.warning("ID token exchange account resolution failed (%s)", type(exc).__name__)
+        return _oauth_error(503, "temporarily_unavailable", "Account lookup is unavailable")
+    if identity.account_type != "user":
+        return _oauth_error(400, "invalid_request", "Subject is not a user account")
+
+    expires_at = min(provider_exp, now + BROKER_ACCESS_TOKEN_TTL_SECONDS)
+    principal = ResolvedBearerToken(claims, ResolvedTokenKind.OIDC_ACCESS_TOKEN).principal.model_copy(
+        update={"account_id": identity.account_id}
+    )
+    access_token = await mint_broker_access_token(config, principal, expires_at, [], external_exchange=True)
+    logger.info(
+        "Client %s exchanged an ID token for subject %s (account %s)",
+        client.client_id,
+        claims.subject,
+        identity.account_id,
+    )
+    return WorkloadTokenExchangeResponse(
+        access_token=access_token,
+        issued_token_type=ACCESS_TOKEN_TYPE,
+        token_type="Bearer",
+        expires_in=expires_at - now,
+        scope="",
+    )
+
+
 @router.post(
     "/token",
     summary="Exchange a workload or OIDC subject token",
@@ -1002,6 +1100,7 @@ async def token_exchange(
     request: Request,
     workload_token_exchange_service: WorkloadTokenExchangeService = Depends(get_workload_token_exchange_service),
     entity_client: EntityClient | None = Depends(get_entity_client),
+    account_identity_store: AccountIdentityStoreFactory = Depends(get_account_identity_store_factory),
 ) -> WorkloadTokenExchangeResponse | JSONResponse:
     """Exchange an RFC 8693 subject token using the selected client profile."""
     config = get_auth_config()
@@ -1019,8 +1118,10 @@ async def token_exchange(
     if not is_external_exchange and (workload is None or client_id != workload.client_id):
         return _oauth_error(401, "invalid_client", "Unknown token exchange client")
     subject_token_type = str(form.get("subject_token_type") or "")
-    if is_external_exchange and subject_token_type != ACCESS_TOKEN_TYPE:
-        return _oauth_error(400, "invalid_request", "subject_token_type must be access_token for OIDC exchange")
+    if is_external_exchange and subject_token_type not in {ACCESS_TOKEN_TYPE, ID_TOKEN_TYPE}:
+        return _oauth_error(
+            400, "invalid_request", "subject_token_type must be access_token or id_token for OIDC exchange"
+        )
     if not is_external_exchange and subject_token_type not in {JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE}:
         return _oauth_error(400, "invalid_request", "subject_token_type must be a supported workload token type")
     if form.get("requested_token_type", ACCESS_TOKEN_TYPE) != ACCESS_TOKEN_TYPE:
@@ -1044,6 +1145,10 @@ async def token_exchange(
     if not subject_token:
         return _oauth_error(400, "invalid_request", "subject_token is required")
 
+    if is_external_exchange and subject_token_type == ID_TOKEN_TYPE:
+        return await _exchange_oidc_id_token(
+            config, str(subject_token), requested_audience, form.get("scope"), account_identity_store
+        )
     if is_external_exchange:
         return await _exchange_oidc_access_token(config, str(subject_token), requested_audience, form.get("scope"))
 

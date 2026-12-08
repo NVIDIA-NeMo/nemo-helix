@@ -214,7 +214,18 @@ class JWTValidator:
             return None
         return self._claims_extractor.extract(claims)
 
-    async def _verified_client_id_token(self, token: str, *, client_id: str) -> JsonObject | None:
+    async def validate_exchange_client_id_token(
+        self, token: str, *, client_id: str, audiences: list[str]
+    ) -> token_claims.TokenClaims | None:
+        """Validate a signed ID token issued to another client whose users' tokens Helix exchanges."""
+        claims = await self._verified_client_id_token(token, client_id=client_id, other_audiences=frozenset(audiences))
+        if claims is None or "scope" in claims or "scp" in claims:
+            return None
+        return self._claims_extractor.extract(claims)
+
+    async def _verified_client_id_token(
+        self, token: str, *, client_id: str, other_audiences: frozenset[str] | None = None
+    ) -> JsonObject | None:
         try:
             if _is_access_token_header_type(get_unverified_header(token).get("typ")):
                 return None
@@ -235,10 +246,11 @@ class JWTValidator:
 
         if claims.get("token_use") == "access" or claims.get("typ") == "Bearer":
             return None
+        allowed_audiences = (
+            other_audiences if other_audiences is not None else frozenset({self.config.oidc.audience})
+        ) | {client_id}
         audiences = claims["aud"]
-        if isinstance(audiences, list) and any(
-            audience != client_id and audience != self.config.oidc.audience for audience in audiences
-        ):
+        if isinstance(audiences, list) and any(audience not in allowed_audiences for audience in audiences):
             return None
         for claim in ("azp", "client_id", "appid"):
             if claim in claims and claims[claim] != client_id:

@@ -13,6 +13,7 @@ from nhx.common.config import AuthConfig, Configuration, HelixConfig
 from nhx.common.config.base import (
     OIDCConfidentialClientConfig,
     OIDCConfig,
+    OIDCIdTokenExchangeClientConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
     OIDCWorkloadConfig,
@@ -306,6 +307,30 @@ async def test_discovery_advertises_external_exchange_independently(
     assert result.oidc.token_exchange_endpoint == (endpoint if with_external_exchange else None)
     assert result.oidc.workload_token_exchange_enabled == with_workload
     assert result.oidc.workload_client_id == ("internal" if with_workload else None)
+
+
+@pytest.mark.asyncio
+async def test_discovery_lists_clients_whose_id_tokens_the_exchange_accepts() -> None:
+    _set_config(
+        OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            issuer="https://sso.example.com",
+            public_client=_public_client(
+                bearer_token_source="id_token",
+                default_scopes="openid email",
+                token_exchange=True,
+                id_token_exchange_clients=[
+                    OIDCIdTokenExchangeClientConfig(client_id="evalhub-cli", audiences=["s:evalhub"])
+                ],
+            ),
+        )
+    )
+
+    result = await get_auth_discovery()
+    assert result.oidc is not None
+    assert result.oidc.token_exchange_client_id == "test-public"
+    assert result.oidc.token_exchange_id_token_clients == ["evalhub-cli"]
 
 
 @pytest.mark.asyncio

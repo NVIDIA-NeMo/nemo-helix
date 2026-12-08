@@ -38,6 +38,7 @@ from nhx.common.config.base import (
     AccessKeyConfig,
     OIDCConfidentialClientConfig,
     OIDCConfig,
+    OIDCIdTokenExchangeClientConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
     OIDCWorkloadConfig,
@@ -610,6 +611,216 @@ def test_external_exchange_rejects_client_id_collision(exchange_config: AuthConf
             audience="helix-api",
             workload=exchange_config.oidc.workload,
             public_client=OIDCPublicClientConfig(client_id="nemo-helix-workload", token_exchange=True),
+        )
+
+
+_ID_TOKEN_ISSUER = "https://login.example.com"
+_ID_TOKEN_JWKS_URI = f"{_ID_TOKEN_ISSUER}/jwks"
+
+
+class _FakeAccountIdentityStore:
+    def __init__(self, account_type: str = "user") -> None:
+        self.account_type = account_type
+        self.calls: list[dict[str, Any]] = []
+
+    async def resolve_or_materialize(self, **kwargs: Any) -> SimpleNamespace:
+        self.calls.append(kwargs)
+        return SimpleNamespace(account_id="account-alice", account_type=self.account_type)
+
+
+def _id_token_exchange_config(exchange_config: AuthConfig) -> AuthConfig:
+    return AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=_ID_TOKEN_ISSUER,
+            jwks_uri=_ID_TOKEN_JWKS_URI,
+            audience="s:helix-service",
+            public_client=OIDCPublicClientConfig(
+                client_id="helix-cli",
+                bearer_token_source="id_token",
+                default_scopes="openid profile email",
+                token_exchange=True,
+                id_token_exchange_clients=[
+                    OIDCIdTokenExchangeClientConfig(client_id="evalhub-cli", audiences=["s:evalhub-service"])
+                ],
+            ),
+        ),
+        token_signing=TokenSigningConfig(private_key_file=_workload(exchange_config).token_private_key_file),
+    )
+
+
+def _listed_client_id_token(key: ec.EllipticCurvePrivateKey, **overrides: Any) -> str:
+    now = int(exchange.time.time())
+    claims: dict[str, Any] = {
+        "iss": _ID_TOKEN_ISSUER,
+        "aud": ["evalhub-cli", "s:evalhub-service"],
+        "azp": "evalhub-cli",
+        "sub": "alice",
+        "email": "alice@example.com",
+        "email_verified": True,
+        "name": "Alice",
+        "iat": now,
+        "exp": now + 900,
+    }
+    claims.update(overrides)
+    claims = {name: value for name, value in claims.items() if value is not None}
+    return exchange.jwt.encode(claims, key, algorithm="ES256", headers={"kid": "idp-key"})
+
+
+def _id_token_form(token: str, **fields: str) -> dict[str, str]:
+    form = _exchange_form(token, subject_token_type=exchange.ID_TOKEN_TYPE)
+    form["client_id"] = "helix-cli"
+    form.update(fields)
+    return form
+
+
+@pytest.fixture
+def idp_key() -> ec.EllipticCurvePrivateKey:
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+@pytest.fixture
+def account_store(client: TestClient) -> _FakeAccountIdentityStore:
+    store = _FakeAccountIdentityStore()
+
+    async def store_factory() -> _FakeAccountIdentityStore:
+        return store
+
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.dependency_overrides[exchange.get_account_identity_store_factory] = lambda: store_factory
+    return store
+
+
+def _idp_jwks(key: ec.EllipticCurvePrivateKey) -> dict[str, Any]:
+    jwk = json.loads(ECAlgorithm.to_jwk(key.public_key()))
+    jwk.update({"kid": "idp-key", "use": "sig", "alg": "ES256"})
+    return {"keys": [jwk]}
+
+
+def test_id_token_exchange_issues_token_for_the_signed_in_users_account(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    workload_signing_key: rsa.RSAPrivateKey,
+    idp_key: ec.EllipticCurvePrivateKey,
+    account_store: _FakeAccountIdentityStore,
+) -> None:
+    config = _id_token_exchange_config(exchange_config)
+    Configuration.set_override(config)
+    id_token = _listed_client_id_token(idp_key)
+    with respx.mock:
+        respx.get(_ID_TOKEN_JWKS_URI).respond(200, json=_idp_jwks(idp_key))
+        response = client.post("/token", data=_id_token_form(id_token))
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["issued_token_type"] == exchange.ACCESS_TOKEN_TYPE
+    assert result["scope"] == ""
+    assert 0 < result["expires_in"] <= exchange.BROKER_ACCESS_TOKEN_TTL_SECONDS
+    issued = exchange.jwt.decode(
+        result["access_token"], workload_signing_key.public_key(), algorithms=["RS256"], options={"verify_aud": False}
+    )
+    # The account is the one Helix's own sign-in resolves: the identity provider's issuer and subject.
+    assert issued["nhx_actor_account_id"] == "account-alice"
+    assert issued["sub"] == "alice"
+    assert issued["scope"] == []
+    [call] = account_store.calls
+    assert (call["issuer"], call["subject"], call["account_type"]) == (_ID_TOKEN_ISSUER, "alice", "user")
+    assert call["use_cache"] is False
+
+
+@pytest.mark.parametrize(
+    ("overrides", "form_fields", "error"),
+    [
+        pytest.param({"aud": ["other-cli"], "azp": "other-cli"}, {}, "invalid_request", id="unlisted-client"),
+        pytest.param(
+            {"aud": ["evalhub-cli", "s:evalhub-service", "s:other"]}, {}, "invalid_request", id="unlisted-audience"
+        ),
+        pytest.param({"azp": "other-cli"}, {}, "invalid_request", id="azp-names-another-client"),
+        pytest.param({"scope": "openid email"}, {}, "invalid_request", id="carries-a-grant"),
+        pytest.param({"iss": "https://other-idp.example.com"}, {}, "invalid_request", id="other-issuer"),
+        pytest.param({}, {"scope": "platform:read"}, "invalid_scope", id="scope-requested"),
+        pytest.param({}, {"audience": "https://elsewhere.example.com"}, "invalid_target", id="other-audience"),
+    ],
+)
+def test_id_token_exchange_refuses(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    idp_key: ec.EllipticCurvePrivateKey,
+    account_store: _FakeAccountIdentityStore,
+    overrides: dict[str, Any],
+    form_fields: dict[str, str],
+    error: str,
+) -> None:
+    Configuration.set_override(_id_token_exchange_config(exchange_config))
+    id_token = _listed_client_id_token(idp_key, **overrides)
+    with respx.mock:
+        respx.get(_ID_TOKEN_JWKS_URI).respond(200, json=_idp_jwks(idp_key))
+        response = client.post("/token", data=_id_token_form(id_token, **form_fields))
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"] == error
+    assert account_store.calls == []
+
+
+def test_id_token_exchange_refuses_a_service_account(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    idp_key: ec.EllipticCurvePrivateKey,
+    account_store: _FakeAccountIdentityStore,
+) -> None:
+    Configuration.set_override(_id_token_exchange_config(exchange_config))
+    account_store.account_type = "service"
+    with respx.mock:
+        respx.get(_ID_TOKEN_JWKS_URI).respond(200, json=_idp_jwks(idp_key))
+        response = client.post("/token", data=_id_token_form(_listed_client_id_token(idp_key)))
+
+    assert response.status_code == 400, response.text
+
+
+def test_id_token_exchange_is_off_without_listed_clients(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    idp_key: ec.EllipticCurvePrivateKey,
+    account_store: _FakeAccountIdentityStore,
+) -> None:
+    config = _id_token_exchange_config(exchange_config)
+    assert config.oidc.public_client is not None
+    config.oidc.public_client.id_token_exchange_clients = []
+    Configuration.set_override(config)
+    response = client.post("/token", data=_id_token_form(_listed_client_id_token(idp_key)))
+
+    assert response.status_code == 400, response.text
+    assert account_store.calls == []
+
+
+@pytest.mark.parametrize(
+    "public_client_fields",
+    [
+        pytest.param({"token_exchange": False, "bearer_token_source": "id_token"}, id="exchange-off"),
+        # In access_token mode every grant must carry API scopes; an ID token carries none.
+        pytest.param({"token_exchange": True, "bearer_token_source": "access_token"}, id="access-token-mode"),
+    ],
+)
+def test_id_token_exchange_clients_need_the_exchange_in_id_token_mode(public_client_fields: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="id_token_exchange_clients"):
+        OIDCPublicClientConfig(
+            client_id="helix-cli",
+            default_scopes="openid profile email",
+            id_token_exchange_clients=[OIDCIdTokenExchangeClientConfig(client_id="evalhub-cli")],
+            **public_client_fields,
+        )
+
+
+def test_id_token_exchange_clients_must_differ_from_the_public_client() -> None:
+    with pytest.raises(ValidationError, match="id_token_exchange_clients"):
+        OIDCPublicClientConfig(
+            client_id="helix-cli",
+            bearer_token_source="id_token",
+            default_scopes="openid profile email",
+            token_exchange=True,
+            id_token_exchange_clients=[OIDCIdTokenExchangeClientConfig(client_id="helix-cli")],
         )
 
 

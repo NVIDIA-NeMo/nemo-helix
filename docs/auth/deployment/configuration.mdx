@@ -235,6 +235,39 @@ family present in the provider grant. The issued Helix token expires within five
 minutes and never outlives the provider grant.
 Configure the shared RSA key at `auth.token_signing.private_key_file`.
 
+### Exchanging another client's ID tokens
+
+In `id_token` mode, the exchange can also accept ID tokens that the identity
+provider issued to another of its clients, such as a service that signs users
+in with its own client and calls Helix for them. List each client:
+
+```yaml
+auth:
+  oidc:
+    public_client:
+      client_id: "your-public-client-id"
+      bearer_token_source: id_token
+      token_exchange: true
+      id_token_exchange_clients:
+        - client_id: "other-client-id"
+          audiences: ["other-audience"]
+```
+
+`audiences` lists any other `aud` values the identity provider adds to that
+client's ID tokens. Discovery lists the client IDs in
+`oidc.token_exchange_id_token_clients`. The client sends its user's ID token with
+`client_id` set to `token_exchange_client_id` and
+`subject_token_type=urn:ietf:params:oauth:token-type:id_token`.
+
+Helix accepts the ID token only if it is signed by the configured issuer, its
+`aud` names a listed client and only that client's listed audiences, any
+`azp`, `client_id` or `appid` claim names the same client, and it carries no
+`scope` or `scp` claim. The issued token carries no scopes, since `id_token`
+mode authorizes through role bindings. It belongs to the same account as the
+user's own sign-in to Helix: the account for the identity provider's issuer and
+subject. It expires within five minutes and never outlives the ID token. The
+listed clients' ID tokens are not accepted as bearer tokens.
+
 ## OIDC Workload Identity Exchange
 
 `auth.oidc.workload` configures SDK workload identity token exchange. The

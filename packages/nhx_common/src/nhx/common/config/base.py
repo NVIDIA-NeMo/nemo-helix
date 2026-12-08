@@ -73,6 +73,16 @@ Configuration.register_platform_config_class(HelixConfig)
 OIDCTokenSource = Literal["access_token", "id_token"]
 
 
+class OIDCIdTokenExchangeClientConfig(BaseSettings):
+    """Another client of the identity provider whose users' ID tokens Helix exchanges."""
+
+    client_id: str = Field(description="The client's OAuth client ID; its ID tokens name it in `aud` and `azp`.")
+    audiences: list[str] = Field(
+        default_factory=list,
+        description="Other `aud` values the identity provider adds to the client's ID tokens.",
+    )
+
+
 class OIDCPublicClientConfig(BaseSettings):
     """Public OIDC client used by browser and device-based applications."""
 
@@ -91,6 +101,27 @@ class OIDCPublicClientConfig(BaseSettings):
     device_authorization_requires_device_id: bool = False
     device_authorization_display_name: str | None = None
     device_token_request_includes_scope: bool = True
+    id_token_exchange_clients: list[OIDCIdTokenExchangeClientConfig] = Field(
+        default_factory=list,
+        description=(
+            "Clients of the same identity provider whose users' ID tokens the exchange accepts. "
+            "Requires token_exchange and bearer_token_source id_token."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_id_token_exchange_clients(self) -> Self:
+        if not self.id_token_exchange_clients:
+            return self
+        if not self.token_exchange or self.bearer_token_source != "id_token":
+            # ID tokens carry no API scopes, which access_token mode requires of every grant.
+            raise ValueError(
+                "public_client.id_token_exchange_clients requires token_exchange and bearer_token_source id_token"
+            )
+        client_ids = [client.client_id for client in self.id_token_exchange_clients]
+        if self.client_id in client_ids or len(set(client_ids)) != len(client_ids):
+            raise ValueError("public_client.id_token_exchange_clients must be distinct from each other and client_id")
+        return self
 
     @model_validator(mode="after")
     def validate_broker_token_endpoint(self) -> Self:

@@ -201,7 +201,8 @@ paths:
         \ Configured public and confidential login clients. If present, exactly one\
         \ is the default.\n  - `token_exchange_client_id`: Public client ID for external\
         \ OIDC access token exchange\n  - `token_exchange_endpoint`: Endpoint for\
-        \ external OIDC access token exchange\n  - `workload_token_exchange_enabled`:\
+        \ external OIDC access token exchange\n  - `token_exchange_id_token_clients`:\
+        \ Client IDs whose users' ID tokens the exchange accepts\n  - `workload_token_exchange_enabled`:\
         \ Whether SDK workload identity token exchange is enabled\n  - `workload_client_id`:\
         \ OAuth client ID to use for workload identity token exchange\n  - `workload_token_endpoint`:\
         \ Token endpoint to use only for workload identity token exchange\n  - `workload_audience`:\
@@ -261,6 +262,7 @@ paths:
                   - urn:ietf:params:oauth:token-type:jwt
                   - urn:nvidia:nemo:params:oauth:token-type:docker-opaque-workload-proof
                   - urn:ietf:params:oauth:token-type:access_token
+                  - urn:ietf:params:oauth:token-type:id_token
                   description: Token type identifier for the subject token.
                 requested_token_type:
                   type: string
@@ -22265,6 +22267,11 @@ components:
         token_exchange_endpoint:
           title: Token Exchange Endpoint
           type: string
+        token_exchange_id_token_clients:
+          items:
+            type: string
+          type: array
+          title: Token Exchange Id Token Clients
         workload_token_exchange_enabled:
           type: boolean
           title: Workload Token Exchange Enabled

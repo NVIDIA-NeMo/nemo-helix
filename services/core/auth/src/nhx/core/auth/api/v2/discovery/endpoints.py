@@ -96,6 +96,7 @@ need to authenticate with this NeMo Helix deployment.
   - `clients`: Configured public and confidential login clients. If present, exactly one is the default.
   - `token_exchange_client_id`: Public client ID for external OIDC access token exchange
   - `token_exchange_endpoint`: Endpoint for external OIDC access token exchange
+  - `token_exchange_id_token_clients`: Client IDs whose users' ID tokens the exchange accepts
   - `workload_token_exchange_enabled`: Whether SDK workload identity token exchange is enabled
   - `workload_client_id`: OAuth client ID to use for workload identity token exchange
   - `workload_token_endpoint`: Token endpoint to use only for workload identity token exchange
@@ -188,6 +189,11 @@ async def get_auth_discovery() -> AuthDiscoveryResponse:
             clients=clients,
             token_exchange_client_id=exchange_client_id,
             token_exchange_endpoint=workload_token_endpoint_url() if exchange_client_id is not None else None,
+            token_exchange_id_token_clients=[
+                client.client_id for client in config.oidc.public_client.id_token_exchange_clients
+            ]
+            if exchange_client_id is not None and config.oidc.public_client is not None
+            else [],
             workload_token_exchange_enabled=workload is not None,
             workload_client_id=workload.client_id if workload is not None else None,
             workload_token_endpoint=(workload.token_endpoint or workload_token_endpoint_url())

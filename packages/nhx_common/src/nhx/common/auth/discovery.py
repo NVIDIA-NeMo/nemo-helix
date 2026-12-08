@@ -96,6 +96,7 @@ class OIDCDiscoveryResponse(BaseModel):
     clients: list[OidcAdvertisedClient] = Field(default_factory=list)
     token_exchange_client_id: str | None = None
     token_exchange_endpoint: str | None = None
+    token_exchange_id_token_clients: list[str] = Field(default_factory=list)
     workload_token_exchange_enabled: bool = False
     workload_client_id: str | None = None
     workload_token_endpoint: str | None = None
