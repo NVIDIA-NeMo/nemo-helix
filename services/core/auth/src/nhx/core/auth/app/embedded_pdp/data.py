@@ -24,6 +24,7 @@ from .engine import get_published_policy_data, set_policy_data, set_policy_data_
 logger = logging.getLogger(__name__)
 
 _MAX_TRACKED_WORKSPACE_REFRESHES = 1024
+_MAX_PATCH_ATTEMPTS = 3
 
 
 # Each service worker has one serving event loop, as do its database sessions.
@@ -157,22 +158,35 @@ async def load_policy_data() -> bool:
         return False
 
 
-async def _apply_workspace_role_bindings(workspace: str) -> bool:
-    # Patch whatever is published process-wide: another event loop or thread
-    # may have published a newer document than this loop's last full refresh.
-    published = get_published_policy_data()
-    # The background refresh owns the first publication.
-    if published is None:
-        return False
-    document, version = published
-    bindings = await _read_workspace_role_bindings(workspace)
-    patched = _replace_workspace_bindings(document, workspace, bindings)
-    if _workspace_roles(patched, workspace) == _workspace_roles(document, workspace):
-        return False
-    # A publication during the read may hold newer bindings than ours, so
-    # never overwrite it; either way the caller has new data to evaluate.
-    set_policy_data_if_version(patched, version)
-    return True
+async def _apply_workspace_role_bindings(workspace: str, state: _RefreshState) -> bool:
+    # Serialize with full refreshes and other workspace refreshes on this event
+    # loop so an older full read cannot overwrite a scoped patch and two
+    # concurrent workspace patches do not race on the same policy version.
+    async with state.lock:
+        initial_version: int | None = None
+        for _ in range(_MAX_PATCH_ATTEMPTS):
+            # Patch whatever is published process-wide: another event loop or thread
+            # may have published a newer document than this loop's last full refresh.
+            published = get_published_policy_data()
+            # The background refresh owns the first publication.
+            if published is None:
+                return False
+            document, version = published
+            if initial_version is None:
+                initial_version = version
+            bindings = await _read_workspace_role_bindings(workspace)
+            patched = _replace_workspace_bindings(document, workspace, bindings)
+            if _workspace_roles(patched, workspace) == _workspace_roles(document, workspace):
+                current = get_published_policy_data()
+                return current is not None and current[1] != initial_version
+            if set_policy_data_if_version(patched, version):
+                state.document = patched
+                return True
+            # Another thread or event loop published during our read; re-read
+            # authoritative bindings against the newer document instead of
+            # discarding our grant or overwriting a newer update.
+        current = get_published_policy_data()
+        return current is not None and initial_version is not None and current[1] != initial_version
 
 
 async def refresh_workspace_role_bindings(workspace: str, *, min_interval_seconds: float) -> bool:
@@ -197,7 +211,7 @@ async def refresh_workspace_role_bindings(workspace: str, *, min_interval_second
         state.workspace_loaders.move_to_end(workspace)
     try:
         return await loader.load(
-            lambda: _apply_workspace_role_bindings(workspace),
+            lambda: _apply_workspace_role_bindings(workspace, state),
             rate_limited_value=lambda: False,
         )
     except Exception:

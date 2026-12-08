@@ -288,6 +288,12 @@ def get_published_policy_data() -> tuple[Dict[str, Any], int] | None:
     return _policy_runtime.published_data()
 
 
+def get_published_policy_version() -> int:
+    """Return the current published policy version, or 0 before the first publication."""
+    published = _policy_runtime.published_data()
+    return published[1] if published is not None else 0
+
+
 def set_policy_data_if_version(data: Dict[str, Any], expected_version: int) -> bool:
     """Like ``set_policy_data``, but only if the published version is still ``expected_version``."""
     return _policy_runtime.set_data_if_version(with_scope_families(data), expected_version)

@@ -186,6 +186,8 @@ async def test_refresh_skipped_when_disabled_or_zero_cache(policy_store, client,
     [
         ("allow", {"path": "/apis/files/v2/workspaces/ws/filesets"}, {"allowed": False}, "ws"),
         ("allow", {"path": "/apis/files/v2/workspaces/ws?page=2"}, {"allowed": False}, "ws"),
+        ("allow", {"path": "/apis/files/v2/hf/api/models/ws/my-model/revision/main"}, {"allowed": False}, "ws"),
+        ("allow", {"path": "/apis/files/v2/hf/ws/my-model/resolve/main/weights.bin"}, {"allowed": False}, "ws"),
         ("allow", {"path": "/apis/files/v2/workspaces/ws/filesets"}, {"allowed": True}, None),
         ("allow", {"path": "/apis/entities/v2/workspaces/-"}, {"allowed": False}, None),
         ("allow", {"path": "/apis/entities/v2/workspaces/*"}, {"allowed": False}, None),
@@ -241,6 +243,75 @@ async def test_publication_during_read_is_not_overwritten(policy_store, client, 
 
     assert await allowed(client)  # Re-evaluated against the newer publication.
     assert await allowed(client, workspace="default", principal="other@example.com")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refreshes_of_two_workspaces_keep_both_grants(policy_store, client, monkeypatch):
+    configure(deny_refresh_min_interval_seconds=60)
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="grant-new", workspace="new", principal="creator@example.com")
+    await add_binding(policy_store, name="grant-default", workspace="default", principal="other@example.com")
+
+    reader = policy_data._read_workspace_role_bindings
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def coordinated_reader(workspace):
+        if workspace == "new":
+            first_started.set()
+            await release_first.wait()
+        return await reader(workspace)
+
+    monkeypatch.setattr(policy_data, "_read_workspace_role_bindings", coordinated_reader)
+
+    first = asyncio.create_task(allowed(client, workspace="new", principal="creator@example.com"))
+    await first_started.wait()
+    second = asyncio.create_task(allowed(client, workspace="default", principal="other@example.com"))
+    await asyncio.sleep(0.05)
+    release_first.set()
+
+    first_allowed, second_allowed = await asyncio.gather(first, second)
+    assert first_allowed is True
+    assert second_allowed is True
+
+
+@pytest.mark.asyncio
+async def test_full_publication_between_denial_and_first_snapshot_still_reevaluates(policy_store, client, monkeypatch):
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="creator")
+
+    original_refresh = policy_data.refresh_workspace_role_bindings
+
+    async def publish_before_snapshot(workspace, *, min_interval_seconds):
+        # Simulate a full refresh publishing after the initial denial but before
+        # the workspace loader captures its first snapshot.
+        await publish_from_elsewhere()
+        return await original_refresh(workspace, min_interval_seconds=min_interval_seconds)
+
+    monkeypatch.setattr(
+        "nhx.core.auth.api.v2.authz.endpoints.refresh_workspace_role_bindings",
+        publish_before_snapshot,
+    )
+
+    assert await allowed(client) is True
+
+
+@pytest.mark.asyncio
+async def test_publication_during_read_with_unchanged_workspace_roles_still_signals_reevaluation(
+    policy_store, monkeypatch
+):
+    await policy_data.apply_embedded_policy_document()
+
+    async def stale_reader_with_concurrent_publish(workspace):
+        # Publish a newer document while this read still returns the old empty
+        # workspace bindings, so patched roles match the captured snapshot.
+        await add_binding(policy_store, name="creator")
+        await publish_from_elsewhere()
+        return []
+
+    monkeypatch.setattr(policy_data, "_read_workspace_role_bindings", stale_reader_with_concurrent_publish)
+
+    assert await policy_data.refresh_workspace_role_bindings("new", min_interval_seconds=0) is True
 
 
 @pytest.mark.asyncio

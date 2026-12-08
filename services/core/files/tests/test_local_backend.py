@@ -164,6 +164,17 @@ async def test_get_file_rejects_path_traversal(storage_impl: LocalStorageImpl):
         await storage_impl.get_file("../outside.txt")
 
 
+async def test_get_file_on_fifo_does_not_block_and_raises_not_found(storage_impl: LocalStorageImpl, storage_path: Path):
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("os.mkfifo not available on this platform")
+    os.mkfifo(storage_path / "pipe")
+
+    with pytest.raises(NotFoundError, match="File not found"):
+        await storage_impl.get_file("pipe")
+
+
 async def test_list_files_with_path(storage_impl: LocalStorageImpl, storage_path: Path):
     """Test list_files with specific path filters results."""
     # Create files in different directories

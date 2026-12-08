@@ -113,12 +113,21 @@ class LocalStorageImpl(StorageImpl):
 
         Opens the file rather than stat()-ing it, for the NFS reason in
         ``_validate_file_exists``: a file just written by another replica can
-        otherwise read as missing.
+        otherwise read as missing. Opens nonblocking so a FIFO with no writer
+        does not hang before ``fstat`` sees it is not a regular file.
         """
         file_path = await self._validate_local_path(path)
+
+        def _open_and_fstat() -> os.stat_result:
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(file_path, flags)
+            try:
+                return os.fstat(fd)
+            finally:
+                os.close(fd)
+
         try:
-            async with await open_file(file_path, mode="rb") as file:
-                stat = await to_thread.run_sync(os.fstat, file.wrapped.fileno())
+            stat = await to_thread.run_sync(_open_and_fstat)
         except (FileNotFoundError, NotADirectoryError) as exc:
             raise NotFoundError(f"File not found for path: {path}") from exc
         except IsADirectoryError:
