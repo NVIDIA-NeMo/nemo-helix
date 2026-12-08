@@ -10005,9 +10005,11 @@ components:
             no cycle finished within stale_after_seconds of as_of, or none was ever
             recorded (the controller is stopped, starting, unable to list its runs,
             or in a cycle longer than that); or more runs than it can name have gone
-            without a progress update they needed for that long. False: the controller
-            finished a cycle within that time, and the runs it could not keep current
-            are the ones in stale_runs.'
+            without a progress update they needed for that long. False: the controller''s
+            cycle record is recent and it can name every run it has not kept current.
+            It does not mean that cycle stored every changed snapshot: a failed write
+            is retried, and a run is listed in stale_runs only once its failure is
+            older than stale_after_seconds and spans more than one cycle.'
         stale_runs:
           items:
             type: string
@@ -10039,10 +10041,12 @@ components:
         ``stale`` is false, the
 
         controller finished a cycle at ``cycle_finished_at`` that listed every open
-        run''s tasks and stored the
+        run''s tasks. That confirms a
 
-        snapshots that had changed. A snapshot a cycle could not count or store is
-        retried by each later cycle;
+        recent cycle, not a stored snapshot for every run: one a cycle could not count
+        or store is retried by each
+
+        later cycle;
 
         a run in this workspace whose stored progress has gone without an update that
         way for longer than

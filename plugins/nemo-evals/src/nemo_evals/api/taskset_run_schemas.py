@@ -350,8 +350,9 @@ class TasksetRunControllerStatus(BaseModel):
 
     A run's ``progress`` changes only when one of its counts does, so unchanged counts, or an old
     ``progress.changed_at``, say nothing about the controller. This does. While ``stale`` is false, the
-    controller finished a cycle at ``cycle_finished_at`` that listed every open run's tasks and stored the
-    snapshots that had changed. A snapshot a cycle could not count or store is retried by each later cycle;
+    controller finished a cycle at ``cycle_finished_at`` that listed every open run's tasks. That confirms a
+    recent cycle, not a stored snapshot for every run: one a cycle could not count or store is retried by each
+    later cycle;
     a run in this workspace whose stored progress has gone without an update that way for longer than
     ``stale_after_seconds`` is named in ``stale_runs``. So an open run's stored progress may be behind its
     tasks when ``stale`` is true or the run is in ``stale_runs``. One limit remains: a task Job the controller
@@ -387,8 +388,10 @@ class TasksetRunControllerStatus(BaseModel):
             "True when any open run's progress may be behind its tasks: no cycle finished within "
             "stale_after_seconds of as_of, or none was ever recorded (the controller is stopped, starting, unable "
             "to list its runs, or in a cycle longer than that); or more runs than it can name have gone without "
-            "a progress update they needed for that long. False: the controller finished a cycle within that "
-            "time, and the runs it could not keep current are the ones in stale_runs."
+            "a progress update they needed for that long. False: the controller's cycle record is recent and "
+            "it can name every run it has not kept current. It does not mean that cycle stored every changed "
+            "snapshot: a failed write is retried, and a run is listed in stale_runs only once its failure is "
+            "older than stale_after_seconds and spans more than one cycle."
         )
     )
     stale_runs: list[str] = Field(

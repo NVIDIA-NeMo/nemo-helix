@@ -239,9 +239,10 @@ class EvaluatorTasksetRunsResource:
     def controller(self, *, workspace: str | None = None) -> TasksetRunControllerStatus:
         """Whether the run controller is keeping run progress current.
 
-        While ``stale`` is False, it finished a cycle within three intervals that listed every open run's tasks
-        and stored the progress snapshots that had changed. ``stale_runs`` names the runs in this workspace
-        whose progress it has failed to store for longer than that: their counts may be behind their tasks.
+        While ``stale`` is False, it finished a cycle within three intervals that listed every open run's
+        tasks. That confirms a recent cycle, not that every changed snapshot was stored in it: a failed write
+        is retried. ``stale_runs`` names the runs in this workspace whose progress it has failed to store for
+        longer than three intervals, in more than one cycle: their counts may be behind their tasks.
         """
         request = endpoints.get_run_controller(workspace=self._client.resolve_workspace(workspace))
         return self._client.send(request).data()
@@ -406,9 +407,10 @@ class AsyncEvaluatorTasksetRunsResource:
     async def controller(self, *, workspace: str | None = None) -> TasksetRunControllerStatus:
         """Whether the run controller is keeping run progress current.
 
-        While ``stale`` is False, it finished a cycle within three intervals that listed every open run's tasks
-        and stored the progress snapshots that had changed. ``stale_runs`` names the runs in this workspace
-        whose progress it has failed to store for longer than that: their counts may be behind their tasks.
+        While ``stale`` is False, it finished a cycle within three intervals that listed every open run's
+        tasks. That confirms a recent cycle, not that every changed snapshot was stored in it: a failed write
+        is retried. ``stale_runs`` names the runs in this workspace whose progress it has failed to store for
+        longer than three intervals, in more than one cycle: their counts may be behind their tasks.
         """
         request = endpoints.get_run_controller(workspace=self._client.resolve_workspace(workspace))
         return (await self._client.send(request)).data()
