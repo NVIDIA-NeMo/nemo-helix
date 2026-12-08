@@ -542,6 +542,47 @@ def test_atif_mapping_writes_evaluation_context_only_on_root_span() -> None:
     assert "nemo.test_case.name" not in child.attributes_string
 
 
+def _single_agent_step_trajectory(agent: dict[str, Any]) -> AtifTrajectory:
+    timestamp = datetime(2026, 8, 21, 13, 32, 49, 843000, tzinfo=timezone.utc)
+    return AtifTrajectory.model_validate(
+        {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "trace-session-id",
+            "agent": agent,
+            "steps": [{"step_id": 1, "timestamp": timestamp.isoformat(), "source": "agent", "message": "4"}],
+        }
+    )
+
+
+def test_atif_mapping_labels_model_only_trajectory_spans_with_the_model() -> None:
+    """A model evaluation has no agent: a blank agent name must not leave the spans unnamed."""
+    trajectory = _single_agent_step_trajectory({"name": "", "version": "unknown", "model_name": "gpt-4o"})
+
+    spans = trajectory_to_spans(workspace="default", trajectory=trajectory, ingested_at=datetime.now(timezone.utc))
+
+    agent_spans = [span for span in spans if span.kind in (SpanKind.AGENT,)]
+    assert agent_spans
+    assert {span.name for span in agent_spans} == {"gpt-4o"}
+
+
+def test_atif_mapping_labels_spans_with_a_fallback_when_neither_agent_nor_model_is_named() -> None:
+    trajectory = _single_agent_step_trajectory({"name": "", "version": "unknown"})
+
+    spans = trajectory_to_spans(workspace="default", trajectory=trajectory, ingested_at=datetime.now(timezone.utc))
+
+    assert all(span.name for span in spans)
+
+
+def test_atif_mapping_keeps_the_agent_name_as_the_span_label() -> None:
+    trajectory = _single_agent_step_trajectory({"name": "sample-agent", "version": "1.0", "model_name": "gpt-4o"})
+
+    spans = trajectory_to_spans(workspace="default", trajectory=trajectory, ingested_at=datetime.now(timezone.utc))
+
+    agent_spans = [span for span in spans if span.kind == SpanKind.AGENT]
+    assert agent_spans
+    assert {span.name for span in agent_spans} == {"sample-agent"}
+
+
 def test_atif_mapping_persists_step_order_when_timestamps_match() -> None:
     timestamp = datetime(2026, 8, 21, 13, 32, 49, 843000, tzinfo=timezone.utc)
     trajectory = AtifTrajectory.model_validate(

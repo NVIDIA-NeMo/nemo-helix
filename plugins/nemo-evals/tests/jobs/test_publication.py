@@ -701,6 +701,29 @@ def test_evaluate_job_publishes_rows_through_the_real_sync_bridge(
     assert len(session_id.removeprefix("job-1:")) == 64
 
 
+def test_evaluate_job_publishes_a_model_target_under_its_model_name_alone(
+    tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
+) -> None:
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
+    client = intake.client()
+    spec = EvaluateSpec(
+        metrics=[_INLINE_METRIC],
+        dataset=[{"question": "2+2?", "qid": "q-1"}],
+        target=Model(name="gpt-4o", url="http://model"),
+        params=RunConfigOnlineModel(),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+    )
+
+    result = AsyncEvaluateJob().run(spec.model_dump(), ctx=_job_context(tmp_path, job_id="job-1"), async_client=client)
+
+    assert result["publication"]["status"] == HelixJobStatus.COMPLETED
+    # No agent is invented: Intake reads a blank agent name as no agent, so `agent_names` stays
+    # empty while the model identifies the run.
+    agent = intake.atif_requests[0]["agent"]
+    assert agent["name"] == ""
+    assert agent["model_name"] == "gpt-4o"
+
+
 def test_evaluate_job_uses_the_configured_test_case_id_column(
     tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
 ) -> None:
@@ -753,15 +776,42 @@ def test_evaluate_job_reports_a_bad_test_case_id_column(
     assert intake.atif_requests == []
 
 
-def test_row_target_without_a_derivable_agent_name_is_rejected_at_submit() -> None:
-    # A Model target names a model, not an agent. Without this the run would publish every
-    # trajectory under an empty agent name.
+def test_row_model_target_publishes_without_an_agent_name() -> None:
+    # A Model target names a model, not an agent. It publishes under its model name alone, so no
+    # agent name is required, and none is invented.
+    spec = EvaluateInputSpec(
+        metrics=[_INLINE_METRIC],
+        dataset=[{"question": "2+2?"}],
+        target=Model(name="gpt-4o", url="http://model"),
+        params=RunConfigOnlineModel(),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+    )
+
+    assert spec.publication is not None and spec.publication.intake is not None
+    assert spec.publication.intake.agent_name is None
+    assert target_agent_identity(spec.target) == (None, "gpt-4o")
+
+
+def test_row_model_ref_target_publishes_without_an_agent_name() -> None:
+    # Studio submits a model as a `workspace/name` ref, which names nothing until the service resolves it.
+    spec = EvaluateInputSpec(
+        metrics=[_INLINE_METRIC],
+        dataset=[{"question": "2+2?"}],
+        target="default/my-model",
+        params=RunConfigOnlineModel(),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+    )
+
+    assert spec.publication is not None and spec.publication.intake is not None
+    assert spec.publication.intake.agent_name is None
+
+
+def test_row_offline_evaluation_without_an_agent_name_is_rejected_at_submit() -> None:
+    # No target at all means no identity of any kind, so the run would publish every trajectory unattributed.
     with pytest.raises(ValidationError, match="agent_name` is required"):
         EvaluateInputSpec(
             metrics=[_INLINE_METRIC],
-            dataset=[{"question": "2+2?"}],
-            target=Model(name="gpt-4o", url="http://model"),
-            params=RunConfigOnlineModel(),
+            dataset=[{"question": "2+2?", "response": "4"}],
             publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
         )
 
