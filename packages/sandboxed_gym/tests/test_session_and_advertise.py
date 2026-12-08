@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import signal
+import tarfile
 from collections.abc import Callable
 from unittest.mock import MagicMock
 
@@ -325,3 +327,51 @@ def test_the_bootstrap_timeout_bounds_the_health_wait_and_not_the_image_pull(
     SandboxedGymOrchestrator().start(cfg, broker=_fake_broker()).shutdown()
 
     assert seen == {"pull": expected_pull_s, "health": expected_health_s}
+
+
+def test_a_pushed_environment_lands_before_the_health_wait(monkeypatch, tmp_path):
+    (tmp_path / "nemo-environment.yaml").write_text("name: demo\n")
+    host = GymHostHandle(host_id="h1", health_url="http://host/health", rollout_url="http://host/rollouts/run")
+    calls: list[str] = []
+    pushed: dict[str, bytes] = {}
+    push_fails = False
+
+    class HostProvider:
+        async def create_host(self, spec):
+            calls.append("create")
+            return host
+
+        async def push_environment(self, handle, path, archive):
+            calls.append(f"push {path}")
+            if push_fails:
+                raise RuntimeError("push failed")
+            pushed["archive"] = archive
+
+        async def wait_ready(self, handle, timeout_s):
+            calls.append("wait")
+
+        async def destroy_host(self, handle):
+            calls.append("destroy")
+
+    monkeypatch.setattr(orchestrator_module, "get_host_provider", lambda name, options: HostProvider())
+    cfg = SandboxedGymServeConfig.model_validate(
+        {
+            "job_id": "job-1",
+            "environment_path": "/tmp/nhx-environment",
+            "environment_source_dir": str(tmp_path),
+            "sandbox": {"image": "runtime:dev", "network_policy": {"egress_allow": []}},
+        }
+    )
+
+    SandboxedGymOrchestrator().start(cfg, broker=_fake_broker()).shutdown()
+
+    assert calls[:3] == ["create", "push /tmp/nhx-environment", "wait"]
+    with tarfile.open(fileobj=io.BytesIO(pushed["archive"]), mode="r:gz") as tar:
+        manifest = tar.extractfile("./nemo-environment.yaml")
+        assert manifest is not None and manifest.read() == b"name: demo\n"
+
+    calls.clear()
+    push_fails = True
+    with pytest.raises(RuntimeError, match="push failed"):
+        SandboxedGymOrchestrator().start(cfg, broker=_fake_broker())
+    assert calls == ["create", "push /tmp/nhx-environment", "destroy"]

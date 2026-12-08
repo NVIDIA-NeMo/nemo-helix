@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import http.client
+import io
 import json
 import logging
 import os
 import signal
+import tarfile
 import threading
 import time
 import urllib.error
@@ -26,6 +28,8 @@ import sandboxed_gym.job_reaper as job_reaper
 from sandboxed_gym.broker import EpisodeBrokerServer
 from sandboxed_gym.config import BrokerEndpoint
 from sandboxed_gym.host.models import (
+    DEFAULT_RUNTIME_ENTRYPOINT,
+    ENVIRONMENT_READY_MARKER,
     MIN_PROXY_CUTOFF_S,
     GymHostEgressRule,
     GymHostHandle,
@@ -310,22 +314,38 @@ def build_gym_host_spec(
         extra=cfg.egress_extra,
     )
 
-    return GymHostSpec(
-        job_id=cfg.job_id,
-        runtime_image=sandbox.image,
-        environment_mount=GymHostVolumeMount(
+    environment_mount = workspace_mount = None
+    if sandbox.environment_pvc_claim is not None and sandbox.workspace_pvc_claim is not None:
+        environment_mount = GymHostVolumeMount(
             pvc_claim=sandbox.environment_pvc_claim,
             sub_path=sandbox.environment_sub_path,
             mount_path=sandbox.env_mount_path,
             read_only=True,
-        ),
-        dataset_mount=dataset_mount,
-        workspace_mount=GymHostVolumeMount(
+        )
+        workspace_mount = GymHostVolumeMount(
             pvc_claim=sandbox.workspace_pvc_claim,
             sub_path=sandbox.workspace_sub_path,
             mount_path=sandbox.work_mount_path,
             read_only=False,
-        ),
+        )
+
+    entrypoint = tuple(sandbox.entrypoint) if sandbox.entrypoint else None
+    if cfg.environment_source_dir is not None:
+        # The host starts before the push lands; Gym must not read the environment until it is complete.
+        entrypoint = (
+            "sh",
+            "-c",
+            f'until [ -e "$0/{ENVIRONMENT_READY_MARKER}" ]; do sleep 1; done; exec "$@"',
+            cfg.environment_path or sandbox.env_mount_path,
+            *(entrypoint or DEFAULT_RUNTIME_ENTRYPOINT),
+        )
+
+    return GymHostSpec(
+        job_id=cfg.job_id,
+        runtime_image=sandbox.image,
+        environment_mount=environment_mount,
+        dataset_mount=dataset_mount,
+        workspace_mount=workspace_mount,
         egress_allow=egress_allow,
         bootstrap_env=bootstrap_env,
         max_request_bytes=sandbox.max_request_bytes,
@@ -341,8 +361,25 @@ def build_gym_host_spec(
         # while OpenSandbox must supply the standard Gym-host command explicitly because its SDK
         # otherwise starts a persistent-sandbox keepalive. Avoid resolving scripts from this
         # orchestrator container and handing those paths to a different runtime image.
-        entrypoint=(tuple(sandbox.entrypoint) if sandbox.entrypoint else None),
+        entrypoint=entrypoint,
     )
+
+
+def _push_environment(
+    async_runner: _SessionAsyncRunner,
+    host_provider: SandboxedGymHostProvider,
+    host: GymHostHandle,
+    source_dir: str,
+    path: str,
+) -> None:
+    """Pack ``source_dir`` and push it to ``path`` in the host."""
+    started = time.monotonic()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        tar.add(source_dir, arcname=".")
+    archive = buffer.getvalue()
+    async_runner.run(host_provider.push_environment(host, path, archive))
+    LOGGER.info("Pushed the Gym environment (%d bytes) to %s in %.1fs", len(archive), path, time.monotonic() - started)
 
 
 class SandboxedGymSession:
@@ -841,6 +878,14 @@ class SandboxedGymOrchestrator:
             host: GymHostHandle | None = None
             try:
                 host = async_runner.run(host_provider.create_host(host_spec))
+                if cfg.environment_source_dir is not None:
+                    _push_environment(
+                        async_runner,
+                        host_provider,
+                        host,
+                        cfg.environment_source_dir,
+                        cfg.environment_path or cfg.sandbox.env_mount_path,
+                    )
                 bootstrap_timeout_s = cfg.sandbox.bootstrap_timeout_s or cfg.sandbox.ready_timeout_s
                 async_runner.run(host_provider.wait_ready(host, bootstrap_timeout_s))
             except Exception:

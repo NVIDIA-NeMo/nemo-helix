@@ -27,6 +27,7 @@ from sandboxed_gym.host.models import (
 )
 from sandboxed_gym.host.opensandbox import OpenSandboxGymHostProvider, _create_options_for_host, host_disk_request_gib
 from sandboxed_gym.runtime.agent_bundle import AGENT_BUNDLE_FEATURE
+from sandboxed_gym.sandbox_types import SandboxExecResult
 
 HEALTH_URL = "https://sandbox.example/gym-1/health"
 ROLLOUT_URL = "https://sandbox.example/gym-1/rollouts/run"
@@ -309,3 +310,37 @@ def test_a_host_image_without_bundle_support_fails_fast(
 
     assert polls == 1
     assert "bin/codex" in str(excinfo.value)
+
+
+def test_a_host_without_mounts_has_no_pvc_volumes_and_takes_a_pushed_environment(
+    provider: OpenSandboxGymHostProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = GymHostSpec(job_id="job-1", runtime_image="example/gym:latest")
+    assert provider._to_sandbox_spec(spec).provider_options["volumes"] == []
+
+    uploaded: dict[str, bytes] = {}
+    commands: list[str] = []
+    exit_code = 0
+
+    class Driver:
+        async def upload_file(self, handle: Any, source_path: str, target_path: str) -> None:
+            with open(source_path, "rb") as source:
+                uploaded[target_path] = source.read()
+
+        async def exec(self, handle: Any, command: str) -> SandboxExecResult:
+            commands.append(command)
+            return SandboxExecResult(stdout="", stderr="tar: broken", return_code=exit_code)
+
+    monkeypatch.setattr(provider, "_provider_state", lambda handle: (Driver(), "rh"))
+
+    asyncio.run(provider.push_environment(_handle(), "/tmp/nhx-environment", b"archive"))
+
+    [(staged, content)] = uploaded.items()
+    assert content == b"archive"
+    [command] = commands
+    assert f"tar -xzf {staged} -C /tmp/nhx-environment" in command
+    assert command.endswith("touch /tmp/nhx-environment/.nhx-ready")
+
+    exit_code = 2
+    with pytest.raises(RuntimeError, match="exit 2.*tar: broken"):
+        asyncio.run(provider.push_environment(_handle(), "/tmp/nhx-environment", b"archive"))

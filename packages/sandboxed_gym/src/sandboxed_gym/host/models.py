@@ -37,6 +37,13 @@ DEFAULT_ROLLOUT_MAX_IN_FLIGHT = 8
 # retrying it just spends generation time to fail the same way.
 DEFAULT_ROLLOUT_MAX_ATTEMPTS = 3
 DEFAULT_ROLLOUT_RETRY_BACKOFF_S = 5.0
+#: Written into the environment directory once a pushed environment is complete; the host waits for it.
+ENVIRONMENT_READY_MARKER = ".nhx-ready"
+# The OpenSandbox host's command when none is configured.
+# Isolated (-I): `-m` would otherwise put the working directory, the job's writable workspace, first on the
+# import path, and PYTHON* variables would apply too. The host starts as root on the Docker-enabled image.
+# Unbuffered (-u), since -I also ignores the image's PYTHONUNBUFFERED.
+DEFAULT_RUNTIME_ENTRYPOINT = ("python", "-I", "-u", "-m", "sandboxed_gym.runtime.gym_host_runtime")
 
 FORBIDDEN_BOOTSTRAP_ENV_PREFIXES = ("OPENSANDBOX_", "OPEN_SANDBOX_")
 FORBIDDEN_BOOTSTRAP_ENV_KEYS = frozenset(
@@ -99,9 +106,10 @@ class GymHostSpec(BaseModel):
 
     job_id: str = Field(min_length=1)
     runtime_image: str = Field(min_length=1)
-    environment_mount: GymHostVolumeMount
+    # Absent, the host uses its own disk: the job pushes the environment in after create.
+    environment_mount: GymHostVolumeMount | None = None
     dataset_mount: GymHostVolumeMount | None = None
-    workspace_mount: GymHostVolumeMount
+    workspace_mount: GymHostVolumeMount | None = None
     egress_allow: tuple[GymHostEgressRule, ...] = ()
     bootstrap_env: Mapping[str, str] = Field(default_factory=dict)
     labels: Mapping[str, str] = Field(default_factory=dict)
@@ -136,11 +144,11 @@ class GymHostSpec(BaseModel):
 
     @model_validator(mode="after")
     def _check_mount_roles(self) -> "GymHostSpec":
-        if not self.environment_mount.read_only:
+        if self.environment_mount is not None and not self.environment_mount.read_only:
             raise ValueError("environment_mount must be read-only")
         if self.dataset_mount is not None and not self.dataset_mount.read_only:
             raise ValueError("dataset_mount must be read-only when present")
-        if self.workspace_mount.read_only:
+        if self.workspace_mount is not None and self.workspace_mount.read_only:
             raise ValueError("workspace_mount must be read-write")
         return self
 
@@ -243,11 +251,12 @@ class SandboxConfig(BaseModel):
     network_policy: SandboxNetworkPolicy
     resources: dict[str, str] | None = None
     allow_internet: bool = False
-    environment_pvc_claim: str = Field(min_length=1)
+    # Both or neither: with neither, the host mounts no PVC and uses its own disk.
+    environment_pvc_claim: str | None = Field(default=None, min_length=1)
     environment_sub_path: str = ""
     dataset_pvc_claim: str | None = None
     dataset_sub_path: str = ""
-    workspace_pvc_claim: str = Field(min_length=1)
+    workspace_pvc_claim: str | None = Field(default=None, min_length=1)
     workspace_sub_path: str = ""
     runtime_http_port: int = Field(default=DEFAULT_RUNTIME_HTTP_PORT, ge=1, le=65535)
     ready_timeout_s: float = Field(default=float(DEFAULT_HOST_READY_TIMEOUT_S), gt=0)
@@ -264,6 +273,12 @@ class SandboxConfig(BaseModel):
     # (unset keeps the image's default), and whether to mount it with discard.
     container_storage_bytes: int | None = Field(default=None, gt=0)
     container_storage_discard: bool = False
+
+    @model_validator(mode="after")
+    def _claims_together(self) -> "SandboxConfig":
+        if (self.environment_pvc_claim is None) != (self.workspace_pvc_claim is None):
+            raise ValueError("environment_pvc_claim and workspace_pvc_claim must be set together")
+        return self
 
 
 class NemoGymSandboxedConfig(BaseModel):
