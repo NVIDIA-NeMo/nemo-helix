@@ -11,12 +11,19 @@ function that takes the options and returns a ready backend.
 A backend's module is imported only when it's chosen, and only once per process. Each
 ``create_backend`` call returns a new instance, so a runner serving many trials should share one.
 
-Options come from job specs, which job authors write and other people can read. So options never
-hold secrets, and never decide where credentials go or what the backend trusts: a ``base_url``
-option would let a job author point the backend, and the operator's credentials, at their own
-server. Backends read their endpoint, credentials and other trust settings from operator config;
-options only shape the sandboxes. nemo-helix registers no backends itself. In particular, the local test
-backend runs commands directly on the host, so it is never selectable by name.
+Options are the operator's configuration, and three rules keep them safe:
+
+* The runner builds them from its operator's settings. A job author may choose among options the
+  operator set up, such as a sandbox profile by name, but never supplies option values directly,
+  since options can decide where credentials are sent.
+* Options never hold secrets, because they end up in plans and trial configs that other people can
+  read. The platform gives secrets to the runner's process, as an environment variable or a mounted
+  file, and an option may only say where to find one.
+* A credential and the endpoint it's sent to both come from the operator, so that changing the
+  options can never send a credential somewhere else.
+
+nemo-helix registers no backends itself. In particular, the local test backend runs commands directly
+on the host, so it is never selectable by name.
 """
 
 from __future__ import annotations
@@ -42,8 +49,9 @@ class BackendFactory(Protocol):
     async def __call__(self, options: Mapping[str, Any]) -> SandboxBackend:
         """Validate ``options`` and return a ready backend.
 
-        ``options`` come from the job's author, so accept only settings that shape a sandbox. Read the
-        endpoint, credentials and other trust settings from operator config instead.
+        ``options`` come from the runner, built from operator config (see the module docstring). They
+        may name the backend's endpoint and where to find its credentials, never the credentials
+        themselves.
 
         Raises:
             ValueError: An option is missing, unknown or invalid.
