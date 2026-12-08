@@ -90,7 +90,7 @@ When to set `training.tokenizer_backend`:
 
 </Note>
 
-When a full-weight distillation job leaves `training.precision` unset and uses `Adam` or `AdamW`, the student is stored in fp32. Those optimizers keep no separate fp32 copy of the weights, so bf16 storage would make every update bf16. With `FusedAdam`, the student keeps the checkpoint's format; to keep small updates, turn on its master weights as described in [Full-Weight Training on bf16 Checkpoints](#full-weight-training-on-bf16-checkpoints).
+When a full-weight distillation job leaves `training.precision` unset and uses `Adam` or `AdamW`, the student is stored in fp32. Those optimizers keep no separate fp32 copy of the weights, so bf16 storage would make every update bf16.
 
 LoRA parameters (`training.lora`):
 
@@ -148,14 +148,13 @@ From Python, use `customization.automodel.merge_jobs.create(spec={...}, workspac
 
 A bf16 weight keeps 8 significant bits, so an update smaller than about 0.2% to 0.4% of the weight's value is rounded away. Adam moves each weight by about the learning rate per step, so for typical weights of 0.01 to 0.05, learning rates under about `1e-4` lose part or all of every update, and more as the schedule decays. Training then stalls: the loss flattens early and the tuned model barely differs from the base.
 
-This applies to every job that trains the model's own weights (`finetuning_type: all_weights`, including `partial_sft`) while they are stored in bf16: `training.precision` unset on a bf16 checkpoint, or set to `bf16`. Every default learning rate for these jobs is under the threshold:
+This applies to every job that trains the model's own weights (`finetuning_type: all_weights`, including `partial_sft` and `partial_distillation`) while they are stored in bf16: `training.precision` unset on a bf16 checkpoint, or set to `bf16`. Every default learning rate for these jobs is under the threshold:
 
 | Job | Default learning rate | Default optimizer (`auto`) | Keeps small updates by default? | What to set |
 |-----|-----------------------|----------------------------|---------------------------------|-------------|
-| `sft`, `partial_sft` | `5e-6` | torch Adam | No | Master weights, below |
+| `sft`, `partial_sft`, `distillation`, `partial_distillation` | `5e-6` | torch Adam | No | Master weights, below |
 | `bi_encoder` recipe | `1e-5` | FusedAdam without master weights | No | Master weights, below |
 | `cross_encoder` recipe | `3e-6` | FusedAdam without master weights | No | Master weights, below |
-| `distillation`, `partial_distillation` | `5e-6` | torch Adam | Yes: the student is stored in fp32 | Nothing. If you choose `FusedAdam` instead, the student stays bf16: set master weights |
 
 To keep the updates, set the job's optimizer to FusedAdam with fp32 master weights:
 
@@ -167,17 +166,17 @@ To keep the updates, set the job's optimizer to FusedAdam with fp32 master weigh
 ```
 
 - `master_weights: true` keeps an fp32 copy of each trained weight in the optimizer and applies every update to it. The model's weights, gradients and checkpoints stay bf16.
-- `store_param_remainders: true` stores only the 16 bits of each fp32 copy that the bf16 weight lacks, instead of a full fp32 copy. It requires `master_weights` and bf16 weights.
+- `store_param_remainders: true` stores only the 16 bits of each fp32 copy that the bf16 weight lacks, instead of a full fp32 copy. It requires `master_weights` and bf16 weights; a job that also sets `training.precision` to `fp16` or `fp32` is rejected.
 - Write `"optimizer": "FusedAdam"` for retrieval recipes too. `auto` already picks FusedAdam there, but a job that sets `fused_adam` with `optimizer` left at `auto` is rejected.
 - FusedAdam applies weight decay the AdamW way (`adam_w_mode: true`). The torch Adam that `auto` picks for SFT adds weight decay to the gradient instead; set `adam_w_mode` to `false` to keep that behavior.
 
-The alternative is `training.precision: fp32`: weights, gradients and Adam state are stored in fp32, and training checkpoints are written in fp32. Don't combine it with `fused_adam`: the weights are already fp32, and `store_param_remainders` requires bf16 weights.
+The alternative is `training.precision: fp32`: weights, gradients and Adam state are stored in fp32, and training checkpoints are written in fp32. Don't combine it with `fused_adam`: the weights are already fp32, so master weights only add a second fp32 copy, and `store_param_remainders` is rejected.
 
 Approximate memory per trained weight, for the weight, its gradient and the optimizer state:
 
 | Setting | Bytes per weight | Keeps small updates |
 |---------|------------------|---------------------|
-| torch Adam, bf16 weights (SFT default) | 8 | No |
+| torch Adam, bf16 weights (SFT and distillation default) | 8 | No |
 | FusedAdam, bf16 weights, no master weights (retrieval default) | 12 | No |
 | FusedAdam with `master_weights` and `store_param_remainders` | 14 | Yes |
 | FusedAdam with `master_weights` only | 16 | Yes |

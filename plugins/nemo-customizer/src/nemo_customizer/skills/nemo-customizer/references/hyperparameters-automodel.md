@@ -123,7 +123,7 @@ Full template:
 | `lora.use_triton` | `true` | Use the optimized Triton LoRA kernel |
 | `max_seq_length` | `2048` | Token cap. Longer rows are truncated. For a vision-language model each image's tokens count toward it, so it must exceed the tokens one image uses plus the text in each row. Lower it if the run OOMs |
 | `processor_arguments` | `null` | Keyword arguments passed as-is to the vision-language processor, set in the spec file. Use it to bound image size: each processor reads its own keys (Qwen3-VL `size` as `{longest_edge, shortest_edge}` pixel areas; Nemotron 3.5 Super VL `min_num_patches` and `max_num_patches`). Each key must be one the model's processor config sets (`vision_processor_keys` in the model spec), plus `use_fast`; an unknown key is rejected. A model whose spec records no `vision_processor_keys` is not checked, so a misspelled key is silently ignored there |
-| `precision` | `null` | `bf16` \| `fp16` \| `fp32` \| `fp8`; null auto-detects from the checkpoint. Exception: full-weight distillation with `Adam`/`AdamW` keeps the student in fp32, because those optimizers hold no separate fp32 copy of the weights. Set `precision` to override. Other full-weight jobs on bf16 checkpoints: § **Full-weight jobs on bf16 checkpoints** |
+| `precision` | `null` | `bf16` \| `fp16` \| `fp32` \| `fp8`; null auto-detects from the checkpoint. Exception: full-weight distillation with `Adam`/`AdamW` keeps the student in fp32, because those optimizers hold no separate fp32 copy of the weights. Set `precision` to override |
 | `attn_implementation` | `sdpa` | `sdpa` (PyTorch native) \| `flash_attention_2` \| `eager` |
 | `tokenizer_backend` | `null` | **Leave unset** unless the tokenizer fails to load. See **Tokenizer backend** below |
 | `mask_generation_prompt` | `false` | Chat (messages) data only. `true` stops training on the role header and empty `<think></think>` the chat template writes before each reply. See below |
@@ -230,14 +230,13 @@ Example: 1 node, 2 GPUs, TP=1 → DP=2 → GBS must be a multiple of `2 × micro
 
 ### Full-weight jobs on bf16 checkpoints
 
-A bf16 weight rounds away any update smaller than about 0.2–0.4% of its value. Adam moves each weight by about the learning rate per step, so for typical weights (0.01–0.05) learning rates under about `1e-4` lose part or all of every update, and training stalls. This hits every job that trains the model's own weights (`finetuning_type: "all_weights"`, including `partial_sft`) while they are stored in bf16 (`training.precision` null on a bf16 checkpoint, or `"bf16"`):
+A bf16 weight rounds away any update smaller than about 0.2–0.4% of its value. Adam moves each weight by about the learning rate per step, so for typical weights (0.01–0.05) learning rates under about `1e-4` lose part or all of every update, and training stalls. This hits every job that trains the model's own weights (`finetuning_type: "all_weights"`, including `partial_sft` and `partial_distillation`) while they are stored in bf16 (`training.precision` null on a bf16 checkpoint, or `"bf16"`):
 
 | Job | Default LR | `auto` optimizer | Keeps small updates? | Set in the job JSON |
 |-----|------------|------------------|----------------------|---------------------|
-| `sft`, `partial_sft` | `5e-6` | torch Adam | No | FusedAdam + master weights |
+| `sft`, `partial_sft`, `distillation`, `partial_distillation` | `5e-6` | torch Adam | No | FusedAdam + master weights |
 | `bi_encoder` recipe | `1e-5` | FusedAdam, no master weights | No | FusedAdam + master weights |
 | `cross_encoder` recipe | `3e-6` | FusedAdam, no master weights | No | FusedAdam + master weights |
-| `distillation`, `partial_distillation` | `5e-6` | torch Adam | Yes (student stored in fp32) | Nothing; if you pick `FusedAdam`, the student stays bf16, so add master weights |
 
 FusedAdam + master weights:
 
@@ -248,7 +247,7 @@ FusedAdam + master weights:
 }
 ```
 
-- `master_weights` applies every update to an fp32 copy in the optimizer; weights, gradients and checkpoints stay bf16. `store_param_remainders` stores only the 16 bits bf16 lacks (needs `master_weights` and bf16 weights). About 14 bytes per trained weight, against 8 for torch Adam on bf16 and 12 for FusedAdam without master weights.
+- `master_weights` applies every update to an fp32 copy in the optimizer; weights, gradients and checkpoints stay bf16. `store_param_remainders` stores only the 16 bits bf16 lacks (needs `master_weights` and bf16 weights; rejected with `precision` `"fp16"` or `"fp32"`). About 14 bytes per trained weight, against 8 for torch Adam on bf16 and 12 for FusedAdam without master weights.
 - Write `"FusedAdam"` even for retrieval: `fused_adam` with `optimizer: "auto"` fails validation.
 - FusedAdam uses AdamW-style weight decay; `"adam_w_mode": false` keeps the L2 decay of the torch Adam that `auto` picks for SFT.
 - Alternative: `training.precision: "fp32"` (about 16 bytes per weight, fp32 training checkpoints). Don't combine it with `fused_adam`.

@@ -52,3 +52,12 @@ def require_fused_adam(optimizer: str, fused_adam: Optional[FusedAdamOptions]) -
     """Reject FusedAdam options on any other optimizer."""
     if fused_adam is not None and optimizer != "FusedAdam":
         raise ValueError(f"fused_adam options require optimizer 'FusedAdam', got {optimizer!r}.")
+
+
+def require_bf16_for_param_remainders(precision: Optional[str], fused_adam: Optional[FusedAdamOptions]) -> None:
+    """Reject store_param_remainders on fp16 or fp32 weights, where FusedAdam silently keeps a full fp32 copy.
+
+    An unset precision follows the checkpoint, which is only known later, so it is not checked here.
+    """
+    if fused_adam is not None and fused_adam.store_param_remainders and precision in ("fp16", "fp32"):
+        raise ValueError(f"fused_adam.store_param_remainders requires bf16 weights, but precision is {precision!r}.")
