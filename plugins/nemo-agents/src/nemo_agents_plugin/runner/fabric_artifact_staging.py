@@ -25,6 +25,7 @@ from nemo_agents_plugin.entities import (
     ethos_fileset_name,
 )
 from nemo_deployments_plugin.entities import ConfigFile
+from nemo_helix_plugin.auth import AuthContext, RuntimePrincipal, platform_auth_enabled
 from nemo_helix_plugin.client.errors import NotFoundError as PluginClientNotFoundError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.refs import FilesetRef, parse_entity_ref
@@ -35,6 +36,15 @@ _CONTRACT_FILENAMES = {ETHOS_FILENAME, AGENT_SPEC_FILENAME}
 
 class FabricArtifactStagingError(ValueError):
     """Raised when Fabric deployment artifact staging cannot satisfy the agent config."""
+
+
+def staging_principal(auth_context: AuthContext | None) -> RuntimePrincipal | None:
+    """Read source as the deployment requester, never as the controller alone when auth is enabled."""
+    if auth_context and auth_context.principal_id:
+        return auth_context.to_principal()
+    if platform_auth_enabled():
+        raise FabricArtifactStagingError("Cannot stage agent source without the deployment requester's identity.")
+    return None
 
 
 class FabricEthosFilesetNotFound(FileNotFoundError):
