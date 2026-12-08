@@ -337,6 +337,8 @@ class DeploymentProviderProvisioner:
 
     async def _authorize_binding(self, scope: BindingScope, *, requester_secrets: AsyncSecretsClient) -> None:
         """Check creator permission and secret metadata before registration or renewal."""
+        if scope.secret_workspace is None or scope.secret_name is None:
+            raise ProviderProvisioningError("Expected a secret credential binding.")
         await authorize_secret_binding(
             workspace=scope.secret_workspace,
             name=scope.secret_name,
