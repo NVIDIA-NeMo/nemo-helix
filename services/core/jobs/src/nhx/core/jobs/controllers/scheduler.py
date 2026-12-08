@@ -448,6 +448,6 @@ class JobScheduler(HeartbeatMixin, Controller):
             # stops a cancelling one. The stopped status stands; the PENDING write is dropped.
             provider, profile = extract_provider_profile(step)
             backend = self._backend_registry.get_backend(profile=profile, provider=provider)
-            backend.sync(step.model_copy(update={"status": HelixJobStatus.CANCELLING}))
+            backend.stop_after_placement_conflict(step, update)
             return True
         return current_status != original_status and original_status.can_transition_to(current_status)

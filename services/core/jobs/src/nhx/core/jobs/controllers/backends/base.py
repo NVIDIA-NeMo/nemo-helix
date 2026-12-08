@@ -222,6 +222,8 @@ class JobUpdate(BaseModel):
     status: HelixJobStatus
     status_details: dict | None = None
     error_details: dict | None = None
+    # Internal placement identity, not written to step status.
+    placement_task_id: str | None = None
 
 
 class JobExecutionProfileConfig(_execution_profiles.JobExecutionProfileConfig):
@@ -412,6 +414,9 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
 
     @abstractmethod
     def sync(self, step: HelixJobStepWithContext) -> JobUpdate: ...
+
+    def stop_after_placement_conflict(self, step: HelixJobStepWithContext, update: JobUpdate) -> None:
+        self.sync(step.model_copy(update={"status": HelixJobStatus.CANCELLING}))
 
     @abstractmethod
     def cleanup_steps(self, on_progress: Callable[[], None] | None = None): ...

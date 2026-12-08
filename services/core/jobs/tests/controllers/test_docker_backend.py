@@ -298,10 +298,14 @@ def test_docker_job_schedule(docker_job, docker_client_mock, test_job_step):
     docker_client_mock.containers.create.side_effect = track_create
 
     # Execute
-    docker_job.schedule(executor_config, test_job_step)
+    placement = docker_job.schedule(executor_config, test_job_step)
 
     # Wait for background thread to complete
     docker_job._container_run_threadpool.shutdown(wait=True)
+    assert (
+        placement.placement_task_id
+        == docker_client_mock.containers.create.call_args.kwargs["labels"][JOB_TASK_ID_LABEL]
+    )
     docker_job._container_run_threadpool = MagicMock()  # Reset for cleanup
 
     # Assert - should call containers.create twice: once for job-init container, once for job container
@@ -3320,6 +3324,7 @@ def test_ttl_enforcement_handles_409_when_kill_races_with_stopped_container(
     "stopped", [HelixJobStatus.CANCELLED, HelixJobStatus.PAUSED, HelixJobStatus.ERROR, HelixJobStatus.COMPLETED]
 )
 def test_placement_stop_is_retried_by_cleanup(docker_job, docker_client_mock, mock_jobs_client, test_job_step, stopped):
+    placement = JobUpdate(status=HelixJobStatus.PENDING, placement_task_id="task-original")
     stored_step = test_job_step.model_copy(update={"status": stopped})
     mock_jobs_client.get_attempt_step.return_value.data.return_value = stored_step
     container = MagicMock(id="running-container-id", status="running")
@@ -3331,6 +3336,7 @@ def test_placement_stop_is_retried_by_cleanup(docker_job, docker_client_mock, mo
             JOB_WORKSPACE_ID_LABEL: test_job_step.workspace,
             JOB_ATTEMPT_ID_LABEL: test_job_step.attempt_id,
             JOB_STEP_ID_LABEL: test_job_step.id,
+            JOB_TASK_ID_LABEL: placement.placement_task_id,
         }
     )
     docker_client_mock.containers.get.side_effect = None
@@ -3339,10 +3345,8 @@ def test_placement_stop_is_retried_by_cleanup(docker_job, docker_client_mock, mo
     unavailable = APIError("daemon unavailable", response=MagicMock(status_code=503))
     container.stop.side_effect = [unavailable, unavailable, None]
 
-    # The scheduler syncs a CANCELLING copy; a transient failure must not
-    # escape into its ERROR-write path. It never writes this copy's status.
-    update = docker_job.sync(stored_step.model_copy(update={"status": HelixJobStatus.CANCELLING}))
-    assert update.status == HelixJobStatus.CANCELLING
+    # A transient stop failure must not escape into the scheduler's ERROR-write path.
+    docker_job.stop_after_placement_conflict(test_job_step, placement)
     docker_job.cleanup_steps()
     docker_job.cleanup_steps()
     assert container.stop.call_count == 3
@@ -3383,6 +3387,24 @@ def test_resume_does_not_adopt_previous_live_container(docker_job, docker_client
         container.remove.assert_not_called()
     else:
         container.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.parametrize(
+    "step_id,task_id",
+    [("other-workspace-step", "other-task"), ("test-step-id", "resumed-task"), ("test-step-id", None)],
+)
+def test_conflicting_placement_does_not_stop_same_name_container(
+    docker_job, docker_client_mock, test_job_step, step_id, task_id
+):
+    container = MagicMock(labels=owned_container_labels({JOB_STEP_ID_LABEL: step_id, JOB_TASK_ID_LABEL: task_id}))
+    docker_client_mock.containers.get.side_effect = None
+    docker_client_mock.containers.get.return_value = container
+
+    docker_job.stop_after_placement_conflict(
+        test_job_step, JobUpdate(status=HelixJobStatus.PENDING, placement_task_id="original-task")
+    )
+
+    container.stop.assert_not_called()
 
 
 def test_sync_stop_container_already_stopped(docker_job, docker_client_mock, mock_jobs_client, test_job_step):
