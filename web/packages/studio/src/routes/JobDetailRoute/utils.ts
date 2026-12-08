@@ -55,8 +55,9 @@ function isBackendLink(value: unknown): value is BackendLink {
     !value.label.trim() ||
     !('url' in value) ||
     typeof value.url !== 'string'
-  )
+  ) {
     return false;
+  }
   try {
     const url = new URL(value.url);
     return (
@@ -70,10 +71,18 @@ function isBackendLink(value: unknown): value is BackendLink {
 export const resolveJobBackendLinks = (steps: ReadonlyArray<HelixJobStepWithContext>) =>
   steps.flatMap((step) => {
     const links: unknown = step.status_details?.links;
-    if (!Array.isArray(links)) return [];
-    return links.filter(isBackendLink).map(({ label, url }) => ({
-      label,
-      url: new URL(url).href,
+    if (!Array.isArray(links)) {
+      return [];
+    }
+    const unique = new Map<string, BackendLink>();
+    for (const link of links) {
+      if (isBackendLink(link)) {
+        const url = new URL(link.url).href;
+        unique.set(JSON.stringify([link.label, url]), { label: link.label, url });
+      }
+    }
+    return Array.from(unique.values(), (link) => ({
+      ...link,
       stepId: step.id,
       stepName: step.name,
     }));

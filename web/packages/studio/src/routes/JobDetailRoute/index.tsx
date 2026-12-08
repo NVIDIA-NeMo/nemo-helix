@@ -5,6 +5,7 @@ import { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { CancelJobButton } from '@nemo/common/src/components/CancelJobButton';
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { LogViewer } from '@nemo/common/src/components/LogViewer';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
@@ -36,7 +37,7 @@ import { ArtifactFilesPanel } from '@studio/routes/JobDetailRoute/components/Art
 import { resolveJobBackendLinks } from '@studio/routes/JobDetailRoute/utils';
 import { getWorkspaceJobsRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
-import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, type FC } from 'react';
 
 async function fetchAttemptLinks(
@@ -81,6 +82,16 @@ export const JobDetailRoute: FC = () => {
   const pollInterval = getJobRefetchInterval(job?.status);
   const currentAttempt = job?.attempt_id;
   const queryClient = useQueryClient();
+  const historyCheck = useQuery({
+    queryKey: ['job-has-previous-attempts', workspace, jobId, currentAttempt],
+    staleTime: Infinity,
+    queryFn: jobId
+      ? async ({ signal }) => {
+          const page = await jobsListJobAttempts(workspace, jobId, { page_size: 2 }, signal);
+          return page.data.some((attempt) => attempt.id !== currentAttempt);
+        }
+      : skipToken,
+  });
   const history = useQuery({
     queryKey: ['job-link-history', workspace, jobId, currentAttempt],
     enabled: false,
@@ -89,16 +100,29 @@ export const JobDetailRoute: FC = () => {
           const attempts = await fetchAllPages((page, page_size) =>
             jobsListJobAttempts(workspace, jobId, { page, page_size }, signal)
           );
-          const links: ReturnType<typeof resolveJobBackendLinks> = [];
-          for (const attempt of attempts) {
-            if (attempt.id !== currentAttempt) {
-              links.push(...(await fetchAttemptLinks(workspace, jobId, attempt.id, signal)));
-            }
-          }
-          return links;
+          return attempts
+            .filter((attempt) => attempt.id !== currentAttempt)
+            .map((attempt) => attempt.id);
         }
       : skipToken,
   });
+  const previous = useQueries({
+    queries: (history.data ?? []).map((attempt) => ({
+      queryKey: ['job-previous-attempt-links', workspace, jobId, attempt],
+      queryFn: jobId
+        ? ({ signal }: { signal: AbortSignal }) =>
+            fetchAttemptLinks(workspace, jobId, attempt, signal)
+        : skipToken,
+      staleTime: Infinity,
+    })),
+  });
+  const loadingHistory = history.isFetching || previous.some((entry) => entry.isFetching);
+  const refreshHistory = () => {
+    void history.refetch();
+    for (const entry of previous) {
+      void entry.refetch();
+    }
+  };
   const {
     data: currentLinks,
     isError: currentLinksFailed,
@@ -113,9 +137,10 @@ export const JobDetailRoute: FC = () => {
         : skipToken,
   });
 
-  // Read the final step status once after polling stops, keeping the last successful links.
   useEffect(() => {
-    if (!jobId || !currentAttempt || pollInterval !== false) return;
+    if (!jobId || !currentAttempt || pollInterval !== false) {
+      return;
+    }
     let active = true;
     // A cold in-flight request would otherwise be reused, even with cancelRefetch.
     void queryClient
@@ -124,14 +149,16 @@ export const JobDetailRoute: FC = () => {
         exact: true,
       })
       .then(() => {
-        if (active) void refreshLinks();
+        if (active) {
+          void refreshLinks();
+        }
       });
     return () => {
       active = false;
     };
   }, [jobId, workspace, currentAttempt, pollInterval, refreshLinks, queryClient]);
 
-  const backendLinks = [...(history.data ?? []), ...(currentLinks ?? [])];
+  const backendLinks = [...previous.flatMap((entry) => entry.data ?? []), ...(currentLinks ?? [])];
 
   useBreadcrumbs({
     items: [{ href: getWorkspaceJobsRoute(workspace), slotLabel: 'Jobs' }, { slotLabel: jobName }],
@@ -177,12 +204,12 @@ export const JobDetailRoute: FC = () => {
                 value={job?.status ? <StatusBadge status={job.status} /> : '-'}
                 loading={isLoadingJob}
               />
-              {backendLinks.length > 0 && (
+              {backendLinks.length > 0 ? (
                 <Stack gap="density-xs">
                   <Text>Links from step status</Text>
                   {backendLinks.map((link) => (
                     <Anchor
-                      key={`${link.stepId}-${link.label}-${link.url}`}
+                      key={JSON.stringify([link.stepId, link.label, link.url])}
                       href={link.url}
                       external
                     >
@@ -190,30 +217,43 @@ export const JobDetailRoute: FC = () => {
                     </Anchor>
                   ))}
                 </Stack>
-              )}
-              {jobId && (
-                <Button disabled={history.isFetching} onClick={() => void history.refetch()}>
+              ) : null}
+              {historyCheck.data ? (
+                <LoadingButton loading={loadingHistory} onClick={refreshHistory}>
                   {history.isFetched
                     ? 'Refresh previous attempt links'
                     : 'Load previous attempt links'}
-                </Button>
-              )}
-              {history.isSuccess && !history.data.length && <Text>No previous attempt links.</Text>}
-              {(history.isError || currentLinksFailed) && (
+                </LoadingButton>
+              ) : null}
+              {history.isSuccess &&
+              previous.every((entry) => entry.isSuccess && !entry.data.length) ? (
+                <Text>No previous attempt links.</Text>
+              ) : null}
+              {historyCheck.isError ||
+              history.isError ||
+              previous.some((entry) => entry.isError) ||
+              currentLinksFailed ? (
                 <Stack gap="density-xs">
                   <Text role="status">
                     Could not refresh step links. Previously loaded links may be out of date.
                   </Text>
                   <Button
                     onClick={() => {
-                      if (history.isError) void history.refetch();
-                      if (currentLinksFailed) void refreshLinks();
+                      if (historyCheck.isError) {
+                        void historyCheck.refetch();
+                      }
+                      if (history.isError || previous.some((entry) => entry.isError)) {
+                        refreshHistory();
+                      }
+                      if (currentLinksFailed) {
+                        void refreshLinks();
+                      }
                     }}
                   >
                     Retry links
                   </Button>
                 </Stack>
-              )}
+              ) : null}
               <KVPair label="Description" value={job?.description || '-'} loading={isLoadingJob} />
               <KVPair label="Workspace" value={job?.workspace ?? ''} loading={isLoadingJob} />
               <KVPair

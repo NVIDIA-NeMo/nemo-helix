@@ -221,8 +221,8 @@ class JobUpdate(BaseModel):
     """A backend status update.
 
     ``status_details["links"]`` may contain a list of ``{"label": str, "url": str}``
-    entries for the Job details page. Include those links in subsequent status
-    updates while they apply to this step.
+    entries for the Job details page. Omitting the key keeps the saved links for
+    the step. A supplied list replaces them; an empty list clears them.
     """
 
     status: HelixJobStatus

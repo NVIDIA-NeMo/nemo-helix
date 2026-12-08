@@ -146,8 +146,9 @@ including a `links` list in a step's `JobUpdate.status_details`:
 ```
 
 Studio's Job details page shows links reported in step status with their supplied labels, step names and destination hosts,
-including links from completed or failed steps. Choose **Load previous attempt links** to see links from earlier attempts, or **Refresh previous attempt links** to check for updates. Backends
-should continue including their links in subsequent status updates. Use absolute HTTP or HTTPS URLs. Job status metadata is visible to users who can read the job, so keep credentials out of links.
+including links from completed or failed steps. Choose **Load previous attempt links** to see links from earlier attempts, or **Refresh previous attempt links** to check for updates.
+
+Jobs merges step status details by key. Omit `links` to keep the current list, send a new list to replace it, or send `"links": []` to clear it. Use absolute HTTP or HTTPS URLs. Job status metadata is visible to users who can read the job, so keep credentials out of links.
 
 ## Execution Profiles
 

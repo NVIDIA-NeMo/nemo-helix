@@ -131,6 +131,7 @@ describe('JobDetailRoute backend links', () => {
             { label: 'Invalid scheme', url: 'javascript:alert(1)' },
             { label: 'Credentials', url: 'https://viewer@example.test/' },
             { label: 'Valid', url: 'https:compute.example/logs' },
+            { label: 'Valid', url: 'https://compute.example/logs' },
           ],
         }),
       ],
@@ -155,7 +156,7 @@ describe('JobDetailRoute backend links', () => {
       ],
     ]);
     await screen.findByRole('link', { name: /Provider job.*evaluate/ });
-    fireEvent.click(screen.getByRole('button', { name: 'Load previous attempt links' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load previous attempt links' }));
     await waitFor(() =>
       expect(screen.getAllByRole('link', { name: /Provider job.*evaluate/ })).toHaveLength(2)
     );
@@ -202,9 +203,9 @@ describe('JobDetailRoute backend links', () => {
       await jobQuery?.fetch();
     });
     await waitFor(() => expect(screen.queryByRole('link', { name: /Old job logs/ })).toBeNull());
-    fireEvent.click(screen.getByRole('button', { name: 'Load previous attempt links' }));
     await waitFor(() => expect(newAttempts).toHaveBeenCalled());
     expect(screen.queryByRole('link', { name: /Old job logs/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Load previous attempt links' })).toBeNull();
   });
 
   it('fetches final links even when the first active request is still pending', async () => {
