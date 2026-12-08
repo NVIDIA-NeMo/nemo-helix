@@ -92,3 +92,17 @@ def test_debug_lines_never_change_stage() -> None:
     progress = _progress(FakeClock())
 
     assert progress.record_sent(LogFrame(level="debug", message="Running health checks")) is None
+
+
+def test_entered_stage_is_carried_by_later_frames() -> None:
+    clock = FakeClock()
+    progress = _progress(clock)
+
+    entered = progress.enter_stage("Preparing models")
+    clock.now += PROGRESS_IDLE_SECONDS
+
+    assert entered.event == "stage_changed"
+    assert entered.message == "Preparing models"
+    idle = progress.idle_frame()
+    assert idle is not None
+    assert idle.stage == "Preparing models"

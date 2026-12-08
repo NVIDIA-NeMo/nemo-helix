@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 PROGRESS_IDLE_SECONDS = 15.0
 PROGRESS_POLL_SECONDS = 1.0
+PREPARING_MODELS_STAGE = "Preparing models"
 _STAGE_LINE = re.compile(r"^[\s|\-]*[^\w\s]*\s*((?:Running|Checking)\b.*)$", re.DOTALL)
 
 ModelCallCallback = Callable[[str], None]
@@ -58,8 +59,15 @@ class PreviewProgress:
             match = _STAGE_LINE.match(frame.message)
             if match is None:
                 return None
-            self._stage = match.group(1).rstrip(". ")
-            return self._frame(event="stage_changed", model=None, message=self._stage)
+            return self._enter_stage(match.group(1).rstrip(". "))
+
+    def enter_stage(self, stage: str) -> ProgressFrame:
+        with self._lock:
+            return self._enter_stage(stage)
+
+    def _enter_stage(self, stage: str) -> ProgressFrame:
+        self._stage = stage
+        return self._frame(event="stage_changed", model=None, message=stage)
 
     def model_call_finished(self, model_alias: str) -> ProgressFrame:
         with self._lock:

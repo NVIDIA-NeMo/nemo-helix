@@ -200,6 +200,7 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
 
             from nemo_anonymizer_plugin.functions._preview_logs import attach_preview_handler, request_callback_cvar
             from nemo_anonymizer_plugin.functions._preview_progress import (
+                PREPARING_MODELS_STAGE,
                 PROGRESS_POLL_SECONDS,
                 PreviewProgress,
                 attach_model_call_listener,
@@ -260,6 +261,7 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
 
             completed_with_error = False
             try:
+                yield progress.enter_stage(PREPARING_MODELS_STAGE)
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(_worker)
                     tg.start_soon(_report_while_idle)

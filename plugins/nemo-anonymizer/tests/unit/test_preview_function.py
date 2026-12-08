@@ -216,8 +216,23 @@ async def test_preview_function_resets_request_log_callback(
     igw_lookup.assert_awaited_once()
     assert igw_lookup.await_args is not None
     assert igw_lookup.await_args.kwargs["client"] is async_sdk
-    assert [frame.model_dump()["kind"] for frame in frames] == ["log", "done"]
+    assert [frame.model_dump()["kind"] for frame in frames] == ["progress", "log", "done"]
     assert request_callback_cvar.get() is None
+
+
+@pytest.mark.asyncio
+async def test_preview_function_reports_preparing_models_before_the_library_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_preview_dependencies(monkeypatch, providers=None)
+    monkeypatch.setattr(worker_module, "_make_preview", lambda *args, **kwargs: None)
+
+    frames = await _collect(_preview_spec())
+
+    first = frames[0]
+    assert isinstance(first, ProgressFrame)
+    assert first.event == "stage_changed"
+    assert first.stage == "Preparing models"
 
 
 @pytest.mark.asyncio
@@ -344,8 +359,9 @@ async def test_preview_function_reports_each_finished_model_call(
 
     frames = await _collect(_preview_spec())
 
-    progress = next(frame for frame in frames if isinstance(frame, ProgressFrame))
-    assert progress.event == "model_call_finished"
+    progress = next(
+        frame for frame in frames if isinstance(frame, ProgressFrame) and frame.event == "model_call_finished"
+    )
     assert progress.model == "test/model (provider)"
     assert progress.model_calls_completed == 1
     assert request_model_call_cvar.get() is None
