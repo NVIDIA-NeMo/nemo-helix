@@ -278,8 +278,8 @@ translate them at runtime.
 | `workload_token_issuer`, `workload_token_ttl_seconds`, `workload_token_key_id`, `workload_token_private_key_file` | The corresponding `workload.token_*` field |
 | `workload_allowed_audiences`, `workload_subject_jwks_uri`, `workload_subject_issuers`, `workload_subject_jwks_cache_ttl_seconds` | The corresponding `workload` subject-validation field |
 
-On Kubernetes, TokenReview is automatic when `auth.oidc.workload` is configured;
-no separate toggle is required.
+On Kubernetes, workload exchange uses issuer discovery and a namespaced pod
+lookup when `auth.oidc.workload` is configured.
 
 Auth discovery now exposes interactive clients only through structured
 `oidc.clients` entries. Removed top-level client IDs, endpoints, scopes,

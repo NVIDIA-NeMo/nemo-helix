@@ -191,6 +191,30 @@ class TestMakeInferenceRequest:
         assert request_log[0]["request"]["extra_headers"] == {"X-Trace-Id": "trace-123"}
 
     @pytest.mark.asyncio
+    async def test_a_failed_call_logs_its_redacted_request_and_error(self, mocker: MockerFixture):
+        model = self._make_model(default_headers={"X-Trace-Id": "trace-123"})
+
+        mock_chat = _stub_chat(mocker)
+        mock_chat.completions.create = AsyncMock(side_effect=ValueError("boom"))
+
+        request_log: list[dict] = []
+        requests_log_var.set(request_log)
+
+        with pytest.raises(RuntimeError):
+            await make_inference_request(
+                model,
+                {"messages": [{"role": "user", "content": "hi"}]},
+                max_retries=0,
+                default_headers={"Authorization": "Bearer secret-token"},
+            )
+
+        (entry,) = request_log
+        assert entry["request"]["messages"] == [{"role": "user", "content": "hi"}]
+        assert entry["request"]["extra_headers"] == {"X-Trace-Id": "trace-123"}
+        assert entry["response"] is None
+        assert entry["error"] == "ValueError: boom"
+
+    @pytest.mark.asyncio
     async def test_filters_cookie_headers_from_persisted_request_log(self, mocker: MockerFixture):
         model = self._make_model()
 

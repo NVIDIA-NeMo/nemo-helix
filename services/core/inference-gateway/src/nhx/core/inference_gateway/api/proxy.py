@@ -21,6 +21,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.inference_middleware import (
+    SYSTEMONE_PATH,
     BackendFormat,
     ImmediateResponse,
     InferenceAccessRequest,
@@ -29,7 +30,6 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceResponse,
 )
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
-from nemo_helix_plugin.inference_middleware_types import SYSTEMONE_PATH
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref

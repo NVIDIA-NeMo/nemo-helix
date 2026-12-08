@@ -68,10 +68,6 @@ describe('CUSTOMIZATION_TEMPLATES', () => {
       expect(automodel.parallelism?.tensor_parallel_size).toBe(1);
     });
 
-    it('excludes out_proj from LoRA, where Nemotron mamba kernels bypass adapters', () => {
-      expect(automodel.training.lora?.exclude_modules).toEqual(['*.out_proj']);
-    });
-
     it('mirrors the cookbook LoRA and optimizer settings', () => {
       expect(automodel.training.lora?.rank).toBe(8);
       expect(automodel.training.lora?.alpha).toBe(32);

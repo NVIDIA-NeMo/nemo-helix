@@ -393,7 +393,7 @@ def test_evaluate_job_fails_when_no_row_scored(tmp_path: Path, mocker: MockerFix
     evaluator.run_sync.return_value = EvaluationResult(
         row_scores=[nan_row, nan_row], aggregate_scores=AggregatedMetricResult(scores=[])
     )
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
     persist = mocker.patch("nemo_evals.jobs.evaluate.persist_evaluate_result")
     publish = mocker.patch.object(EvaluateJob, "_publish_result")
     report = mocker.patch("nemo_evals.jobs.evaluate.report_run_outcome")
@@ -1369,7 +1369,7 @@ class TestEvaluateJobRun:
         result_payload = result.model_dump(mode="json")
         evaluator = mocker.Mock()
         evaluator.run_sync.return_value = result
-        evaluator_cls = mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+        evaluator_cls = mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
         config = {
             **_exact_match_spec(),
             **spec_overrides,
@@ -1404,7 +1404,7 @@ class TestEvaluateJobRun:
         """The job injects a metric secret under its bundle's ``secrets`` key, which need not derive from the ref."""
         evaluator = mocker.Mock()
         evaluator.run_sync.return_value = _empty_evaluation_result()
-        evaluator_cls = mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+        evaluator_cls = mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
         metric = _exact_match_spec()["metrics"][0]
         metric["secrets"] = {"LLM_JUDGE_TOKEN": secret_name}
         config = {**_exact_match_spec(), "metrics": [metric]}
@@ -1422,7 +1422,7 @@ class TestEvaluateJobRun:
         result_payload = result.model_dump(mode="json")
         evaluator = mocker.Mock()
         evaluator.run_sync.return_value = result
-        evaluator_cls = mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+        evaluator_cls = mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
         config = {
             **_exact_match_spec(),
             "metrics": [
@@ -1458,7 +1458,7 @@ class TestEvaluateJobRun:
         result_payload = result.model_dump(mode="json")
         evaluator = mocker.Mock()
         evaluator.run_sync.return_value = result
-        mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+        mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
         downloaded_path = tmp_path / "persistent" / "dataset" / "default" / "helpsteer2" / "validation.jsonl"
         download_dataset = mocker.patch(
             "nemo_evals.jobs.evaluate.download_dataset",
@@ -1508,7 +1508,7 @@ class TestEvaluateJobRun:
         result_payload = result.model_dump(mode="json")
         evaluator = mocker.Mock()
         evaluator.run_sync.return_value = result
-        mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+        mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
         downloaded_path = tmp_path / "persistent" / "dataset" / "default" / "helpsteer2" / "validation.jsonl"
         download_dataset = mocker.patch("nemo_evals.jobs.evaluate.download_dataset", create=True)
         download_dataset_sync = mocker.patch(
@@ -1541,7 +1541,7 @@ class TestEvaluateJobRun:
         """The sync job entrypoint uses the typed client declared by the job."""
         evaluator = mocker.Mock()
         evaluator.run_sync.return_value = _empty_evaluation_result()
-        mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+        mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
         download_dataset_sync = mocker.patch(
             "nemo_evals.jobs.evaluate.download_dataset_sync",
             return_value=tmp_path / "persistent" / "dataset" / "default" / "helpsteer2" / "validation.jsonl",
@@ -1561,7 +1561,7 @@ class TestEvaluateJobRun:
         result_payload = result.model_dump(mode="json")
         evaluator = mocker.Mock()
         evaluator.run_sync.return_value = result
-        mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+        mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
         downloaded_path = tmp_path / "persistent" / "dataset" / "default" / "helpsteer2" / "validation.jsonl"
         download_dataset = mocker.patch(
             "nemo_evals.jobs.evaluate.download_dataset",

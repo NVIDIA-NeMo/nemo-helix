@@ -1,12 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Bind TokenReview to an existing API ServiceAccount, without creating it.
-api:
-  serviceAccount:
-    create: false
-    name: existing-helix-api
-
+# Exercise the API's namespaced workload pod reader role and binding.
 platformConfig:
   platform:
     base_url: https://helix.example.com

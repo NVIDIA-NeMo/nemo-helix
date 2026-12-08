@@ -31,6 +31,20 @@ describe('parseGitHubSource', () => {
     expect(parseGitHubSource(input)).toEqual(expected);
   });
 
+  it.each([
+    'git@github.com.:owner/repo.git',
+    'ssh://git@github.com./owner/repo.git',
+    'https://github.com./owner/repo',
+    'github.com./owner/repo',
+  ])('reads a fully qualified GitHub host with a trailing dot: %s', (input) => {
+    expect(parseGitHubSource(input)).toEqual({
+      owner: 'owner',
+      repo: 'repo',
+      ref: undefined,
+      path: '',
+    });
+  });
+
   it('does not read the git@ userinfo as a ref', () => {
     expect(parseGitHubSource('git@github.com:owner/repo').ref).toBeUndefined();
     expect(parseGitHubSource('https://user@github.com/owner/repo').ref).toBeUndefined();
@@ -124,16 +138,14 @@ describe('githubStorageConfig', () => {
 
 describe('agentNameFromSource', () => {
   it('uses the repository when no directory is given', () => {
-    expect(agentNameFromSource({ owner: 'acme', repo: 'Calc-Agent', path: '' })).toBe('calc-agent');
+    expect(agentNameFromSource({ repo: 'Calc-Agent', path: '' })).toBe('calc-agent');
   });
 
   it('prefers the directory holding agent.yaml', () => {
-    expect(agentNameFromSource({ owner: 'acme', repo: 'agents', path: 'agents/Calc_Bot' })).toBe(
-      'calc-bot'
-    );
+    expect(agentNameFromSource({ repo: 'agents', path: 'agents/Calc_Bot' })).toBe('calc-bot');
   });
 
   it('produces a name the form schema accepts', () => {
-    expect(agentNameFromSource({ owner: 'acme', repo: '__weird__', path: '' })).toBe('weird');
+    expect(agentNameFromSource({ repo: '__weird__', path: '' })).toBe('weird');
   });
 });

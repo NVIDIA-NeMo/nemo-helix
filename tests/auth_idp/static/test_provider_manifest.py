@@ -139,7 +139,7 @@ def test_authentik_manifest_compose_and_kubernetes_runtime_capabilities_stay_in_
     compose = runtimes["authentik-compose"]
     kubernetes = runtimes["authentik-kubernetes"]
 
-    assert compose == kubernetes - {"kubernetes_token_review"}
+    assert compose == kubernetes - {"kubernetes_managed_workload_exchange"}
     assert "interactive_user_token" not in compose
     assert "interactive_user_token" not in kubernetes
     assert "workload_provider_token" in compose

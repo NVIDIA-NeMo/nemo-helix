@@ -28,9 +28,7 @@ import asyncio
 
 import data_designer.config as dd
 from data_designer.config.errors import InvalidConfigError
-from data_designer.interface.data_designer import DataDesigner
 from data_designer_nemo.errors import NDDInternalError, NDDInvalidConfigError
-from nemo_data_designer_plugin.sdk._engine_pass import run_engine_pass
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from pydantic import BaseModel, Field, computed_field
 
@@ -59,10 +57,6 @@ class ValidationReport(BaseModel):
 
 def _to_validation_error(exc: Exception) -> ValidationError:
     return ValidationError(message=str(exc))
-
-
-def _validate(data_designer: DataDesigner, config_builder: dd.DataDesignerConfigBuilder) -> None:
-    data_designer.validate(config_builder)
 
 
 async def validate_config(
@@ -102,12 +96,14 @@ async def validate_config(
     Raises:
         ValueError: If neither ``client`` nor ``async_client`` is provided.
     """
-    result = await run_engine_pass(
+    from nemo_data_designer_plugin.sdk import _engine_pass
+
+    result = await _engine_pass.run_engine_pass(
         config_builder,
         client=client,
         async_client=async_client,
         workspace=workspace,
-        engine_call=_validate,
+        engine_call=_engine_pass.validate_call,
         engine_errors=_ENGINE_ERRORS,
     )
 

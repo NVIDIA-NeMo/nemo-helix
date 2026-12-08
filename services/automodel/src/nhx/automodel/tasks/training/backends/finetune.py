@@ -7,8 +7,6 @@ Automodel training subprocess entry point.
 Wraps nemo_automodel recipes with Jobs-service progress reporting (SFT, KD, embedding).
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import os
@@ -265,7 +263,6 @@ class AutomodelRecipeWrapper:
         # setup() restored the newest complete checkpoint, or started from step 0 when it found none.
         # A resume must not start over, and every rank checks so that none goes on to train alone.
         check_resumed_from_pause(_paused_at_step(recipe), self._recipe.step_scheduler.step, self._checkpoint_dir())
-
         self.max_steps = self._recipe.step_scheduler.max_steps
         self.num_epochs = getattr(self._recipe.step_scheduler, "num_epochs", None) or 1
 

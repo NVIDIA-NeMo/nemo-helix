@@ -93,6 +93,7 @@ const CUSTOMIZER_SKILL_DIR = path.resolve(
 const WORKSPACE_ALIASES: Record<string, string> = {
   '@nemo/common': path.resolve(configDir, '../common'),
   '@nemo/sdk': path.resolve(configDir, '../sdk'),
+  '@nemo/runtime-config': path.resolve(configDir, '../runtime-config/src'),
 };
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx'];
