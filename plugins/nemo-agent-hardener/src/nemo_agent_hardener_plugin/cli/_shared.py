@@ -108,6 +108,19 @@ def wait_for_job(base_url: str, workspace: str, job_name: str) -> bool:
     return False
 
 
+def follow_job(base_url: str, workspace: str, job_name: str) -> bool:
+    """Wait for a submitted job like :func:`wait_for_job`, but let Ctrl-C detach and leave the job running."""
+    typer.echo(f"Running as job {job_name}: Studio's Jobs page shows it. Ctrl-C stops following, not the job.")
+    try:
+        return wait_for_job(base_url, workspace, job_name)
+    except KeyboardInterrupt:
+        typer.echo(
+            f"\nStopped following. Job {job_name} keeps running: `nemo jobs get {job_name} --workspace {workspace}` "
+            f"shows it, and `nemo agent-hardener status` lists the run."
+        )
+        return False
+
+
 def api_errors(command: Callable[P, R]) -> Callable[P, R]:
     """Turn a command's API or classified run failure into its message and a non-zero exit, no traceback.
 

@@ -110,10 +110,17 @@ def test_async_sdk_run_builds_sync_client_and_uploads_benign_suite(
     assert captured["kwargs"]["sdk"] is sync_client  # job runs against the sync client, not async_sdk
 
 
-def _patch_cli(cli_main: Any, monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> Any:
+def _patch_cli(
+    cli_main: Any, monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any], *, job_completed: bool = True
+) -> Any:
+    """Fake SDK: ``captured`` gets the launch kwargs, plus ``launched_via`` ("run" in-process or "submit")."""
     fake_sdk = SimpleNamespace(
-        agent_hardener=SimpleNamespace(run=lambda **kwargs: captured.update(kwargs) or {"status": "completed"})
+        agent_hardener=SimpleNamespace(
+            run=lambda **kwargs: captured.update(kwargs, launched_via="run") or {"status": "completed"},
+            submit=lambda **kwargs: captured.update(kwargs, launched_via="submit") or {"name": "job-x"},
+        )
     )
+    monkeypatch.setattr(war_game, "follow_job", lambda _url, _ws, name: captured.update(followed=name) or job_completed)
     monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(_shared, "make_sdk", lambda _u: fake_sdk)
     monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
@@ -360,3 +367,97 @@ def test_cli_run_omits_models_when_unset(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert result.exit_code == 0, result.output
     assert captured["models"] is None
+
+
+@pytest.mark.parametrize(("job_completed", "exit_code"), [(True, 0), (False, 1)])
+def test_cli_run_saved_manifest_submits_a_job_and_follows_it(
+    job_completed: bool, exit_code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A saved manifest runs as a platform job, so Studio shows it; the exit code is the job's outcome."""
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    captured: dict[str, Any] = {}
+    app = _patch_cli(cli_main, monkeypatch, captured, job_completed=job_completed)
+    result = CliRunner().invoke(app, ["run", "--manifest-id", "finance", "--rounds", "2"])
+
+    assert result.exit_code == exit_code, result.output
+    assert captured["launched_via"] == "submit"
+    assert captured["followed"] == "job-x"
+    assert captured["rounds"] == 2
+
+
+def test_cli_run_local_flag_keeps_a_saved_manifest_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    captured: dict[str, Any] = {}
+    app = _patch_cli(cli_main, monkeypatch, captured)
+    result = CliRunner().invoke(app, ["run", "--manifest-id", "finance", "--local"])
+
+    assert result.exit_code == 0, result.output
+    assert captured["launched_via"] == "run"
+    assert "followed" not in captured
+
+
+def test_cli_run_local_config_runs_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The --config file exists only on this machine, so it never goes to the platform."""
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    config = tmp_path / "agent-hardener.yaml"
+    config.write_text("agent: {}\n", encoding="utf-8")
+    captured: dict[str, Any] = {}
+    app = _patch_cli(cli_main, monkeypatch, captured)
+    result = CliRunner().invoke(app, ["run", "--config", str(config)])
+
+    assert result.exit_code == 0, result.output
+    assert captured["launched_via"] == "run"
+
+
+def test_sdk_submit_sends_the_overrides_and_benign_suite_to_the_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nemo_agent_hardener_plugin import sdk as sdk_module
+
+    captured: dict[str, Any] = {}
+
+    class _Scheduler:
+        def submit_remote(self, job_cls: Any, spec: dict, **kwargs: Any) -> dict:
+            captured.update(job=job_cls, spec=spec, **kwargs)
+            return {"name": "job-x"}
+
+    monkeypatch.setattr(sdk_module, "NemoJobScheduler", _Scheduler)
+    monkeypatch.setattr(
+        sdk_module, "upload_file_to_fileset", lambda _sdk, path, workspace, prefix: f"{workspace}/{path.name}"
+    )
+    suite = _write_suite(tmp_path / "suite.csv")
+
+    result = sdk_module.AgentHardenerPluginResource(make_sdk(base_url="http://platform.test/")).submit(
+        manifest_id="finance",
+        workspace="ws1",
+        benign_suite=str(suite),
+        rounds=2,
+        port=9000,
+        models={"attack": {"model": "atk/model"}},
+    )
+
+    assert result == {"name": "job-x"}
+    assert captured["job"] is sdk_module.AgentHardenerRunJob
+    assert captured["workspace"] == "ws1"
+    assert captured["base_url"] == "http://platform.test"
+    spec = captured["spec"]
+    assert spec["manifest_id"] == "finance"
+    assert (spec["rounds"], spec["port"]) == (2, 9000)
+    assert spec["benign_suite_fileset"] == "ws1/suite.csv"
+    assert spec["models"]["attack"]["model"] == "atk/model"
+    assert "driver" not in spec
+
+
+def test_follow_job_detaches_on_ctrl_c_and_leaves_the_job_running(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _interrupted(*_args: Any) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_shared, "wait_for_job", _interrupted)
+
+    assert _shared.follow_job("http://localhost:8080", "default", "job-x") is False
+    assert "Job job-x keeps running" in capsys.readouterr().out

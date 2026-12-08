@@ -559,7 +559,7 @@ def test_cli_run_forwards_manifest_id(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
     app = _patch_cli(monkeypatch, captured)
 
-    result = CliRunner().invoke(app, ["run", "--manifest-id", "m1"])
+    result = CliRunner().invoke(app, ["run", "--manifest-id", "m1", "--local"])
 
     assert result.exit_code == 0, result.output
     assert captured["run"]["manifest_id"] == "m1"

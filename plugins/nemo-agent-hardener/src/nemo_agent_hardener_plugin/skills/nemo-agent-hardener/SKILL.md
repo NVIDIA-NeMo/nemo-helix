@@ -239,6 +239,10 @@ A run takes a while (about 20–40 minutes for the bundled examples): it builds 
 the agent in the sandbox, then attacks, defends and validates. Do not start the agent yourself:
 Agent Hardener runs its own sandboxed copy and forwards it to port 8000, which must be free.
 
+The run is a platform job: Studio's Jobs page shows it, and the command follows it to the end.
+Ctrl-C stops following, not the job (`nemo jobs get <job>` shows it later). `--local` runs it in
+the command's own process instead, which Studio does not show.
+
 - Fast path for iterating on defenses — replay a previous run's hits instead of re-attacking:
   `--replay-hitlog <workspace>/<fileset>`. That is a **fileset reference, not a file path**; create
   the fileset first (`nemo files filesets create …`) and upload into it (`nemo files upload …` does
