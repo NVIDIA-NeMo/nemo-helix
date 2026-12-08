@@ -2,16 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-from collections.abc import Iterator
 
 import pytest
-from nhx.core.inference_gateway.api.adapter_warmup import set_adapter_warmup, wait_for_adapter_warmup
+from nhx.core.inference_gateway.api import adapter_warmup
+from nhx.core.inference_gateway.api.adapter_warmup import (
+    clear_adapter_warmup,
+    set_adapter_warmup,
+    wait_for_adapter_warmup,
+)
 
 
 @pytest.fixture(autouse=True)
-def _clear_warmup() -> Iterator[None]:
-    yield
-    set_adapter_warmup(None)
+def _no_warmup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(adapter_warmup, "_WARMUP", None)
 
 
 async def _until_set(event: asyncio.Event) -> None:
@@ -59,3 +62,20 @@ async def test_wait_does_not_raise_when_the_warmup_was_cancelled() -> None:
 
     warmup.cancel()
     await asyncio.wait_for(waiter, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_clearing_another_instances_warmup_keeps_the_current_one() -> None:
+    release = asyncio.Event()
+    stale = asyncio.create_task(_until_set(asyncio.Event()))
+    current = asyncio.create_task(_until_set(release))
+    set_adapter_warmup(current)
+
+    clear_adapter_warmup(stale)
+    waiter = asyncio.create_task(wait_for_adapter_warmup())
+    await asyncio.sleep(0)
+    assert not waiter.done()
+
+    release.set()
+    await asyncio.wait_for(waiter, timeout=1)
+    stale.cancel()

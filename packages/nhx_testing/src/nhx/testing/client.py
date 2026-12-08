@@ -448,7 +448,10 @@ def _post_after_auth_warmup(
 @cache
 def _warm_gateway_adapters_once() -> None:
     # Otherwise the gateway's startup thread imports openai while the test thread imports overlapping modules.
-    warm_typed_adapters()
+    try:
+        warm_typed_adapters()
+    except Exception:
+        logger.exception("Failed to build typed inference adapters before starting the test platform")
 
 
 @contextmanager

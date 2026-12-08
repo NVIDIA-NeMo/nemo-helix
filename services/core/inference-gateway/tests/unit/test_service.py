@@ -100,10 +100,13 @@ async def test_shutdown_stops_requests_waiting_on_the_adapter_build(mocker, serv
     )
 
     await service.on_startup()
-    await service.on_shutdown()
-    release_build.set()
+    waiter = asyncio.create_task(wait_for_adapter_warmup())
+    await asyncio.sleep(0.05)
+    assert not waiter.done()
 
-    await asyncio.wait_for(wait_for_adapter_warmup(), timeout=1)
+    await service.on_shutdown()
+    await asyncio.wait_for(waiter, timeout=1)
+    release_build.set()
 
 
 @pytest.mark.asyncio
