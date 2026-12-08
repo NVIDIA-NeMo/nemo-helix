@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from nhx_build_tools.hatch import (
@@ -226,3 +228,36 @@ def test_apply_image_defaults_leaves_development_builds_unstamped() -> None:
 
     assert not apply_image_defaults("0.12.1.dev3+gabc1234", build_data, "pkg/_image_defaults.json")
     assert build_data == {"force_include": {}}
+
+
+NEMO_HELIX_ROOT = Path(__file__).parents[2] / "nemo_helix"
+
+
+@pytest.mark.parametrize(
+    ("target_version", "stamp_env", "expected"),
+    [
+        ("standard", None, {"image_registry": "nvcr.io/nvidia/nemo-helix", "image_tag": "0.12.0"}),
+        ("standard", "false", None),
+        ("editable", None, None),
+    ],
+    ids=["release-wheel", "opted-out", "editable"],
+)
+def test_nemo_helix_build_hook_stamps_release_wheels(
+    monkeypatch: pytest.MonkeyPatch, target_version: str, stamp_env: str | None, expected: dict[str, str] | None
+) -> None:
+    spec = importlib.util.spec_from_file_location("nemo_helix_hatch_build", NEMO_HELIX_ROOT / "hatch_build.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if stamp_env is None:
+        monkeypatch.delenv(module.STAMP_IMAGE_DEFAULTS_ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(module.STAMP_IMAGE_DEFAULTS_ENV_VAR, stamp_env)
+    hook = module.CustomBuildHook(str(NEMO_HELIX_ROOT), {}, None, SimpleNamespace(version="0.12.0"), "", "wheel")
+    monkeypatch.setattr(hook, "_build_studio_ui", lambda: None)
+    build_data: dict = {}
+
+    hook.initialize(target_version, build_data)
+
+    stamps = [src for src, dst in build_data.get("force_include", {}).items() if dst == module.IMAGE_DEFAULTS_TARGET]
+    assert [json.loads(Path(src).read_text()) for src in stamps] == ([expected] if expected else [])

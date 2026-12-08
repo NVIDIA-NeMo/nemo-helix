@@ -522,12 +522,20 @@ def read_image_defaults(path: Path) -> dict[str, str]:
     """Read the image registry and tag a released wheel was stamped with at build time.
 
     The file is written into released wheels only, so source checkouts and development builds have none
-    and keep the placeholder defaults, which match the images built locally.
+    and keep the placeholder defaults, which match the images built locally. An unreadable or malformed
+    file is logged and ignored, so it never blocks importing the config or setting the images explicitly.
     """
     try:
-        return json.loads(path.read_text())
+        defaults = json.loads(path.read_text())
     except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        logger.warning("Ignoring unreadable image defaults at %s: %s", path, exc)
+        return {}
+    if not isinstance(defaults, dict) or not all(isinstance(value, str) for value in defaults.values()):
+        logger.warning("Ignoring malformed image defaults at %s: %r", path, defaults)
+        return {}
+    return defaults
 
 
 _IMAGE_DEFAULTS = read_image_defaults(IMAGE_DEFAULTS_FILE)
