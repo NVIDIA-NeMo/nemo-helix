@@ -174,6 +174,11 @@ class GymHostHandle(Generic[TProvider]):
     #: to sandboxed job code and to other jobs.
     headers: Mapping[str, str] = field(default_factory=dict)
     provider: TProvider | None = None
+    #: The most a request and its response can spend getting to and from the host, which :func:`open_host` adds
+    #: to every timeout. Nonzero when the host can't stream its heartbeats back, such as through the sandbox
+    #: mailbox: then the caller's timeout must outlast the host's own deadline, or a batch the host gives up on
+    #: reaches the caller as a socket timeout instead of the host's ``deadline_exceeded``.
+    transit_s: float = 0.0
     #: Credentials for this process's own requests to the host, such as OpenSandbox's API key, which a
     #: server with tenants requires on proxied requests and which can reach every sandbox of the tenant.
     #: Private, and read only by :func:`open_host`: they never go into the session descriptor, and
@@ -204,9 +209,11 @@ def open_host(
     through the proxy: following its redirect would send our credentials, and this trusted process's
     request, wherever it chose. A redirect raises ``HTTPError`` with its 3xx status instead, which
     callers already handle like any other refused request.
+
+    ``timeout`` is extended by the host's ``transit_s``.
     """
     request = Request(url, data=data, method=method, headers={**(headers or {}), **host.headers, **host._credentials})
-    return build_opener(_RefuseRedirects).open(request, timeout=timeout)
+    return build_opener(_RefuseRedirects).open(request, timeout=timeout + host.transit_s)
 
 
 class SandboxNetworkPolicy(BaseModel):

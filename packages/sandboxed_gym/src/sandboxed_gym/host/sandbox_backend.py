@@ -81,7 +81,6 @@ from sandboxed_gym.host.models import (
     render_host_error,
 )
 from sandboxed_gym.quantity import quantity_bytes
-from sandboxed_gym.runtime.gym_host_runtime import ROLLOUT_DEADLINE_ENV_KEY
 from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
 
 LOGGER = logging.getLogger(__name__)
@@ -205,6 +204,7 @@ class SandboxBackendGymHostProvider:
             health_url=f"{host.shim.url}/health",
             rollout_url=f"{host.shim.url}/rollouts/run",
             provider=self,
+            transit_s=self._transit_s,
         )
 
     async def _start(self, backend: SandboxBackend, spec: GymHostSpec) -> _Host:
@@ -333,9 +333,7 @@ class SandboxBackendGymHostProvider:
             GymHostBootstrapFailed: ``start`` failed, such as when the image has no usable Python.
         """
         env_file = f"{self._state_dir}/host-env.json"
-        # A request can wait up to one round to reach the host, and its response up to one more to come back.
-        transit_s = 2 * (self._mailbox_wait_s + _ROUND_OVERHEAD_S)
-        env = _host_env(spec, self._state_dir, transit_s)
+        env = _host_env(spec, self._state_dir)
         await backend.write_file(ref, env_file, json.dumps(env).encode(), mode=0o600)
 
         # mailbox_guest.py start STATE ENV_FILE WORKDIR PORT -- <the host's command>
@@ -537,6 +535,17 @@ class SandboxBackendGymHostProvider:
         if backend is not None:
             await backend.aclose()
 
+    @property
+    def _transit_s(self) -> float:
+        """The most the mailbox adds to a request and its response, which callers add to their timeouts.
+
+        The host streams heartbeats while a batch runs, which keep a caller's socket timeout from firing, but none
+        get through the mailbox. And a request can wait up to one round to reach the host, and its response up
+        to one more to come back. Without this, a batch the host gives up on at its deadline would reach the
+        caller as a socket timeout rather than the host's ``deadline_exceeded``.
+        """
+        return 2 * (self._mailbox_wait_s + _ROUND_OVERHEAD_S)
+
     def _require(self, handle: GymHostHandle[SandboxBackendGymHostProvider]) -> _Host:
         """The running host behind ``handle``.
 
@@ -549,7 +558,7 @@ class SandboxBackendGymHostProvider:
         return host
 
 
-def _host_env(spec: GymHostSpec, state_dir: str, transit_s: float) -> dict[str, str]:
+def _host_env(spec: GymHostSpec, state_dir: str) -> dict[str, str]:
     """The Gym host's environment: the job's own, with these changes.
 
     - The episode broker's address and token are replaced, because the host can't reach the job's broker.
@@ -557,30 +566,16 @@ def _host_env(spec: GymHostSpec, state_dir: str, transit_s: float) -> dict[str, 
       such as Codex, keep per-run state there.
     - ``TMPDIR`` points at a writable directory too: the host builds packages there when the image's cache is
       read-only, and ``/tmp`` may be small.
-    - The host's deadline for a batch is shortened by ``transit_s``, the most the mailbox adds to a request
-      and its response (see ``_rollout_deadline``).
+
+    The host keeps the job's deadline for a batch, as on other providers. The time the mailbox adds goes on the
+    caller's side instead, through the handle's ``transit_s``.
     """
-    env = {
+    return {
         **spec.bootstrap_env,
         **_NO_EPISODES_ENV,
         "HOME": f"{state_dir}/home",
         "TMPDIR": f"{state_dir}/tmp",
     }
-    if ROLLOUT_DEADLINE_ENV_KEY in env:
-        env[ROLLOUT_DEADLINE_ENV_KEY] = str(_rollout_deadline(float(env[ROLLOUT_DEADLINE_ENV_KEY]), transit_s))
-    return env
-
-
-def _rollout_deadline(deadline_s: float, transit_s: float) -> float:
-    """The host's deadline for a batch, so it gives up before the orchestrator does.
-
-    The host is meant to give up just before the orchestrator, so a stuck batch comes back as the host's own
-    error. Directly connected, its heartbeats keep the orchestrator's socket timeout from firing first. Through
-    the mailbox no heartbeats reach the orchestrator, and the request and response each spend up to a round in
-    transit, so without this the orchestrator times out first and the failure looks like a proxy timeout. Never
-    below half the original, so a short deadline still leaves the batch most of its time.
-    """
-    return max(deadline_s - transit_s, deadline_s / 2)
 
 
 def _health(response: MailboxResponse) -> tuple[str | None, dict[str, Any]]:

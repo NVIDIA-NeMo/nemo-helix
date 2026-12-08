@@ -17,7 +17,10 @@ import os
 import signal
 import socket
 import sys
+import threading
+import time
 from collections.abc import AsyncGenerator, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -269,17 +272,45 @@ def test_a_custom_label_cant_hide_the_sandbox_from_the_reaper(tmp_path: Path) ->
     assert sandbox_spec.labels[JOB_ID_METADATA_KEY] == "job-1"
 
 
-@pytest.mark.parametrize(("deadline", "expected"), [(3600.0, 3600.0 - 160.0), (200.0, 100.0)])
-def test_the_host_gives_up_before_the_orchestrator_despite_the_mailbox_transit(
-    tmp_path: Path, deadline: float, expected: float
-) -> None:
-    """Through the mailbox no heartbeats reach the orchestrator, and each direction can take a round."""
+def test_the_host_keeps_its_deadline_and_callers_wait_out_the_mailbox_transit(tmp_path: Path) -> None:
+    """No heartbeats get through the mailbox, so callers allow for the trip instead of the host cutting it short."""
     spec = _spec(tmp_path)
-    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, ROLLOUT_DEADLINE_ENV_KEY: str(deadline)}})
+    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, ROLLOUT_DEADLINE_ENV_KEY: "60"}})
 
-    env = sandbox_backend._host_env(spec, "/state", transit_s=2 * (20.0 + 60.0))
+    env = sandbox_backend._host_env(spec, "/state")
 
-    assert float(env[ROLLOUT_DEADLINE_ENV_KEY]) == expected
+    assert env[ROLLOUT_DEADLINE_ENV_KEY] == "60"
+    # A round each way, at the provider's 2 s wait plus a round's overhead.
+    assert _provider(tmp_path)._transit_s == 2 * (2.0 + 60.0)
+
+
+@pytest.mark.parametrize(("transit_s", "answered"), [(0.0, False), (5.0, True)])
+def test_open_host_adds_the_hosts_transit_to_the_timeout(transit_s: float, answered: bool) -> None:
+    class SlowHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            time.sleep(0.5)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/health"
+    handle: GymHostHandle = GymHostHandle(host_id="h", health_url=url, rollout_url=url, transit_s=transit_s)
+    try:
+        if answered:
+            with open_host(handle, url, timeout=0.1) as response:
+                assert response.read() == b"ok"
+        else:
+            with pytest.raises(TimeoutError):
+                open_host(handle, url, timeout=0.1)
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_sends_the_hosts_egress_allowlist_as_its_policy(tmp_path: Path) -> None:
