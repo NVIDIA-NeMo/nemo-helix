@@ -46,8 +46,8 @@ Secret-backed `NHX_AUTH_OIDC_INTROSPECTION_CLIENT_SECRET` environment variable,
 whose name is referenced by `auth.oidc.introspection_client_secret_env_var`.
 
 Managed Kubernetes jobs and deployments use NeMo Helix workload token
-exchange with Kubernetes TokenReview, not ZITADEL-issued workload subject
-tokens.
+exchange with projected Kubernetes service-account tokens. The API verifies
+the Kubernetes signature and looks up the pod in its namespace.
 
 ## Next Steps
 

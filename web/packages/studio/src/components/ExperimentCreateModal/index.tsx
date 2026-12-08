@@ -44,6 +44,7 @@ export interface ExperimentCreateModalProps extends Pick<FormModalProps, 'open' 
   defaultType?: ExperimentTypeValue;
   /** Called with the experiment once it exists, before the modal closes. */
   onCreated?: (experiment: ExperimentResponse) => void;
+  collapseAdvanced?: boolean;
 }
 
 export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
@@ -52,6 +53,7 @@ export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
   workspace,
   defaultType = '',
   onCreated,
+  collapseAdvanced,
 }) => {
   const defaults = useMemo(
     () => ({ ...experimentCreateDefaults, type: defaultType }),
@@ -172,6 +174,7 @@ export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
           control={control}
           names={EXPERIMENT_SETTINGS_NAMES}
           disabled={formDisabled}
+          collapseAdvanced={collapseAdvanced}
         />
       </Stack>
     </FormModal>

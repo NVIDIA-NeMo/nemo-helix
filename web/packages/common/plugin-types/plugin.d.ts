@@ -5261,6 +5261,19 @@ type NotifyType = 'success' | 'error' | 'info' | 'warning';
  */
 type NotifyFn = (message: string, type?: NotifyType, options?: MessageFnOptions) => void;
 //#endregion
+//#region src/components/CancelConfirmationModal/index.d.ts
+interface CancelConfirmationModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
+  entity: string;
+  id: string;
+  description: string;
+  onCancel: () => Promise<void>;
+  onNotify?: NotifyFn;
+}
+export declare const CancelConfirmationModal: FC<CancelConfirmationModalProps>;
+//#endregion
+//#region src/components/CancelConfirmationModal/constants.d.ts
+export declare const CANCEL_JOB_DESCRIPTION = "Cancelling stops this job and can't be undone. A cancelled job can't be resumed or rerun, but it can still be deleted. It may show as Cancelling briefly before it stops.";
+//#endregion
 //#region src/components/ConfirmationModal/index.d.ts
 type SubmitButtonColor = NonNullable<ComponentProps<typeof LoadingButton>['color']>;
 interface ConfirmationModalProps extends Pick<FormModalProps, 'open' | 'onClose' | 'cancelButtonText' | 'initialFocus'> {
@@ -6732,6 +6745,8 @@ interface CreateSecretModalProps extends Pick<FormModalProps, 'open' | 'onClose'
   instruction?: FormModalProps['instruction'];
   initialValues?: Partial<CreateSecretFormData>;
   valueHelp?: ReactNode;
+  /** Takes the value in an unmasked textarea, for secrets such as SSH private keys whose line breaks matter. */
+  multilineValue?: boolean;
 }
 export declare const CreateSecretModal: FC<CreateSecretModalProps>;
 //#endregion
@@ -6890,6 +6905,13 @@ interface ActionMenuItem {
   danger?: boolean;
   divider?: Omit<DropdownDividerItemEntry, 'kind'>;
 }
+type CancelActionLabel = 'Cancel' | `Cancel ${string}`;
+interface CancelAction {
+  onSelect: () => void;
+  label?: CancelActionLabel;
+  disabled?: boolean;
+  disabledReason?: string;
+}
 type DeleteActionLabel = 'Delete' | 'Remove' | `Delete ${string}` | `Remove ${string}`;
 interface DeleteAction {
   onSelect: () => void;
@@ -6902,6 +6924,7 @@ interface DeleteAction {
 type QuickActionItem = ActionMenuItem;
 interface QuickActionsMenuProps {
   actions: QuickActionItem[];
+  cancelAction?: CancelAction;
   deleteAction?: DeleteAction;
   ariaLabel?: string;
   disabled?: boolean;
@@ -12331,4 +12354,4 @@ export declare const CJobLaunchableStatuses: HelixJobStatus$1[];
 export declare const CJobTerminalStatuses: HelixJobStatus$1[];
 export declare const HelixJobTerminalStatuses: HelixJobStatus$1[];
 //#endregion
-export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };
+export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CancelAction, type CancelActionLabel, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };

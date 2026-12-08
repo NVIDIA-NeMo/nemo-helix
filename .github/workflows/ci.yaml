@@ -1601,6 +1601,9 @@ jobs:
           # Sentinel epoch — the wheel version is meaningless for a CI test
           # build, but stamp_sdk_version.py requires \d{14}.
           rc-timestamp: "19700101000000"
+          # No published images exist for the sentinel version; keep the
+          # source image defaults (my-registry/local).
+          stamp-image-defaults: "false"
           python-version: ${{ matrix.python-version }}
       - name: Upload nemo-helix wheel
         if: ${{ !cancelled() && steps.helix.outcome == 'success' }}

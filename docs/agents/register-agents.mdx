@@ -86,13 +86,22 @@ Open **Agents**, select **Register Agent**, and choose one of:
   config file alone with **Choose files instead**. The config can have any name: Studio uses
   `agent.yaml` when present, and otherwise the top-level YAML file that sets
   `config_format: nemo-agents-spec-v1`. Files upload under their own names.
-- **Register from GitHub**: enter `github.com/owner/repo`, optionally with `@branch` and
-  `#sub/directory`. Studio reads the files from GitHub on demand and picks the config by the same
-  rule as an upload. When that directory has no config, Studio lists the directories below it that
-  do, so you can choose one. While looking, Studio skips hidden directories such as `.github` and
-  dependency directories such as `node_modules`, and reads at most 8 YAML files. If your directory
-  isn't listed, add it to the URL with `#sub/directory`. Select an access-token secret for a
-  private repository.
+- **Register from Git**: enter a repository, optionally with `@branch` and `#sub/directory`.
+  - **GitHub**: enter `github.com/owner/repo` and select an **Access token secret** for a private
+    repository. GitHub URLs, including `git@github.com:owner/repo.git`, always use the access
+    token, not an SSH key.
+  - **Other Git hosts**: enter an SSH remote such as `git@host:org/repo.git`. Studio shows the
+    host's key fingerprint. Compare it with the one your Git host publishes before you trust the
+    host, then select an **SSH private key** secret. An administrator must first add
+    `ssh://host[:port]` to the files service's allowed external hosts
+    (`files.allowed_external_hosts`).
+  - **Finding the config**: Studio reads the files on demand and picks the config by the same rule
+    as an upload. When that directory has no config, Studio lists the directories below it that
+    do, so you can choose one. While looking, Studio skips hidden directories such as `.github`
+    and dependency directories such as `node_modules`, and reads at most 8 YAML files. If your
+    directory isn't listed, add it to the URL with `#sub/directory`.
+
+  See [Register an Agent](/documentation/studio/agents#register-an-agent) for details.
 
 </Tab>
 

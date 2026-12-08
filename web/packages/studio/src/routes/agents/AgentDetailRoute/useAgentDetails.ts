@@ -46,8 +46,11 @@ export interface EvaluationExperiment {
  *  Membership is many-to-many — `AddToGroupModal` adds an evaluation to further experiments by
  *  appending to `experiment_ids` — so this is a list, in `experiment_ids` order, with unresolved
  *  ids keeping their place. Consumers that roll evaluations up by experiment must visit every
- *  entry, or a shared evaluation goes missing from all but one of its experiments. */
-export type AgentEvaluationRow = EvaluationResponse & {
+ *  entry, or a shared evaluation goes missing from all but one of its experiments.
+ *
+ *  The API also returns an `experiments` list on each evaluation (id and name only). This replaces
+ *  it with the richer shape above, which the overview needs and resolves from `experiment_ids`. */
+export type AgentEvaluationRow = Omit<EvaluationResponse, 'experiments'> & {
   experiments: EvaluationExperiment[];
 };
 
