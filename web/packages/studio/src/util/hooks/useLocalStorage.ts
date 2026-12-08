@@ -22,6 +22,12 @@ const subscribe = (key: string, callback: () => void) => {
   const onStorage = (e: StorageEvent) => {
     // `e.key` is null when storage is cleared, in which case every key may have changed.
     if (e.key === null || e.key === key) {
+      // Another tab's write supersedes our failed local one.
+      if (e.key === null) {
+        memoryFallback.clear();
+      } else {
+        memoryFallback.delete(key);
+      }
       callback();
     }
   };

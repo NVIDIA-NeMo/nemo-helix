@@ -3,7 +3,6 @@
 
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { renderHook, act } from '@testing-library/react';
-import { vi } from 'vitest';
 
 describe('useLocalStorage', () => {
   beforeEach(() => {
@@ -189,11 +188,54 @@ describe('useLocalStorage', () => {
       expect(result.current[0]).toBe('from-other-tab');
     });
 
+    it('drops the fallback when another tab writes or removes the key', () => {
+      const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked);
+      const { result } = renderHook(() => useLocalStorage<string>('fb-external', 'default'));
+      act(() => {
+        result.current[1]('in-memory');
+      });
+      setItem.mockRestore();
+
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'other-key' }));
+      });
+      expect(result.current[0]).toBe('in-memory');
+
+      act(() => {
+        localStorage.setItem('fb-external', JSON.stringify('from-other-tab'));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'fb-external' }));
+      });
+      expect(result.current[0]).toBe('from-other-tab');
+
+      act(() => {
+        localStorage.removeItem('fb-external');
+        window.dispatchEvent(new StorageEvent('storage', { key: 'fb-external' }));
+      });
+      expect(result.current[0]).toBe('default');
+    });
+
+    it('drops the fallback when another tab clears storage', () => {
+      const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked);
+      const { result } = renderHook(() => useLocalStorage<string>('fb-clear', 'default'));
+      act(() => {
+        result.current[1]('in-memory');
+      });
+      setItem.mockRestore();
+
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+      });
+
+      expect(result.current[0]).toBe('default');
+    });
+
     it('returns the in-memory value when reads throw, and the default otherwise', () => {
       vi.spyOn(window.localStorage, 'getItem').mockImplementation(blocked);
       blockWrites();
       const { result: withValue } = renderHook(() => useLocalStorage<string>('fb-read', 'default'));
-      const { result: withoutValue } = renderHook(() => useLocalStorage<string>('fb-read-none', 'default'));
+      const { result: withoutValue } = renderHook(() =>
+        useLocalStorage<string>('fb-read-none', 'default')
+      );
 
       expect(withValue.current[0]).toBe('default');
       act(() => {
