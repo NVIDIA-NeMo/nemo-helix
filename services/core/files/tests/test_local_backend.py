@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from nhx.core.files.app.backends import local as local_module
 from nhx.core.files.app.backends.base import ByteRange
 from nhx.core.files.app.backends.local import LocalStorageConfig, LocalStorageImpl
 from nhx.core.files.exceptions import InvalidPathError, NotFoundError
@@ -200,6 +201,36 @@ async def test_get_file_revalidates_parent_and_retries_after_stale_miss(
 
     assert file_info.size == len(b"written elsewhere")
     assert opened == ["fresh.txt", storage_path.name, "fresh.txt"]
+
+
+async def test_delete_revalidates_parent_and_retries_after_stale_miss(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """download and delete validate with open(), which can hit the same stale miss. The
+    validation must revalidate the parent and retry once before reporting NotFoundError."""
+    (storage_path / "fresh.txt").write_bytes(b"written elsewhere")
+    real_open_file = local_module.open_file
+    open_calls: list[str] = []
+    revalidated: list[str] = []
+
+    async def stale_then_fresh_open_file(path, *args, **kwargs):
+        open_calls.append(os.path.basename(os.fspath(path)))
+        if len(open_calls) == 1:
+            raise FileNotFoundError(errno.ENOENT, "stale negative lookup", str(path))
+        return await real_open_file(path, *args, **kwargs)
+
+    def record_revalidation(file_path):
+        revalidated.append(os.path.basename(os.fspath(file_path.parent)))
+
+    monkeypatch.setattr(local_module, "open_file", stale_then_fresh_open_file)
+    monkeypatch.setattr(local_module, "_revalidate_parent_dir", record_revalidation)
+
+    file_info = await storage_impl.delete("fresh.txt")
+
+    assert file_info.size == len(b"written elsewhere")
+    assert open_calls == ["fresh.txt", "fresh.txt"]
+    assert revalidated == [storage_path.name]
+    assert not (storage_path / "fresh.txt").exists()
 
 
 async def test_get_file_still_not_found_after_retry(

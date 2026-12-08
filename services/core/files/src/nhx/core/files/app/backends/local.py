@@ -40,6 +40,17 @@ def _revalidate_parent_dir(file_path: anyio.Path) -> None:
         os.close(os.open(os.fspath(file_path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)))
 
 
+async def _open_revalidating_on_miss(file_path: anyio.Path) -> None:
+    """Open and close a file, retrying once after revalidating its parent on a miss."""
+    try:
+        async with await open_file(file_path, mode="rb"):
+            return
+    except FileNotFoundError:
+        await to_thread.run_sync(_revalidate_parent_dir, file_path)
+    async with await open_file(file_path, mode="rb"):
+        pass
+
+
 @dataclass
 class LocalStorageImpl(StorageImpl):
     config: LocalStorageConfig
@@ -72,7 +83,8 @@ class LocalStorageImpl(StorageImpl):
 
         Uses open() instead of stat() to avoid NFS negative dentry cache.
         NFS caches "file not found" responses, but open() triggers close-to-open
-        consistency which forces revalidation with the server.
+        consistency which forces revalidation with the server. A miss that persists
+        is retried once after revalidating the parent directory.
 
         Args:
             path: The logical path (for error messages)
@@ -83,8 +95,7 @@ class LocalStorageImpl(StorageImpl):
             RuntimeError: If the path is a directory, not a file
         """
         try:
-            async with await open_file(file_path, mode="rb"):
-                pass
+            await _open_revalidating_on_miss(file_path)
         except FileNotFoundError as exc:
             raise NotFoundError(f"File {path} does not exist in local storage at {file_path}") from exc
         except IsADirectoryError:
