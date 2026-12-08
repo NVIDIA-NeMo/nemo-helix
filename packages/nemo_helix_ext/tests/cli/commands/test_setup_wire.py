@@ -30,6 +30,7 @@ from nemo_helix_ext.cli.commands.setup import (
     _register_provider_interactive,
     _run_interactive_mode,
     _select_usable_model_pair,
+    _update_provider,
     _wait_for_models,
 )
 from nemo_helix_ext.cli.core.context import CLIContext
@@ -137,9 +138,17 @@ def _quiet(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[None]:
     config_file.touch()
     monkeypatch.setenv("NHX_CONFIG_FILE", str(config_file))
     monkeypatch.delenv("NHX_ACCESS_TOKEN", raising=False)
+    elapsed = 0.0
+
+    def pause(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
     with (
         patch("nemo_helix_ext.cli.telemetry.emit.emit_event"),
-        patch(f"{SETUP_MOD}._pause"),
+        patch(f"{SETUP_MOD}._pause", side_effect=pause),
+        patch(f"{SETUP_MOD}.monotonic", side_effect=lambda: elapsed),
+        patch(f"{SETUP_MOD}.wall_time", side_effect=lambda: elapsed),
         patch(f"{SETUP_MOD}._validate_api_key", return_value=KeyValidationResult(status=KeyValidationStatus.VALID)),
     ):
         yield
@@ -184,13 +193,13 @@ class TestAutoSetupWire:
             "api_key_secret_name": "openai-api-key",
         }
 
-    def test_existing_provider_is_upserted_with_auth_template(self) -> None:
+    def test_existing_provider_is_patched_with_auth_template(self) -> None:
         recorder = Recorder(
             [
                 httpx.Response(200, json={**SECRET, "name": "anthropic-api-key"}),  # GET secret
                 httpx.Response(200, json={**SECRET, "name": "anthropic-api-key"}),  # PATCH secret
                 httpx.Response(200, json=provider_json("anthropic", "https://api.anthropic.com")),  # GET provider
-                httpx.Response(200, json=provider_json("anthropic", "https://api.anthropic.com")),  # PUT provider
+                httpx.Response(200, json=provider_json("anthropic", "https://api.anthropic.com")),  # PATCH provider
             ]
         )
         clients = make_clients(recorder)
@@ -202,11 +211,12 @@ class TestAutoSetupWire:
             ("GET", f"{SECRETS_BASE}/anthropic-api-key"),
             ("PATCH", f"{SECRETS_BASE}/anthropic-api-key"),
             ("GET", f"{PROVIDERS_BASE}/anthropic"),
-            ("PUT", f"{PROVIDERS_BASE}/anthropic"),
+            ("PATCH", f"{PROVIDERS_BASE}/anthropic"),
         ]
         assert body_of(recorder.requests[1]) == {"value": "sk-ant"}
         # The legacy required_extra_headers auth path is explicitly cleared as JSON null.
         assert body_of(recorder.requests[3]) == {
+            "backend_type": "generic_http",
             "backend_config": {
                 "host_url": "https://api.anthropic.com",
                 "api_key_secret_name": "anthropic-api-key",
@@ -562,3 +572,19 @@ class TestModelProbeWire:
         assert _select_usable_model_pair(clients, "default", ["default/nvidia-model-8b-instruct"]) is None
         assert len(recorder.requests) == 1
         assert "Could not verify models" in capsys.readouterr().err
+
+
+def test_setup_patch_selects_unauthenticated_connection_without_replaying_other_fields():
+    recorder = Recorder([httpx.Response(200, json=provider_json("custom", "http://localhost:8000"))])
+    _update_provider(
+        make_clients(recorder), name="custom", host_url="http://localhost:8000", secret_name=None, workspace="default"
+    )
+    assert recorder.calls() == [("PATCH", f"{PROVIDERS_BASE}/custom")]
+    assert body_of(recorder.last) == {
+        "backend_type": "generic_http",
+        "backend_config": {
+            "host_url": "http://localhost:8000",
+            "api_key_secret_name": None,
+            "auth_header_format": None,
+        },
+    }

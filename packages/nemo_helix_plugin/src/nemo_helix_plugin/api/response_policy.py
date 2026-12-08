@@ -310,3 +310,6 @@ class PolicyRoutes[DTO: BaseModel]:
 
     def put(self, path: str, **options: Any) -> PolicyDecorator[DTO]:
         return PolicyDecorator(self.router, self.policy, self.read_access_dependency, path, "PUT", options)
+
+    def patch(self, path: str, **options: Any) -> PolicyDecorator[DTO]:
+        return PolicyDecorator(self.router, self.policy, self.read_access_dependency, path, "PATCH", options)

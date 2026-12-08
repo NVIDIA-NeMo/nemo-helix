@@ -2852,6 +2852,17 @@ authz:
         scopes:
         - models:write
         - platform:write
+      patch:
+        direct:
+          actor_perms:
+          - inference.providers.update
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - inference.providers.update
+        scopes:
+        - models:write
+        - platform:write
     /apis/models/v2/workspaces/{workspace}/providers/{name}/status:
       put:
         direct:
