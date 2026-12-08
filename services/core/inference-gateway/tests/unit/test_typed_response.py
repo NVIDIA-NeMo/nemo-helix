@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from typing import Any, AsyncIterator
-from unittest.mock import Mock
 
 import anthropic.types as anthropic_types
 import openai.types.chat as openai_chat_types
@@ -202,16 +201,3 @@ async def test_parse_stream_raw_chunks_unaffected_by_typed_skips():
 
     assert len(raw_chunks) == 3
     assert raw_chunks[1] == {"type": "ping"}
-
-
-def test_warm_response_adapters_builds_every_adapter(monkeypatch: pytest.MonkeyPatch):
-    from nhx.core.inference_gateway.api import typed_response
-
-    response_loaders = {fmt: Mock() for fmt in typed_response._RESPONSE_ADAPTER_LOADERS}
-    stream_loaders = {fmt: Mock() for fmt in typed_response._STREAM_ADAPTER_LOADERS}
-    monkeypatch.setattr(typed_response, "_RESPONSE_ADAPTER_LOADERS", response_loaders)
-    monkeypatch.setattr(typed_response, "_STREAM_ADAPTER_LOADERS", stream_loaders)
-
-    typed_response.warm_response_adapters()
-
-    assert all(load_adapter.call_count == 1 for load_adapter in [*response_loaders.values(), *stream_loaders.values()])

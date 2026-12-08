@@ -24,6 +24,14 @@ def _warm_typed_adapters() -> None:
     warm_response_adapters()
 
 
+def _log_warm_failure(task: asyncio.Task[None]) -> None:
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.error("Failed to build typed inference adapters at startup", exc_info=error)
+
+
 class InferenceGatewayService(Service):
     """Inference Gateway service for NeMo Helix."""
 
@@ -111,8 +119,10 @@ class InferenceGatewayService(Service):
             await load_middleware_plugins(model_cache, virtual_model_cache, plugin_client_factory=plugin_client_factory)
         )
         self._middleware_registry = middleware_registry
-        if middleware_registry.plugins:
-            self._background_tasks.add(asyncio.create_task(asyncio.to_thread(_warm_typed_adapters)))
+        warm_task = asyncio.create_task(asyncio.to_thread(_warm_typed_adapters))
+        self._background_tasks.add(warm_task)
+        warm_task.add_done_callback(self._background_tasks.discard)
+        warm_task.add_done_callback(_log_warm_failure)
 
         if debug_model_providers := inference_gateway_config.debug_model_providers:
             await refresh_model_cache(

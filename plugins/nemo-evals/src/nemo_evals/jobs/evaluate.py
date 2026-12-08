@@ -406,11 +406,11 @@ class _EvaluateJobBase(NemoJob):
         dataset: InlineDataset | Path,
     ) -> EvaluationRunResult:
         """Run the SDK evaluator and save the result files."""
+        from nemo_evals.jobs.job_evaluator import job_evaluator
+
         # Stamped here because the row evaluator records no timing at all and `EvaluationResult` has
         # nowhere to put it. Publication needs a start time that is a function of the run, not of
         # when it was published, or re-ingest duplicates spans instead of replacing them.
-        from nemo_evals.jobs.job_evaluator import job_evaluator
-
         started_at = datetime.now(UTC)
         evaluator = job_evaluator(evaluate_secret_refs(spec))
         params = resolve_params(spec.params, spec.target)
