@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import type { PluginToast } from '@agent-hardener/host';
+import { isAxiosError } from 'axios';
+
+const fieldErrors = (detail: unknown[]): string =>
+  detail
+    .map((item) => {
+      const { loc, msg } = (item ?? {}) as { loc?: unknown[]; msg?: unknown };
+      const field = (loc ?? []).filter((part) => part !== 'body').join('.');
+      return field ? `${field}: ${String(msg)}` : String(msg);
+    })
+    .join('; ');
+
+/**
+ * Why an API call failed: the backend's `detail` when it sent one, else the response body or status, else
+ * the network failure. `isAxiosError`, not `instanceof`: the plugin bundles its own axios.
+ */
+export const apiErrorMessage = (error: unknown, fallback: string): string => {
+  if (!isAxiosError(error)) return (error instanceof Error ? error.message : String(error ?? '')) || fallback;
+  const data: unknown = error.response?.data;
+  const detail = (data as { detail?: unknown } | undefined)?.detail;
+  if (typeof detail === 'string' && detail) return detail;
+  if (Array.isArray(detail) && detail.length) return fieldErrors(detail);
+  if (typeof data === 'string' && data.trim()) return data;
+  if (!error.response) return [error.code && `[${error.code}]`, error.message].filter(Boolean).join(' ');
+  return `${error.response.status} ${error.response.statusText || error.message}`.trim() || fallback;
+};
+
+/** "<label>: <reason>", where the reason is the backend's `detail` whenever the API sent one. */
+export const describeApiError = (label: string, error: unknown): string =>
+  `${label}: ${apiErrorMessage(error, 'no reason given')}`;
+
+/** An `onError` / `catch` handler that toasts the failure with its backend reason. */
+export const toastApiError =
+  (toast: PluginToast, label: string) =>
+  (error: unknown): void =>
+    toast.error(describeApiError(label, error));
