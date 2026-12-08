@@ -7,7 +7,7 @@ import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { server } from '@studio/mocks/node';
 import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { renderRoute, screen } from '@studio/tests/util/render';
-import { waitFor } from '@testing-library/react';
+import { waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
@@ -118,6 +118,35 @@ describe('CreateModelModal', () => {
     expect(
       screen.getByText(/filled in automatically once the model is served/)
     ).toBeInTheDocument();
+  });
+
+  it('creates a model fileset in place and selects it', async () => {
+    const created = { ...fileset, name: 'new-weights' };
+    let filesetBody: Record<string, unknown> | undefined;
+    server.use(
+      http.post(FILESETS_URL, async ({ request }) => {
+        filesetBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(created, { status: 201 });
+      }),
+      http.get(`${FILESETS_URL}/:name`, () => HttpResponse.json(created))
+    );
+    const user = userEvent.setup();
+    renderModal('new-weights');
+
+    await user.click(screen.getByRole('combobox', { name: 'Model fileset (optional)' }));
+    await user.click(await screen.findByRole('option', { name: /new model fileset/i }));
+    const filesetDialog = await screen.findByRole('dialog', { name: 'Create Model Fileset' });
+    await user.type(within(filesetDialog).getByRole('textbox', { name: /^name$/i }), 'new-weights');
+    await user.click(within(filesetDialog).getByRole('button', { name: 'Create Model Fileset' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('new-weights')
+    );
+    expect(filesetBody).toMatchObject({ name: 'new-weights', purpose: 'model' });
+    await user.click(screen.getByRole('button', { name: 'Create Model' }));
+
+    expect(await screen.findByText('model page')).toBeInTheDocument();
+    expect(createBodies).toEqual([{ name: 'new-weights', fileset: `${WS}/new-weights` }]);
   });
 
   it('keeps a name the user typed when a fileset is picked', async () => {

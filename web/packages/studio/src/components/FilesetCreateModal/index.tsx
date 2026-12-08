@@ -49,6 +49,8 @@ export interface FilesetCreateModalProps {
   onClose: () => void;
   workspace: string;
   purpose: SupportedPurpose;
+  /** Replaces the post-create navigation, e.g. to select the fileset in a picker. */
+  onCreated?: (fileset: FilesetOutput) => void;
 }
 
 /** "Lean" create modal for filesets. Heading and post-create navigation differ
@@ -63,6 +65,7 @@ export const FilesetCreateModal: FC<FilesetCreateModalProps> = ({
   onClose,
   workspace,
   purpose,
+  onCreated,
 }) => {
   const toast = useToast();
   const navigate = useNavigate();
@@ -202,6 +205,10 @@ export const FilesetCreateModal: FC<FilesetCreateModalProps> = ({
       //   External -> Card tab (where the README renders)
       //   Local    -> Files tab (where the user uploads next)
       handleClose();
+      if (onCreated) {
+        onCreated(fileset);
+        return;
+      }
       navigate(
         getFilesetDetailRoute(fileset.workspace, fileset.name, {
           tab: isExternal ? FilesetDetailTab.Card : FilesetDetailTab.Files,
@@ -218,6 +225,7 @@ export const FilesetCreateModal: FC<FilesetCreateModalProps> = ({
       toast,
       navigate,
       handleClose,
+      onCreated,
     ]
   );
 

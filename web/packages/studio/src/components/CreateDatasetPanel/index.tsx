@@ -5,7 +5,6 @@
 // comments refer to it.
 
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
-import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import {
   Button,
   SidePanel,
@@ -15,13 +14,7 @@ import {
   TabsTrigger,
 } from '@nvidia/foundations-react-core';
 import { buildCreateRequest } from '@studio/components/CreateDatasetPanel/buildCreateRequest';
-import {
-  PANEL_COPY,
-  type PanelPurpose,
-  TAB_LABELS,
-  TAB_ORDER,
-  type TabId,
-} from '@studio/components/CreateDatasetPanel/constants';
+import { TAB_LABELS, TAB_ORDER, type TabId } from '@studio/components/CreateDatasetPanel/constants';
 import { getDatasetNameError } from '@studio/components/CreateDatasetPanel/datasetName';
 import {
   createInitialState,
@@ -46,26 +39,23 @@ export interface CreateDatasetPanelProps {
   workspace: string;
   onClose: () => void;
   onCreated: (fileset: FilesetOutput) => void;
-  purpose?: PanelPurpose;
 }
 
 const isTabId = (value: string): value is TabId => TAB_ORDER.some((tab) => tab === value);
 
-/** Side panel that creates a dataset or model fileset from an external source or uploaded files. */
+/** Side panel that creates a `dataset`-purpose fileset from an external source or uploaded files. */
 export function CreateDatasetPanel({
   open,
   workspace,
   onClose,
   onCreated,
-  purpose = FilesetPurpose.dataset,
 }: CreateDatasetPanelProps) {
-  const copy = PANEL_COPY[purpose];
   const [state, dispatch] = useReducer(panelReducer, undefined, createInitialState);
   const { tab, submitErrors, takenNames } = state;
   const draft = state.drafts[tab];
 
   const secrets = useWorkspaceSecrets(workspace, open);
-  const { submit, isPending } = useCreateDataset(workspace, open, purpose);
+  const { submit, isPending } = useCreateDataset(workspace, open);
 
   // Closing by any route (Cancel, the header X, the host) discards every tab's draft (spec 2).
   // Also runs on mount when the panel starts closed, resetting an already-initial state.
@@ -74,18 +64,13 @@ export function CreateDatasetPanel({
   }, [open]);
 
   // The spec's own rules decide validity; the server is asked only about names that pass them.
-  const formatError = getDatasetNameError(draft.name, {
-    taken: false,
-    workspace,
-    noun: copy.noun,
-  });
+  const formatError = getDatasetNameError(draft.name, { taken: false, workspace });
   const nameStatus = useFilesetNameStatus(workspace, formatError ? '' : draft.name);
   const nameTaken = nameStatus === 'conflict' || takenNames.includes(draft.name);
 
   const errors = validateDraft(tab, draft, {
     workspace,
     nameTaken,
-    noun: copy.noun,
     // A failed lookup is not an empty workspace.
     noSecrets: !secrets.isLoading && !secrets.isError && secrets.names.length === 0,
   });
@@ -99,7 +84,7 @@ export function CreateDatasetPanel({
     }
 
     const outcome = await submit(
-      buildCreateRequest(input, purpose),
+      buildCreateRequest(input),
       tab === 'upload' ? draftEntries(draft) : undefined
     );
     if (outcome.status === 'conflict') {
@@ -115,7 +100,7 @@ export function CreateDatasetPanel({
 
   return (
     <SidePanel
-      slotHeading={copy.heading}
+      slotHeading="New Dataset"
       side="right"
       open={open}
       onOpenChange={(next) => {
@@ -138,7 +123,7 @@ export function CreateDatasetPanel({
             disabled={isPending || (draft.nameTouched && Boolean(errors.name))}
             onClick={handleCreate}
           >
-            {isPending ? 'Creating…' : copy.submit}
+            {isPending ? 'Creating…' : 'Create Dataset'}
           </Button>
         </>
       }
@@ -165,7 +150,6 @@ export function CreateDatasetPanel({
               errors={shownErrors}
               dispatch={dispatch}
               locked={isPending}
-              noun={copy.noun.toLowerCase()}
             />
           ) : (
             <SourceTabForm
@@ -175,7 +159,6 @@ export function CreateDatasetPanel({
               errors={shownErrors}
               secrets={secrets}
               dispatch={dispatch}
-              urlPlaceholder={copy.urlPlaceholders[tab]}
             />
           )}
         </TabsContent>

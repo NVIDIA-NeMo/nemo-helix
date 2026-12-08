@@ -323,6 +323,31 @@ describe('FilesetCreateModal', () => {
         );
       });
     });
+
+    it('hands the fileset to onCreated instead of navigating', async () => {
+      const navigate = vi.fn();
+      mockUseNavigate(navigate);
+      const onCreated = vi.fn();
+      const onClose = vi.fn();
+      const user = userEvent.setup();
+      const Wrapper = makeWrapper();
+      render(
+        <Wrapper>
+          <FilesetCreateModal
+            open
+            onClose={onClose}
+            onCreated={onCreated}
+            workspace="default"
+            purpose={FilesetPurpose.model}
+          />
+        </Wrapper>
+      );
+      await user.type(screen.getByRole('textbox', { name: /^name$/i }), 'mod3');
+      await user.click(screen.getByRole('button', { name: 'Create Model Fileset' }));
+      await waitFor(() => expect(onCreated).toHaveBeenCalledWith(FILESET_RESPONSE));
+      expect(onClose).toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+    });
   });
 
   describe('name uniqueness', () => {

@@ -17,10 +17,8 @@ import {
   useFilesCreateFileset,
 } from '@nemo/sdk/generated/platform/files';
 import type { CreateFilesetRequest, FilesetOutput } from '@nemo/sdk/generated/platform/schema';
-import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import type { FilesetEntry } from '@studio/api/files/types';
 import { uploadFilesetEntries } from '@studio/api/files/uploadFilesetEntries';
-import { PANEL_COPY, type PanelPurpose } from '@studio/components/CreateDatasetPanel/constants';
 import { CreatedDatasetToast } from '@studio/components/CreateDatasetPanel/CreatedDatasetToast';
 import { invalidateFilesetNameCheck } from '@studio/components/filesets/hooks/useFilesetNameStatus';
 import { type QueryClient, useQueryClient } from '@tanstack/react-query';
@@ -56,12 +54,7 @@ function resetFilesetCaches(queryClient: QueryClient, fileset: FilesetOutput) {
   void queryClient.resetQueries({ queryKey: getFilesListFilesetFilesQueryKey(workspace, name) });
 }
 
-export function useCreateDataset(
-  workspace: string,
-  open: boolean,
-  purpose: PanelPurpose = FilesetPurpose.dataset
-): UseCreateDatasetResult {
-  const noun = PANEL_COPY[purpose].noun.toLowerCase();
+export function useCreateDataset(workspace: string, open: boolean): UseCreateDatasetResult {
   const toast = useToast();
   const queryClient = useQueryClient();
   const { mutateAsync: createFileset } = useFilesCreateFileset();
@@ -93,7 +86,7 @@ export function useCreateDataset(
             void invalidateFilesetNameCheck(queryClient, workspace, request.name);
             if (!isClosed()) return { status: 'conflict' };
           }
-          toast.error(failureMessage(err, `Failed to create ${noun}`));
+          toast.error(failureMessage(err, 'Failed to create dataset'));
           return { status: 'failed' };
         }
 
@@ -110,7 +103,7 @@ export function useCreateDataset(
             toast.error(
               rolledBack
                 ? failureMessage(err, 'Failed to upload files')
-                : `Upload failed and the ${noun} ${fileset.name} may still exist. Delete it manually.`
+                : `Upload failed and the dataset ${fileset.name} may still exist. Delete it manually.`
             );
             return { status: 'failed' };
           }
@@ -118,9 +111,7 @@ export function useCreateDataset(
         resetFilesetCaches(queryClient, fileset);
 
         if (isClosed()) {
-          toast.success(
-            <CreatedDatasetToast workspace={workspace} name={fileset.name} purpose={purpose} />
-          );
+          toast.success(<CreatedDatasetToast workspace={workspace} name={fileset.name} />);
           return { status: 'created-after-close' };
         }
         return { status: 'created', fileset };
@@ -128,7 +119,7 @@ export function useCreateDataset(
         if (closes.current === startedAt) setIsPending(false);
       }
     },
-    [createFileset, noun, purpose, queryClient, toast, workspace]
+    [createFileset, queryClient, toast, workspace]
   );
 
   return { submit, isPending };
