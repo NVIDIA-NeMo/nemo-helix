@@ -51,7 +51,7 @@ from nemo_agents_plugin.entities import (
 )
 from nemo_agents_plugin.fabric.gateway_credentials import platform_gateway_credential_env
 from nemo_agents_plugin.runner.backend import DeploymentInfo, LocalLog, LogLocation, NotYetAvailable, RunnerBackend
-from nemo_agents_plugin.runner.fabric_artifact_staging import stage_fabric_ethos_dir
+from nemo_agents_plugin.runner.fabric_artifact_staging import stage_fabric_ethos_dir, staging_principal
 from nemo_agents_plugin.spec_revision import SpecRevision, stage_with_spec_revision
 from nemo_agents_plugin.utils import get_base_url
 from nemo_helix_plugin.auth import AuthContext
@@ -356,16 +356,13 @@ class InMemoryRunnerBackend(RunnerBackend):
         """Start a local deployment for NAT workflows or Platform-owned agents."""
         if providers:
             return DeploymentInfo(name=name, status="failed", error="Gateway providers require OpenShell execution.")
-        # created_by drives on-behalf-of delegation only for container modes (via
-        # the auth-proxy sidecar). Subprocess deployments run in-process on the
-        # platform host and do not use the sidecar, so it does not apply here.
         # resources (compute spec) and secrets (secret-env refs) only apply to
         # container modes; subprocess runs in-process on the platform host with no
         # resource isolation and injects no managed secrets.
-        del image, deployment_mode, created_by, auth_context, resources, secrets, use_image_entrypoint
+        del image, deployment_mode, created_by, resources, secrets, use_image_entrypoint
         if config.get("config_format") == NEMO_AGENTS_SPEC_CONFIG_FORMAT:
             return await self._create_fabric_deployment(
-                workspace, name, config, agent=agent, source_fileset=source_fileset
+                workspace, name, config, agent=agent, source_fileset=source_fileset, auth_context=auth_context
             )
 
         port = port or self.allocate_port()
@@ -407,6 +404,7 @@ class InMemoryRunnerBackend(RunnerBackend):
         *,
         agent: str = "",
         source_fileset: FilesetRef | None = None,
+        auth_context: AuthContext | None = None,
     ) -> DeploymentInfo:
         """Validate and start a Platform-owned Fabric-backed agent server."""
         key = (workspace, name)
@@ -415,7 +413,9 @@ class InMemoryRunnerBackend(RunnerBackend):
         try:
             with self.reserve_socket() as reserved:
                 port = reserved.getsockname()[1]
-                staged_spec = await self._stage_ethos(workspace, agent, config, base_dir, source_fileset=source_fileset)
+                staged_spec = await self._stage_ethos(
+                    workspace, agent, config, base_dir, source_fileset=source_fileset, auth_context=auth_context
+                )
                 # After staging so the support probe plans against a populated
                 # base_dir, and before the write so the staged config -- which is
                 # what the child process reads -- carries the export.
@@ -578,9 +578,14 @@ class InMemoryRunnerBackend(RunnerBackend):
         base_dir: Path,
         *,
         source_fileset: FilesetRef | None = None,
+        auth_context: AuthContext | None = None,
     ) -> SpecRevision | None:
         """Stage the agent's source fileset into *base_dir* and report its revision."""
-        client = get_async_nemo_client(as_service="agents", internal=True) if agent or source_fileset else None
+        client = (
+            get_async_nemo_client(as_service="agents", internal=True, on_behalf_of=staging_principal(auth_context))
+            if agent or source_fileset
+            else None
+        )
         files_client = AsyncFilesClient.from_client(client) if client else None
 
         async def _stage() -> None:

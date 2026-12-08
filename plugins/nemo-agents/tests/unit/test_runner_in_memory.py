@@ -34,12 +34,15 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 import yaml
 from nemo_agents_plugin.config import AgentsConfig, ControllerConfig
 from nemo_agents_plugin.runner.backend import DeploymentInfo
 from nemo_agents_plugin.runner.fabric_artifact_staging import FabricArtifactStagingError
 from nemo_agents_plugin.runner.in_memory import InMemoryRunnerBackend, _resolve_nat_bin
+from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.config import Configuration, nhx_user_data_dir
 from nemo_helix_plugin.files.storage_config import GithubStorageConfig
 from nemo_helix_plugin.refs import FilesetRef
@@ -664,6 +667,48 @@ async def test_create_deployment_stages_ethos_fileset_into_base_dir(
 
 
 @pytest.mark.asyncio
+async def test_source_read_403_stops_deployment_as_requester(tmp_path: Path) -> None:
+    backend = _backend(tmp_path)
+    context = AuthContext(principal_id="user:alice", principal_groups=["team"])
+    files = _files_client_at(STAGED_SHA)
+    files.list_files.side_effect = PermissionDeniedError(
+        httpx.Response(403, request=httpx.Request("GET", "https://files.test/"))
+    )
+    with (
+        patch("nemo_agents_plugin.runner.in_memory.get_async_nemo_client") as client_factory,
+        patch("nemo_agents_plugin.runner.in_memory.AsyncFilesClient.from_client", return_value=files),
+        patch.object(backend, "_spawn_fabric") as spawn,
+        pytest.raises(PermissionDeniedError),
+    ):
+        await backend.create_deployment(
+            "ws",
+            "dep",
+            {"config_format": "nemo-agents-spec-v1"},
+            port=0,
+            agent="agent",
+            source_fileset=FilesetRef("sources/source"),
+            auth_context=context,
+        )
+    client_factory.assert_called_once_with(as_service="agents", internal=True, on_behalf_of=context.to_principal())
+    files.list_files.assert_awaited_once_with(workspace="sources", name="source")
+    files.download_file.assert_not_awaited()
+    spawn.assert_not_called()
+    assert not backend._fabric_base_dir_for("ws", "dep").exists()
+
+
+@pytest.mark.asyncio
+async def test_staging_without_requester_fails_closed_when_auth_enabled(tmp_path: Path) -> None:
+    backend = _backend(tmp_path)
+    with (
+        patch("nemo_agents_plugin.runner.fabric_artifact_staging.platform_auth_enabled", return_value=True),
+        patch("nemo_agents_plugin.runner.in_memory.get_async_nemo_client") as client_factory,
+        pytest.raises(FabricArtifactStagingError, match="requester's identity"),
+    ):
+        await backend.create_deployment("ws", "dep", {"config_format": "nemo-agents-spec-v1"}, port=0, agent="agent")
+    client_factory.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_create_deployment_cleans_base_dir_when_staging_fails(tmp_path: Path) -> None:
     backend = _backend(tmp_path)
     config = {
@@ -1022,7 +1067,7 @@ async def test_fabric_reservation_lifetime(tmp_path: Path, failure: str | None) 
             addresses.append(sock.getsockname())
             yield sock
 
-    async def stage(*args: Any, source_fileset: FilesetRef | None = None) -> None:
+    async def stage(*args: Any, **kwargs: Any) -> None:
         assert sockets[0].fileno() >= 0
         with socket.socket() as competitor:
             with pytest.raises(OSError):

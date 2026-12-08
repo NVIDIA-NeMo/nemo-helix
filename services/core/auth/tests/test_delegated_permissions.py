@@ -128,6 +128,22 @@ def test_delegated_route_cannot_use_actor_grants(
     assert result[0]["result"]["allowed"] is False
 
 
+@pytest.mark.parametrize("suffix", ["", "/files", "/-/agent.yaml"])
+def test_agent_source_reads_follow_current_requester_grant(policy_data: dict[str, Any], suffix: str) -> None:
+    policy = OPAPolicy(str(ensure_embedded_policy_wasm()))
+    policy.set_data(policy_data)
+    request = {
+        "principal_id": "service:agents",
+        "on_behalf_of_principal_id": "viewer",
+        "method": "GET",
+        "path": f"/apis/files/v2/workspaces/private/filesets/source{suffix}",
+    }
+    assert policy.evaluate(request, entrypoint=0)[0]["result"]["allowed"] is True
+    del policy_data["authz"]["principals"]["viewer"]["workspaces"]["private"]
+    policy.set_data(policy_data)
+    assert policy.evaluate(request, entrypoint=0)[0]["result"]["allowed"] is False
+
+
 @pytest.mark.parametrize("actor", ["service:intake", "service:platform-admin"])
 def test_delegated_private_workspace_read_needs_subject_membership(policy: OPAPolicy, actor: str) -> None:
     for subject, expected in [("viewer", True), ("non-member", False)]:
