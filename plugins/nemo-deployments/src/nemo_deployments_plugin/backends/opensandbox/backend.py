@@ -431,6 +431,11 @@ def _unsupported(config: DeploymentConfig, auth_context: AuthContext | None) -> 
         )
     if config.auth_proxy_sidecar and platform_auth_enabled():
         return "Platform auth is enabled, and the opensandbox backend has no platform identity for deployments yet"
+    if platform_auth_enabled() and any(var.secret_ref for container in config.containers for var in container.env):
+        return (
+            "Platform auth is enabled, and the opensandbox backend cannot read secret references on behalf of the "
+            "deployment creator"
+        )
     if config.gateway_providers:
         return "Gateway providers require an OpenShell executor"
     if len(config.containers) != 1:

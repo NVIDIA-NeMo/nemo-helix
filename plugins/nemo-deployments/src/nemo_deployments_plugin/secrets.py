@@ -6,16 +6,42 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from nemo_deployments_plugin.entities import DeploymentConfig, EnvVar, SecretRef
+from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
+from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.config import get_platform_config
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
 
 class SecretResolutionError(RuntimeError):
     """A required environment secret could not be resolved."""
+
+
+@asynccontextmanager
+async def creator_secrets_client(
+    client: AsyncNemoClient, auth_context: AuthContext | None
+) -> AsyncIterator[AsyncNemoClient]:
+    """Yield a client that reads secrets on behalf of the deployment creator.
+
+    The Secrets service checks `secrets.read` for the principal a service acts for, so a bare
+    `service:deployments` client is denied. Without auth, or without a creator context, the
+    original client is used; a secret read then fails closed in the Secrets service.
+    """
+    if not platform_auth_enabled():
+        yield client
+        return
+    if auth_context is None:
+        yield client
+        return
+    async with get_async_nemo_client(
+        as_service="deployments", internal=True, on_behalf_of=auth_context.to_principal()
+    ) as delegated:
+        yield delegated
 
 
 def platform_ngc_secret_ref() -> SecretRef | None:
@@ -36,6 +62,11 @@ async def resolve_secret_ref(client: AsyncNemoClient, secret_ref: SecretRef) -> 
             return response.value
     except NotFoundError:
         return None
+    except PermissionDeniedError as exc:
+        raise SecretResolutionError(
+            "Platform secret access denied: the deployment creator needs secrets.read on the secret's workspace, "
+            "and deployments with no user or service-account creator cannot read secrets"
+        ) from exc
     except NemoClientError as exc:
         raise SecretResolutionError("Platform secret access failed") from exc
     return None
