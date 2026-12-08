@@ -6,6 +6,7 @@ import {
   PRELOAD_RETRY_BASE_MS,
   PRELOAD_RETRY_MAX_MS,
   preloadRetryDelay,
+  waitForRouteLoads,
 } from '@studio/routes/lazyRoute';
 import { act, render, screen } from '@testing-library/react';
 import { type ElementType, type FC, Suspense } from 'react';
@@ -35,6 +36,9 @@ const renderLazy = (Lazy: ElementType) =>
       <Lazy />
     </Suspense>
   );
+
+/** Lets pending promise callbacks run. */
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe('lazyRoute', () => {
   afterEach(() => {
@@ -222,5 +226,35 @@ describe('lazyRoute', () => {
       expect(await screen.findByText('Page content')).toBeInTheDocument();
       expect(load).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe('waitForRouteLoads', () => {
+  it('waits for a page the router is rendering', async () => {
+    const module = deferred<{ default: FC }>();
+    const Lazy = lazyRoute(() => module.promise);
+    renderLazy(Lazy);
+
+    let settled = false;
+    void waitForRouteLoads().then(() => {
+      settled = true;
+    });
+    await flush();
+    expect(settled).toBe(false);
+
+    await act(async () => module.resolve({ default: Page }));
+    await screen.findByText('Page content');
+    expect(settled).toBe(true);
+  });
+
+  it('does not wait for a prefetch', async () => {
+    const module = deferred<{ default: FC }>();
+    const Lazy = lazyRoute(() => module.promise);
+
+    const preloaded = Lazy.preload();
+
+    await expect(waitForRouteLoads()).resolves.toBeUndefined();
+    module.resolve({ default: Page });
+    await preloaded;
   });
 });
