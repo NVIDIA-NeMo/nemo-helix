@@ -214,6 +214,70 @@ describe('useLocalStorage', () => {
       expect(result.current[0]).toBe('default');
     });
 
+    it('drops the fallback on an external change even when no hook is mounted', () => {
+      const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked);
+      const { result, unmount } = renderHook(() =>
+        useLocalStorage<string>('fb-unmounted', 'default')
+      );
+      act(() => {
+        result.current[1]('in-memory');
+      });
+      setItem.mockRestore();
+      unmount();
+
+      localStorage.setItem('fb-unmounted', JSON.stringify('from-other-tab'));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'fb-unmounted' }));
+
+      const { result: remounted } = renderHook(() =>
+        useLocalStorage<string>('fb-unmounted', 'default')
+      );
+      expect(remounted.current[0]).toBe('from-other-tab');
+    });
+
+    it('drops the fallback on an external removal or clear when no hook is mounted', () => {
+      const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked);
+      const { result: a, unmount: unmountA } = renderHook(() =>
+        useLocalStorage<string>('fb-unmounted-rm', 'default')
+      );
+      const { result: b, unmount: unmountB } = renderHook(() =>
+        useLocalStorage<string>('fb-unmounted-clear', 'default')
+      );
+      act(() => {
+        a.current[1]('in-memory');
+        b.current[1]('in-memory');
+      });
+      setItem.mockRestore();
+      unmountA();
+      unmountB();
+
+      window.dispatchEvent(new StorageEvent('storage', { key: 'fb-unmounted-rm' }));
+      const { result: remountedA } = renderHook(() =>
+        useLocalStorage<string>('fb-unmounted-rm', 'default')
+      );
+      expect(remountedA.current[0]).toBe('default');
+
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+      const { result: remountedB } = renderHook(() =>
+        useLocalStorage<string>('fb-unmounted-clear', 'default')
+      );
+      expect(remountedB.current[0]).toBe('default');
+    });
+
+    it('keeps the fallback when another key changes with no hook mounted', () => {
+      const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked);
+      const { result, unmount } = renderHook(() => useLocalStorage<string>('fb-keep', 'default'));
+      act(() => {
+        result.current[1]('in-memory');
+      });
+      setItem.mockRestore();
+      unmount();
+
+      window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated' }));
+
+      const { result: remounted } = renderHook(() => useLocalStorage<string>('fb-keep', 'default'));
+      expect(remounted.current[0]).toBe('in-memory');
+    });
+
     it('drops the fallback when another tab clears storage', () => {
       const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked);
       const { result } = renderHook(() => useLocalStorage<string>('fb-clear', 'default'));

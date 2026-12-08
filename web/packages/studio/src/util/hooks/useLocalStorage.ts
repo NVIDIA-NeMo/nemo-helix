@@ -18,16 +18,22 @@ const notify = (key: string) => {
 // instance and remount of the same key agrees.
 const memoryFallback = new Map<string, string>();
 
+// Another tab's write supersedes our failed local one. This runs even with no hook mounted, and
+// registers at import so it fires before any hook's listener re-reads the snapshot.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.key === null) {
+      memoryFallback.clear();
+    } else {
+      memoryFallback.delete(e.key);
+    }
+  });
+}
+
 const subscribe = (key: string, callback: () => void) => {
   const onStorage = (e: StorageEvent) => {
     // `e.key` is null when storage is cleared, in which case every key may have changed.
     if (e.key === null || e.key === key) {
-      // Another tab's write supersedes our failed local one.
-      if (e.key === null) {
-        memoryFallback.clear();
-      } else {
-        memoryFallback.delete(key);
-      }
       callback();
     }
   };
