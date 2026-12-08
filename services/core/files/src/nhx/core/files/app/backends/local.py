@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from stat import S_ISREG
 from typing import (
@@ -28,6 +29,15 @@ from nhx.core.files.app.utils import warn_if_slow
 from nhx.core.files.exceptions import InvalidPathError, NotFoundError
 
 logger = logging.getLogger(__name__)
+
+
+def _revalidate_parent_dir(file_path: anyio.Path) -> None:
+    """Open and close the parent directory so NFS refreshes its attributes.
+
+    Best effort: if the parent cannot be opened, the retry that follows reports the miss.
+    """
+    with suppress(OSError):
+        os.close(os.open(os.fspath(file_path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)))
 
 
 @dataclass
@@ -113,14 +123,20 @@ class LocalStorageImpl(StorageImpl):
 
         Opens the file rather than stat()-ing it, for the NFS reason in
         ``_validate_file_exists``: a file just written by another replica can
-        otherwise read as missing. Opens nonblocking so a FIFO with no writer
+        otherwise read as missing. On a miss, the parent directory is revalidated
+        and the open is retried once, because NFS can keep a cached miss for a
+        while after the file appears. Opens nonblocking so a FIFO with no writer
         does not hang before ``fstat`` sees it is not a regular file.
         """
         file_path = await self._validate_local_path(path)
 
         def _open_and_fstat() -> os.stat_result:
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-            fd = os.open(file_path, flags)
+            try:
+                fd = os.open(file_path, flags)
+            except FileNotFoundError:
+                _revalidate_parent_dir(file_path)
+                fd = os.open(file_path, flags)
             try:
                 return os.fstat(fd)
             finally:

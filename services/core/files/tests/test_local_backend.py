@@ -3,6 +3,8 @@
 
 """Tests for LocalStorageImpl backend."""
 
+import errno
+import os
 from pathlib import Path
 
 import anyio
@@ -165,14 +167,61 @@ async def test_get_file_rejects_path_traversal(storage_impl: LocalStorageImpl):
 
 
 async def test_get_file_on_fifo_does_not_block_and_raises_not_found(storage_impl: LocalStorageImpl, storage_path: Path):
-    import os
-
     if not hasattr(os, "mkfifo"):
         pytest.skip("os.mkfifo not available on this platform")
     os.mkfifo(storage_path / "pipe")
 
     with pytest.raises(NotFoundError, match="File not found"):
         await storage_impl.get_file("pipe")
+
+
+async def test_get_file_revalidates_parent_and_retries_after_stale_miss(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A cached miss can outlive a file another replica just wrote. get_file must open the
+    parent directory and retry the open once, instead of reporting the file missing."""
+    (storage_path / "fresh.txt").write_bytes(b"written elsewhere")
+    real_open = os.open
+    names = {"fresh.txt", storage_path.name}
+    opened: list[str] = []
+
+    def stale_then_fresh_open(path, flags, *args, **kwargs):
+        name = os.path.basename(os.fspath(path))
+        if name not in names:
+            return real_open(path, flags, *args, **kwargs)
+        opened.append(name)
+        if name == "fresh.txt" and opened.count("fresh.txt") == 1:
+            raise FileNotFoundError(errno.ENOENT, "stale negative lookup", name)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", stale_then_fresh_open)
+
+    file_info = await storage_impl.get_file("fresh.txt")
+
+    assert file_info.size == len(b"written elsewhere")
+    assert opened == ["fresh.txt", storage_path.name, "fresh.txt"]
+
+
+async def test_get_file_still_not_found_after_retry(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A miss that persists through the parent revalidation is still a NotFoundError, after one retry."""
+    real_open = os.open
+    opened: list[str] = []
+
+    def always_missing_open(path, flags, *args, **kwargs):
+        name = os.path.basename(os.fspath(path))
+        if name == "absent.txt":
+            opened.append(name)
+            raise FileNotFoundError(errno.ENOENT, "missing", name)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", always_missing_open)
+
+    with pytest.raises(NotFoundError, match="File not found"):
+        await storage_impl.get_file("absent.txt")
+
+    assert opened == ["absent.txt", "absent.txt"]
 
 
 async def test_list_files_with_path(storage_impl: LocalStorageImpl, storage_path: Path):
