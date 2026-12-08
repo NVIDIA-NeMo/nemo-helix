@@ -358,7 +358,7 @@ api:
   fixVolumeOwnership: true
 ```
 
-This adds a root init container that runs `chown -R` on the files volume to the API pod's `runAsUser:runAsGroup`, using `core.storage.volumePermissionsImage`. It does not apply to S3 file storage.
+This adds a root init container that changes the owner of everything on the files volume to the API pod's `runAsUser:runAsGroup`, using `core.storage.volumePermissionsImage`. It skips `.snapshot` directories, which NFS servers expose read-only. It does not apply to S3 file storage.
 
 ## Uninstall the platform
 

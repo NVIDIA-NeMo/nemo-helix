@@ -56,11 +56,20 @@ spec:
         - name: fix-volume-ownership
           image: {{ .Values.core.storage.volumePermissionsImage | quote }}
           imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          {{- /* NFS servers expose read-only `.snapshot` directories, which `chown -R` fails on. */}}
           command:
-            - chown
-            - -R
-            - {{ printf "%v:%v" (required "api.fixVolumeOwnership needs runAsUser and runAsGroup on the API pod or container security context" $ownerUser) (required "api.fixVolumeOwnership needs runAsUser and runAsGroup on the API pod or container security context" $ownerGroup) | quote }}
+            - find
             - {{ include "nhx-core.localStoragePath" . | quote }}
+            - -name
+            - .snapshot
+            - -prune
+            - -o
+            - -exec
+            - chown
+            - -h
+            - {{ printf "%v:%v" (required "api.fixVolumeOwnership needs runAsUser and runAsGroup on the API pod or container security context" $ownerUser) (required "api.fixVolumeOwnership needs runAsUser and runAsGroup on the API pod or container security context" $ownerGroup) | quote }}
+            - "{}"
+            - +
           securityContext:
             runAsUser: 0
             runAsGroup: 0
