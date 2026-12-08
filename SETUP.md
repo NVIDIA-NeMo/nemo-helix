@@ -146,9 +146,9 @@ If `nemo setup` is too high-level for the task (e.g. debugging startup, custom s
 `nemo setup --auto` picks the default model in this order:
 
 1. `$NEMO_DEFAULT_MODEL` (if set) — used as-is. The user may have exported this from a previous session; it takes precedence over anything discovered from the registered provider.
-2. Otherwise, setup tests discovered chat models with a chat request and a tool round trip, preferring larger models for the default. If no candidate passes, setup does not save a model pair.
+2. Otherwise, setup tests discovered chat models with a chat request and a tool round trip. For both roles, it tries NVIDIA models first (names starting with `nvidia-`, `nvidia/`, `nv-`, or `nv/`, or containing `nemotron`). Within each group, it tries larger models first for the default and smaller models first for the fast role, using the parameter counts in their names. If no candidate passes for the default, setup does not save a model pair.
 
-An explicit default also becomes the fast model unless `$NEMO_FAST_MODEL` is set. When setup selects both models, it prefers a smaller verified model for the fast role, falling back to the verified default. Interactive setup prompts for both and defaults the fast choice to the selected default. Existing contexts without `fast_model` also reuse `default_model`.
+An explicit default also becomes the fast model unless `$NEMO_FAST_MODEL` is set. When setup selects both models and finds no separate fast model, it reuses the verified default. Interactive setup prompts for both and defaults the fast choice to the selected default. Existing contexts without `fast_model` also reuse `default_model`.
 
 If the user is surprised by which model got picked, check `NEMO_DEFAULT_MODEL` and `NEMO_FAST_MODEL` first — that's the most common cause.
 

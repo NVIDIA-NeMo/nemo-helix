@@ -116,7 +116,7 @@ export OPENROUTER_API_KEY=sk-or-...
 nemo setup --auto --workspace default --start-services --install-skills
 ```
 
-Leave model overrides unset on the first run so setup can discover and test your provider's models. To pin a model on later runs, use an entity ID from `nemo models list` for `NEMO_DEFAULT_MODEL` or `NEMO_FAST_MODEL`.
+On the first run, leave `NEMO_DEFAULT_MODEL` and `NEMO_FAST_MODEL` unset so setup can discover and test your provider's models. To pin a model on later runs, use its Helix entity ID from `nemo models list`, not its upstream catalog name. If you set only `NEMO_DEFAULT_MODEL`, setup uses it for both roles. See the [setup guide](docs/get-started/setup.mdx#non-interactive-setup) for an example.
 
 </details>
 

@@ -255,7 +255,9 @@ nemo setup --auto --start-services --inference-base-url https://inference-api.nv
 | `--install-skills` / `--no-install-skills` | prompt (interactive) or skip (auto) | Install NeMo skills for detected coding agents |
 | `--inference-base-url` | provider default | Provider base URL to use in `--auto` mode; equivalent to `NEMO_DEFAULT_INFERENCE_BASE_URL` |
 
-On the first run, leave the model overrides unset so setup can discover and test models. To pin a model on later runs, use its Helix entity ID from `nemo models list`, not the upstream catalog name. For example, if your OpenAI provider lists `gpt-4-1` in the `default` workspace, use the following override. With an explicit default, the fast model reuses it unless you set `NEMO_FAST_MODEL`.
+On the first run, leave `NEMO_DEFAULT_MODEL` and `NEMO_FAST_MODEL` unset so setup can discover and test your provider's models. To pin a model on later runs, use its Helix entity ID from `nemo models list`, not its upstream catalog name. If you set only `NEMO_DEFAULT_MODEL`, setup uses it for both roles.
+
+For example, if your OpenAI provider lists `gpt-4-1` in the `default` workspace:
 
 ```bash
 export OPENAI_API_KEY=sk-...
