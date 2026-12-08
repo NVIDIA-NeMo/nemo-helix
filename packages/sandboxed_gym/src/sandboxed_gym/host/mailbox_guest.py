@@ -51,9 +51,14 @@ def _write_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
     """Write ``data`` to ``path`` so that a reader sees either nothing or the whole file."""
     temporary = f"{path}.tmp.{os.getpid()}"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-    os.replace(temporary, path)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(temporary, path)
+    except BaseException:
+        # A partial file still holds its blocks, which on a full disk the caller's fallback write may need.
+        _remove(temporary)
+        raise
 
 
 def _remove(path: str) -> None:
@@ -240,7 +245,12 @@ def _read_response(state: str, request_id: str, inline_room: int) -> dict | None
         return None
 
     body_path = paths["response_body"]
-    response["body_size"] = os.path.getsize(body_path) if os.path.exists(body_path) else 0
+    if not os.path.exists(body_path):
+        # No body, such as forward's error response after the host's response couldn't be saved.
+        response.update(body_size=0, body_b64="")
+        return response
+
+    response["body_size"] = os.path.getsize(body_path)
     if response["body_size"] <= inline_room:
         with open(body_path, "rb") as handle:
             response["body_b64"] = base64.b64encode(handle.read()).decode("ascii")

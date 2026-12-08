@@ -407,8 +407,22 @@ def test_a_response_that_cant_be_saved_becomes_an_error_response(
 
     assert mailbox_guest.forward(state, "r1", str(_free_port())) == 0
 
-    response = json.loads(Path(paths["response"]).read_text())
+    # The next exchange reads it like any other response: the error, with an empty body.
+    response = mailbox_guest._read_response(state, "r1", inline_room=1024)
+    assert response is not None
     assert response["error"] == "failed" and "No space left on device" in response["detail"]
+    assert (response["body_size"], response["body_b64"]) == (0, "")
+
+
+def test_a_failed_write_leaves_no_partial_file(tmp_path: Path) -> None:
+    """A partial file would keep its blocks, which on a full disk the fallback error response needs."""
+    target = tmp_path / "response.json"
+    target.mkdir()  # So the final rename fails after the data was written.
+
+    with pytest.raises(OSError):
+        mailbox_guest._write_atomic(str(target), b"a response")
+
+    assert [path.name for path in tmp_path.iterdir()] == ["response.json"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups")
@@ -430,10 +444,9 @@ def test_stop_kills_a_child_that_outlives_the_host(tmp_path: Path, monkeypatch: 
 
     mailbox_guest.stop(str(state))
 
+    # The guest's own check, which counts a zombie as exited: nothing may reap the child promptly.
     for _ in range(100):
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
+        if not mailbox_guest._alive(child):
             return
         time.sleep(0.05)
     raise AssertionError("the child that ignored SIGTERM is still running")
