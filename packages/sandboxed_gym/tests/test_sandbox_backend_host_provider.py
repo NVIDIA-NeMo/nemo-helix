@@ -38,6 +38,7 @@ from sandboxed_gym.host.models import (
 )
 from sandboxed_gym.host.provider import get_host_provider
 from sandboxed_gym.host.sandbox_backend import NO_EPISODES_BROKER_URL, SandboxBackendGymHostProvider
+from sandboxed_gym.runtime.gym_host_runtime import ROLLOUT_DEADLINE_ENV_KEY
 
 FAKE_HOST = Path(__file__).parent / "fixtures" / "fake_gym_host.py"
 SECRET = "not-a-real-key-7f3a"
@@ -198,6 +199,57 @@ async def test_sweeps_a_jobs_sandboxes_from_another_provider(
         assert await _provider(tmp_path).destroy_job_sandboxes("some-other-job") == ()
     finally:
         await owner.destroy_host(handle)
+
+
+async def test_a_host_that_cant_be_connected_to_leaves_no_sandbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The orchestrator gets no handle to destroy, so the provider must delete the sandbox itself."""
+    provider = _provider(tmp_path)
+
+    def no_loopback_port(*args: Any) -> None:
+        raise OSError("no free port")
+
+    monkeypatch.setattr(provider, "_connect", no_loopback_port)
+
+    with pytest.raises(OSError, match="no free port"):
+        await provider.create_host(_spec(tmp_path))
+    assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+
+
+async def test_destroying_a_host_deletes_its_sandbox_even_if_closing_the_mailbox_fails(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _provider(tmp_path)
+    handle = await provider.create_host(_spec(tmp_path))
+
+    async def broken_close() -> None:
+        raise RuntimeError("the pump had already failed")
+
+    monkeypatch.setattr(provider._require(handle).mailbox, "aclose", broken_close)
+
+    with pytest.raises(RuntimeError, match="already failed"):
+        await provider.destroy_host(handle)
+    assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+
+
+def test_a_custom_label_cant_hide_the_sandbox_from_the_reaper(tmp_path: Path) -> None:
+    sandbox_spec = _provider(tmp_path)._sandbox_spec(_spec(tmp_path, labels={JOB_ID_METADATA_KEY: "another-job"}))
+
+    assert sandbox_spec.labels[JOB_ID_METADATA_KEY] == "job-1"
+
+
+@pytest.mark.parametrize(("deadline", "expected"), [(3600.0, 3600.0 - 160.0), (200.0, 100.0)])
+def test_the_host_gives_up_before_the_orchestrator_despite_the_mailbox_transit(
+    tmp_path: Path, deadline: float, expected: float
+) -> None:
+    """Through the mailbox no heartbeats reach the orchestrator, and each direction can take a round."""
+    spec = _spec(tmp_path)
+    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, ROLLOUT_DEADLINE_ENV_KEY: str(deadline)}})
+
+    env = sandbox_backend._host_env(spec, "/state", transit_s=2 * (20.0 + 60.0))
+
+    assert float(env[ROLLOUT_DEADLINE_ENV_KEY]) == expected
 
 
 def test_sends_the_hosts_egress_allowlist_as_its_policy(tmp_path: Path) -> None:

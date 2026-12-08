@@ -81,6 +81,7 @@ from sandboxed_gym.host.models import (
     render_host_error,
 )
 from sandboxed_gym.quantity import quantity_bytes
+from sandboxed_gym.runtime.gym_host_runtime import ROLLOUT_DEADLINE_ENV_KEY
 from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
 
 LOGGER = logging.getLogger(__name__)
@@ -94,6 +95,8 @@ _HEALTH_POLL_S = 2.0
 _START_TIMEOUT_S = 120.0
 #: How long the command that stops the host may take before the sandbox is deleted anyway.
 _STOP_TIMEOUT_S = 30.0
+#: What a mailbox round may take beyond its wait in the sandbox, as ``SandboxMailbox`` allows it.
+_ROUND_OVERHEAD_S = 60.0
 #: The broker address the host gets. ``.invalid`` never resolves, so an episode request fails at once.
 NO_EPISODES_BROKER_URL = "http://episode-sandboxes-unavailable-on-sandbox-backend.invalid"
 #: Replaces the job's broker settings in the host's environment, under both names the host and Gym read.
@@ -196,13 +199,14 @@ class SandboxBackendGymHostProvider:
         try:
             await self._upload_inputs(backend, ref, spec)
             await self._launch_host(backend, ref, spec)
+            host = self._connect(backend, ref, spec.runtime_http_port)
         except BaseException:
-            # Includes cancellation: don't leave a sandbox behind for a host that never started.
+            # Includes cancellation: don't leave a sandbox behind for a host the orchestrator will never get a
+            # handle to.
             with contextlib.suppress(Exception):
                 await backend.delete(ref)
             raise
 
-        host = self._connect(backend, ref, spec.runtime_http_port)
         self._hosts[ref.id] = host
         LOGGER.info("Gym host %s started in sandbox %s; served on %s", spec.job_id, ref.name, host.shim.url)
         return GymHostHandle(
@@ -225,8 +229,9 @@ class SandboxBackendGymHostProvider:
         return SandboxSpec(
             image=spec.runtime_image,
             name_hint="gym-host",
-            # The job id label is how the reaper finds this sandbox again, even from another process.
-            labels={JOB_ID_METADATA_KEY: spec.job_id, **{str(k): str(v) for k, v in spec.labels.items()}},
+            # The job id label is how the reaper finds this sandbox again, even from another process. Set last, so a
+            # label of the same name in spec.labels can't hide the sandbox from it.
+            labels={**{str(k): str(v) for k, v in spec.labels.items()}, JOB_ID_METADATA_KEY: spec.job_id},
             resources=_resources(spec.resources),
             egress=self._egress(spec),
             ttl_s=float(spec.ttl_s) if spec.ttl_s else None,
@@ -303,7 +308,10 @@ class SandboxBackendGymHostProvider:
             GymHostBootstrapFailed: ``start`` failed, such as when the image has no usable Python.
         """
         env_file = f"{self._state_dir}/host-env.json"
-        await backend.write_file(ref, env_file, json.dumps(_host_env(spec, self._state_dir)).encode(), mode=0o600)
+        # A request can wait up to one round to reach the host, and its response up to one more to come back.
+        transit_s = 2 * (self._mailbox_wait_s + _ROUND_OVERHEAD_S)
+        env = _host_env(spec, self._state_dir, transit_s)
+        await backend.write_file(ref, env_file, json.dumps(env).encode(), mode=0o600)
 
         # mailbox_guest.py start STATE ENV_FILE WORKDIR PORT -- <the host's command>
         command = shlex.join(
@@ -415,20 +423,22 @@ class SandboxBackendGymHostProvider:
             LOGGER.warning("destroy_host called for unknown Gym host %s", handle.host_id)
             return
 
-        # Fails any request still waiting, then stops the loopback server's thread.
-        await host.mailbox.aclose()
-        await asyncio.to_thread(host.shim.close)
-
-        backend = await self._sandbox_backend()
-        await self._stop_host(backend, host.ref)
         try:
-            await backend.delete(host.ref)
-        except Exception:
-            LOGGER.exception("failed to delete the Gym host's sandbox %s", host.ref.name)
+            # Fails any request still waiting, then stops the loopback server's thread.
+            await host.mailbox.aclose()
+            await asyncio.to_thread(host.shim.close)
+        finally:
+            # Even if closing those failed: this host is no longer tracked, so nothing else would delete it soon.
+            backend = await self._sandbox_backend()
+            await self._stop_host(backend, host.ref)
+            try:
+                await backend.delete(host.ref)
+            except Exception:
+                LOGGER.exception("failed to delete the Gym host's sandbox %s", host.ref.name)
 
-        # The last host is gone, so release the backend's client; a later create makes a new one.
-        if not self._hosts:
-            await self._close_backend()
+            # The last host is gone, so release the backend's client; a later create makes a new one.
+            if not self._hosts:
+                await self._close_backend()
 
     async def _stop_host(self, backend: SandboxBackend, ref: SandboxRef) -> None:
         """Stop the host and everything it started, with the helper's ``stop``.
@@ -499,21 +509,38 @@ class SandboxBackendGymHostProvider:
         return host
 
 
-def _host_env(spec: GymHostSpec, state_dir: str) -> dict[str, str]:
-    """The Gym host's environment: the job's own, with three changes.
+def _host_env(spec: GymHostSpec, state_dir: str, transit_s: float) -> dict[str, str]:
+    """The Gym host's environment: the job's own, with these changes.
 
     - The episode broker's address and token are replaced, because the host can't reach the job's broker.
     - ``HOME`` points at a writable directory: an image's own home may be read-only, and Gym's CLI agents,
       such as Codex, keep per-run state there.
     - ``TMPDIR`` points at a writable directory too: the host builds packages there when the image's cache is
       read-only, and ``/tmp`` may be small.
+    - The host's deadline for a batch is shortened by ``transit_s``, the most the mailbox adds to a request
+      and its response (see ``_rollout_deadline``).
     """
-    return {
+    env = {
         **spec.bootstrap_env,
         **_NO_EPISODES_ENV,
         "HOME": f"{state_dir}/home",
         "TMPDIR": f"{state_dir}/tmp",
     }
+    if ROLLOUT_DEADLINE_ENV_KEY in env:
+        env[ROLLOUT_DEADLINE_ENV_KEY] = str(_rollout_deadline(float(env[ROLLOUT_DEADLINE_ENV_KEY]), transit_s))
+    return env
+
+
+def _rollout_deadline(deadline_s: float, transit_s: float) -> float:
+    """The host's deadline for a batch, so it gives up before the orchestrator does.
+
+    The host is meant to give up just before the orchestrator, so a stuck batch comes back as the host's own
+    error. Directly connected, its heartbeats keep the orchestrator's socket timeout from firing first. Through
+    the mailbox no heartbeats reach the orchestrator, and the request and response each spend up to a round in
+    transit, so without this the orchestrator times out first and the failure looks like a proxy timeout. Never
+    below half the original, so a short deadline still leaves the batch most of its time.
+    """
+    return max(deadline_s - transit_s, deadline_s / 2)
 
 
 def _health(response: MailboxResponse) -> tuple[str | None, dict[str, Any]]:
