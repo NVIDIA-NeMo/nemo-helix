@@ -171,7 +171,7 @@ KUBERNETES_PROVIDER_SETTINGS = {
             "nemo-helix-envoy",
         ),
         preload_images=(
-            "ghcr.io/zitadel/zitadel:v4.15.3",
+            "ghcr.io/zitadel/zitadel:v4.19.2",
             "docker.io/alpine/k8s:1.32.2",
         ),
     ),

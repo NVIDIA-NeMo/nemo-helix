@@ -130,7 +130,7 @@ def test_zitadel_kubernetes_runtime_is_in_auth_idp_ci_matrix() -> None:
     assert "helm repo add zitadel https://charts.zitadel.com --force-update" in job
     assert "helm dependency build contrib/auth/zitadel/helm" in job
     assert "helm lint --strict contrib/auth/zitadel/helm" in job
-    assert "helm show chart zitadel --repo https://charts.zitadel.com --version 10.0.6" in job
+    assert "helm show chart zitadel --repo https://charts.zitadel.com --version 10.2.0" in job
     assert "playwright install --with-deps chromium" in job
     assert 'kind delete cluster --name "${AUTH_IDP_K8S_CLUSTER_NAME}"' in job
 
@@ -310,7 +310,7 @@ def test_zitadel_chart_declares_expected_dependencies() -> None:
     assert chart["name"] == "nemo-helix-zitadel"
     assert dependencies["zitadel"] == {
         "name": "zitadel",
-        "version": "10.0.6",
+        "version": "10.2.0",
         "repository": "https://charts.zitadel.com",
     }
     assert dependencies["nemo-helix"] == {
@@ -641,9 +641,8 @@ def test_zitadel_demo_files_avoid_empty_password_placeholders() -> None:
     assert 'postgresPassword: ""' not in values
 
 
-def test_zitadel_chart_references_precreated_workload_token_secrets_and_tokenreview_rbac() -> None:
+def test_zitadel_chart_references_precreated_workload_token_secrets() -> None:
     values = _load_yaml(HELM_DIR / "values.yaml")
-    tokenreview_template = (HELM_DIR / "templates" / "tokenreview-rbac.yaml").read_text(encoding="utf-8")
 
     assert values["workloadTokenSigningKey"]["secretName"] == "nemo-workload-token-signing-key"
     assert values["workloadTokenSigningKey"]["key"] == "private-key.pem"
@@ -681,5 +680,4 @@ def test_zitadel_chart_references_precreated_workload_token_secrets_and_tokenrev
     assert {"key": "ca-bundle.crt", "path": "ca-bundle.crt"} in job_ca_items
     assert not (HELM_DIR / "templates" / "workload-token-signing-key-secret.yaml").exists()
     assert not (HELM_DIR / "templates" / "workload-token-tls.yaml").exists()
-    assert 'resources: ["tokenreviews"]' in tokenreview_template
-    assert 'verbs: ["create"]' in tokenreview_template
+    assert not (HELM_DIR / "templates" / "tokenreview-rbac.yaml").exists()

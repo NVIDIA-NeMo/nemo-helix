@@ -160,6 +160,42 @@ async def test_workload_subject_token_resolves_with_configured_subject_issuer(tm
 
 
 @pytest.mark.asyncio
+async def test_pod_bound_subject_token_cannot_authenticate_directly(tmp_path: Path) -> None:
+    private_key = _new_private_key()
+    issuer = "https://kubernetes.example.test"
+    token = jwt.encode(
+        {
+            "iss": issuer,
+            "sub": "system:serviceaccount:helix:job-runner",
+            "aud": "nemo-helix-workload",
+            "exp": int((datetime.now(tz=UTC) + timedelta(minutes=5)).timestamp()),
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "subject-key"},
+    )
+    workload_private_key_file = tmp_path / "workload-private.pem"
+    _write_private_key(workload_private_key_file)
+    config = AuthConfig(
+        enabled=True,
+        token_signing=TokenSigningConfig(key_id="test-workload", private_key_file=str(workload_private_key_file)),
+        oidc=OIDCConfig(
+            workload=OIDCWorkloadConfig(
+                client_id="nemo-helix-workload",
+                subject_jwks_uri=f"{issuer}/openid/v1/jwks",
+                subject_issuers=[issuer],
+            ),
+        ),
+    )
+
+    with patch("nhx.common.auth.workload_tokens.AsyncJWKSClient") as client_cls:
+        client_cls.return_value.get_signing_key_from_jwt = AsyncMock(
+            return_value=SimpleNamespace(key=private_key.public_key())
+        )
+        assert await resolve_workload_subject_token(config, token) is None
+
+
+@pytest.mark.asyncio
 async def test_workload_subject_token_rejects_unverified_email_used_as_subject(tmp_path: Path) -> None:
     private_key = _new_private_key()
     now = datetime.now(tz=UTC)

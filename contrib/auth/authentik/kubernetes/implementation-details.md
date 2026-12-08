@@ -97,21 +97,13 @@ jobs from reaching public hosts such as PyPI or Hugging Face. Set
 `NHX_CLIENT_SSL_CERT_FILE` instead so unrelated tools keep their normal trust
 store.
 
-The NeMo Helix auth service validates projected service account tokens with
-the TokenReview API and returns a NeMo Helix-signed JWT trusted by the
-NeMo Helix Envoy. The TokenReview response must include exactly one
-`authentication.kubernetes.io/pod-uid` value. The jobs controller observes the
-created Pod, registers an internal delegation row keyed by that Pod UID,
-service account subject, and audience, and auth later looks up that row from
-the verified TokenReview metadata. The useful end-to-end validation is the
-workload job in the tutorial: the job pod uses the exchanged token to call the
-NeMo Helix API and read the workspace.
-
-Auth only needs RBAC to create TokenReview requests. It does not need to read
-Pods or Jobs for token exchange, and the chart grants no Pod or Job read
-permissions to the auth/API service account for this path. Kubernetes labels,
-annotations, and owner references help the jobs controller reconcile and clean
-up backend resources, but they are not token-exchange authorization inputs.
+The NeMo Helix auth service verifies projected service-account tokens against
+Kubernetes signing keys and reads the named pod in its namespace to
+confirm its UID and service account. The jobs controller registers a
+delegation keyed by pod UID, service account subject, and audience. Auth uses
+that delegation to mint the token the workload job uses to read its workspace.
+The Helix chart grants the API ServiceAccount permission to read individual
+pods in the release namespace and in the build namespace when the builder is enabled.
 
 The workload job request should not include workload auth environment
 variables. The Kubernetes jobs backend owns `NHX_WORKLOAD_IDENTITY_TOKEN_FILE`;
