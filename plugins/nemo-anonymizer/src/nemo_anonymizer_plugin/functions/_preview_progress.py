@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from pydantic import BaseModel
 
 PROGRESS_IDLE_SECONDS = 15.0
 PROGRESS_POLL_SECONDS = 1.0
+_STAGE_LINE = re.compile(r"^[\s|\-]*[^\w\s]*\s*((?:Running|Checking)\b.*)$", re.DOTALL)
 
 ModelCallCallback = Callable[[str], None]
 request_model_call_cvar = ContextVar[ModelCallCallback | None]("request_model_call_cvar", default=None)
@@ -48,11 +50,16 @@ class PreviewProgress:
         self._model_calls_completed = 0
         self._lock = threading.Lock()
 
-    def record_sent(self, frame: BaseModel) -> None:
+    def record_sent(self, frame: BaseModel) -> ProgressFrame | None:
         with self._lock:
             self._last_sent_at = self._clock()
-            if isinstance(frame, LogFrame) and frame.level != "debug":
-                self._stage = frame.message
+            if not isinstance(frame, LogFrame) or frame.level == "debug":
+                return None
+            match = _STAGE_LINE.match(frame.message)
+            if match is None:
+                return None
+            self._stage = match.group(1).rstrip(". ")
+            return self._frame(event="stage_changed", model=None, message=self._stage)
 
     def model_call_finished(self, model_alias: str) -> ProgressFrame:
         with self._lock:

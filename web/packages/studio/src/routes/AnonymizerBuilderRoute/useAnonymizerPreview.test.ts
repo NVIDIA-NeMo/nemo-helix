@@ -107,8 +107,15 @@ describe('useAnonymizerPreview', () => {
   it('tracks the stage and latest progress message while running', async () => {
     let finish!: () => void;
     streamMock.mockImplementation(async (_workspace, _request, _token, _signal, onFrame) => {
-      onFrame({ kind: 'log', level: 'info', message: 'Running entity detection' });
-      onFrame({ kind: 'log', level: 'debug', message: 'prompting model' });
+      onFrame({ kind: 'log', level: 'info', message: 'detection labels in scope: (default)' });
+      onFrame({
+        kind: 'progress',
+        event: 'stage_changed',
+        stage: 'Running entity detection',
+        elapsed_seconds: 1,
+        model_calls_completed: 0,
+        message: 'Running entity detection',
+      });
       onFrame({
         kind: 'progress',
         event: 'waiting',

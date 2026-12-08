@@ -3,7 +3,6 @@
 
 import { isAbortError } from '@nemo/common/src/components/AssistantChat/completionUtils';
 import type { PreviewRequest } from '@nemo/sdk/generated/anonymizer/schema';
-import { LogFrameLevel } from '@nemo/sdk/generated/anonymizer/schema/LogFrameLevel';
 import { ProgressFrameEvent } from '@nemo/sdk/generated/anonymizer/schema/ProgressFrameEvent';
 import {
   streamAnonymizerPreview,
@@ -97,17 +96,16 @@ export const useAnonymizerPreview = ({
             if (!isCurrent()) return;
             setLogs((prev) => [...prev, frame.message]);
             setLastActivityAt(new Date());
-            if (frame.level !== LogFrameLevel.debug) {
-              setStage(frame.message);
-            }
           });
           break;
         case 'progress':
           startTransition(() => {
             if (!isCurrent()) return;
-            setProgressMessage(frame.message);
             if (frame.stage) {
               setStage(frame.stage);
+            }
+            if (frame.event !== ProgressFrameEvent.stage_changed) {
+              setProgressMessage(frame.message);
             }
             if (frame.event === ProgressFrameEvent.model_call_finished) {
               setLastActivityAt(new Date());

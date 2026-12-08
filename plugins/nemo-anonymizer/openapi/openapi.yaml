@@ -1604,6 +1604,7 @@ components:
         event:
           type: string
           enum:
+          - stage_changed
           - model_call_finished
           - waiting
           title: Event
@@ -1630,8 +1631,8 @@ components:
       - message
       - model_calls_completed
       title: ProgressFrame
-      description: Sent when a model call finishes, and while the preview has sent
-        nothing for a while.
+      description: Sent when the stage changes, when a model call finishes, and while
+        the preview has sent nothing for a while.
     Redact:
       properties:
         format_template:

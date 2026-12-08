@@ -69,3 +69,26 @@ def test_model_call_finished_counts_calls_and_names_model() -> None:
     assert frame.model_calls_completed == 2
     assert frame.model == "unknown-alias"
     assert progress.model_call_finished("model-1").model == "nvidia/lightning (nvidia-build)"
+
+
+def test_stage_comes_from_running_lines_only() -> None:
+    progress = _progress(FakeClock())
+
+    stage = progress.record_sent(LogFrame(level="info", message="🔍 Running entity detection on 1 records"))
+    config_dump = progress.record_sent(
+        LogFrame(level="info", message="detection labels in scope: (default: 65 labels; see list)")
+    )
+    nested = progress.record_sent(LogFrame(level="info", message="  |-- ✏️ Running rewrite pipeline"))
+
+    assert stage is not None
+    assert stage.event == "stage_changed"
+    assert stage.message == "Running entity detection on 1 records"
+    assert config_dump is None
+    assert nested is not None
+    assert nested.stage == "Running rewrite pipeline"
+
+
+def test_debug_lines_never_change_stage() -> None:
+    progress = _progress(FakeClock())
+
+    assert progress.record_sent(LogFrame(level="debug", message="Running health checks")) is None

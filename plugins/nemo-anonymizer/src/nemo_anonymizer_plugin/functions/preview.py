@@ -21,6 +21,7 @@ from nemo_anonymizer_plugin.app.context import (
     create_anonymizer_context,
     require_model_configs_for_execution,
 )
+from nemo_anonymizer_plugin.app.error_messages import describe_workflow_error
 from nemo_anonymizer_plugin.app.errors import AnonymizerInternalError, AnonymizerInvalidConfigError
 from nemo_anonymizer_plugin.app.gliner_detector import (
     caller_supplied_entity_detector,
@@ -73,11 +74,11 @@ class ModelDownloadFrame(FrameModel):
     message: str
 
 
-ProgressEvent: TypeAlias = Literal["model_call_finished", "waiting"]
+ProgressEvent: TypeAlias = Literal["stage_changed", "model_call_finished", "waiting"]
 
 
 class ProgressFrame(FrameModel):
-    """Sent when a model call finishes, and while the preview has sent nothing for a while."""
+    """Sent when the stage changes, when a model call finishes, and while the preview has sent nothing for a while."""
 
     kind: Literal["progress"] = "progress"
     event: ProgressEvent
@@ -248,9 +249,10 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                     except (anyio.BrokenResourceError, anyio.ClosedResourceError):
                         pass
                 except Exception as exc:
+                    message = describe_workflow_error(exc)
                     try:
                         await send_stream.send(LogFrame(level="error", message=f"An error occurred: {exc}"))
-                        await send_stream.send(Error(message=str(exc), details={"type": type(exc).__name__}))
+                        await send_stream.send(Error(message=message, details={"type": type(exc).__name__}))
                     except (anyio.BrokenResourceError, anyio.ClosedResourceError):
                         pass
                 finally:
@@ -263,10 +265,12 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                     tg.start_soon(_report_while_idle)
                     async with receive_stream:
                         async for frame in receive_stream:
-                            progress.record_sent(frame)
+                            stage_frame = progress.record_sent(frame)
                             if isinstance(frame, Error):
                                 completed_with_error = True
                             yield frame
+                            if stage_frame is not None:
+                                yield stage_frame
                     tg.cancel_scope.cancel()
                 if not completed_with_error:
                     yield Done()
