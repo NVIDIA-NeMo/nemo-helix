@@ -13,6 +13,7 @@ import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
 import { getWorkspaceCustomizationJobDetailsRoute } from '@studio/routes/utils';
 import { TestProviders } from '@studio/tests/util/TestProviders';
+import type { RlJob } from '@studio/util/customizationBackend';
 import { getBaseModel, getFormattedTrainingType } from '@studio/util/customizations';
 import { render, screen } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
@@ -106,6 +107,19 @@ describe('CustomizationConfigSidePanel', () => {
 
     expect(await screen.findByText('Training Type')).toBeInTheDocument();
     expect(screen.getByText(getFormattedTrainingType('grpo'))).toBeInTheDocument();
+  });
+
+  it('should show DPO and hide Finetuning Type, which DPO jobs do not carry', async () => {
+    const dpoJob: RlJob = {
+      ...grpoCustomizationJob,
+      spec: { ...grpoCustomizationJob.spec, training: { type: 'dpo' } },
+    };
+    server.use(http.get(GENERIC_JOB_URL, () => HttpResponse.json(dpoJob)));
+
+    renderPanel();
+
+    expect(await screen.findByText(getFormattedTrainingType('dpo'))).toBeInTheDocument();
+    expect(screen.queryByText('Finetuning Type')).not.toBeInTheDocument();
   });
 
   it('should render error state when error', async () => {
