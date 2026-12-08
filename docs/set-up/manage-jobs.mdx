@@ -365,7 +365,7 @@ jobs:
 
 [KAI Scheduler](https://github.com/NVIDIA/KAI-Scheduler) is a Kubernetes scheduler for AI/ML workloads. It is an install-time alternative to Volcano for multi-node jobs. See [KAI Scheduler](/documentation/kubernetes-deployment/setup/helm/kai-scheduler) to install it and enable it with `scheduling.scheduler: kai` in the Helm chart. The chart then sets the options below for you.
 
-To configure it by hand, set `distributed_scheduler: kai` and the scheduler options in `executor_defaults.kubernetes_job`. Multi-node jobs (`gpu_distributed`) then run as an indexed Kubernetes Job. `queue` sets the queue label on the job and its pods. `ttl_seconds_waiting_for_capacity` gives a multi-node job longer to wait for the node autoscaler than `ttl_seconds_before_active`. Custom execution profiles do not inherit these defaults, so set `scheduler_name` and `queue` in their `config`.
+To configure it by hand, set `distributed_scheduler: kai` and the scheduler options in `executor_defaults.kubernetes_job`. Multi-node jobs (`gpu_distributed`) then run as an indexed Kubernetes Job. `queue` sets the queue label on the job and its pods. `ttl_seconds_waiting_for_capacity` lets a pending step wait longer than `ttl_seconds_before_active`, so the node autoscaler can add nodes. Custom execution profiles do not inherit these defaults, so set `scheduler_name` and `queue` in their `config`.
 
 ```yaml
 jobs:

@@ -611,9 +611,10 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
     def _pending_ttl(self, step: HelixJobStepWithContext) -> tuple[int, str | None]:
         """The time a pending step may take to start, and the scheduler's message when it waits for capacity.
 
-        A step with a pending pod may be waiting for a node autoscaler, so once ``ttl_seconds_before_active`` is
-        spent it gets ``ttl_seconds_waiting_for_capacity`` when that is longer. Image pulls that fail have their
-        own budget (``ttl_seconds_image_pull``).
+        A step with pods may be waiting for a node autoscaler, or its pods may just have started and the step not
+        yet be marked active. So once ``ttl_seconds_before_active`` is spent it gets
+        ``ttl_seconds_waiting_for_capacity`` when that is longer. Image pulls that fail have their own budget
+        (``ttl_seconds_image_pull``).
         """
         config = self._execution_profile_config
         base = config.ttl_seconds_before_active
@@ -621,7 +622,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         if extended is None or extended <= base or not self.check_step_ttl_before_active(step, base):
             return base, None
         pods = list_pod_status(self._core_v1, self.namespace, common_labels_for_step(step))
-        if not any(pod.phase == "Pending" for pod in pods):
+        if not pods:
             return base, None
         return extended, next((pod.unschedulable_message for pod in pods if pod.unschedulable_message), None)
 
@@ -845,27 +846,14 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             self.terminate_job(jobs_by_name.pop(name))
             if on_progress is not None:
                 on_progress()
+        cleanup_immediately = self._execution_profile_config.cleanup_completed_jobs_immediately
         for job in jobs_by_name.values():
-            # Workers wait on the leader, so when it finishes they keep the Job open. Delete the Job only once
-            # the step is stored as terminal: a failed status write is retried while the Job is still there.
-            if (
-                _job_num_nodes(job) > 1
-                and job.status.succeeded
-                and not _kubernetes_job_has_finished(job)
-                and self.check_step_is_terminal(
-                    job=job.metadata.labels[JOB_ID_LABEL],
-                    step_name=job.metadata.labels[JOB_STEP_NAME_LABEL],
-                    workspace=job.metadata.labels[JOB_WORKSPACE_ID_LABEL],
-                    attempt_id=job.metadata.labels.get(JOB_ATTEMPT_ID_LABEL),
-                )
-            ):
-                self.terminate_job(job)
-        for job in jobs_by_name.values():
+            # Workers wait on the leader, so when it finishes they keep the Job open. Treat that Job as completed:
+            # it is deleted only once the step is stored as terminal, so a failed status write is retried while the
+            # Job is still there.
+            leader_done = _job_num_nodes(job) > 1 and job.status.succeeded and not _kubernetes_job_has_finished(job)
             # Cleanup completed jobs immediately if the config says to. Otherwise rely on k8s job TTL.
-            if (
-                self._execution_profile_config.cleanup_completed_jobs_immediately
-                and job.status.completion_time is not None
-            ):
+            if leader_done or (cleanup_immediately and job.status.completion_time is not None):
                 # Extract job_id and step_name from labels
                 job_id = job.metadata.labels.get(JOB_ID_LABEL)
                 attempt_id = job.metadata.labels.get(JOB_ATTEMPT_ID_LABEL)
@@ -892,12 +880,15 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
 
                 # Verify the step is terminal before cleaning up, or that the job entity is gone (e.g. workspace deleted).
                 # check_step_is_terminal returns True when terminal or when step entity is not found (404).
-                if not self.check_step_is_terminal(
-                    job=job_id,
-                    step_name=step_name,
-                    workspace=workspace_id,
-                    attempt_id=attempt_id,
-                ):
+                try:
+                    is_terminal = self.check_step_is_terminal(
+                        job=job_id, step_name=step_name, workspace=workspace_id, attempt_id=attempt_id
+                    )
+                except Exception:
+                    # One failed lookup must not stop the cleanup of the other jobs. The next pass retries it.
+                    logger.exception("Could not check whether the step is terminal", extra={"job_id": job_id})
+                    continue
+                if not is_terminal:
                     logger.debug(
                         "Skipping cleanup for kubernetes job as step is not in terminal state",
                         extra={
@@ -909,7 +900,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                     continue
 
                 uses_persistent_storage = job.metadata.labels.get(JOB_USES_PERSISTENT_STORAGE_LABEL) == "true"
-                if uses_persistent_storage and self._execution_profile_config.storage:
+                if cleanup_immediately and uses_persistent_storage and self._execution_profile_config.storage:
                     if self.check_job_persistent_storage_cleanup_allowed(
                         job=job_id,
                         step_name=step_name,

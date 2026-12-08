@@ -264,17 +264,43 @@ def test_job_with_waiting_workers_is_deleted_only_after_the_step_is_stored_as_te
     assert terminal.called == (succeeded is not None)
 
 
+def test_finished_leader_job_gets_its_storage_cleaned_and_one_failed_lookup_does_not_stop_the_pass(
+    kai_backend, test_step_active
+):
+    kai_backend._execution_profile_config = kai_backend._execution_profile_config.model_copy(
+        update={"cleanup_completed_jobs_immediately": True}
+    )
+    broken, done = _indexed_job(test_step_active), _indexed_job(test_step_active)
+    broken.metadata.name, broken.status = "broken", client.V1JobStatus(active=NODES - 1, succeeded=1)
+    done.status = client.V1JobStatus(active=NODES - 1, succeeded=1)
+    calls: list[str] = []
+
+    with (
+        patch.object(kai_backend, "get_kubernetes_job_list_by_labels", return_value=[broken, done]),
+        patch.object(kai_backend, "cancelled_step_workloads", return_value=[]),
+        patch.object(kai_backend, "check_step_is_terminal", side_effect=[RuntimeError("API down"), True]),
+        patch.object(kai_backend, "check_job_persistent_storage_cleanup_allowed", return_value=True),
+        patch(f"{KUBE_JOB}.cleanup_job_persistent_storage", side_effect=lambda **_: calls.append("storage")),
+        patch.object(kai_backend, "terminate_job", side_effect=lambda job: calls.append(f"delete {job.metadata.name}")),
+    ):
+        kai_backend.cleanup_steps()
+
+    assert calls == ["storage", f"delete {name_for_step(test_step_active)}"]
+
+
 @pytest.mark.parametrize(
-    ("capacity_ttl", "waited", "expected"),
+    ("capacity_ttl", "waited", "phase", "expected"),
     [
-        (None, 5000, "reaching max TTL of 1800 seconds"),
-        (7200, 5000, None),
-        (7200, 9000, f"7200 seconds waiting for cluster capacity: {GANG_MESSAGE}"),
-        (7200, 60, None),
+        (None, 5000, "Pending", "reaching max TTL of 1800 seconds"),
+        (7200, 5000, "Pending", None),
+        (7200, 9000, "Pending", f"7200 seconds waiting for cluster capacity: {GANG_MESSAGE}"),
+        (7200, 60, "Pending", None),
+        # The nodes arrived: the gang is up but the step is still stored as pending, and must not time out.
+        (7200, 5000, "Running", None),
     ],
 )
 def test_a_step_waiting_for_nodes_gets_the_capacity_ttl(
-    kai_backend, cluster, test_step_pending, capacity_ttl, waited, expected
+    kai_backend, cluster, test_step_pending, capacity_ttl, waited, phase, expected
 ):
     kai_backend._execution_profile_config = kai_backend._execution_profile_config.model_copy(
         update={"ttl_seconds_before_active": 1800, "ttl_seconds_waiting_for_capacity": capacity_ttl}
@@ -283,11 +309,12 @@ def test_a_step_waiting_for_nodes_gets_the_capacity_ttl(
     step.created_at = step.updated_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
         seconds=waited
     )
+    unschedulable = GANG_MESSAGE if phase == "Pending" else None
 
-    update = cluster.sync(step, [_pod(i, "Pending", unschedulable=GANG_MESSAGE) for i in range(NODES)])
+    update = cluster.sync(step, [_pod(i, phase, unschedulable=unschedulable) for i in range(NODES)])
 
     if expected is None:
-        assert update.status == HelixJobStatus.PENDING
+        assert update.status != HelixJobStatus.ERROR
     else:
         assert update.status == HelixJobStatus.ERROR
         assert expected in update.error_details["message"]

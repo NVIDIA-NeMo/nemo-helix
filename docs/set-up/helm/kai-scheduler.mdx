@@ -117,7 +117,7 @@ networkPolicies:
 
 When a group does not fit, KAI marks its pods `Unschedulable`. A node autoscaler (Cluster Autoscaler, Karpenter) reads that condition and adds nodes. Volcano does not report this, so multi-node jobs on Volcano never trigger scale-up.
 
-While the group waits for nodes, the step stays `pending`, and `status_details.waiting_for_capacity` is `true` with KAI's reason in `status_details.scheduling_message`. The step fails after `waitForCapacitySeconds` (default 3600) or `ttl_seconds_before_active` (default 1800), whichever is longer, so a smaller value changes nothing. Set it to cover your node start-up time. Set `scheduling.kai.waitForCapacitySeconds: null` to use the regular pending timeout, `ttl_seconds_before_active`, instead.
+While the group waits for nodes, the step stays `pending`, and `status_details.waiting_for_capacity` is `true` with KAI's reason in `status_details.scheduling_message`. The step fails once it has been pending for `waitForCapacitySeconds` (default 3600) or `ttl_seconds_before_active` (default 1800), whichever is longer, so a smaller value changes nothing. This applies to every step that runs on the built-in Kubernetes Job profiles, not only multi-node ones. Set it to cover your node start-up time. Set `scheduling.kai.waitForCapacitySeconds: null` to use the regular pending timeout, `ttl_seconds_before_active`, instead.
 
 ## Multiple deployments in one cluster
 

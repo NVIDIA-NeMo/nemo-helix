@@ -135,7 +135,8 @@ opensandbox:
 scheduling:
   # -- Scheduler for multi-node (`gpu_distributed`) jobs, and the scheduler RBAC the chart grants the core controller.
   # `volcano` runs them as Volcano Jobs. `kai` runs them as indexed Kubernetes Jobs scheduled by KAI Scheduler
-  # (Kubernetes 1.28 or later). `none` disables multi-node jobs.
+  # (Kubernetes 1.28 or later). `none` removes the Volcano RBAC, so the default multi-node profiles fail. Use it
+  # only with a custom `gpu_distributed` profile that runs on `kubernetes_job`.
   scheduler: volcano
   # -- Applies only when `scheduler` is `kai`, to the built-in Kubernetes Job profiles. Custom execution profiles
   # must set `scheduler_name` and `queue` themselves.
@@ -145,9 +146,9 @@ scheduling:
     queue: default-queue
     # -- Scheduler name set on job pods.
     schedulerName: kai-scheduler
-    # -- Seconds a multi-node job may stay pending while a node autoscaler adds nodes (the profile's
-    # `ttl_seconds_waiting_for_capacity`). It only extends the 30-minute `ttl_seconds_before_active`, so a smaller
-    # value changes nothing. `null` keeps `ttl_seconds_before_active`.
+    # -- Seconds a job step may stay pending once its pods exist, so a node autoscaler has time to add nodes (the
+    # profile's `ttl_seconds_waiting_for_capacity`). It only extends the 30-minute `ttl_seconds_before_active`, so a
+    # smaller value changes nothing. `null` keeps `ttl_seconds_before_active`.
     waitForCapacitySeconds: 3600
 
 # -- OpenShell gateway, installed separately (see docs/set-up/helm/openshell.mdx). Naming it adds an `openshell`
