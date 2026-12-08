@@ -9,7 +9,7 @@ from enum import StrEnum
 
 from nhx.common.config import AuthConfig
 
-from .broker_tokens import is_broker_access_token_candidate, validate_broker_access_token
+from .broker_tokens import EXCHANGED_TOKEN_SOURCE_CLAIM, is_broker_access_token_candidate, validate_broker_access_token
 from .jwt import JWTValidator
 from .models import Principal
 from .token_claims import SUBJECT_ALIASES_CLAIM, TokenClaims
@@ -121,7 +121,11 @@ async def resolve_bearer_token(
         claims = await validate_broker_access_token(config, token)
         if claims is None:
             return None
-        return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN)
+        return ResolvedBearerToken(
+            claims=claims,
+            token_kind=ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN,
+            require_api_scope=claims.raw_claims.get(EXCHANGED_TOKEN_SOURCE_CLAIM) == "access_token",
+        )
 
     if config.access_keys.enabled and not skip_access_key_check:
         from .access_keys import is_access_key_token_candidate, validate_access_key_token

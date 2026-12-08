@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Helix API credentials issued after brokered OIDC sign-in."""
+"""Helix API credentials issued for OIDC sign-in and external token exchange."""
 
 import logging
 import time
@@ -9,13 +9,16 @@ import time
 import httpx
 import jwt
 from nhx.common.config import AuthConfig, get_platform_config
+from nhx.common.config.base import OIDCTokenSource
 
 from .access_keys import get_platform_signing_key, platform_signing_key_from_jwks, platform_token_issuer
 from .models import Principal
 from .token_claims import TokenClaims, scopes_from_claim
 
 BROKER_ACCESS_TOKEN_TTL_SECONDS = 300
+EXCHANGED_TOKEN_SOURCE_CLAIM = "nhx_exchange_source"
 _TOKEN_TYPE = "nhx-oidc-broker+jwt"
+_EXCHANGED_TOKEN_TYPE = "nhx-oidc-exchange+jwt"
 
 logger = logging.getLogger(__name__)
 
@@ -30,16 +33,24 @@ def _audience() -> str:
 
 def is_broker_access_token_candidate(token: str) -> bool:
     try:
-        return jwt.get_unverified_header(token).get("typ") == _TOKEN_TYPE
+        return jwt.get_unverified_header(token).get("typ") in (_TOKEN_TYPE, _EXCHANGED_TOKEN_TYPE)
     except jwt.PyJWTError:
         return False
 
 
-async def mint_broker_access_token(config: AuthConfig, principal: Principal, expires_at: int, scopes: list[str]) -> str:
+async def mint_broker_access_token(
+    config: AuthConfig,
+    principal: Principal,
+    expires_at: int,
+    scopes: list[str],
+    *,
+    exchange_source: OIDCTokenSource | None = None,
+) -> str:
     key = await get_platform_signing_key(config)
     now = int(time.time())
     return jwt.encode(
         {
+            **({EXCHANGED_TOKEN_SOURCE_CLAIM: exchange_source} if exchange_source is not None else {}),
             "iss": _issuer(config),
             "aud": _audience(),
             "sub": principal.id,
@@ -53,32 +64,49 @@ async def mint_broker_access_token(config: AuthConfig, principal: Principal, exp
         },
         key.private_key,
         algorithm="RS256",
-        headers={"kid": key.kid, "typ": _TOKEN_TYPE},
+        headers={"kid": key.kid, "typ": _EXCHANGED_TOKEN_TYPE if exchange_source is not None else _TOKEN_TYPE},
     )
 
 
 async def validate_broker_access_token(config: AuthConfig, token: str) -> TokenClaims | None:
-    if not config.oidc.brokered_login_enabled:
+    if not config.oidc.user_token_signing_enabled:
         return None
     try:
-        if jwt.get_unverified_header(token).get("kid") != config.token_signing.key_id:
+        header = jwt.get_unverified_header(token)
+        if header.get("kid") != config.token_signing.key_id:
+            return None
+        token_type = header.get("typ")
+        if token_type == _EXCHANGED_TOKEN_TYPE:
+            if config.oidc.token_exchange_client_id is None:
+                return None
+        elif token_type != _TOKEN_TYPE or not config.oidc.brokered_login_enabled:
             return None
         if config.token_signing.private_key_file:
             platform_key = await get_platform_signing_key(config)
             signing_key = platform_key.private_key.public_key()
         else:
             signing_key = await platform_signing_key_from_jwks(config, token)
+        required_claims = ["sub", "iat", "exp", "nhx_actor_aliases", "groups", "nhx_actor_account_id"]
+        if token_type == _EXCHANGED_TOKEN_TYPE:
+            required_claims.append(EXCHANGED_TOKEN_SOURCE_CLAIM)
         claims = jwt.decode(
             token,
             signing_key,
             algorithms=["RS256"],
             issuer=_issuer(config),
             audience=_audience(),
-            options={"require": ["sub", "iat", "exp", "nhx_actor_account_id", "nhx_actor_aliases", "groups"]},
+            options={"require": required_claims},
         )
     except (jwt.PyJWTError, httpx.HTTPError, RuntimeError, ValueError) as exc:
         logger.warning("Helix broker access token validation failed (%s)", type(exc).__name__)
         return None
+    account_id = claims["nhx_actor_account_id"]
+    if not isinstance(account_id, str) or not account_id.strip():
+        return None
+    if token_type == _EXCHANGED_TOKEN_TYPE:
+        public = config.oidc.public_client
+        if public is None or claims[EXCHANGED_TOKEN_SOURCE_CLAIM] != public.bearer_token_source:
+            return None
     return TokenClaims(
         subject=claims["sub"],
         email=claims.get("email"),

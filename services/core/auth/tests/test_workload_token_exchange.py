@@ -8,11 +8,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 
 import httpx
 import nhx.common.auth.signing_keys as signing_keys_mod
 import pytest
+import respx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi import FastAPI
@@ -21,6 +23,7 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nhx.common.auth import Principal
 from nhx.common.auth.signing_keys import RSASigningKeyCache
+from nhx.common.auth.token_resolver import resolve_bearer_token
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
     WorkloadDelegationEntity,
@@ -35,6 +38,7 @@ from nhx.common.auth.workload_tokens import resolve_workload_access_token
 from nhx.common.config import AuthConfig, Configuration
 from nhx.common.config.base import (
     AccessKeyConfig,
+    OIDCConfidentialClientConfig,
     OIDCConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
@@ -43,8 +47,11 @@ from nhx.common.config.base import (
 )
 from nhx.common.entities import SYSTEM_WORKSPACE, EntityNotFoundError
 from nhx.core.auth.api.v2 import workload_token_exchange as exchange
+from nhx.core.auth.app.embedded_pdp import evaluate, set_policy_data
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.service import AuthService
+from nhx.core.entities.app.repository import AccountIdentityStore
+from nhx.core.entities.app.repository.account_identity import AccountIdentityRecord
 from pydantic import ValidationError
 
 
@@ -52,6 +59,25 @@ from pydantic import ValidationError
 def _clear_config_overrides():
     yield
     Configuration.clear_overrides()
+
+
+@pytest.fixture
+def oidc_exchange_identity_store(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    store = AsyncMock(spec=AccountIdentityStore)
+
+    async def resolve_identity(*, issuer: str, subject: str, **kwargs: object) -> AccountIdentityRecord:
+        return AccountIdentityRecord(
+            account_id=f"account-for-{issuer}-{subject}",
+            account_type="user",
+            identity_id="provider-identity",
+            issuer=issuer,
+            subject=subject,
+        )
+
+    store.resolve_or_materialize.side_effect = resolve_identity
+    monkeypatch.setattr(exchange, "get_account_session_maker", AsyncMock())
+    monkeypatch.setattr(exchange, "AccountIdentityStore", lambda _session_maker: store)
+    return store
 
 
 @pytest.fixture
@@ -476,13 +502,14 @@ def test_token_exchange_openapi_documents_form_request_and_token_response(client
         "scope",
     } <= set(request_schema["properties"])
     assert DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE in request_schema["properties"]["subject_token_type"]["enum"]
+    assert exchange.ID_TOKEN_TYPE in request_schema["properties"]["subject_token_type"]["enum"]
     for unsupported_property in ("resource", "actor_token", "actor_token_type"):
         assert request_schema["properties"][unsupported_property] == {
             "type": "string",
             "description": "Unsupported for the jobs workload token exchange profile.",
             "not": {},
         }
-    assert set(operation["responses"]) == {"200", "400", "401"}
+    assert set(operation["responses"]) == {"200", "400", "401", "503"}
     assert operation["responses"]["200"]["description"] == "Successful Response"
     assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/WorkloadTokenExchangeResponse"
@@ -514,6 +541,196 @@ def test_token_exchange_openapi_documents_form_request_and_token_response(client
         "token_type",
         "expires_in",
     ]
+
+
+@pytest.mark.parametrize("with_workload", [False, True])
+def test_external_oidc_exchange_routes_by_client_id(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    workload_signing_key: rsa.RSAPrivateKey,
+    with_workload: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    oidc_exchange_identity_store: AsyncMock,
+) -> None:
+    issuer = "https://provider.example.com"
+    jwks_uri = f"{issuer}/jwks"
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=issuer,
+            jwks_uri=jwks_uri,
+            audience="helix-api",
+            additional_audiences=["another-api"],
+            public_client=OIDCPublicClientConfig(client_id="public", token_exchange=True),
+            confidential_client=OIDCConfidentialClientConfig(
+                client_id="confidential",
+                client_secret_env_var="TEST_SECRET",
+                login_redirect_uri="https://helix.example.com/apis/auth/v2/login/callback",
+            ),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="TEST_SESSION_KEY"),
+            workload=exchange_config.oidc.workload if with_workload else None,
+        ),
+        token_signing=TokenSigningConfig(private_key_file=_workload(exchange_config).token_private_key_file),
+    )
+    Configuration.set_override(config)
+    provider_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(exchange.time.time())
+    claims = {
+        "iss": issuer,
+        "aud": "another-api",
+        "sub": "alice",
+        "iat": now,
+        "exp": now + 90,
+        "scp": "platform:read platform:write files:read",
+    }
+    jwt_header = {"kid": "provider-key", "typ": "at+jwt"}
+    token = exchange.jwt.encode(claims, provider_key, algorithm="RS256", headers=jwt_header)
+    form = _exchange_form(token, subject_token_type=exchange.ACCESS_TOKEN_TYPE, scope="platform:read files:read")
+    form["client_id"] = "public"
+
+    async def decode_workload_fixture(*_args: object) -> exchange.DecodedSubjectToken:
+        return _decoded_subject_token({"sub": "internal-workload", "iss": issuer})
+
+    monkeypatch.setattr(exchange.WorkloadTokenExchangeService, "decode_subject_token", decode_workload_fixture)
+    with respx.mock:
+        route = respx.get(jwks_uri).respond(
+            200, json={"keys": [_public_jwk_for_key(provider_key, key_id="provider-key")]}
+        )
+        response = client.post("/token", data=form)
+        confidential = client.post("/token", data={**form, "client_id": "confidential"})
+        too_broad = client.post("/token", data={**form, "scope": "platform:admin"})
+        narrowed = client.post("/token", data={**form, "scope": "platform:read"})
+        identity_only = exchange.jwt.encode(
+            {**claims, "scp": "openid email external:read"}, provider_key, algorithm="RS256", headers=jwt_header
+        )
+        missing_grant = client.post("/token", data={**form, "subject_token": identity_only, "scope": "openid"})
+        wrong_type = client.post("/token", data={**form, "subject_token_type": exchange.JWT_TOKEN_TYPE})
+        workload_id = client.post("/token", data={**form, "client_id": "nemo-helix-workload"})
+        bad_audience = exchange.jwt.encode(
+            {**claims, "aud": "other"}, provider_key, algorithm="RS256", headers=jwt_header
+        )
+        rejected = client.post("/token", data={**form, "subject_token": bad_audience})
+        unexpected_id_token = exchange.jwt.encode(
+            {**claims, "nonce": "login"}, provider_key, algorithm="RS256", headers={"kid": "provider-key"}
+        )
+        wrong_credential = client.post("/token", data={**form, "subject_token": unexpected_id_token})
+        assert route.call_count == 1
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["scope"] == "platform:read files:read"
+    assert 0 < result["expires_in"] <= 90
+    signed = exchange.jwt.decode(
+        result["access_token"], workload_signing_key.public_key(), algorithms=["RS256"], options={"verify_aud": False}
+    )
+    assert signed["sub"] == "alice"
+    assert signed["nhx_actor_account_id"] == f"account-for-{issuer}-alice"
+    assert oidc_exchange_identity_store.resolve_or_materialize.call_args.kwargs["issuer"] == issuer
+    assert wrong_credential.status_code == 400
+    assert signed["scope"] == ["platform:read", "files:read"]
+    assert signed["exp"] == claims["exp"]
+    assert too_broad.json()["error"] == missing_grant.json()["error"] == "invalid_scope"
+    assert narrowed.status_code == 200
+    resolved = asyncio.run(resolve_bearer_token(config, narrowed.json()["access_token"]))
+    assert resolved is not None
+    assert resolved.require_api_scope
+    assert resolved.scopes == ["platform:read"]
+    if not with_workload:
+        policy_data = asyncio.run(exchange.build_authorization_data())
+        policy_data["authz"]["principals"] = {resolved.principal.id: {"workspaces": {"system": ["HelixAdmin"]}}}
+        set_policy_data(policy_data)
+        policy_input = {
+            "principal_id": resolved.principal.id,
+            "path": "/apis/entities/v2/workspaces/my-ws",
+            "require_api_scope": resolved.require_api_scope,
+            "scopes": resolved.scopes,
+        }
+        assert evaluate("allow", {**policy_input, "method": "GET"})["allowed"] is True
+        assert evaluate("allow", {**policy_input, "method": "DELETE"})["allowed"] is False
+    assert wrong_type.status_code == rejected.status_code == 400
+    assert workload_id.status_code == (400 if with_workload else 401)
+    assert confidential.status_code == 401
+    assert confidential.json()["error"] == "invalid_client"
+    internal = client.post("/token", data=_exchange_form("workload-proof"))
+    assert internal.status_code == (200 if with_workload else 401)
+    assert client.get("/jwks").status_code == 200
+    if with_workload:
+        workload = _workload(config).model_copy(update={"token_issuer": issuer})
+        overlap = config.model_copy(update={"oidc": config.oidc.model_copy(update={"workload": workload})})
+        Configuration.set_override(overlap)
+        denied = client.post("/token", data=form)
+        assert denied.status_code == 503
+        assert denied.json()["error"] == "temporarily_unavailable"
+
+
+def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
+    client: TestClient, exchange_config: AuthConfig, oidc_exchange_identity_store: AsyncMock
+) -> None:
+    issuer = "https://provider.example.com"
+    jwks_uri = f"{issuer}/jwks"
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=issuer,
+            jwks_uri=jwks_uri,
+            audience="helix-api",
+            additional_audiences=["evalhub"],
+            public_client=OIDCPublicClientConfig(
+                client_id="public", bearer_token_source="id_token", token_exchange=True
+            ),
+        ),
+        token_signing=TokenSigningConfig(private_key_file=_workload(exchange_config).token_private_key_file),
+    )
+    Configuration.set_override(config)
+    provider_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(exchange.time.time())
+    claims = {
+        "iss": issuer,
+        "aud": ["evalhub", "helix-api"],
+        "azp": "evalhub",
+        "sub": "alice",
+        "iat": now,
+        "exp": now + 90,
+        "groups": ["demo-users"],
+    }
+    header = {"kid": "provider-key"}
+    subject = exchange.jwt.encode(claims, provider_key, algorithm="RS256", headers=header)
+    form = {**_exchange_form(subject, subject_token_type=exchange.ID_TOKEN_TYPE), "client_id": "public"}
+    with respx.mock:
+        respx.get(jwks_uri).respond(200, json={"keys": [_public_jwk_for_key(provider_key, key_id="provider-key")]})
+        response = client.post("/token", data=form)
+        scoped_request = client.post("/token", data={**form, "scope": "platform:read"})
+        wrong_type = client.post("/token", data={**form, "subject_token_type": exchange.ACCESS_TOKEN_TYPE})
+        for bad_claims in ({"aud": "unknown"}, {"scp": "platform:read"}):
+            invalid = exchange.jwt.encode({**claims, **bad_claims}, provider_key, algorithm="RS256", headers=header)
+            assert client.post("/token", data={**form, "subject_token": invalid}).status_code == 400
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scope"] is None
+    resolved = asyncio.run(resolve_bearer_token(config, response.json()["access_token"]))
+    assert resolved is not None
+    assert not resolved.require_api_scope
+    assert resolved.scopes == []
+    assert resolved.principal.id == "alice"
+    assert resolved.principal.groups == ["demo-users"]
+    assert resolved.principal.account_id == f"account-for-{issuer}-alice"
+    lookup = oidc_exchange_identity_store.resolve_or_materialize.call_args.kwargs
+    assert (lookup["issuer"], lookup["subject"], lookup["use_cache"]) == (issuer, "alice", False)
+    assert scoped_request.json()["error"] == "invalid_scope"
+    assert wrong_type.json()["error"] == "invalid_request"
+
+
+def test_external_exchange_rejects_client_id_collision(exchange_config: AuthConfig) -> None:
+    with pytest.raises(ValidationError, match="require different client_id"):
+        OIDCConfig(
+            enabled=True,
+            issuer="https://provider.example.com",
+            audience="helix-api",
+            workload=exchange_config.oidc.workload,
+            public_client=OIDCPublicClientConfig(client_id="nemo-helix-workload", token_exchange=True),
+        )
 
 
 def test_token_exchange_rejects_subject_token_without_subject(
