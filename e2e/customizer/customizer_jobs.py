@@ -16,6 +16,7 @@ import httpx
 import pytest
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError, NotFoundError
+from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.inference_gateway.types import JsonBody
 from nemo_helix_plugin.jobs.client import JobsClient
@@ -791,6 +792,84 @@ def require_metric(metrics: dict[str, list[float]], metric: str, job_name: str) 
     if values := metrics.get(metric):
         return values
     pytest.fail(f"Job {job_name} recorded no {metric!r} series; recorded metrics: {sorted(metrics)}")
+
+
+# The line the Automodel training task logs when it sizes packs from the training data. It logs
+# "... with fallback pack_size=" instead when it could not measure the data.
+_PACKING_ESTIMATE_RE = re.compile(r"Sequence packing enabled: pack_size=(\d+), avg_seq=(\d+), max_seq=(\d+)")
+
+
+def assert_pack_size_matches_dataset(
+    client: NemoClient,
+    workspace: str,
+    job_name: str,
+    rows: list[dict[str, Any]],
+    tokenizer_dir: Path,
+    *,
+    max_seq_length: int,
+    tolerance: float = 0.1,
+) -> None:
+    """Check the job sized its packs from the real token lengths of ``rows``, the rows it trained on.
+
+    The average and longest lengths the job logged must be within ``tolerance`` of the lengths this
+    test measures with the model's own tokenizer. A pack must fit the longest sample, unless that
+    is above ``max_seq_length``, the limit a pack is clamped to.
+    """
+    messages = [
+        entry.message
+        for entry in JobsClient.from_client(client).list_job_logs(workspace=workspace, name=job_name).items()
+    ]
+    match = next((m for m in map(_PACKING_ESTIMATE_RE.search, messages) if m), None)
+    if match is None:
+        fallback = [message for message in messages if "Sequence packing enabled" in message]
+        pytest.fail(f"Job {job_name} did not size its packs from the training data; packing log: {fallback}")
+    pack_size, avg_seq, max_seq = (int(group) for group in match.groups())
+
+    tokenizer = load_tokenizer(tokenizer_dir)
+    lengths = [len(tokenizer.apply_chat_template(row["messages"], tokenize=True, return_dict=False)) for row in rows]
+    expected_avg, expected_max = sum(lengths) / len(lengths), max(lengths)
+    logger.info(
+        "Job %s packing: pack_size=%d avg_seq=%d max_seq=%d; measured avg=%.1f max=%d over %d rows",
+        job_name,
+        pack_size,
+        avg_seq,
+        max_seq,
+        expected_avg,
+        expected_max,
+        len(rows),
+    )
+    assert abs(avg_seq - expected_avg) <= tolerance * expected_avg, (
+        f"job measured an average of {avg_seq} tokens per sample, this test {expected_avg:.1f}"
+    )
+    assert abs(max_seq - expected_max) <= tolerance * expected_max, (
+        f"job measured a longest sample of {max_seq} tokens, this test {expected_max}"
+    )
+    assert min(max_seq, max_seq_length) <= pack_size <= max_seq_length, (
+        f"pack_size {pack_size} must fit the longest sample ({max_seq}) within max_seq_length {max_seq_length}"
+    )
+
+
+def load_tokenizer(model_dir: Path) -> Any:
+    """The tokenizer of a local model snapshot."""
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    assert tokenizer is not None, f"no tokenizer in {model_dir}"
+    return tokenizer
+
+
+def exported_eos_token_ids(client: NemoClient, workspace: str, model_entity: str) -> list[int]:
+    """The stop token ids in an output model's ``generation_config.json``."""
+    model = ModelsClient.from_client(client).get_model(name=model_entity, workspace=workspace).data()
+    assert model.fileset, f"model {workspace}/{model_entity} has no fileset"
+    fileset_workspace, _, fileset = model.fileset.rpartition("/")
+    content = (
+        FilesClient.from_client(client)
+        .download_file(workspace=fileset_workspace or workspace, name=fileset, path="generation_config.json")
+        .read()
+    )
+    eos = json.loads(content).get("eos_token_id")
+    return eos if isinstance(eos, list) else [eos]
 
 
 def _wait_for_gateway_ready(

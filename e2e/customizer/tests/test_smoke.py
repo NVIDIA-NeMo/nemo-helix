@@ -12,6 +12,7 @@ model-free NIM (NIM 2.x). Smoke checks that the path works, not quality.
 import logging
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -73,7 +74,8 @@ def _train_and_serve(
     output: str,
     lora: bool,
     check: ServeCheck = jobs.assert_chat_completion,
-) -> None:
+) -> str:
+    """Train, check the output is registered and serves, and return the job name."""
     job_name, final = jobs.submit_and_wait_customization_job(
         client, backend, spec, workspace, timeout=JOB_TIMEOUT_SECONDS
     )
@@ -88,6 +90,7 @@ def _train_and_serve(
         check(client, workspace, deployment, model_field)
     finally:
         jobs.delete_deployment(client, workspace, deployment, config)
+    return job_name
 
 
 @pytest.mark.platform("docker", "kubernetes")
@@ -118,6 +121,50 @@ def test_automodel_sft_smoke(
     lora = finetuning_type == "lora"
     _train_and_serve(client, ws, "automodel", spec, base_entity=automodel_base_entity, output=output, lora=lora)
     _serve_on_model_free_nim(client, ws, base_entity=automodel_base_entity, output=output, lora=lora)
+
+
+@pytest.mark.platform("docker", "kubernetes")
+@pytest.mark.feature("gpu", "automodel", "smoke")
+def test_automodel_sft_base_checkpoint_smoke(
+    client: NemoClient,
+    customizer_workspace: str,
+    squad_smoke_fileset: str,
+    squad_smoke_train_rows: list[dict],
+    automodel_base_ckpt_entity: str,
+    qwen3_base_model_cache: Path,
+    vllm_lora_template: str,
+) -> None:
+    """Merged-LoRA SFT with packing on a Base checkpoint: the paths a chat model built from a Base model takes.
+
+    The job must size its packs from the real token lengths of the data, and the merged export must stop at the
+    chat template's end-of-turn token, which a Base checkpoint's own metadata does not list. A few steps cannot
+    teach the model to emit that token, so whether it stops in practice is checked by the uplift tests.
+    """
+    ws = customizer_workspace
+    output = unique_name("qwen3-base-smoke-lora-merged")
+    max_seq_length = 1024
+    spec = AutomodelJobInput.model_validate(
+        {
+            "model": f"{ws}/{automodel_base_ckpt_entity}",
+            "dataset": {"training": f"{ws}/{squad_smoke_fileset}"},
+            "training": {"training_type": "sft", "finetuning_type": "lora_merged", "max_seq_length": max_seq_length},
+            "schedule": {"epochs": 1, "max_steps": MAX_STEPS},
+            "batch": {"global_batch_size": 8, "micro_batch_size": 1, "sequence_packing": True},
+            "parallelism": {"num_nodes": 1, "num_gpus_per_node": 1},
+            "output": {"name": output},
+            "deployment_config": f"{ws}/{vllm_lora_template}",
+        }
+    )
+    job_name = _train_and_serve(
+        client, ws, "automodel", spec, base_entity=automodel_base_ckpt_entity, output=output, lora=False
+    )
+
+    jobs.assert_pack_size_matches_dataset(
+        client, ws, job_name, squad_smoke_train_rows, qwen3_base_model_cache, max_seq_length=max_seq_length
+    )
+    end_of_turn = jobs.load_tokenizer(qwen3_base_model_cache).convert_tokens_to_ids("<|im_end|>")
+    eos = jobs.exported_eos_token_ids(client, ws, output)
+    assert end_of_turn in eos, f"merged export stops at {eos}, not at the end-of-turn token <|im_end|> ({end_of_turn})"
 
 
 def _serve_on_model_free_nim(client: NemoClient, workspace: str, *, base_entity: str, output: str, lora: bool) -> None:

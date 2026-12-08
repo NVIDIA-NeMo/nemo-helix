@@ -3,10 +3,15 @@
 
 """Pass/fail logic of the uplift and stop-rate checks; needs no GPU."""
 
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import httpx
 import pytest
 
 from e2e.customizer import customizer_eval as ceval
+from e2e.customizer import customizer_jobs as jobs
 
 ROW = {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}
 
@@ -42,3 +47,42 @@ def test_stop_rate_counts_completions_that_end_on_a_stop_token(monkeypatch: pyte
     assert rate == 0.75
     with pytest.raises(AssertionError, match="75.0%"):
         ceval.assert_stops(rate)
+
+
+class _FakeTokenizer:
+    def apply_chat_template(self, messages: list[dict], **kwargs: object) -> list[int]:
+        return [0] * len(messages[-1]["content"])  # one token per answer character
+
+
+@pytest.mark.parametrize(
+    ("log_line", "passes"),
+    [
+        # Rows of 100 and 300 tokens: average 200, longest 300.
+        ("Sequence packing enabled: pack_size=1024, avg_seq=200, max_seq=300, packing_factor=5.12", True),
+        # Every sample counted as 2 tokens, as when the token count read the BatchEncoding's keys.
+        ("Sequence packing enabled: pack_size=300, avg_seq=2, max_seq=2, packing_factor=150.0", False),
+        # The pack is shorter than the longest sample, which would be truncated.
+        ("Sequence packing enabled: pack_size=256, avg_seq=200, max_seq=300, packing_factor=1.28", False),
+        # The data could not be measured.
+        ("Sequence packing enabled with fallback pack_size=1024, packing_factor=8.0", False),
+    ],
+)
+def test_pack_size_must_come_from_the_real_token_lengths(
+    monkeypatch: pytest.MonkeyPatch, log_line: str, passes: bool
+) -> None:
+    logs = MagicMock()
+    logs.list_job_logs.return_value.items.return_value = [SimpleNamespace(message=log_line)]
+    monkeypatch.setattr(jobs.JobsClient, "from_client", lambda client: logs)
+    monkeypatch.setattr(jobs, "load_tokenizer", lambda path: _FakeTokenizer())
+    rows = [
+        {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a" * n}]} for n in (100, 300)
+    ]
+
+    def check() -> None:
+        jobs.assert_pack_size_matches_dataset(MagicMock(), "ws", "job", rows, Path("model"), max_seq_length=1024)
+
+    if passes:
+        check()
+    else:
+        with pytest.raises((AssertionError, pytest.fail.Exception)):
+            check()

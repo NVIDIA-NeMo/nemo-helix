@@ -1279,3 +1279,38 @@ jobs:
     secrets:
       AIRE_DOCKERHUB_ACCESS_TOKEN: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       SLACK_RELEASE_WEBHOOK: ${{ secrets.SLACK_RELEASE_WEBHOOK }}
+
+  # The CPU smoke checks above cannot train. A GPU runner in the CI repository installs the same
+  # published wheel and trains, serves and queries a LoRA adapter; it reports its own result.
+  dispatch-gpu-smoke:
+    name: Dispatch GPU smoke check
+    needs: [plan-release, poll-final-release, stage-helm, schedule-smoke]
+    if: >-
+      !cancelled() &&
+      needs.poll-final-release.result == 'success' &&
+      needs.schedule-smoke.outputs.scheduled == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      # Load the dispatch helper from the workflow revision, not the selected release source.
+      - name: Check out workflow revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Dispatch GPU smoke
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DISPATCH_REPO: ${{ secrets.CI_DISPATCH_REPO }}
+          RELEASE_VERSION: ${{ needs.stage-helm.outputs.chart_version }}
+          SOURCE_SHA: ${{ needs.plan-release.outputs.source_sha }}
+        with:
+          github-token: ${{ secrets.CI_DISPATCH_TOKEN }}
+          script: |
+            const { dispatchOrReport } = require("./.github/scripts/release-dispatch.cjs");
+            await dispatchOrReport({
+              core,
+              github,
+              env: process.env,
+              eventType: "release-smoke-gpu",
+              clientPayload: { version: process.env.RELEASE_VERSION, source_ref: process.env.SOURCE_SHA },
+            });

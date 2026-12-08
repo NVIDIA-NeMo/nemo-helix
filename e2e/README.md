@@ -131,7 +131,9 @@ feature markers plus a suite marker:
 | `test_smoke.py` | Automodel and Unsloth SFT (LoRA, all-weights), NeMo RL DPO (Kubernetes only); Automodel outputs also served on the model-free NIM | `Qwen/Qwen3-0.6B` | `gpu`, backend, `smoke` |
 | `test_smoke.py` | NeMo RL GRPO, `wheels-v1` `math_with_judge` environment (Kubernetes only) | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `grpo`, `smoke` |
 | `test_smoke.py` | Automodel `bi_encoder`, all-weights, served for embeddings | `nvidia/Nemotron-3-Embed-1B-BF16` | `gpu`, `automodel`, `smoke` |
-| `test_automodel.py` | Automodel SFT, LoRA and all-weights | `Qwen/Qwen3-0.6B` | `gpu`, `automodel`, `uplift` |
+| `test_smoke.py` | Automodel SFT, merged LoRA with sequence packing on a Base checkpoint. The pack size the job logs must match the token lengths of the data, measured with the model's tokenizer, and the merged export's `generation_config.json` must stop at `<\|im_end\|>` | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `smoke` |
+| `test_automodel.py` | Automodel SFT on SQuAD: LoRA, all-weights, and packed all-weights on the instruct checkpoint; packed LoRA and all-weights on the Base checkpoint. Each tuned model must beat its base by `E2E_MIN_UPLIFT` (F1) and end >= 95% of completions on a stop token | `Qwen/Qwen3-0.6B`, `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
+| `test_automodel.py` | Automodel SFT on GSM8K: packed all-weights on the Base checkpoint, scored on the final answer (`number_check`) with up to 512 tokens. The tuned model must beat its base by `E2E_GSM8K_MIN_UPLIFT` and stop generating | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
 | `test_unsloth.py` | Unsloth SFT, LoRA and all-weights | `Qwen/Qwen3-0.6B` | `gpu`, `unsloth`, `uplift` |
 | `test_rl_dpo.py` | NeMo RL DPO (Kubernetes only); held-out preference accuracy and reward margin | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `uplift` |
 | `test_rl_grpo.py` | NeMo RL GRPO, `wheels-v1` `math_with_judge` environment (Kubernetes only); `val_accuracy` and `train_reward` must increase | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `grpo`, `uplift` |
@@ -156,8 +158,14 @@ uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automod
 | Trigger | Suite | Failure handling |
 |---|---|---|
 | Nightly (`0 9 * * *`), Platform-Deploy PRs, `workflow_dispatch` with `run-e2e` (default) | `smoke` | Fails the run |
-| Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift` | Reported in the E2E summary; does not fail the run |
-| Weekly (`0 11 * * 6`) in its own Docker job (`Run Docker Customizer embedding uplift E2E tests`), `workflow_dispatch` with `run-e2e` and `customizer-embedding` | `test_automodel_embedding.py` (three epochs over the full mined set, ~10 h on 4 GPUs) | Reported in the E2E summary; does not fail the run |
+| Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift` | Fails the run |
+| Weekly (`0 11 * * 6`) in its own Docker job (`Run Docker Customizer embedding uplift E2E tests`), `workflow_dispatch` with `run-e2e` and `customizer-embedding` | `test_automodel_embedding.py` (three epochs over the full mined set, ~10 h on 4 GPUs) | Fails the run |
+
+Every selected test runs even after one fails, and the E2E summary lists each failed test.
+
+A release also runs `test_smoke.py::test_automodel_sft_smoke[lora]` on a GPU runner in the CI
+repository (`release-smoke-gpu.yaml`), against a platform started from the published wheel with no
+image overrides (see [RELEASING.md](../RELEASING.md)).
 
 On Kubernetes, smoke runs install the platform with auth enabled
 (`e2e/k8s/values/auth-overlay.yaml`), so job pods authenticate as their service principals, and
@@ -186,8 +194,8 @@ a Helm upgrade with `platformConfig.rl.sandbox_allow_internet=true` and the `nat
 The `h100` test (`test_automodel_nemotron.py`) is disabled in code with `pytest.mark.skip`;
 remove the marker to enable it.
 
-**Test assets.** SQuAD, HelpSteer3, the mined NVDocs data, the GRPO math datasets, and the
-Qwen3-0.6B, Nemotron 3 Embed 1B, and Nemotron 3.5 Lightning snapshots are staged from
+**Test assets.** SQuAD, GSM8K, HelpSteer3, the mined NVDocs data, the GRPO math datasets, and the
+Qwen3-0.6B, Qwen3-0.6B-Base, Nemotron 3 Embed 1B, and Nemotron 3.5 Lightning snapshots are staged from
 ``s3://aire-e2e-assets/`` into platform filesets before tests run (see
 ``e2e/customizer/stage_assets.py`` and ``assets_manifest.json``). The Lightning snapshot is
 ~66 GB and is synced only by the `h100` test.
@@ -214,6 +222,14 @@ NHX_BASE_URL=http://localhost:8080 PYTHONPATH=. uv run --frozen \
 PYTHONPATH=. uv run --frozen python e2e/customizer/generate_grpo_assets.py
 ```
 
+`publish_assets_to_s3.sh` publishes every dataset and model in the manifest. To publish only new
+assets, name their manifest dataset keys and model `s3_folder`s; the manifest itself is then not
+uploaded:
+
+```bash
+PUBLISH_ONLY=gsm8k,qwen3-0.6b-base ./e2e/customizer/publish_assets_to_s3.sh
+```
+
 The embedding uplift recipe was validated on the full mined set; `--max-train-rows` and
 `--max-eval-queries` subsample for quicker local runs, but then the uplift floor and
 `warmup_steps` no longer apply.
@@ -229,6 +245,7 @@ does not require GPUs or OpenSandbox.
 | Variable | Description | Default |
 |---|---|---|
 | `E2E_MIN_UPLIFT` | Minimum SFT uplift (F1 on SQuAD) that the Automodel and Unsloth SFT tests require; tuned must also beat base. Qwen3-0.6B gains 0.40-0.48, so 0.3 fails a model that did not learn without flaking on run-to-run noise (~0.01). The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05) | `0.3` |
+| `E2E_GSM8K_MIN_UPLIFT` | Minimum GSM8K answer-accuracy uplift the GSM8K SFT test requires; tuned must also beat base. No baseline run yet | `0.0` |
 | `E2E_MODEL_FREE_NIM_IMAGE` / `E2E_MODEL_FREE_NIM_TAG` | Model-free NIM that the Automodel smoke test serves its outputs on | `nvcr.io/nim/nvidia/vllm-model-free-nim` / `latest` |
 | `E2E_GPU_TEST_TIMEOUT` | Per-test timeout in seconds (the embedding test sets its own 12-hour timeout) | `5400` |
 | `E2E_ASSETS_CACHE_DIR` | Local cache for assets synced from S3 | `e2e/customizer/.asset-cache` |

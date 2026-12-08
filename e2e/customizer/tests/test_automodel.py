@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""GPU e2e: automodel SFT on SQuAD with uplift and stop-rate eval.
+"""GPU e2e: automodel SFT with uplift and stop-rate eval.
 
-Two checkpoints are covered. The Qwen3-0.6B instruct checkpoint runs LoRA and full-weight SFT
-unpacked, plus one packed full-weight run as the control for the packing cases. The Qwen3-0.6B-Base
-checkpoint, which has no chat fine-tuning to fall back on for its end-of-turn token, runs LoRA,
-full-weight and merged-LoRA SFT with sequence packing on.
+Two checkpoints are covered on SQuAD (F1). The Qwen3-0.6B instruct checkpoint runs LoRA and
+full-weight SFT unpacked, plus one packed full-weight run as the control for the packing cases. The
+Qwen3-0.6B-Base checkpoint, which has no chat fine-tuning to fall back on for its end-of-turn token,
+runs LoRA and full-weight SFT with sequence packing on. The Base checkpoint also runs packed
+full-weight SFT on GSM8K, scored on its final answer.
 """
 
 import logging
@@ -25,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 pytestmark = [pytest.mark.platform("docker", "kubernetes"), pytest.mark.feature("gpu", "automodel", "uplift")]
 
-LEARNING_RATES = {"lora": 5e-5, "lora_merged": 5e-5, "all_weights": 5e-6}
+LEARNING_RATES = {"lora": 5e-5, "all_weights": 5e-6}
 
 
 @pytest.mark.parametrize(
@@ -80,7 +81,7 @@ def base_ckpt_score(
         )
 
 
-@pytest.mark.parametrize("finetuning_type", ["lora", "all_weights", "lora_merged"])
+@pytest.mark.parametrize("finetuning_type", ["lora", "all_weights"])
 def test_automodel_sft_base_checkpoint_packed(
     client: NemoClient,
     customizer_workspace: str,
@@ -106,6 +107,31 @@ def test_automodel_sft_base_checkpoint_packed(
     )
 
 
+def test_automodel_sft_gsm8k_uplift(
+    client: NemoClient,
+    customizer_workspace: str,
+    platform_base_url: str,
+    gsm8k_fileset: str,
+    gsm8k_val_rows: list[dict],
+    automodel_base_ckpt_entity: str,
+    gsm8k_min_uplift: float,
+) -> None:
+    _run_sft_case(
+        client,
+        customizer_workspace,
+        platform_base_url,
+        gsm8k_fileset,
+        gsm8k_val_rows,
+        automodel_base_ckpt_entity,
+        "all_weights",
+        True,
+        base_score=None,
+        min_uplift=gsm8k_min_uplift,
+        metric="number_check",
+        max_tokens=ceval.GSM8K_EVAL_MAX_TOKENS,
+    )
+
+
 def _run_sft_case(
     client: NemoClient,
     ws: str,
@@ -118,11 +144,14 @@ def _run_sft_case(
     *,
     base_score: float | None,
     min_uplift: float,
+    metric: str = "f1",
+    max_tokens: int = ceval.EVAL_MAX_TOKENS,
 ) -> None:
     """Train, serve, and require the tuned model to beat the base by ``min_uplift`` and to stop generating.
 
     ``base_score`` is the untuned score when the caller already has it; otherwise it is measured here.
     """
+    scoring = {"metric": metric, "max_tokens": max_tokens}
     output_name = unique_name(f"qwen3-{finetuning_type}")
     batch: dict[str, object] = {"global_batch_size": 8, "micro_batch_size": 1}
     if packing:
@@ -149,25 +178,28 @@ def _run_sft_case(
         # One deployment serves the base model and the adapter.
         with _deployed(client, ws, base_entity, lora_enabled=True):
             if base_score is None:
-                base_score = _score_base(client, ws, base_url, rows, ceval.base_model_field(ws, base_entity))
+                base_score = _score_base(client, ws, base_url, rows, ceval.base_model_field(ws, base_entity), **scoring)
             tuned_score, stop_rate = _score_tuned(
-                client, ws, base_url, rows, ceval.adapter_model_id(ws, base_entity, output_name)
+                client, ws, base_url, rows, ceval.adapter_model_id(ws, base_entity, output_name), **scoring
             )
     else:
         # A full-weight or merged-LoRA model is its own entity, served on its own deployment.
         if base_score is None:
             with _deployed(client, ws, base_entity):
-                base_score = _score_base(client, ws, base_url, rows, ceval.base_model_field(ws, base_entity))
+                base_score = _score_base(client, ws, base_url, rows, ceval.base_model_field(ws, base_entity), **scoring)
         with _deployed(client, ws, output_name):
-            tuned_score, stop_rate = _score_tuned(client, ws, base_url, rows, ceval.base_model_field(ws, output_name))
+            tuned_score, stop_rate = _score_tuned(
+                client, ws, base_url, rows, ceval.base_model_field(ws, output_name), **scoring
+            )
 
     result = ceval.UpliftResult(
-        metric="f1", base_score=base_score, tuned_score=tuned_score, tuned_label=finetuning_type
+        metric=metric, base_score=base_score, tuned_score=tuned_score, tuned_label=finetuning_type
     )
     logger.info(
-        "automodel %s packing=%s: base=%.4f tuned=%.4f uplift=%.4f stop_rate=%.3f",
+        "automodel %s packing=%s %s: base=%.4f tuned=%.4f uplift=%.4f stop_rate=%.3f",
         finetuning_type,
         packing,
+        metric,
         base_score,
         tuned_score,
         result.uplift,
@@ -186,17 +218,33 @@ def _deployed(client: NemoClient, workspace: str, entity: str, *, lora_enabled: 
         jobs.delete_deployment(client, workspace, deployment, config)
 
 
-def _score_base(client: NemoClient, workspace: str, base_url: str, rows: list[dict], model_id: str) -> float:
+def _score_base(
+    client: NemoClient,
+    workspace: str,
+    base_url: str,
+    rows: list[dict],
+    model_id: str,
+    *,
+    metric: str = "f1",
+    max_tokens: int = ceval.EVAL_MAX_TOKENS,
+) -> float:
     jobs.wait_until_entity_routable(client, workspace, model_id)
-    return ceval.score_rows(rows, base_url, workspace, model_id)
+    return ceval.score_rows(rows, base_url, workspace, model_id, metric=metric, max_tokens=max_tokens)
 
 
 def _score_tuned(
-    client: NemoClient, workspace: str, base_url: str, rows: list[dict], model_id: str
+    client: NemoClient,
+    workspace: str,
+    base_url: str,
+    rows: list[dict],
+    model_id: str,
+    *,
+    metric: str,
+    max_tokens: int,
 ) -> tuple[float, float]:
-    """The tuned model's score and its stop rate."""
+    """The tuned model's score and its stop rate, both from completions of up to ``max_tokens``."""
     jobs.wait_until_entity_routable(client, workspace, model_id)
     return (
-        ceval.score_rows(rows, base_url, workspace, model_id),
-        ceval.stop_rate(rows, base_url, workspace, model_id),
+        ceval.score_rows(rows, base_url, workspace, model_id, metric=metric, max_tokens=max_tokens),
+        ceval.stop_rate(rows, base_url, workspace, model_id, max_tokens=max_tokens),
     )

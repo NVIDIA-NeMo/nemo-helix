@@ -23,6 +23,8 @@ MetricKind = str
 # Long enough that a model which fails to emit its end-of-turn token reaches the limit instead of
 # being cut off at it. The stop-rate check and the F1 scoring share it so they see the same outputs.
 EVAL_MAX_TOKENS = 256
+# GSM8K answers reason step by step before the final number, so they need more room than a SQuAD span.
+GSM8K_EVAL_MAX_TOKENS = 512
 
 
 def assert_chat_row(row: dict[str, Any], index: int | None = None) -> None:
@@ -108,7 +110,14 @@ def _metric(kind: MetricKind):
         from nhx_evals_sdk.metrics.rouge import ROUGEMetric
 
         return ROUGEMetric(reference=CHAT_REFERENCE_TEMPLATE)
-    raise ValueError(f"Unknown metric kind: {kind!r} (expected 'f1', 'exact_match', or 'rouge')")
+    if kind == "number_check":
+        from nhx_evals_sdk.metrics.number_check import NumberCheckMetric
+
+        # Each side's last number: the answer after "####" in the reference, the final number the model wrote.
+        return NumberCheckMetric(
+            operation="equals", left_template=CHAT_REFERENCE_TEMPLATE, right_template="{{ sample.output_text }}"
+        )
+    raise ValueError(f"Unknown metric kind: {kind!r} (expected 'f1', 'exact_match', 'rouge', or 'number_check')")
 
 
 def score_rows(
