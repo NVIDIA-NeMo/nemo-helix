@@ -11148,6 +11148,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - ModelProviders
+      summary: Patch ModelProvider
+      description: 'Preserve omitted fields and clear nullable fields only on explicit
+        null.
+
+
+        backend_config merges within the same backend; switching backend_type requires
+
+        a complete backend_config. Supplied maps/lists otherwise replace their field.
+
+        Project association may be preserved or replaced, but project=null is rejected.
+
+        The effective secret is authorized even when retained from storage, so changing
+
+        host_url cannot redirect credentials the actor cannot access. Does not create.'
+      operationId: patch_provider_apis_models_v2_workspaces__workspace__providers__name__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-.]+$
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchModelProviderRequest'
+      responses:
+        '200':
+          description: Update only supplied fields of an existing model provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelProvider'
+        '404':
+          description: Provider not found
+        '409':
+          description: Concurrent provider update
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     get:
       tags:
       - ModelProviders
@@ -13197,6 +13253,22 @@ components:
       title: BedrockRuntimeBackendConfig
       description: Bedrock Runtime configuration using the gateway's AWS SDK credential
         chain.
+    BedrockRuntimeDiscoveryPatch:
+      properties:
+        direct_models:
+          type: boolean
+          title: Direct Models
+        geographic_profiles:
+          type: boolean
+          title: Geographic Profiles
+        global_profiles:
+          type: boolean
+          title: Global Profiles
+      additionalProperties: false
+      type: object
+      title: BedrockRuntimeDiscoveryPatch
+      description: Merge supplied discovery flags; omitted flags retain their current
+        values.
     BedrockRuntimeModelDiscovery:
       properties:
         direct_models:
@@ -22135,6 +22207,51 @@ components:
 
 
         The unique identifier for a ModelProvider is the combination of workspace/name.'
+    ModelProviderBackendPatch:
+      properties:
+        host_url:
+          type: string
+          maxLength: 2048
+          title: Host Url
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+        region:
+          oneOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Region
+        endpoint_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Endpoint Url
+        model_discovery:
+          $ref: '#/components/schemas/BedrockRuntimeDiscoveryPatch'
+      additionalProperties: false
+      type: object
+      title: ModelProviderBackendPatch
+      description: 'Partial connection fields, validated against the effective backend
+        on update.
+
+
+        HTTP accepts host_url, api_key_secret_name and auth_header_format. AWS accepts
+
+        region and endpoint_url; Runtime additionally accepts model_discovery. Fields
+
+        belonging to another backend are rejected even when their value is null.'
     ModelProviderBackendType:
       type: string
       enum:
@@ -23101,6 +23218,110 @@ components:
         \ \u2014 ``cost_usd``,\n``latency_ms``, ``tokens``, or ``evaluators.<name>``.\
         \ Defaults to cost (x) vs latency (y): both exist for\nevery group, so the\
         \ chart always has something to render before anyone customizes it."
+    PatchModelProviderRequest:
+      properties:
+        backend_type:
+          $ref: '#/components/schemas/ModelProviderBackendType'
+        backend_config:
+          $ref: '#/components/schemas/ModelProviderBackendPatch'
+        host_url:
+          type: string
+          maxLength: 2048
+          title: Host Url
+        api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Api Key Secret Name
+        auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Auth Header Format
+        request_path_rewrite_rules:
+          oneOf:
+          - $ref: '#/components/schemas/RequestPathRewriteRules'
+          - type: 'null'
+        project:
+          type: string
+          maxLength: 255
+          pattern: ^[\w\-./]+$
+          title: Project
+          description: Omit to preserve the project association, or supply a replacement
+            project name. Null clearing is not supported.
+        description:
+          oneOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Description
+        enabled_models:
+          oneOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Enabled Models
+        default_extra_body:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Default Extra Body
+        default_extra_headers:
+          oneOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Default Extra Headers
+        required_extra_body:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Required Extra Body
+        required_extra_headers:
+          oneOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Required Extra Headers
+        model_deployment_id:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Model Deployment Id
+        calls_back_as_caller:
+          type: boolean
+          title: Calls Back As Caller
+        status:
+          $ref: '#/components/schemas/ModelProviderStatus'
+        status_message:
+          type: string
+          maxLength: 1000
+          title: Status Message
+      additionalProperties: false
+      type: object
+      title: PatchModelProviderRequest
+      description: 'Update only supplied fields of an existing provider.
+
+
+        Omitted fields are preserved. Null clears nullable fields. Supplied maps/lists
+
+        replace the whole field, except backend_config and its model_discovery flags,
+
+        which merge within the same backend. Changing backend_type requires a complete
+
+        valid backend_config and never inherits the previous backend''s connection.
+
+        Legacy HTTP fields remain accepted, but cannot duplicate a nested field.
+
+        Project association can be preserved or replaced, but cannot be cleared.'
     PatronusEvaluateApiParams:
       properties:
         success_strategy:
@@ -26137,10 +26358,8 @@ components:
       description: 'Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 
 
-        All fields must be provided - partial updates are not supported for security
-        reasons.
-
-        Use PUT /status endpoint to update status-related fields only.'
+        Omitted configuration fields are replaced with defaults. Use PATCH for partial
+        updates.'
     UserConcurrencyLimitResponse:
       properties:
         user_id:

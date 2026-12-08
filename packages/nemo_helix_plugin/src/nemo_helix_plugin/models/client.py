@@ -210,6 +210,7 @@ class _ModelsMethods:
     list_providers = method(endpoints.list_providers)
     get_provider = method(endpoints.get_provider)
     upsert_provider = method(endpoints.upsert_provider)
+    patch_provider = method(endpoints.patch_provider)
     update_provider_status = method(endpoints.update_provider_status)
     delete_provider = method(endpoints.delete_provider)
 
