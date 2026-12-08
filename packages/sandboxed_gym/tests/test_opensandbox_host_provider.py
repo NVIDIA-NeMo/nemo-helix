@@ -111,7 +111,11 @@ class _ResourceHandle:
 class _StubDriver:
     """Stands in for the OpenSandbox SDK driver, which is the only part needing a real cluster."""
 
+    def __init__(self, created: list[Any] | None = None) -> None:
+        self._created = created if created is not None else []
+
     async def create(self, spec: GymHostSpec) -> _ResourceHandle:
+        self._created.append(spec)
         return _ResourceHandle()
 
 
@@ -287,6 +291,50 @@ def test_a_ready_host_passes_when_it_handles_the_configured_bundle(
     monkeypatch.setattr(provider, "_get_json", lambda handle: health)
 
     asyncio.run(provider.wait_ready(_handle(), timeout_s=30))
+
+
+class _Config:
+    def get_base_url(self) -> str:
+        return "http://opensandbox:8080/v1"
+
+    def get_api_key(self) -> str:
+        return "k"
+
+
+def test_a_server_without_the_bundle_extension_is_refused_before_create(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stock server ignores the extension and would start the host with no agent."""
+    import sandboxed_gym.backends._opensandbox_driver as driver
+    import sandboxed_gym.host.opensandbox as host
+
+    provider = OpenSandboxGymHostProvider(connection={"domain": "x", "api_key": "k"}, agent_bundle=BUNDLE)
+    created: list[Any] = []
+    requests: list[Any] = []
+    monkeypatch.setattr(driver, "connection_config", lambda connection: _Config())
+    monkeypatch.setattr(provider, "_provider_for_spec", lambda spec: _StubDriver(created))
+    monkeypatch.setattr(provider, "_to_sandbox_spec", lambda spec: spec)
+    monkeypatch.setattr(provider, "_resolve_routes", _returning(_Routes(health_url="", rollout_url="", headers={})))
+
+    def _health(body: dict[str, Any] | None):
+        def _urlopen(request: Any, timeout: float):
+            requests.append(request)
+            if body is None:
+                raise HTTPError(request.full_url, 404, "Not Found", Message(), io.BytesIO())
+            return io.BytesIO(json.dumps(body).encode())
+
+        return _urlopen
+
+    monkeypatch.setattr(host, "urlopen", _health({"features": [AGENT_BUNDLE_FEATURE]}))
+    asyncio.run(provider.create_host(_spec()))
+    assert len(created) == 1
+    assert requests[0].full_url == "http://opensandbox:8080/v1/nemo-ext/health"
+    assert requests[0].get_header("Open-sandbox-api-key") == "k"
+
+    for body, found in [({"features": ["compose"]}, "['compose']"), (None, "returned 404")]:
+        monkeypatch.setattr(host, "urlopen", _health(body))
+        with pytest.raises(GymHostBootstrapFailed, match="opensandbox.composeServices.enabled") as excinfo:
+            asyncio.run(provider.create_host(_spec()))
+        assert found in str(excinfo.value)
+    assert len(created) == 1
 
 
 @pytest.mark.parametrize("features", [None, [], ["something_else"]])

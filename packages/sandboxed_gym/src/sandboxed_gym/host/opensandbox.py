@@ -10,6 +10,7 @@ import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 if TYPE_CHECKING:
     from sandboxed_gym.backends._opensandbox_driver import OpenSandboxDriver
@@ -225,9 +226,6 @@ class OpenSandboxGymHostProvider:
         provider_options: dict[str, Any] = {"volumes": volumes}
         env = dict(spec.bootstrap_env)
         if self._agent_bundle is not None:
-            # ponytail: no extension health check. A server without bundle support starts the host with no
-            # agent, its --version check fails, and the readiness wait reports it. Harbor checks
-            # /v1/nemo-ext/health first; do the same if that timeout turns out to be too slow a signal.
             provider_options["extensions"] = {AGENT_BUNDLE_EXTENSION_KEY: json.dumps(self._agent_bundle)}
             # The runtime checks it with --version and puts its directory first on PATH after dropping any
             # privileges; a shell launcher here would run the agent as root on the Docker-enabled image.
@@ -281,6 +279,8 @@ class OpenSandboxGymHostProvider:
 
     async def create_host(self, spec: GymHostSpec) -> "GymHostHandle[OpenSandboxDriver]":
         """Create the job host with mounts and egress, then resolve proxy URLs."""
+        if self._agent_bundle is not None:
+            await asyncio.to_thread(self._require_agent_bundle_extension)
         provider = self._provider_for_spec(spec)
         resource_handle = await provider.create(self._to_sandbox_spec(spec))
         try:
@@ -331,6 +331,33 @@ class OpenSandboxGymHostProvider:
         raise TimeoutError(
             f"job host {handle.host_id} at {handle.health_url} did not become ready within {timeout_s:g}s"
             + (f": {last_error}" if last_error is not None else "")
+        )
+
+    def _require_agent_bundle_extension(self) -> None:
+        """Refuse to create the host on a server that would start it without the agent bundle.
+
+        A stock OpenSandbox server ignores unknown extensions, so the host would start with no agent and
+        fail only later, with an error that doesn't name the server.
+        """
+        from sandboxed_gym.backends._opensandbox_driver import connection_config
+
+        config = connection_config(self._connection)
+        url = f"{config.get_base_url().rstrip('/')}/nemo-ext/health"
+        api_key = config.get_api_key()
+        request = Request(url, headers={OPEN_SANDBOX_API_KEY_HEADER: api_key} if api_key else {})
+        try:
+            with urlopen(request, timeout=30) as response:
+                features = json.loads(response.read().decode("utf-8")).get("features") or []
+        except HTTPError as exc:
+            features, found = [], f"GET {url} returned {exc.code}"
+        else:
+            found = f"GET {url} reports features {features}"
+        if AGENT_BUNDLE_FEATURE in features:
+            return
+        raise GymHostBootstrapFailed(
+            "the OpenSandbox server can't install the agent bundle: it doesn't run the NeMo OpenSandbox "
+            f"extension with agent bundle support ({found}). Set opensandbox.composeServices.enabled in the "
+            "Helm values, or apply the nemo-opensandbox-ext ConfigMap, then restart the OpenSandbox server."
         )
 
     def _check_agent_bundle_support(self, handle: "GymHostHandle[OpenSandboxDriver]", body: dict[str, Any]) -> None:
