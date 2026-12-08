@@ -41,17 +41,8 @@ _INLINE_IMPORTMAP_PATTERN = re.compile(
     re.DOTALL,
 )
 
-# Vite content-hashes every file it emits under assets/, and the vendor build
-# content-hashes the shared bundles under vendor/ that the import map points
-# at, so a URL in either directory always names the same bytes and the browser
-# may keep it for a year without asking.
 HASHED_BUILD_DIRS = ("assets/", "vendor/")
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
-
-# Every other file keeps its URL across builds (index.html, favicon.svg,
-# LICENSES.txt, ...), so the browser must check it on each use. The ETag and
-# Last-Modified headers that StaticFiles sends make that check a cheap 304
-# when nothing changed.
 REVALIDATE_CACHE_CONTROL = "no-cache"
 
 
