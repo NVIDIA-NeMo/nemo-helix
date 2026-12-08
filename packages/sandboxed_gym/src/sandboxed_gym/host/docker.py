@@ -153,7 +153,7 @@ class DockerGymHostProvider:
             provider=self,
         )
 
-    async def push_environment(self, handle: GymHostHandle, path: str, archive: bytes) -> None:
+    async def push_environment(self, handle: GymHostHandle, path: str, archive: bytes, timeout_s: float) -> None:
         """Not needed: the Docker host binds its directories from this machine."""
         raise NotImplementedError("the docker host provider mounts its environment; it takes no push")
 

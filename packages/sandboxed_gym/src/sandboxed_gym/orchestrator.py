@@ -371,6 +371,7 @@ def _push_environment(
     host: GymHostHandle,
     source_dir: str,
     path: str,
+    timeout_s: float,
 ) -> None:
     """Pack ``source_dir`` and push it to ``path`` in the host."""
     started = time.monotonic()
@@ -378,7 +379,7 @@ def _push_environment(
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
         tar.add(source_dir, arcname=".")
     archive = buffer.getvalue()
-    async_runner.run(host_provider.push_environment(host, path, archive))
+    async_runner.run(host_provider.push_environment(host, path, archive, timeout_s))
     LOGGER.info("Pushed the Gym environment (%d bytes) to %s in %.1fs", len(archive), path, time.monotonic() - started)
 
 
@@ -885,6 +886,7 @@ class SandboxedGymOrchestrator:
                         host,
                         cfg.environment_source_dir,
                         cfg.environment_path or cfg.sandbox.env_mount_path,
+                        cfg.sandbox.ready_timeout_s,
                     )
                 bootstrap_timeout_s = cfg.sandbox.bootstrap_timeout_s or cfg.sandbox.ready_timeout_s
                 async_runner.run(host_provider.wait_ready(host, bootstrap_timeout_s))

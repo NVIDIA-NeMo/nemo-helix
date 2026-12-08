@@ -341,8 +341,9 @@ def test_a_pushed_environment_lands_before_the_health_wait(monkeypatch, tmp_path
             calls.append("create")
             return host
 
-        async def push_environment(self, handle, path, archive):
+        async def push_environment(self, handle, path, archive, timeout_s):
             calls.append(f"push {path}")
+            pushed["timeout_s"] = timeout_s
             if push_fails:
                 raise RuntimeError("push failed")
             pushed["archive"] = archive
@@ -366,6 +367,7 @@ def test_a_pushed_environment_lands_before_the_health_wait(monkeypatch, tmp_path
     SandboxedGymOrchestrator().start(cfg, broker=_fake_broker()).shutdown()
 
     assert calls[:3] == ["create", "push /tmp/nhx-environment", "wait"]
+    assert pushed["timeout_s"] == cfg.sandbox.ready_timeout_s
     with tarfile.open(fileobj=io.BytesIO(pushed["archive"]), mode="r:gz") as tar:
         manifest = tar.extractfile("./nemo-environment.yaml")
         assert manifest is not None and manifest.read() == b"name: demo\n"

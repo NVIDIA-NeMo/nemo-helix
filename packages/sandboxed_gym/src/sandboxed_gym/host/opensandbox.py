@@ -373,23 +373,42 @@ class OpenSandboxGymHostProvider:
         provider, resource_handle = self._provider_state(handle)
         return await provider.exec(resource_handle, command, timeout_s=timeout_s)
 
-    async def push_environment(self, handle: "GymHostHandle[OpenSandboxDriver]", path: str, archive: bytes) -> None:
+    async def push_environment(
+        self, handle: "GymHostHandle[OpenSandboxDriver]", path: str, archive: bytes, timeout_s: float
+    ) -> None:
         """Unpack ``archive`` at ``path`` through the provider's file and exec APIs, then write the marker."""
         provider, resource_handle = self._provider_state(handle)
         staged = f"/tmp/.nhx-environment-{uuid.uuid4().hex}.tar.gz"
-        with tempfile.NamedTemporaryFile(suffix=".tar.gz") as local:
-            local.write(archive)
-            local.flush()
-            await provider.upload_file(resource_handle, local.name, staged)
         quoted, quoted_staged = shlex.quote(path), shlex.quote(staged)
         marker = shlex.quote(f"{path}/{ENVIRONMENT_READY_MARKER}")
-        result = await provider.exec(
-            resource_handle,
-            f"mkdir -p {quoted} && tar -xzf {quoted_staged} -C {quoted} && rm -f {quoted_staged} && touch {marker}",
-        )
-        if result.return_code != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            raise RuntimeError(f"pushing the environment to {path} failed (exit {result.return_code}): {detail}")
+
+        async def push() -> None:
+            with tempfile.NamedTemporaryFile(suffix=".tar.gz") as local:
+                local.write(archive)
+                local.flush()
+                # create_host skips the SDK's readiness probe, so the sandbox may still be pulling its image.
+                while True:
+                    try:
+                        await provider.upload_file(resource_handle, local.name, staged)
+                        break
+                    except Exception as exc:
+                        LOGGER.debug("gym host %s not accepting uploads yet: %s", handle.host_id, exc)
+                        await asyncio.sleep(_HEALTH_POLL_S)
+            result = await provider.exec(
+                resource_handle,
+                f"mkdir -p {quoted} && tar --no-same-owner -xzf {quoted_staged} -C {quoted} "
+                f"&& rm -f {quoted_staged} && touch {marker}",
+            )
+            if result.return_code != 0:
+                detail = (result.stderr or result.stdout or "").strip()
+                raise RuntimeError(f"pushing the environment to {path} failed (exit {result.return_code}): {detail}")
+
+        try:
+            await asyncio.wait_for(push(), timeout_s)
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"pushing the environment to gym host {handle.host_id} timed out after {timeout_s}s"
+            ) from exc
 
     def _require_provider(self, handle: "GymHostHandle[OpenSandboxDriver]") -> "OpenSandboxDriver":
         """Return the handle's provider, or raise if it is not one of ours."""

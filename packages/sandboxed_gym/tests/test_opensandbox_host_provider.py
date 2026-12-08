@@ -321,9 +321,14 @@ def test_a_host_without_mounts_has_no_pvc_volumes_and_takes_a_pushed_environment
     uploaded: dict[str, bytes] = {}
     commands: list[str] = []
     exit_code = 0
+    refusals = 2
 
     class Driver:
         async def upload_file(self, handle: Any, source_path: str, target_path: str) -> None:
+            nonlocal refusals
+            if refusals:
+                refusals -= 1
+                raise ConnectionError("sandbox still starting")
             with open(source_path, "rb") as source:
                 uploaded[target_path] = source.read()
 
@@ -332,15 +337,21 @@ def test_a_host_without_mounts_has_no_pvc_volumes_and_takes_a_pushed_environment
             return SandboxExecResult(stdout="", stderr="tar: broken", return_code=exit_code)
 
     monkeypatch.setattr(provider, "_provider_state", lambda handle: (Driver(), "rh"))
+    monkeypatch.setattr("sandboxed_gym.host.opensandbox._HEALTH_POLL_S", 0)
 
-    asyncio.run(provider.push_environment(_handle(), "/tmp/nhx-environment", b"archive"))
+    # A host still pulling its image refuses uploads; the push retries until it lands.
+    asyncio.run(provider.push_environment(_handle(), "/tmp/nhx-environment", b"archive", 5.0))
 
     [(staged, content)] = uploaded.items()
-    assert content == b"archive"
+    assert content == b"archive" and refusals == 0
     [command] = commands
-    assert f"tar -xzf {staged} -C /tmp/nhx-environment" in command
+    assert f"tar --no-same-owner -xzf {staged} -C /tmp/nhx-environment" in command
     assert command.endswith("touch /tmp/nhx-environment/.nhx-ready")
 
     exit_code = 2
     with pytest.raises(RuntimeError, match="exit 2.*tar: broken"):
-        asyncio.run(provider.push_environment(_handle(), "/tmp/nhx-environment", b"archive"))
+        asyncio.run(provider.push_environment(_handle(), "/tmp/nhx-environment", b"archive", 5.0))
+
+    refusals = 10**9
+    with pytest.raises(TimeoutError, match="timed out after 0.05s"):
+        asyncio.run(provider.push_environment(_handle(), "/tmp/nhx-environment", b"archive", 0.05))
