@@ -44,6 +44,7 @@ from nhx_evals_sdk.agent_eval.trials import (
 from nhx_evals_sdk.agent_inference import AgentInferenceContext, AgentInvocationResult, AgentInvocationStatus
 from nhx_evals_sdk.enums import AgentFormat, ModelFormat
 from nhx_evals_sdk.metrics.protocol import (
+    BooleanValue,
     Metric,
     MetricDiagnostic,
     MetricInput,
@@ -1185,6 +1186,56 @@ def test_summary_reports_coverage_and_merges_views_into_scores() -> None:
     assert summary.score("view.outcome_correctness").mean == 0.5
     assert summary.metric_coverage["constant_metric"]["score"].total == 1
     assert summary.metric_coverage["constant_metric"]["score"].scored == 1
+
+
+class _BooleanCheckMetric:
+    @property
+    def type(self) -> str:
+        return "check_metric"
+
+    def output_spec(self) -> list[MetricOutputSpec]:
+        return [MetricOutputSpec.boolean("passed")]
+
+    async def compute_scores(self, input: MetricInput) -> MetricResult:  # pragma: no cover
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("wrap", [False, True], ids=["bool", "boolean_value"])
+def test_summary_aggregates_boolean_outputs_as_pass_rates(wrap: bool) -> None:
+    # A boolean output is a pass/fail flag. Its per-output aggregate must count every scored trial and
+    # report the pass rate, agreeing with the pass@1 and semantic view computed from the same values.
+    task = AgentEvalTask(
+        id="task-1",
+        intent="Answer a prompt.",
+        inputs={"instruction": "Question?"},
+        metrics=[_BooleanCheckMetric()],
+        views={
+            "passed": SemanticView(
+                reducer=SemanticReducer.SINGLE,
+                signals=[ViewSignal(metric="check_metric", output="passed")],
+            )
+        },
+    )
+    flags = [True, False, True, True]
+    scores = [
+        AgentEvalTaskScore(
+            id=f"run-1:task-1:trial-{index}:check_metric",
+            run_id="run-1",
+            task_id="task-1",
+            trial_id=f"trial-{index}",
+            metric_type="check_metric",
+            status=AgentEvalScoreStatus.COMPLETED,
+            outputs=[MetricOutput(name="passed", value=BooleanValue(flag) if wrap else flag)],
+        )
+        for index, flag in enumerate(flags)
+    ]
+
+    summary = AgentEvalSummary.from_scores(scores, tasks=[task])
+
+    passed = summary.score("check_metric.passed")
+    assert (passed.count, passed.nan_count, passed.mean, passed.min, passed.max) == (4, 0, 0.75, 0.0, 1.0)
+    assert summary.score("check_metric.passed.pass@1").mean == passed.mean
+    assert summary.score("view.passed").mean == passed.mean
 
 
 @pytest.mark.asyncio
