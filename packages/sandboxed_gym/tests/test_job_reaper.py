@@ -385,3 +385,34 @@ def test_a_failed_create_of_a_live_job_leaves_the_registry() -> None:
         raise TimeoutError("create request timed out")
 
     assert job_reaper._CREATES_IN_FLIGHT == {}
+
+
+def test_a_short_budget_still_leaves_the_sweep_its_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Waiting between polls must not run past the in-flight deadline into the time the sweep needs."""
+
+    class _SlowSweep(_FakeHostProvider):
+        async def destroy_job_sandboxes(self, job_id: str) -> tuple[str, ...]:
+            await asyncio.sleep(0.1)
+            return await super().destroy_job_sandboxes(job_id)
+
+    provider = _SlowSweep()
+    monkeypatch.setattr("sandboxed_gym.job_reaper.get_host_provider", lambda name, options=None: provider)
+
+    with create_in_flight("eval-1", "attempt-1", _ServerStillCreating(appears_on_call=0)):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=0.4)
+
+    assert removed == ("gym-host-1",)
+
+
+def test_a_hung_rollback_does_not_starve_another_create(fake_job_sweep: _FakeHostProvider) -> None:
+    async def _hangs() -> tuple[str, ...]:
+        await asyncio.sleep(60)
+        return ()
+
+    with (
+        create_in_flight("eval-1", "attempt-hung", _hangs),
+        create_in_flight("eval-1", "attempt-late", _ServerStillCreating(appears_on_call=1)),
+    ):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=1)
+
+    assert removed == ("gym-host-late", "gym-host-1")

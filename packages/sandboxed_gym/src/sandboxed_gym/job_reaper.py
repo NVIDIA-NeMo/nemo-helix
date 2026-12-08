@@ -61,6 +61,15 @@ def create_in_flight(job_id: str | None, attempt_id: str, rollback: Rollback) ->
     _CREATES_IN_FLIGHT.pop(attempt_id, None)
 
 
+async def _roll_back(job_id: str, attempt_id: str, rollback: Rollback, timeout_s: float) -> tuple[str, ...]:
+    """Run one attempt's rollback, treating a failure or timeout as nothing destroyed yet."""
+    try:
+        return await asyncio.wait_for(rollback(), timeout=timeout_s)
+    except Exception:
+        LOGGER.warning("failed to roll back sandbox create %s for job %s", attempt_id, job_id, exc_info=True)
+        return ()
+
+
 async def _destroy_creates_in_flight(job_id: str, timeout_s: float) -> list[str]:
     """Roll back each of the job's open creates until it has destroyed something, the create returned, or time ran out."""
     pending = {attempt: rollback for attempt, (job, rollback) in dict(_CREATES_IN_FLIGHT).items() if job == job_id}
@@ -68,31 +77,28 @@ async def _destroy_creates_in_flight(job_id: str, timeout_s: float) -> list[str]
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
     while True:
-        for attempt_id, rollback in list(pending.items()):
-            if attempt_id not in _CREATES_IN_FLIGHT:
-                del pending[attempt_id]
-                continue
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                break
-            try:
-                destroyed = await asyncio.wait_for(rollback(), timeout=remaining)
-            except Exception:
-                LOGGER.warning("failed to roll back sandbox create %s for job %s", attempt_id, job_id, exc_info=True)
-                continue
-            if destroyed:
-                removed.extend(destroyed)
-                del pending[attempt_id]
+        for attempt_id in [attempt for attempt in pending if attempt not in _CREATES_IN_FLIGHT]:
+            del pending[attempt_id]
+        remaining = deadline - loop.time()
         if not pending:
             return removed
-        if loop.time() >= deadline:
+        if remaining <= 0:
             LOGGER.warning(
                 "sandbox create(s) %s for job %s still in flight when the reap gave up; the server may yet make them",
                 ", ".join(pending),
                 job_id,
             )
             return removed
-        await asyncio.sleep(SETTLE_POLL_S)
+        attempts = list(pending.items())
+        results = await asyncio.gather(
+            *(_roll_back(job_id, attempt_id, rollback, remaining) for attempt_id, rollback in attempts)
+        )
+        for (attempt_id, _), destroyed in zip(attempts, results, strict=True):
+            if destroyed:
+                removed.extend(destroyed)
+                del pending[attempt_id]
+        if pending:
+            await asyncio.sleep(max(0.0, min(SETTLE_POLL_S, deadline - loop.time())))
 
 
 class _InlineExecutor(concurrent.futures.ThreadPoolExecutor):
