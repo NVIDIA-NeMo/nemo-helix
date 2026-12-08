@@ -113,6 +113,13 @@ uv run --frozen python -c '
 import sys, yaml
 config = yaml.safe_load(sys.stdin)
 ca_dir = "/etc/nhx/workload-token-ca"
+
+
+def with_entry(entries, entry):
+    """``entries`` with ``entry`` added, or replacing the one of the same name; the others are kept."""
+    return [item for item in entries or [] if item.get("name") != entry["name"]] + [entry]
+
+
 for executor in config["jobs"]["executors"]:
     if not str(executor.get("profile", "")).startswith("build-"):
         continue
@@ -123,12 +130,15 @@ for executor in config["jobs"]["executors"]:
         "REQUESTS_CA_BUNDLE": f"{ca_dir}/ca-bundle.crt",
     })
     storage = step.setdefault("storage", {})
-    storage["additional_volumes"] = [{
+    # Mounts the chart already gives build steps, such as a registry CA, stay.
+    storage["additional_volumes"] = with_entry(storage.get("additional_volumes"), {
         "name": "workload-token-tls-ca",
         "secret": {"secret_name": "nemo-helix-envoy-tls",
                    "items": [{"key": "ca.crt", "path": "ca.crt"}, {"key": "ca-bundle.crt", "path": "ca-bundle.crt"}]},
-    }]
-    storage["additional_volume_mounts"] = [{"name": "workload-token-tls-ca", "mount_path": ca_dir, "read_only": True}]
+    })
+    storage["additional_volume_mounts"] = with_entry(
+        storage.get("additional_volume_mounts"), {"name": "workload-token-tls-ca", "mount_path": ca_dir, "read_only": True}
+    )
 print(yaml.safe_dump(config, sort_keys=False), end="")
 ' <<<"${config}" | kubectl -n "${NAMESPACE}" create configmap nemo-helix-config --from-file=config.yaml=/dev/stdin \
     --dry-run=client -o yaml | kubectl -n "${NAMESPACE}" apply --server-side --force-conflicts --field-manager=helm -f - >/dev/null
