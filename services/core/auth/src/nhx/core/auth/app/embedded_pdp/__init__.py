@@ -8,7 +8,7 @@ OPA policies compiled to WebAssembly, eliminating the need for an
 external OPA sidecar.
 """
 
-from .data import apply_embedded_policy_document, load_policy_data
+from .data import apply_embedded_policy_document, load_policy_data, refresh_workspace_role_bindings
 from .engine import (
     OPAPolicy,
     PolicyEngineError,
@@ -35,4 +35,5 @@ __all__ = [
     "policy_wasm_needs_build",
     "load_policy_data",
     "apply_embedded_policy_document",
+    "refresh_workspace_role_bindings",
 ]

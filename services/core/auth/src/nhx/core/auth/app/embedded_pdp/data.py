@@ -5,10 +5,13 @@
 
 import asyncio
 import logging
+from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from weakref import WeakKeyDictionary
 
+from nhx.common.auth.loading_cache import AsyncCoalescingLoader
 from nhx.core.auth.app.account_resolution import get_account_session_maker
 from nhx.core.auth.entities import RoleBindingEntity
 from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
@@ -20,6 +23,8 @@ from .engine import set_policy_data
 
 logger = logging.getLogger(__name__)
 
+_MAX_TRACKED_WORKSPACE_REFRESHES = 1024
+
 
 # Each service worker has one serving event loop, as do its database sessions.
 # Serialize background and per-request reads/publication on that loop, so an older
@@ -30,9 +35,29 @@ class _RefreshState:
     started: int = 0
     published: int = 0
     document: dict[str, Any] | None = None
+    workspace_loaders: OrderedDict[str, AsyncCoalescingLoader[bool]] = field(default_factory=OrderedDict)
 
 
 _refresh_states: WeakKeyDictionary[asyncio.AbstractEventLoop, _RefreshState] = WeakKeyDictionary()
+
+
+def _parse_role_binding_rows(rows: Sequence[DBEntity]) -> list[RoleBindingEntity]:
+    bindings = []
+    for row in rows:
+        # Only the stored workspace determines where a binding grants access.
+        try:
+            binding = RoleBindingEntity.model_validate({**row.data, "workspace": row.workspace, "name": row.name})
+        except (ValidationError, TypeError):
+            principal = row.data.get("principal") if isinstance(row.data, dict) else None
+            # Omitting an ordinary grant cannot add permissions. But omitting a
+            # service restriction restores ServiceSystem, so never skip a row
+            # unless we can identify it as a non-service grant.
+            if not isinstance(principal, str) or not principal.strip() or principal.startswith("service:"):
+                raise ValueError(f"Invalid potentially restrictive role binding {row.workspace}/{row.name}") from None
+            logger.warning("Ignoring invalid role binding %s/%s", row.workspace, row.name)
+            continue
+        bindings.append(binding)
+    return bindings
 
 
 async def _read_role_bindings() -> list[RoleBindingEntity]:
@@ -47,24 +72,55 @@ async def _read_role_bindings() -> list[RoleBindingEntity]:
     session_maker = await get_account_session_maker()
     async with session_maker() as session:
         rows = (await session.scalars(select(DBEntity).where(DBEntity.entity_type == "role_binding"))).all()
-        bindings = []
-        for row in rows:
-            # Only the stored workspace determines where a binding grants access.
-            try:
-                binding = RoleBindingEntity.model_validate({**row.data, "workspace": row.workspace, "name": row.name})
-            except (ValidationError, TypeError):
-                principal = row.data.get("principal") if isinstance(row.data, dict) else None
-                # Omitting an ordinary grant cannot add permissions. But omitting a
-                # service restriction restores ServiceSystem, so never skip a row
-                # unless we can identify it as a non-service grant.
-                if not isinstance(principal, str) or not principal.strip() or principal.startswith("service:"):
-                    raise ValueError(
-                        f"Invalid potentially restrictive role binding {row.workspace}/{row.name}"
-                    ) from None
-                logger.warning("Ignoring invalid role binding %s/%s", row.workspace, row.name)
-                continue
-            bindings.append(binding)
-        return bindings
+        return _parse_role_binding_rows(rows)
+
+
+async def _read_workspace_role_bindings(workspace: str) -> list[RoleBindingEntity]:
+    """Read every role binding stored in one workspace, with the same validation as the full read."""
+    session_maker = await get_account_session_maker()
+    async with session_maker() as session:
+        rows = (
+            await session.scalars(
+                select(DBEntity).where(DBEntity.entity_type == "role_binding", DBEntity.workspace == workspace)
+            )
+        ).all()
+        return _parse_role_binding_rows(rows)
+
+
+def _workspace_roles(document: dict[str, Any], workspace: str) -> dict[str, list[str]]:
+    return {
+        principal: sorted(roles)
+        for principal, entry in document["authz"]["principals"].items()
+        if (roles := entry.get("workspaces", {}).get(workspace))
+    }
+
+
+def _replace_workspace_bindings(
+    document: dict[str, Any], workspace: str, bindings: list[RoleBindingEntity]
+) -> dict[str, Any]:
+    """Return a copy of ``document`` whose grants in ``workspace`` come only from ``bindings``.
+
+    Published documents are shared with in-flight evaluations, so nothing reachable
+    from ``document`` is mutated.
+    """
+    authz = document["authz"]
+    principals: dict[str, Any] = {}
+    for principal, entry in authz["principals"].items():
+        workspaces = entry.get("workspaces", {})
+        if workspace in workspaces:
+            entry = {**entry, "workspaces": {name: roles for name, roles in workspaces.items() if name != workspace}}
+        principals[principal] = entry
+    granted: dict[str, list[str]] = {}
+    for binding in bindings:
+        if binding.revoked_at is not None:
+            continue
+        roles = granted.setdefault(binding.principal, [])
+        if binding.role not in roles:
+            roles.append(binding.role)
+    for principal, roles in granted.items():
+        entry = principals.get(principal, {"workspaces": {}})
+        principals[principal] = {**entry, "workspaces": {**entry.get("workspaces", {}), workspace: roles}}
+    return {**document, "authz": {**authz, "principals": principals}}
 
 
 async def apply_embedded_policy_document() -> dict[str, Any]:
@@ -98,4 +154,49 @@ async def load_policy_data() -> bool:
         return True
     except Exception:
         logger.exception("Failed to load authoritative policy data")
+        return False
+
+
+async def _apply_workspace_role_bindings(state: _RefreshState, workspace: str) -> bool:
+    async with state.lock:
+        # Without a full document there is nothing to patch; the background
+        # refresh owns the first publication.
+        if state.document is None:
+            return False
+        bindings = await _read_workspace_role_bindings(workspace)
+        document = _replace_workspace_bindings(state.document, workspace, bindings)
+        if _workspace_roles(document, workspace) == _workspace_roles(state.document, workspace):
+            return False
+        set_policy_data(document)
+        state.document = document
+        return True
+
+
+async def refresh_workspace_role_bindings(workspace: str, *, min_interval_seconds: float) -> bool:
+    """Reload one workspace's role bindings into the published policy document.
+
+    Each replica refreshes its whole document on a timer, so a binding written on
+    another replica is invisible here until the next tick. Callers use this on a
+    deny to pick up such a binding without waiting. Loads for one workspace are
+    coalesced and rate limited, so repeated denials cannot drive database reads.
+
+    Returns True only when the workspace's grants changed and were published.
+    Errors leave the previous document in place and return False.
+    """
+    state = _refresh_states.setdefault(asyncio.get_running_loop(), _RefreshState())
+    loader = state.workspace_loaders.get(workspace)
+    if loader is None:
+        loader = AsyncCoalescingLoader[bool](min_interval_seconds=min_interval_seconds)
+        state.workspace_loaders[workspace] = loader
+        while len(state.workspace_loaders) > _MAX_TRACKED_WORKSPACE_REFRESHES:
+            state.workspace_loaders.popitem(last=False)
+    else:
+        state.workspace_loaders.move_to_end(workspace)
+    try:
+        return await loader.load(
+            lambda: _apply_workspace_role_bindings(state, workspace),
+            rate_limited_value=lambda: False,
+        )
+    except Exception:
+        logger.exception("Failed to refresh role bindings for workspace %s", workspace)
         return False

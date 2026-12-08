@@ -1,0 +1,275 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Workspace-scoped policy refresh when a cached authorization decision is a deny."""
+
+import asyncio
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from nemo_helix_plugin.config import Configuration
+from nhx.common.config.base import DatabaseConfig
+from nhx.core.auth.api.v2.authz.endpoints import _denied_workspace, router
+from nhx.core.auth.app.embedded_pdp import data as policy_data
+from nhx.core.auth.app.embedded_pdp.engine import _reset_policy_state_for_testing
+from nhx.core.auth.config import AuthServiceConfig
+from nhx.core.auth.entities import RoleBindingEntity
+from nhx.core.entities.app.repository import (
+    dispose_async_engine,
+    get_async_engine,
+    get_async_session_maker,
+    initialize_async_engine,
+)
+from nhx.core.entities.app.repository.sqlalchemy.base import Base
+from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity, DBWorkspace
+from nhx.core.entities.config import EntitiesConfig
+from sqlalchemy import update
+
+
+def configure(**overrides):
+    Configuration.set_override(AuthServiceConfig(enabled=True, **overrides))
+
+
+@pytest_asyncio.fixture
+async def policy_store(tmp_path, monkeypatch):
+    config = EntitiesConfig(database_config=DatabaseConfig(url=f"sqlite:///{tmp_path}/entities.db"))
+    await initialize_async_engine(config)
+    engine = await get_async_engine()
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    session_maker = await get_async_session_maker()
+    async with session_maker() as session:
+        session.add_all(
+            [DBWorkspace(id="workspace-default", name="default"), DBWorkspace(id="workspace-new", name="new")]
+        )
+        await session.commit()
+    monkeypatch.setattr("nhx.core.auth.app.bundle.merge_plugin_authz_contributions", lambda data: data)
+    configure(deny_refresh_min_interval_seconds=0)
+    _reset_policy_state_for_testing()
+    try:
+        yield session_maker
+    finally:
+        _reset_policy_state_for_testing()
+        Configuration.clear_override(AuthServiceConfig)
+        await dispose_async_engine()
+
+
+@pytest_asyncio.fixture
+async def client(policy_store):
+    app = FastAPI()
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        yield client
+
+
+@pytest.fixture
+def workspace_reads(monkeypatch):
+    reads: list[str] = []
+    reader = policy_data._read_workspace_role_bindings
+
+    async def counting_reader(workspace):
+        reads.append(workspace)
+        return await reader(workspace)
+
+    monkeypatch.setattr(policy_data, "_read_workspace_role_bindings", counting_reader)
+    return reads
+
+
+async def add_binding(session_maker, *, name, workspace="new", principal="creator@example.com", role="Viewer", **data):
+    now = datetime.now(timezone.utc).isoformat()
+    async with session_maker() as session:
+        session.add(
+            DBEntity(
+                id=name,
+                name=name,
+                workspace=workspace,
+                entity_type="role_binding",
+                data={"principal": principal, "role": role, "granted_by": "admin", "granted_at": now, **data},
+            )
+        )
+        await session.commit()
+
+
+async def allowed(client, workspace="new", principal="creator@example.com", method="GET"):
+    policy_input = {"principal_id": principal, "method": method, "path": f"/apis/entities/v2/workspaces/{workspace}"}
+    response = await client.post("/v2/authz/allow", json={"input": policy_input})
+    assert response.status_code == 200, response.text
+    return response.json()["result"]["allowed"]
+
+
+@pytest.mark.asyncio
+async def test_deny_picks_up_binding_written_by_another_replica(policy_store, client, workspace_reads):
+    await add_binding(policy_store, name="other-ws", workspace="default", principal="other@example.com")
+    await policy_data.apply_embedded_policy_document()
+    # Written after this replica's last full refresh, as by a create on another replica.
+    await add_binding(policy_store, name="creator")
+
+    assert await allowed(client)
+    assert workspace_reads == ["new"]
+    assert await allowed(client)  # Now served from the patched document.
+    assert workspace_reads == ["new"]
+    assert await allowed(client, workspace="default", principal="other@example.com")
+
+
+@pytest.mark.asyncio
+async def test_has_role_deny_uses_input_workspace(policy_store, client, workspace_reads):
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="creator", role="Editor")
+
+    policy_input = {"principal_id": "creator@example.com", "workspace": "new", "role": "Editor"}
+    response = await client.post("/v2/authz/has_role", json={"input": policy_input})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["has_role"] is True
+    assert workspace_reads == ["new"]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_workspace_keeps_deny(policy_store, client, workspace_reads):
+    await add_binding(policy_store, name="creator")
+    await policy_data.apply_embedded_policy_document()
+
+    assert not await allowed(client, method="PUT")  # Viewer cannot write.
+    assert workspace_reads == ["new"]
+
+
+@pytest.mark.asyncio
+async def test_deny_refreshes_are_rate_limited_per_workspace(policy_store, client, workspace_reads):
+    configure(deny_refresh_min_interval_seconds=60)
+    await policy_data.apply_embedded_policy_document()
+
+    assert not await allowed(client)
+    await add_binding(policy_store, name="creator")
+    assert not await allowed(client)  # Inside the interval: no second read.
+    assert not await allowed(client, workspace="default")
+    assert workspace_reads == ["new", "default"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_denials_share_one_read(policy_store, client, workspace_reads, monkeypatch):
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="creator")
+    reader = policy_data._read_workspace_role_bindings
+    release = asyncio.Event()
+
+    async def slow_reader(workspace):
+        await release.wait()
+        return await reader(workspace)
+
+    monkeypatch.setattr(policy_data, "_read_workspace_role_bindings", slow_reader)
+    checks = [asyncio.create_task(allowed(client)) for _ in range(8)]
+    await asyncio.sleep(0.05)
+    release.set()
+
+    assert all(await asyncio.gather(*checks))
+    assert workspace_reads == ["new"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", [{"deny_refresh_enabled": False}, {"bundle_cache_seconds": 0}])
+async def test_refresh_skipped_when_disabled_or_zero_cache(policy_store, client, workspace_reads, overrides):
+    configure(deny_refresh_min_interval_seconds=0, **overrides)
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="creator")
+
+    expected = overrides.get("bundle_cache_seconds") == 0  # Zero cache reloads everything per request.
+    assert await allowed(client) is expected
+    assert workspace_reads == []
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "policy_input", "result", "expected"),
+    [
+        ("allow", {"path": "/apis/files/v2/workspaces/ws/filesets"}, {"allowed": False}, "ws"),
+        ("allow", {"path": "/apis/files/v2/workspaces/ws?page=2"}, {"allowed": False}, "ws"),
+        ("allow", {"path": "/apis/files/v2/workspaces/ws/filesets"}, {"allowed": True}, None),
+        ("allow", {"path": "/apis/entities/v2/workspaces/-"}, {"allowed": False}, None),
+        ("allow", {"path": "/apis/entities/v2/workspaces/*"}, {"allowed": False}, None),
+        ("allow", {"path": "/apis/entities/v2/workspaces"}, {"allowed": False}, None),
+        ("has_permissions", {"workspace": "ws", "path": "/v2/workspaces/other"}, {"allowed": False}, "ws"),
+        ("has_role", {"workspace": "ws"}, {"has_role": False}, "ws"),
+        ("has_role", {"workspace": "ws"}, {"has_role": True}, None),
+        ("unknown", {"workspace": "ws"}, {}, None),
+    ],
+)
+def test_denied_workspace(entrypoint, policy_input, result, expected):
+    assert _denied_workspace(entrypoint, policy_input, result) == expected
+
+
+@pytest.mark.asyncio
+async def test_no_patch_before_first_full_publication(policy_store, workspace_reads):
+    await add_binding(policy_store, name="creator")
+
+    assert not await policy_data.refresh_workspace_role_bindings("new", min_interval_seconds=0)
+    assert workspace_reads == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_failure_keeps_deny(policy_store, client, monkeypatch):
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="creator")
+
+    async def unavailable(workspace):
+        raise ConnectionError("database unavailable")
+
+    monkeypatch.setattr(policy_data, "_read_workspace_role_bindings", unavailable)
+    assert not await allowed(client)
+
+
+@pytest.mark.asyncio
+async def test_invalid_service_restriction_blocks_workspace_patch(policy_store, client):
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="creator")
+    await add_binding(policy_store, name="restricted", principal="service:auth")
+    async with policy_store() as session:
+        await session.execute(update(DBEntity).where(DBEntity.id == "restricted").values(data={}))
+        await session.commit()
+
+    assert not await allowed(client)
+
+
+def binding(principal, role, workspace="new", revoked=False):
+    now = datetime.now(timezone.utc)
+    return RoleBindingEntity(
+        name=f"{principal}-{role}",
+        workspace=workspace,
+        principal=principal,
+        role=role,
+        granted_by="admin",
+        granted_at=now,
+        revoked_at=now if revoked else None,
+    )
+
+
+def test_replace_workspace_bindings_is_scoped_and_copy_on_write():
+    document = {
+        "authz": {
+            "roles": {"Viewer": {}},
+            "principals": {
+                "kept": {"workspaces": {"new": ["Editor"], "default": ["Viewer"]}},
+                "revoked": {"workspaces": {"new": ["Viewer"]}},
+                "elsewhere": {"workspaces": {"default": ["Editor"]}},
+            },
+        }
+    }
+    bindings = [
+        binding("kept", "Viewer"),
+        binding("kept", "Viewer"),
+        binding("revoked", "Viewer", revoked=True),
+        binding("added", "Editor"),
+    ]
+
+    patched = policy_data._replace_workspace_bindings(document, "new", bindings)
+
+    assert patched["authz"]["principals"] == {
+        "kept": {"workspaces": {"default": ["Viewer"], "new": ["Viewer"]}},
+        "revoked": {"workspaces": {}},
+        "elsewhere": {"workspaces": {"default": ["Editor"]}},
+        "added": {"workspaces": {"new": ["Editor"]}},
+    }
+    assert patched["authz"]["roles"] is document["authz"]["roles"]
+    assert document["authz"]["principals"]["kept"]["workspaces"] == {"new": ["Editor"], "default": ["Viewer"]}
+    assert document["authz"]["principals"]["revoked"]["workspaces"] == {"new": ["Viewer"]}

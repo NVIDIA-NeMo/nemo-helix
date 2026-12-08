@@ -164,6 +164,10 @@ auth:
   policy_data_refresh_interval: 30.0
   # Seconds to cache the OPA bundle | default: 5
   bundle_cache_seconds: 5.0
+  # When a workspace-scoped authorization check is denied, reload that workspace's role bindings from the database and evaluate once more. Lets a replica honor a role binding written by another replica before its next policy data refresh. | default: True
+  deny_refresh_enabled: true
+  # Minimum seconds between deny-triggered role binding reloads for one workspace on one replica. Denials inside the interval are answered from the current policy data. | default: 1.0
+  deny_refresh_min_interval_seconds: 1.0
   # Bootstrap admin email for platform setup
   admin_email:
   # Name of the default workspace where all authenticated users get Editor role | default: 'default'

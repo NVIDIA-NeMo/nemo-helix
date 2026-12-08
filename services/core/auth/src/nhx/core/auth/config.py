@@ -35,6 +35,21 @@ class AuthServiceConfig(SharedAuthConfig):
         description="Seconds to cache the OPA bundle",
     )
 
+    # With several auth replicas, a binding written on one replica is invisible to the
+    # others until their next refresh tick.
+    deny_refresh_enabled: bool = Field(
+        default=True,
+        description="When a workspace-scoped authorization check is denied, reload that workspace's "
+        "role bindings from the database and evaluate once more. Lets a replica honor a role binding "
+        "written by another replica before its next policy data refresh.",
+    )
+    deny_refresh_min_interval_seconds: float = Field(
+        default=1.0,
+        ge=0,
+        description="Minimum seconds between deny-triggered role binding reloads for one workspace "
+        "on one replica. Denials inside the interval are answered from the current policy data.",
+    )
+
     # Platform admin bootstrap
     admin_email: Optional[str] = Field(
         default=None,
