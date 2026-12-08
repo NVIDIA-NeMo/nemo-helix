@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for resolving fileset image references in chat requests."""
+"""Tests for resolving fileset image and audio references in chat requests."""
 
 import base64
 from collections.abc import AsyncIterator
@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nhx.core.inference_gateway.api.images import MAX_IMAGE_BYTES, resolve_fileset_images
+from nhx.core.inference_gateway.api.images import MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, resolve_fileset_media
 
 IMAGE_BYTES = b"\x89PNG\r\n\x1a\nimage-bytes"
 
@@ -76,7 +76,7 @@ async def test_resolve_fileset_images_inlines_data_url_with_caller_client(url: s
     seen: list[httpx.Request] = []
     body = _body(url)
 
-    await resolve_fileset_images(body, workspace="req-ws", request_nemo_client=_client(seen=seen))
+    await resolve_fileset_media(body, workspace="req-ws", request_nemo_client=_client(seen=seen))
 
     assert _urls(body) == [f"data:image/{mime};base64,{base64.b64encode(IMAGE_BYTES).decode()}"]
     assert [request.url.path for request in seen] == [expected_path]
@@ -88,7 +88,7 @@ async def test_resolve_fileset_images_leaves_inline_and_remote_urls_unchanged():
     urls = ("data:image/png;base64,iVBORw0KGgo", "https://example.com/cat.png", "http://example.com/cat.png")
     body = _body(*urls, "fileset://img-ws/pics#cat.png")
 
-    await resolve_fileset_images(body, workspace="req-ws", request_nemo_client=_client())
+    await resolve_fileset_media(body, workspace="req-ws", request_nemo_client=_client())
 
     assert _urls(body)[:3] == list(urls)
     assert _urls(body)[3].startswith("data:image/png;base64,")
@@ -99,7 +99,7 @@ async def test_resolve_fileset_images_without_fileset_refs_needs_no_client():
     body = _body("data:image/png;base64,iVBORw0KGgo")
     body["messages"].append({"role": "user", "content": "plain text"})
 
-    await resolve_fileset_images(body, workspace="req-ws", request_nemo_client=None)
+    await resolve_fileset_media(body, workspace="req-ws", request_nemo_client=None)
 
     assert _urls(body) == ["data:image/png;base64,iVBORw0KGgo"]
 
@@ -125,7 +125,7 @@ async def test_resolve_fileset_images_without_fileset_refs_needs_no_client():
 )
 async def test_resolve_fileset_images_rejects(url: str, status_code: int, client_kwargs: dict[str, Any]):
     with pytest.raises(HTTPException) as exc_info:
-        await resolve_fileset_images(_body(url), workspace="req-ws", request_nemo_client=_client(**client_kwargs))
+        await resolve_fileset_media(_body(url), workspace="req-ws", request_nemo_client=_client(**client_kwargs))
 
     assert exc_info.value.status_code == status_code
     assert "base64" not in str(exc_info.value.detail)
@@ -134,8 +134,118 @@ async def test_resolve_fileset_images_rejects(url: str, status_code: int, client
 @pytest.mark.asyncio
 async def test_resolve_fileset_images_refuses_without_caller_client():
     with pytest.raises(HTTPException) as exc_info:
-        await resolve_fileset_images(
+        await resolve_fileset_media(
             _body("fileset://img-ws/pics#cat.png"), workspace="req-ws", request_nemo_client=None
+        )
+
+    assert exc_info.value.status_code == 500
+
+
+AUDIO_BYTES = b"RIFF\x00\x00\x00\x00WAVEaudio-bytes"
+
+
+def _audio_body(*urls: str) -> dict[str, Any]:
+    return {
+        "model": "default/transcriber",
+        "messages": [
+            {
+                "role": "user",
+                "content": [{"type": "audio_url", "audio_url": {"url": url}} for url in urls]
+                + [{"type": "text", "text": "Transcribe the following audio."}],
+            },
+        ],
+    }
+
+
+def _audio_urls(body: dict[str, Any]) -> list[str]:
+    return [part["audio_url"]["url"] for part in body["messages"][0]["content"] if part["type"] == "audio_url"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "expected_path", "mime"),
+    [
+        ("fileset://asr-ws/clips#a/one.wav", "/apis/files/v2/workspaces/asr-ws/filesets/clips/-/a/one.wav", "wav"),
+        ("fileset://clips#two.FLAC", "/apis/files/v2/workspaces/req-ws/filesets/clips/-/two.FLAC", "flac"),
+        ("fileset://asr-ws/clips#three.mp3", "/apis/files/v2/workspaces/asr-ws/filesets/clips/-/three.mp3", "mpeg"),
+        ("fileset://asr-ws/clips#four.ogg", "/apis/files/v2/workspaces/asr-ws/filesets/clips/-/four.ogg", "ogg"),
+    ],
+)
+async def test_resolve_fileset_media_inlines_audio_with_caller_client(url: str, expected_path: str, mime: str):
+    seen: list[httpx.Request] = []
+    body = _audio_body(url)
+
+    await resolve_fileset_media(body, workspace="req-ws", request_nemo_client=_client(content=AUDIO_BYTES, seen=seen))
+
+    assert _audio_urls(body) == [f"data:audio/{mime};base64,{base64.b64encode(AUDIO_BYTES).decode()}"]
+    assert [request.url.path for request in seen] == [expected_path]
+    assert seen[0].headers["x-test-caller"] == "caller"
+
+
+@pytest.mark.asyncio
+async def test_resolve_fileset_media_leaves_inline_and_remote_audio_unchanged():
+    urls = ("data:audio/wav;base64,UklGRg", "https://example.com/a.wav", "http://example.com/a.wav")
+    body = _audio_body(*urls, "fileset://asr-ws/clips#a.wav")
+
+    await resolve_fileset_media(body, workspace="req-ws", request_nemo_client=_client(content=AUDIO_BYTES))
+
+    assert _audio_urls(body)[:3] == list(urls)
+    assert _audio_urls(body)[3].startswith("data:audio/wav;base64,")
+
+
+@pytest.mark.asyncio
+async def test_resolve_fileset_media_resolves_image_and_audio_in_one_request():
+    body = _body("fileset://img-ws/pics#cat.png")
+    body["messages"][1]["content"].append({"type": "audio_url", "audio_url": {"url": "fileset://asr-ws/clips#a.wav"}})
+
+    await resolve_fileset_media(body, workspace="req-ws", request_nemo_client=_client())
+
+    assert _urls(body)[0].startswith("data:image/png;base64,")
+    assert body["messages"][1]["content"][-1]["audio_url"]["url"].startswith("data:audio/wav;base64,")
+
+
+@pytest.mark.asyncio
+async def test_resolve_fileset_media_leaves_input_audio_parts_alone():
+    part = {"type": "input_audio", "input_audio": {"data": "UklGRg", "format": "wav"}}
+    body = {"model": "m", "messages": [{"role": "user", "content": [part]}]}
+
+    await resolve_fileset_media(body, workspace="req-ws", request_nemo_client=None)
+
+    assert body["messages"][0]["content"] == [
+        {"type": "input_audio", "input_audio": {"data": "UklGRg", "format": "wav"}}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "status_code", "client_kwargs"),
+    [
+        ("file:///etc/passwd", 400, {}),
+        ("/home/me/a.wav", 400, {}),
+        ("a.wav", 400, {}),
+        ("fileset://asr-ws/clips#cat.png", 400, {}),
+        ("fileset://asr-ws/clips#noextension", 400, {}),
+        ("fileset://asr-ws/clips", 400, {}),
+        ("fileset://asr-ws/clips#a.wav", 413, {"content": b"x" * (MAX_AUDIO_BYTES + 1)}),
+        ("fileset://asr-ws/clips#a.wav", 404, {"status_code": 404}),
+        ("fileset://asr-ws/clips#a.wav", 403, {"status_code": 403}),
+        ("fileset://asr-ws/clips#a.wav", 502, {"status_code": 500}),
+    ],
+)
+async def test_resolve_fileset_media_rejects_audio(url: str, status_code: int, client_kwargs: dict[str, Any]):
+    with pytest.raises(HTTPException) as exc_info:
+        await resolve_fileset_media(_audio_body(url), workspace="req-ws", request_nemo_client=_client(**client_kwargs))
+
+    assert exc_info.value.status_code == status_code
+    assert "base64" not in str(exc_info.value.detail)
+    assert "Image" not in str(exc_info.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_resolve_fileset_media_refuses_audio_without_caller_client():
+    with pytest.raises(HTTPException) as exc_info:
+        await resolve_fileset_media(
+            _audio_body("fileset://asr-ws/clips#a.wav"), workspace="req-ws", request_nemo_client=None
         )
 
     assert exc_info.value.status_code == 500

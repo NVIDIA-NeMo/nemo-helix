@@ -22,6 +22,7 @@ from nemo_evals.shared.metric_bundles.inline import (
     inline_bundle_supported,
 )
 from nhx_evals_sdk.enums import ModelFormat
+from nhx_evals_sdk.metrics.asr_error_rate import ASRErrorRateMetric
 from nhx_evals_sdk.metrics.bleu import BLEUMetric
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 from nhx_evals_sdk.metrics.f1 import F1Metric
@@ -79,6 +80,7 @@ def _builtin_metric_cases() -> Sequence[tuple[str, Metric]]:
     """One configured instance of each built-in metric the inline packager must round-trip."""
     judge_model = _judge_model()
     return [
+        ("asr_error_rate", ASRErrorRateMetric(reference="{{item.expected}}", candidate="{{item.output}}", unit="char")),
         ("exact_match", ExactMatchMetric(reference="{{item.expected}}", candidate="{{item.output}}")),
         ("f1", F1Metric(reference="{{item.expected}}", candidate="{{item.output}}")),
         ("bleu", BLEUMetric(references=["{{item.expected}}"], candidate="{{item.output}}")),

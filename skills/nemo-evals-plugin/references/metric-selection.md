@@ -9,7 +9,7 @@ CLI metric names are lowercase (`exact-match`, `bleu`); class names are not
 derivable from them by string substitution. Run
 `nemo evals metric-types <name>` for the schema.
 
-The supported set is exactly: `bleu`, `exact-match`, `f1`, `llm-judge`,
+The supported set is exactly: `asr-error-rate`, `bleu`, `exact-match`, `f1`, `llm-judge`,
 `nemo-agent-toolkit-remote`, `number-check`, `remote`, `rouge`,
 `retrieval-map`, `retrieval-ndcg`, `retrieval-precision`,
 `retrieval-recall`, `sequence-similarity`, `string-check`, and
@@ -20,6 +20,7 @@ The supported set is exactly: `bleu`, `exact-match`, `f1`, `llm-judge`,
 | Exact label, enum, or regression | `ExactMatchMetric` |
 | Contains, equals, or starts/ends with | `StringCheckMetric` |
 | Numeric value or threshold | `NumberCheckMetric` |
+| Speech-recognition transcripts (WER or CER) | `ASRErrorRateMetric` |
 | Text overlap | `F1Metric`, `BLEUMetric`, or `ROUGEMetric` |
 | Partial credit for long structured text, or a `difflib` ratio | `SequenceSimilarityMetric` |
 | Semantic quality or a written rubric | `LLMJudgeMetric` |

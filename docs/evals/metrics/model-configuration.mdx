@@ -318,3 +318,9 @@ The training walkthrough that produces this fileset, deploys the adapter, and sc
 - The request must go through the Inference Gateway, as a `ModelRef` target's requests do. A model server called directly reads only `data:` and `http(s)` URLs.
 - The template names the fileset, so a copy of the dataset under another name needs the template changed.
 - When rows already hold `data:`, `http(s)`, or `fileset://` URLs, `{"messages": "{{ item.messages[:-1] }}"}` sends their image parts unchanged.
+
+## Audio in the Prompt
+
+A speech model reads audio from `audio_url` parts in a chat message. The URL forms are the same as for images: a `data:audio/...;base64,...` URL, an `http(s)` URL, or a `fileset://<workspace>/<fileset>#<path>` reference that the gateway inlines with the caller's permissions. Supported audio files are WAV, FLAC, MP3, and OGG, up to 50 MiB each. An `input_audio` part carries base64 data and is forwarded unchanged.
+
+See [Run Speech Recognition Models](/documentation/models-and-inference/run-speech-recognition) for a transcription example that scores the model with the [ASR Error Rate metric](/documentation/evaluate-models/metrics/similarity#asr-error-rate-metric).

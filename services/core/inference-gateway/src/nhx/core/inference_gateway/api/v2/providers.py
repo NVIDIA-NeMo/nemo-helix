@@ -23,7 +23,7 @@ from nhx.core.inference_gateway.api.dependencies import (
     global_model_cache,
 )
 from nhx.core.inference_gateway.api.errors import raise_unresolved_provider_secret
-from nhx.core.inference_gateway.api.images import FILESET_URL_PREFIX, resolve_fileset_images
+from nhx.core.inference_gateway.api.images import FILESET_URL_PREFIX, resolve_fileset_media
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry, execute_access_checks
 from nhx.core.inference_gateway.api.mock_provider import (
     handle_mock_request,
@@ -176,16 +176,16 @@ async def provider_proxy(
             default_extra_headers=model_info.model_provider.default_extra_headers,
         )
 
-    # The body is forwarded as sent, except that fileset image references are inlined, as on the
+    # The body is forwarded as sent, except that fileset image and audio references are inlined, as on the
     # model routes. Only bodies that mention one are parsed.
     body = None
     if request.method in ("POST", "PUT", "PATCH") and FILESET_URL_PREFIX.encode() in await request.body():
         try:
             parsed = json.loads(await request.body())
-        except json.JSONDecodeError:
-            parsed = None  # Not JSON: forwarded unchanged.
+        except ValueError:
+            parsed = None  # Not JSON (or not UTF-8): forwarded unchanged.
         if isinstance(parsed, dict):
-            await resolve_fileset_images(parsed, workspace=workspace, request_nemo_client=nemo_client)
+            await resolve_fileset_media(parsed, workspace=workspace, request_nemo_client=nemo_client)
             body = parsed
 
     next_request_info = await build_next_request(

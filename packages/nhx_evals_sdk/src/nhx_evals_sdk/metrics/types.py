@@ -12,6 +12,7 @@ from nhx_evals_sdk.agent_eval.metrics import (
     ToolArgumentMatchesInputMetric,
     ToolCallCountMetric,
 )
+from nhx_evals_sdk.metrics.asr_error_rate import ASRErrorRateMetric
 from nhx_evals_sdk.metrics.bleu import BLEUMetric
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 from nhx_evals_sdk.metrics.f1 import F1Metric
@@ -47,7 +48,8 @@ from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetri
 from pydantic import Field
 
 MetricVariants: TypeAlias = (
-    BLEUMetric
+    ASRErrorRateMetric
+    | BLEUMetric
     | ExactMatchMetric
     | F1Metric
     | LLMJudgeMetric

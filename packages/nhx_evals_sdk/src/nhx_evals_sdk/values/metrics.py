@@ -475,6 +475,44 @@ class SequenceSimilarity(MetricBase):
         return _input_schema_from_templates(templates)
 
 
+class ASRErrorRate(MetricBase):
+    """ASR error-rate metric configuration: word error rate (WER) or character error rate (CER).
+
+    Each row reports its edit ``errors`` and reference ``units``. The corpus score is
+    ``100 * sum(errors) / sum(units)``, not a mean of per-row rates.
+    """
+
+    type: Literal[MetricType.ASR_ERROR_RATE] = MetricType.ASR_ERROR_RATE
+    reference: str = Field(
+        description="The template for the reference transcript.",
+        examples=["{{item.text}}"],
+    )
+    candidate: str | None = Field(
+        default=None,
+        description="The template for the hypothesis transcript. If not provided, the output text from the model is used.",
+        examples=["{{sample.output_text}}"],
+    )
+    unit: Literal["word", "char"] = Field(
+        default="word",
+        description="Count errors per word (WER) or per character (CER).",
+    )
+    normalizer: Literal["whisper-english", "none"] = Field(
+        default="whisper-english",
+        description=(
+            "Text normalization applied to both transcripts before scoring. 'whisper-english' is the Whisper "
+            "English text normalizer and needs the 'whisper-normalizer' package; scoring fails if it is not "
+            "installed. 'none' compares the transcripts as given."
+        ),
+    )
+
+    def input_schema(self) -> InputSchema:
+        """Return the dataset fields the reference and candidate templates read."""
+        templates = [self.reference]
+        if self.candidate is not None:
+            templates.append(self.candidate)
+        return _input_schema_from_templates(templates)
+
+
 StringCheckOperation = Literal[
     "equals",
     "==",
