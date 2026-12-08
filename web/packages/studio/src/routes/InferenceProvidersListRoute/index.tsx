@@ -12,6 +12,8 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { InferenceProvidersDataView } from '@studio/components/dataViews/InferenceProvidersDataView';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
@@ -49,6 +51,16 @@ export const InferenceProvidersListRoute: FC = () => {
       },
     ],
   });
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Add provider',
+      keywords: ['new', 'create', 'inference', 'endpoint'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => setIsCreatePanelOpen(true),
+    },
+  ]);
 
   const addProviderButton = (
     <Button color="brand" onClick={() => setIsCreatePanelOpen(true)}>

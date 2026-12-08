@@ -3,17 +3,30 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { GenerateJobsDataView } from '@studio/components/dataViews/SafeSynthesizerJobsDataView';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { getNewSafeSynthesizerRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
-import { Link, Outlet } from 'react-router';
+import { Link, Outlet, useNavigate } from 'react-router';
 
 export const SafeSynthesizerListRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
+  const navigate = useNavigate();
 
   useBreadcrumbs({ items: [{ slotLabel: 'Safe Synthesizer' }] });
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Synthesize data',
+      keywords: ['new', 'create', 'job', 'synthetic'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => navigate(getNewSafeSynthesizerRoute(workspace)),
+    },
+  ]);
 
   return (
     <AccessibleTitle title="Safe Synthesizer">

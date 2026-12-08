@@ -1,15 +1,24 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { server } from '@studio/mocks/node';
 import { VirtualModelChatTab } from '@studio/routes/virtualModels/VirtualModelChatTab';
 import { VirtualModelDetailRoute } from '@studio/routes/virtualModels/VirtualModelDetailRoute';
 import { VirtualModelDetailsTab } from '@studio/routes/virtualModels/VirtualModelDetailsTab';
-import { renderRoute, screen } from '@studio/tests/util/render';
+import { act, renderRoute, screen } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, delay } from 'msw';
 import { Navigate } from 'react-router';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+
+const pageActions = () => vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+const enabledIds = () =>
+  pageActions()
+    .filter((a) => a.enabled !== false)
+    .map((a) => a.id);
 
 const VM_DETAIL_URL = `${PLATFORM_BASE_URL}/apis/inference-gateway/v2/workspaces/:workspace/virtual-models/:name`;
 
@@ -125,6 +134,24 @@ describe('VirtualModelDetailRoute', () => {
 
     await user.click(screen.getByRole('button', { name: 'Model parameters' }));
     expect(await screen.findByRole('spinbutton', { name: 'Max Tokens value' })).toHaveValue(4096);
+  });
+
+  it('offers the other tab in the palette and switches to it', async () => {
+    server.use(http.get(VM_DETAIL_URL, () => HttpResponse.json(sampleVm)));
+    renderDetailAt('/workspaces/default/virtual-models/my-vm/details');
+
+    expect(await screen.findByText('example-plugin.my-proxy')).toBeInTheDocument();
+    expect(enabledIds()).toEqual(['tab.chat']);
+    expect(pageActions().find((a) => a.id === 'tab.chat')?.title).toBe('Go to Chat tab');
+
+    await act(async () =>
+      pageActions()
+        .find((a) => a.id === 'tab.chat')!
+        .perform()
+    );
+
+    expect(await screen.findByPlaceholderText('Message my-vm')).toBeInTheDocument();
+    expect(enabledIds()).toEqual(['tab.details']);
   });
 
   it('redirects the bare detail path to the details tab', async () => {

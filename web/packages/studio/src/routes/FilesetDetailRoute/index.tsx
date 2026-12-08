@@ -10,6 +10,7 @@ import {
 } from '@nemo/sdk/generated/platform/files';
 import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import { Flex, PageHeader, Stack, Tabs, Text } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { FilesetActionMenu } from '@studio/components/FilesetActionMenu';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -25,7 +26,7 @@ import {
 import type { FilesetDetailOutletContext } from '@studio/routes/FilesetDetailRoute/FilesetDetailTabContent';
 import { getModelSource, isRootReadme } from '@studio/routes/FilesetDetailRoute/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
-import type { FC } from 'react';
+import { type FC, useState } from 'react';
 import { Link, Navigate, Outlet, useNavigate, useParams, useSearchParams } from 'react-router';
 
 interface FilesetDetailRouteProps {
@@ -68,6 +69,40 @@ export const FilesetDetailRoute: FC<FilesetDetailRouteProps> = ({ parent = FILES
     query: { enabled: queryEnabled },
   });
 
+  const [isEditOpen, setEditOpen] = useState(false);
+
+  const isDataset = fileset?.purpose === FilesetPurpose.dataset;
+  const isModel = fileset?.purpose === FilesetPurpose.model;
+  const cardLabel = isDataset ? 'Dataset Card' : isModel ? 'Model Card' : 'Card';
+  // Mirrors the early returns below: commands only while the page renders its header and tabs.
+  const isShown =
+    !isFilesPending &&
+    !isFilesetError &&
+    !!fileset &&
+    !(parent.purpose && fileset.purpose !== parent.purpose) &&
+    isFilesetDetailTab(tabFromPath);
+  const tabs = [
+    { value: FilesetDetailTab.Card, label: cardLabel },
+    { value: FilesetDetailTab.Files, label: 'Files' },
+  ];
+
+  usePageCommands([
+    {
+      id: `${parent.entity}.edit`,
+      title: `Edit ${parent.entity}`,
+      keywords: ['update', 'rename', 'description', filesetName],
+      enabled: isShown,
+      perform: () => setEditOpen(true),
+    },
+    ...tabs.map((tab) => ({
+      id: `tab.${tab.value}`,
+      title: `Go to ${tab.label} tab`,
+      keywords: [filesetName, 'tab'],
+      enabled: isShown && tab.value !== tabFromPath,
+      perform: () => navigate(parent.getDetailRoute(workspace, filesetName, { tab: tab.value })),
+    })),
+  ]);
+
   if (isFilesPending || isFilesetPending) {
     return <Loading description="Loading fileset..." />;
   }
@@ -97,13 +132,9 @@ export const FilesetDetailRoute: FC<FilesetDetailRouteProps> = ({ parent = FILES
     );
   }
 
-  const isDataset = fileset.purpose === FilesetPurpose.dataset;
-  const isModel = fileset.purpose === FilesetPurpose.model;
-
   // Page/tab labelling follows the fileset's purpose so a single route reads
   // as "Model …" / "Dataset …" / "Fileset …" without separate components.
   const typeLabel = isDataset ? 'Dataset' : isModel ? 'Model' : 'Fileset';
-  const cardLabel = isDataset ? 'Dataset Card' : isModel ? 'Model Card' : 'Card';
 
   // Datasets land on their (placeholder) card; everything else opens on the
   // README card when present and falls back to Files otherwise.
@@ -143,6 +174,8 @@ export const FilesetDetailRoute: FC<FilesetDetailRouteProps> = ({ parent = FILES
                   <FilesetActionMenu
                     fileset={fileset}
                     entity={parent.entity}
+                    editOpen={isEditOpen}
+                    onEditOpenChange={setEditOpen}
                     onFilesetDeleted={() => navigate(parent.getListRoute(workspace))}
                   />
                 </Flex>

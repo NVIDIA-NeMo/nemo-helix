@@ -5,6 +5,10 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { AccordionPanel } from '@nemo/common/src/components/AccordionPanel';
 import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
+import {
+  DOWNLOAD_FORMATS,
+  useDownloadPayload,
+} from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { KVPair } from '@nemo/common/src/components/KVPair';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
@@ -42,6 +46,7 @@ import {
 } from '@studio/api/evaluation/agent-evaluations';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
 import { evalDurationMs } from '@studio/api/evaluation/utils';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { AgentEvalTaskResultsPanel } from '@studio/components/evaluation/AgentEvalTaskResultsPanel';
 import { EvalAggregateScoresTable } from '@studio/components/evaluation/EvalAggregateScoresTable';
 import { EvalMetricCoverageTable } from '@studio/components/evaluation/EvalMetricCoverageTable';
@@ -155,6 +160,43 @@ export const AgentEvaluationDetailRoute: FC = () => {
     refetchInterval: (query) => (query.state.data == null ? 5_000 : false),
   });
 
+  const allScores = aggregateScoresOf(result ?? null);
+  const taskDetails = joinBundleByTask(bundle ?? null);
+  const downloadFileName = `${jobName}-results`;
+  const downloadDisabled =
+    !isJobTerminal ||
+    isLoadingResult ||
+    // A referenced bundle that has not loaded yet (still polling, or 404 so far) would
+    // otherwise export the aggregate scores in place of the per-trial rows.
+    (!!result?.bundle_ref && !bundle) ||
+    (allScores.length === 0 && taskDetails.length === 0);
+  const { download, isDownloading } = useDownloadPayload();
+
+  usePageCommands([
+    ...DOWNLOAD_FORMATS.map(({ format, label }) => ({
+      id: `evaluation.download-${format}`,
+      title: `Download results as ${label}`,
+      keywords: ['export', 'results', format],
+      enabled: !!job && !downloadDisabled && !isDownloading,
+      perform: () => {
+        if (job) {
+          void download(
+            () => agentEvalExport(job, result, allScores, joinBundleByTrial(bundle ?? null)),
+            downloadFileName,
+            format
+          );
+        }
+      },
+    })),
+    {
+      id: 'evaluation.cancel',
+      title: 'Cancel job',
+      keywords: ['stop', 'abort', 'evaluation'],
+      enabled: canCancelJob,
+      perform: () => setCancelModalOpen(true),
+    },
+  ]);
+
   if (isLoadingJob && !job) {
     return (
       <Flex align="center" justify="center" className="h-full w-full">
@@ -183,10 +225,8 @@ export const AgentEvaluationDetailRoute: FC = () => {
   const responseMessage = evalRunOutcomeOf(job.status_details)?.failed
     ? null
     : (errorMessage ?? statusMessage);
-  const allScores = aggregateScoresOf(result ?? null);
   const nativeScores = allScores.filter((s) => !s.name.startsWith('runner.'));
   const runnerScores = allScores.filter((s) => s.name.startsWith('runner.'));
-  const taskDetails = joinBundleByTask(bundle ?? null);
   const artifactsFileset = result?.bundle_ref
     ? (parseBundleRef(result.bundle_ref)?.fileset ?? null)
     : null;
@@ -206,15 +246,8 @@ export const AgentEvaluationDetailRoute: FC = () => {
           slotDescription="Agent evaluation via nemo-evals. Scores aggregate per metric across the evaluated tasks."
           slotActions={
             <DownloadMenu
-              fileName={`${jobName}-results`}
-              // A referenced bundle that has not loaded yet (still polling, or 404 so far) would
-              // otherwise export the aggregate scores in place of the per-trial rows.
-              disabled={
-                !isJobTerminal ||
-                isLoadingResult ||
-                (!!result?.bundle_ref && !bundle) ||
-                (allScores.length === 0 && taskDetails.length === 0)
-              }
+              fileName={downloadFileName}
+              disabled={downloadDisabled}
               getData={() =>
                 agentEvalExport(job, result, allScores, joinBundleByTrial(bundle ?? null))
               }

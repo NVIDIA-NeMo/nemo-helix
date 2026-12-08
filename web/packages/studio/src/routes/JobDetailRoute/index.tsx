@@ -9,6 +9,7 @@ import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { LogViewer } from '@nemo/common/src/components/LogViewer';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
+import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
 import { useJobLogs } from '@nemo/common/src/hooks/useJobLogs';
 import { getJobRefetchInterval } from '@nemo/common/src/utils/query';
 import { IconClipboard, FolderOpen, IconDocument } from '@nemo/icons/icons';
@@ -29,6 +30,7 @@ import {
   Stack,
   Text,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -38,7 +40,7 @@ import { resolveJobBackendLinks } from '@studio/routes/JobDetailRoute/utils';
 import { getWorkspaceJobsRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import { skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, type FC } from 'react';
+import { useEffect, useState, type FC } from 'react';
 
 async function fetchAttemptLinks(
   workspace: string,
@@ -164,6 +166,19 @@ export const JobDetailRoute: FC = () => {
     items: [{ href: getWorkspaceJobsRoute(workspace), slotLabel: 'Jobs' }, { slotLabel: jobName }],
   });
 
+  const [isCancelOpen, setCancelOpen] = useState(false);
+
+  usePageCommands([
+    {
+      id: 'job.cancel',
+      title: 'Cancel job',
+      keywords: ['stop', 'abort', jobName],
+      // The button only shows for these statuses; a job already cancelling is not one of them.
+      enabled: !!job?.status && CJobCancellableStatuses.includes(job.status),
+      perform: () => setCancelOpen(true),
+    },
+  ]);
+
   if (isLoadingJob && !job) {
     return (
       <Flex align="center" justify="center" className="h-full w-full">
@@ -181,7 +196,13 @@ export const JobDetailRoute: FC = () => {
           slotHeading={jobName}
           slotActions={
             <Flex gap="density-md" align="center">
-              <CancelJobButton workspace={workspace} jobName={jobName} jobStatus={job?.status} />
+              <CancelJobButton
+                workspace={workspace}
+                jobName={jobName}
+                jobStatus={job?.status}
+                confirmOpen={isCancelOpen}
+                onConfirmOpenChange={setCancelOpen}
+              />
             </Flex>
           }
         />

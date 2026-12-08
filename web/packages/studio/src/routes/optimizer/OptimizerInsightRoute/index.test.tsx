@@ -10,16 +10,25 @@ import {
 } from '@nemo/sdk/generated/platform/evaluations';
 import { getListExperimentsQueryKey } from '@nemo/sdk/generated/platform/experiments';
 import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ROUTES } from '@studio/constants/routes';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { OptimizerInsightRoute } from '@studio/routes/optimizer/OptimizerInsightRoute';
 import { getEvaluationDetailRoute, getOptimizerInsightRoute } from '@studio/routes/utils';
-import { renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
+import { act, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
 import { QueryClient, type QueryClientConfig } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useParams } from 'react-router';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+
+const pageActions = () => vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+const enabledIds = () =>
+  pageActions()
+    .filter((a) => a.enabled !== false)
+    .map((a) => a.id);
 
 const WORKSPACE = 'workspace-a';
 const INSIGHT_ID = 'insight-a';
@@ -384,5 +393,41 @@ describe('OptimizerInsightRoute experiments', () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith({ status: 'open' }));
     expect(screen.queryByRole('button', { name: /run experiment/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('offers Resolve for an open insight and opens the same dialog as the button', async () => {
+    renderInsight();
+
+    expect(await screen.findByRole('button', { name: 'Resolve' })).toBeInTheDocument();
+    expect(enabledIds()).toEqual(['insight.resolve']);
+
+    act(() =>
+      pageActions()
+        .find((a) => a.id === 'insight.resolve')!
+        .perform()
+    );
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('offers Edit resolution and Reopen for a resolved insight', async () => {
+    const update = vi.fn();
+    server.use(
+      http.get(INSIGHT_URL, () => HttpResponse.json({ ...insight, status: 'resolved' })),
+      http.patch(INSIGHT_URL, async ({ request }) => {
+        update(await request.json());
+        return HttpResponse.json(insight);
+      })
+    );
+    renderInsight();
+
+    expect(await screen.findByRole('button', { name: 'Reopen' })).toBeInTheDocument();
+    expect(enabledIds()).toEqual(['insight.edit-resolution', 'insight.reopen']);
+
+    act(() =>
+      pageActions()
+        .find((a) => a.id === 'insight.reopen')!
+        .perform()
+    );
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ status: 'open' }));
   });
 });

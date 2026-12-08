@@ -123,7 +123,14 @@ export const CommandRegistry: FC<{ children: ReactNode }> = ({ children }) => {
 
   const actions = useMemo<CommandRegistryActions>(
     () => ({
-      register: (sourceId, next) => setSources((prev) => new Map(prev).set(sourceId, next)),
+      register: (sourceId, next) =>
+        setSources((prev) => {
+          // Table rows render page-command menus that offer nothing; skip their state updates.
+          if (next.length === 0 && !prev.has(sourceId)) {
+            return prev;
+          }
+          return new Map(prev).set(sourceId, next);
+        }),
       unregister: (sourceId) =>
         setSources((prev) => {
           if (!prev.has(sourceId)) {
