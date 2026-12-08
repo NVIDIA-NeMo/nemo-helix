@@ -100,6 +100,25 @@ a profile the config adds doesn't inherit executor_defaults.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* Jobs takes exactly one source per volume, with the source's required key. An empty source ({}) still counts. */}}
+{{- $sourceKey := dict "persistent_volume_claim" "claim_name" "empty_dir" "" "secret" "secret_name" "config_map" "name" }}
+{{- range $volume := $stepConfig.additionalVolumes }}
+{{- $sources := list }}
+{{- range $source := keys $sourceKey | sortAlpha }}
+{{- if kindIs "map" (get $volume $source) }}
+{{- $sources = append $sources $source }}
+{{- end }}
+{{- end }}
+{{- if ne (len $sources) 1 }}
+{{- fail (printf "builder.stepConfig.additionalVolumes: %s needs exactly one of persistent_volume_claim, empty_dir, secret or config_map" $volume.name) }}
+{{- end }}
+{{- $source := first $sources }}
+{{- with get $sourceKey $source }}
+{{- if not (get (get $volume $source) .) }}
+{{- fail (printf "builder.stepConfig.additionalVolumes: %s's %s needs %s" $volume.name $source .) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- range $step := list "fetch" "control" "push" }}
 - provider: cpu
   profile: {{ printf "build-%s" $step }}
@@ -119,7 +138,8 @@ a profile the config adds doesn't inherit executor_defaults.
     {{- with $stepConfig.env }}
     env:
       {{- range $name, $value := . }}
-      {{ $name | quote }}: {{ toString $value | quote }}
+      {{- /* calculatedConfig runs the config through tpl: escape {{ so the value reaches Jobs as written. */}}
+      {{ $name | quote }}: {{ toString $value | replace "{{" "{{`{{`}}" | quote }}
       {{- end }}
     {{- end }}
     storage:

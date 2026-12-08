@@ -166,6 +166,17 @@ def test_reserved_step_env_names_are_refused() -> None:
         assert "platform-reserved" in refused.value.stderr, name
 
 
+def test_step_env_values_are_not_templates() -> None:
+    """The chart runs its platform config through tpl; a step env value reaches Jobs as written."""
+    value = "Summarize {{ text }} and }} {{"
+    profiles = _profiles(
+        _platform_config(
+            _helm_template(values={"builder": {"enabled": True, "stepConfig": {"env": {"PROMPT": value}}}})
+        )
+    )
+    assert {profiles[name].config.env["PROMPT"] for name in BUILD_PROFILES} == {value}
+
+
 def test_no_step_config_renders_the_build_profiles_without_it(tmp_path: Path) -> None:
     """helm upgrade --reuse-values keeps the old chart's defaults, which have no builder.stepConfig."""
     chart = tmp_path / "helm"
@@ -363,6 +374,25 @@ class TestWithOpenSandboxOnTheCluster:
             ),
             "Helm's spelling",
             id="step-secret-default-mode",
+        ),
+        # Jobs takes exactly one source per volume, with that source's required key.
+        pytest.param(
+            ("--set-json", 'builder.stepConfig.additionalVolumes=[{"name":"ca"}]'),
+            "needs exactly one of",
+            id="step-volume-without-a-source",
+        ),
+        pytest.param(
+            (
+                "--set-json",
+                'builder.stepConfig.additionalVolumes=[{"name":"ca","empty_dir":{},"secret":{"secret_name":"s"}}]',
+            ),
+            "needs exactly one of",
+            id="step-volume-with-two-sources",
+        ),
+        pytest.param(
+            ("--set-json", 'builder.stepConfig.additionalVolumes=[{"name":"ca","config_map":{}}]'),
+            "config_map needs name",
+            id="step-config-map-volume-without-a-name",
         ),
     ],
 )
